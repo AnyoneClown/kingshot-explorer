@@ -289,6 +289,52 @@ def test_system_messages_are_not_chat():
     asyncio.run(check())
 
 
+def test_a_chat_answer_does_not_wait_for_the_translation_of_the_same_message():
+    async def check():
+        bot = SimpleNamespace(user=SimpleNamespace(id=42), command_prefix="!", events={})
+        bot.event = lambda fn: bot.events.setdefault(fn.__name__, fn)
+        bot.process_commands = AsyncMock()
+        handler = TranslationHandler(FakeTranslation(), SimpleNamespace(), bot)
+        order = []
+        translation_may_finish = asyncio.Event()
+
+        async def slow_translation(message):
+            order.append("translation started")
+            await translation_may_finish.wait()
+            order.append("translation done")
+
+        async def chat(message):
+            order.append("chat done")
+            translation_may_finish.set()
+
+        handler._handle_auto_translation = slow_translation
+        handler._handle_contextual_chat = chat
+        handler.register_events()
+        message = FakeMessage("<@42> коли ведмідь?")
+        message.is_system = lambda: False
+
+        await asyncio.wait_for(bot.events["on_message"](message), timeout=1)
+        assert order == ["translation started", "chat done", "translation done"]
+
+        # A failure of one still lets the other finish, and is not swallowed.
+        finished = []
+
+        async def broken_translation(message):
+            raise RuntimeError("translation broke")
+
+        async def late_chat(message):
+            await asyncio.sleep(0)
+            finished.append("chat")
+
+        handler._handle_auto_translation = broken_translation
+        handler._handle_contextual_chat = late_chat
+        with pytest.raises(RuntimeError, match="translation broke"):
+            await bot.events["on_message"](message)
+        assert finished == ["chat"]
+
+    asyncio.run(check())
+
+
 def test_one_unrelated_bad_request_does_not_switch_tools_off():
     service, client = make_service(
         [

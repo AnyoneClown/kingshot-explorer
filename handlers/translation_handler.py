@@ -171,8 +171,17 @@ class TranslationHandler:
             if message.content.startswith(self._bot.command_prefix) or not message.guild:
                 return
 
-            await self._handle_auto_translation(message)
-            await self._handle_contextual_chat(message)
+            # Side by side: an answer to a mention does not wait for the translation of
+            # the same message (a model request, a Discord post and a database write).
+            # The other one still finishes when one of them fails.
+            outcomes = await asyncio.gather(
+                self._handle_auto_translation(message),
+                self._handle_contextual_chat(message),
+                return_exceptions=True,
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, BaseException):
+                    raise outcome
 
     # ------------------------------------------------------------------ access
 
@@ -1129,19 +1138,9 @@ class TranslationHandler:
 
         return normalize(left) == normalize(right)
 
-    @staticmethod
-    def _truncate_for_discord(text: str, limit: int = 1500) -> str:
-        """Truncate long text at a natural boundary to avoid Discord message limits."""
-        return truncate_cleanly(text, limit)
-
     @classmethod
     def _quote_for_embed(cls, text: str, limit: int = 4000) -> str:
         quoted = cls._as_quote_block(truncate_cleanly(text, cls.EMBED_TEXT_LIMIT))
-        return quoted if len(quoted) <= limit else truncate_cleanly(quoted, limit)
-
-    @classmethod
-    def _quote_for_message(cls, text: str, limit: int = 2000) -> str:
-        quoted = cls._as_quote_block(text)
         return quoted if len(quoted) <= limit else truncate_cleanly(quoted, limit)
 
     def _quoted_chunks(self, text: str) -> list[str]:

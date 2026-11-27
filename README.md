@@ -442,6 +442,18 @@ assets/      Fonts for rendered cards
 main.py      Application entrypoint
 ```
 
+Gift codes are one handler, `GiftCodeHandler`, written as five modules in `handlers/`:
+
+| Module | What it holds |
+|---|---|
+| `gift_code_handler.py` | the commands, code polling and the automatic redemption runs |
+| `gift_announcements.py` | the run summaries posted in the servers' channels |
+| `gift_members.py` | the `/gift` panel, "My accounts", active codes, entering a code |
+| `gift_roster.py` | adding accounts, `/giftadmin roster`, removing, pausing, roster health |
+| `gift_alliances.py` | `/giftadmin import`: the alliance directory and the import |
+
+`gift_common.py` has their shared constants and `gift_panel.py` the panel's buttons.
+
 ## Notes
 
 - OCR functionality has been removed from this project.

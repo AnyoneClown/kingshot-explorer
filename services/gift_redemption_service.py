@@ -124,10 +124,6 @@ STOP_SHUTDOWN = "shutdown"
 ProgressCallback = Callable[[list[dict], str], Awaitable[None]]
 
 
-def status_label(status: str | None) -> str:
-    return STATUS_LABELS.get(status or "", STATUS_LABELS[STATUS_API_REJECTED])
-
-
 def count_statuses(results: Iterable[dict]) -> dict[str, int]:
     counts = dict.fromkeys(STATUS_ORDER, 0)
     for result in results:

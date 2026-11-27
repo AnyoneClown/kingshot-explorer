@@ -102,9 +102,6 @@ class KvKDossierService:
             lambda section: section["ok"],
         )
 
-    def clear_cache(self) -> None:
-        self._cache.clear()
-
     # ------------------------------------------------------------------ cache
 
     async def _cached(

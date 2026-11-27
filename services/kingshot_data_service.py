@@ -9,6 +9,8 @@ from typing import Any, Dict, Optional
 
 import httpx
 
+from services.text_utils import positive_int
+
 
 logger = logging.getLogger(__name__)
 
@@ -190,9 +192,9 @@ class KingshotDataService:
                 continue
 
             # Alliance boards use the generic leaderboard entry's `uid` field for aid.
-            aid = self._positive_int(entry.get("aid")) or self._positive_int(entry.get("uid"))
+            aid = positive_int(entry.get("aid")) or positive_int(entry.get("uid"))
             power = self._nonnegative_int(entry.get("score"))
-            rank = self._positive_int(entry.get("rank"))
+            rank = positive_int(entry.get("rank"))
             if aid is None or power is None or rank is None:
                 continue
 
@@ -349,7 +351,7 @@ class KingshotDataService:
         )
         member_count = len(readable_members)
         tag = self._alliance_tag(payload.get("abbr"))
-        payload_aid = self._positive_int(payload.get("aid"))
+        payload_aid = positive_int(payload.get("aid"))
         if tag is not None and (payload_aid is None or payload_aid == aid):
             return self._ranked_alliance(candidate, tag, payload.get("name"), member_count)
         fallback_name = payload.get("name") if payload_aid is None or payload_aid == aid else None
@@ -358,12 +360,12 @@ class KingshotDataService:
             return self._ranked_alliance(candidate, None, fallback_name, None)
 
         ordered_members = [
-            *(member for member in readable_members if self._positive_int(member.get("rank")) == 5),
-            *(member for member in readable_members if self._positive_int(member.get("rank")) != 5),
+            *(member for member in readable_members if positive_int(member.get("rank")) == 5),
+            *(member for member in readable_members if positive_int(member.get("rank")) != 5),
         ]
         representative_uids: list[int] = []
         for member in ordered_members:
-            member_uid = self._positive_int(member.get("uid"))
+            member_uid = positive_int(member.get("uid"))
             if member_uid is not None and member_uid not in representative_uids:
                 representative_uids.append(member_uid)
             if len(representative_uids) == 3:
@@ -376,7 +378,7 @@ class KingshotDataService:
 
             player = player_result.get("data")
             alliance = player.get("alliance") if isinstance(player, dict) else None
-            if not isinstance(alliance, dict) or self._positive_int(alliance.get("aid")) != aid:
+            if not isinstance(alliance, dict) or positive_int(alliance.get("aid")) != aid:
                 continue
 
             tag = self._alliance_tag(alliance.get("abbr"))
@@ -390,7 +392,7 @@ class KingshotDataService:
         The alliance endpoint often returns the roster without tag and name, which are
         then read from a member's profile (the leader first).
         """
-        normalized_aid = self._positive_int(aid)
+        normalized_aid = positive_int(aid)
         if normalized_aid is None:
             return None
         resolved = await self._resolve_ranked_alliance({"aid": normalized_aid}, kid)
@@ -418,16 +420,6 @@ class KingshotDataService:
         if not isinstance(value, str) or len(value) != 3 or not value.isalnum():
             return None
         return value
-
-    @staticmethod
-    def _positive_int(value: Any) -> Optional[int]:
-        if isinstance(value, bool):
-            return None
-        try:
-            parsed = int(value)
-        except (TypeError, ValueError):
-            return None
-        return parsed if parsed > 0 else None
 
     @staticmethod
     def _nonnegative_int(value: Any) -> Optional[int]:

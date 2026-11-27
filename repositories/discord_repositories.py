@@ -504,14 +504,6 @@ class RegisteredPlayerRepository:
             changed += int(result.rowcount or 0)
         return changed
 
-    async def set_enabled(self, player_id: str, enabled: bool) -> bool:
-        player = await self._get(player_id)
-        if player is None:
-            return False
-        player.enabled = enabled
-        await self._session.flush()
-        return True
-
     async def remove(self, player_id: str) -> bool:
         player = await self._get(player_id)
         if player:

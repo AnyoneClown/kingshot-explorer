@@ -4,6 +4,13 @@ from types import SimpleNamespace
 import pytest
 
 from handlers.gift_code_handler import GiftCodeHandler
+from services.gift_redemption_service import (
+    STATUS_ALREADY_REDEEMED,
+    STATUS_API_REJECTED,
+    STATUS_INVALID_ID,
+    STATUS_SKIPPED,
+    STATUS_SUCCESS,
+)
 
 
 class FakeGiftCodeService:
@@ -94,9 +101,9 @@ async def test_auto_redemption_is_not_announced_without_a_success(monkeypatch):
         gift_code="CODE",
         total_players=3,
         results=[
-            {"status_category": handler.STATUS_API_REJECTED},
-            {"status_category": handler.STATUS_INVALID_ID},
-            {"status_category": handler.STATUS_ALREADY_REDEEMED},
+            {"status_category": STATUS_API_REJECTED},
+            {"status_category": STATUS_INVALID_ID},
+            {"status_category": STATUS_ALREADY_REDEEMED},
         ],
     )
 
@@ -125,16 +132,16 @@ async def test_auto_redemption_announces_mixed_results_with_a_success(monkeypatc
         gift_code="CODE",
         total_players=2,
         results=[
-            {"status_category": handler.STATUS_SUCCESS},
-            {"status_category": handler.STATUS_API_REJECTED},
+            {"status_category": STATUS_SUCCESS},
+            {"status_category": STATUS_API_REJECTED},
         ],
     )
 
     assert len(channel.sent_embeds) == 1
     # The counts are on the attached card, not in a text field.
     (card,) = gift_cards
-    assert card.stats.counts[handler.STATUS_SUCCESS] == 1
-    assert card.stats.counts[handler.STATUS_API_REJECTED] == 1
+    assert card.stats.counts[STATUS_SUCCESS] == 1
+    assert card.stats.counts[STATUS_API_REJECTED] == 1
     assert card.title == "Gift code redeemed"
     embed = channel.sent_embeds[0]
     assert embed.image.url == "attachment://gift-code.png"
@@ -148,10 +155,10 @@ async def test_result_card_breaks_the_run_down_by_the_accounts_stored_kingdoms(g
     # An account that already had the code is answered without a kingdom lookup, so its
     # result names no kingdom: the card has to take it from the list.
     results = [
-        {"player_id": "1", "status_category": handler.STATUS_SUCCESS},
-        {"player_id": "2", "status_category": handler.STATUS_ALREADY_REDEEMED},
-        {"player_id": "3", "status_category": handler.STATUS_ALREADY_REDEEMED},
-        {"player_id": "4", "status_category": handler.STATUS_SUCCESS, "kingdom": "777"},
+        {"player_id": "1", "status_category": STATUS_SUCCESS},
+        {"player_id": "2", "status_category": STATUS_ALREADY_REDEEMED},
+        {"player_id": "3", "status_category": STATUS_ALREADY_REDEEMED},
+        {"player_id": "4", "status_category": STATUS_SUCCESS, "kingdom": "777"},
     ]
     players = [
         SimpleNamespace(player_id="1", kingdom="830"),
@@ -238,9 +245,9 @@ async def test_bulk_redemption_prefetches_and_persists_in_batches():
 
     assert gift_service.remote_calls == [(222, "CODE", "830")]
     assert [result["status_category"] for result in results] == [
-        handler.STATUS_ALREADY_REDEEMED,
-        handler.STATUS_INVALID_ID,
-        handler.STATUS_SUCCESS,
+        STATUS_ALREADY_REDEEMED,
+        STATUS_INVALID_ID,
+        STATUS_SUCCESS,
     ]
     assert kingshot.player_calls == []
     assert len(tracking.log_rows) == 1
@@ -293,8 +300,8 @@ async def test_global_code_error_stops_after_probe_and_skips_remaining_players()
 
     assert gift_service.remote_calls == [(222, "WRONG-CODE", "830")]
     assert kingshot.player_calls == []
-    assert results[0]["status_category"] == handler.STATUS_API_REJECTED
-    assert [result["status_category"] for result in results[1:]] == [handler.STATUS_SKIPPED] * 9
+    assert results[0]["status_category"] == STATUS_API_REJECTED
+    assert [result["status_category"] for result in results[1:]] == [STATUS_SKIPPED] * 9
     assert len(tracking.log_rows) == 1
     assert tracking.log_rows[0]["error_code"] == "GIFT_CODE_NOT_FOUND"
 
@@ -328,7 +335,7 @@ async def test_cached_kingdom_does_not_call_jeab():
     )
 
     assert gift_service.remote_calls == [(222, "CODE", "831")]
-    assert results[0]["status_category"] == handler.STATUS_SUCCESS
+    assert results[0]["status_category"] == STATUS_SUCCESS
 
 
 @pytest.mark.asyncio
@@ -348,7 +355,7 @@ async def test_missing_cached_kingdom_is_resolved_through_jeab():
 
     assert kingshot.player_calls == ["222"]
     assert gift_service.remote_calls == [(222, "CODE", "830")]
-    assert results[0]["status_category"] == handler.STATUS_SUCCESS
+    assert results[0]["status_category"] == STATUS_SUCCESS
 
 
 @pytest.mark.asyncio
@@ -393,7 +400,7 @@ async def test_cached_kingdom_mismatch_refreshes_jeab_and_retries_once():
 
     assert gift_service.remote_calls == [(222, "CODE", "829"), (222, "CODE", "830")]
     assert kingshot.player_calls == ["222"]
-    assert results[0]["status_category"] == handler.STATUS_SUCCESS
+    assert results[0]["status_category"] == STATUS_SUCCESS
     assert results[0]["attempts"] == 2
     assert tracking.metadata_rows[0]["kingdom"] == "830"
     assert tracking.metadata_rows[0]["player_uid"] == "uid-222"
@@ -430,7 +437,7 @@ async def test_cached_kingdom_mismatch_does_not_retry_when_jeab_returns_same_kin
 
     assert gift_service.remote_calls == [(222, "CODE", "830")]
     assert kingshot.player_calls == ["222"]
-    assert results[0]["status_category"] == handler.STATUS_INVALID_ID
+    assert results[0]["status_category"] == STATUS_INVALID_ID
 
 
 @pytest.mark.asyncio

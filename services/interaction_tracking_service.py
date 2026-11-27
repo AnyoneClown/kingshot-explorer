@@ -203,33 +203,6 @@ class InteractionTrackingService:
 
         return await self._run(operation, session=session, retry_on_integrity_error=True)
 
-    async def log_gift_code_redemption(
-        self,
-        *,
-        user_id: int,
-        player_id: str,
-        gift_code: str,
-        success: bool,
-        response_message: Optional[str] = None,
-        error_code: Optional[str] = None,
-        guild_id: Optional[int] = None,
-        channel_id: Optional[int] = None,
-        session: Optional[Any] = None,
-    ):
-        async def operation(db_session):
-            await GiftCodeRedemptionRepository(db_session).create(
-                user_id=user_id,
-                player_id=player_id,
-                gift_code=gift_code,
-                success=success,
-                response_message=response_message,
-                error_code=error_code,
-                guild_id=guild_id,
-                channel_id=channel_id,
-            )
-
-        await self._run(operation, session=session)
-
     async def log_gift_code_redemptions_many(
         self,
         rows: list[dict[str, Any]],

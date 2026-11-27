@@ -136,9 +136,3 @@ class AccessPolicy:
             f"You need **Manage Server** or the bot manager role to {action}.",
         )
         return False
-
-    async def require_super_admin(self, interaction: discord.Interaction, action: str = "do this") -> bool:
-        if self.is_super_admin(interaction.user.id):
-            return True
-        await send_denied(interaction, f"Only the bot operator can {action}.")
-        return False
