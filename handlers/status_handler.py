@@ -35,6 +35,8 @@ class StatusHandler:
         gift_polling_enabled: bool | None = None,
         access_policy=None,
         usage_stats_service=None,
+        llm_usage=None,
+        claude_health=None,
     ):
         self._bot = bot
         self._config = config
@@ -45,6 +47,8 @@ class StatusHandler:
         self._started_at = started_at
         self._access = access_policy
         self._usage_stats_service = usage_stats_service
+        self._llm_usage = llm_usage
+        self._claude_health = claude_health
         self._database_health_service = database_health_service or DatabaseHealthService()
         self._scheduler_enabled = True if scheduler_enabled is None else scheduler_enabled
         self._gift_polling_enabled = True if gift_polling_enabled is None else gift_polling_enabled
@@ -134,11 +138,7 @@ class StatusHandler:
         # Deployment details are only useful to (and only shown to) bot operators.
         if is_operator:
             embed.add_field(name="Guilds", value=str(len(self._bot.guilds)), inline=True)
-            embed.add_field(
-                name="AI Chat Model",
-                value=f"`{self._config.nvidia_chat_model}`",
-                inline=True,
-            )
+            embed.add_field(name="AI Models", value=self._ai_models_value(), inline=False)
             embed.add_field(name="Chat Context", value=f"{self._config.chat_history_limit} messages", inline=True)
             embed.add_field(name="Random Replies", value=f"{self._config.random_reply_chance:.0%}", inline=True)
             embed.add_field(
@@ -156,6 +156,41 @@ class StatusHandler:
             )
 
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    def _ai_models_value(self) -> str:
+        """Which provider answers right now, and what the models used since the bot started."""
+        config = self._config
+        health = self._claude_health
+        lines = []
+        if health is not None:
+            if health.available():
+                state = "answering" if health.reason is None else f"answering, last failure: {health.reason}"
+            else:
+                # Rounded up, so a pause of a few seconds does not read as "0m".
+                remaining = self._format_duration(int(health.paused_for_seconds) + 59)
+                state = f"paused for {remaining} ({health.reason})"
+            lines.append(
+                f"**Claude** · {state}\n"
+                f"`{config.anthropic_chat_model}` chat · `{config.anthropic_model}` translation"
+            )
+        nvidia_models = " · ".join(
+            f"`{model}`" for model in dict.fromkeys((config.nvidia_chat_model, config.nvidia_model))
+        )
+        lines.append(f"**NVIDIA** · {'fallback' if health is not None else 'answering'}\n{nvidia_models}")
+
+        used = self._llm_usage.snapshot() if self._llm_usage is not None else []
+        if used:
+            lines.append("Since the bot started:")
+        for usage in used:
+            cost = usage.estimated_cost_usd
+            tokens_in = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+            lines.append(
+                f"`{usage.model}`: {usage.requests:,} requests, {tokens_in:,} tokens in"
+                + (f" ({usage.cache_read_tokens:,} from cache)" if usage.cache_read_tokens else "")
+                + f", {usage.output_tokens:,} out"
+                + (f", about ${cost:.2f}" if cost is not None else "")
+            )
+        return "\n".join(lines)[:1024]
 
     async def _usage_summary(self, interaction: discord.Interaction, is_operator: bool) -> str:
         """Top commands: every server for operators, this server for everyone else."""

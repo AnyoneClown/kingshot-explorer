@@ -1,0 +1,178 @@
+# AI providers: Claude first, NVIDIA as the fallback
+
+The bot uses language models for chat translation and for chat replies. Since
+2026-11-27 it can use two providers:
+
+| Job | With `ANTHROPIC_API_KEY` | Fallback, and the only provider without a key |
+| --- | --- | --- |
+| Chat translation, `!t`, `!en`, Translate menu, update-news translation | `ANTHROPIC_MODEL` (`claude-haiku-5-5`) | `NVIDIA_MODEL` |
+| Replies to mentions, with read-only tools | `ANTHROPIC_CHAT_MODEL` (`claude-sonnet-5-5`) | `NVIDIA_MODEL` (tools), `NVIDIA_CHAT_MODEL` (plain reply) |
+| Yes/no check before a random reply | `ANTHROPIC_MODEL` | `NVIDIA_MODEL` |
+| Random reply itself | `ANTHROPIC_CHAT_MODEL` | `NVIDIA_CHAT_MODEL` |
+| Knowledge-base embeddings | NVIDIA only (`NVIDIA_EMBEDDING_MODEL`) | NVIDIA |
+
+`NVIDIA_API_KEY` stays required: Anthropic has no embedding model, and NVIDIA is what
+answers when Claude cannot.
+
+## Why
+
+Claude Max, Ultra and Team plans include monthly Claude API credits ($100 on Max, $200
+on Ultra) since 2026-10-07. They are claimed once, on claude.ai under Settings >
+Billing > API credits, by linking a Claude Console organization; an API key of that
+organization then spends them. Credits expire at the end of each billing cycle, and
+when they are gone (and no purchased credits or auto-reload exist) the API answers
+`Your credit balance is too low to access the Anthropic API` until the next cycle.
+Source: <https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers>.
+
+So Claude is used while the credit lasts and the free NVIDIA model covers the rest of
+the month.
+
+## The fallback
+
+`services/llm_client.py` holds one `ProviderHealth` for Claude, shared by translation
+and chat because every key of an organization draws from the same balance.
+
+| Claude failure | What happens |
+| --- | --- |
+| No credit, spend limit, organization on hold (HTTP 402, `billing_error`, spend-limit 429s, or the credit-balance message on a 400) | That request is answered by NVIDIA and Claude is paused for 1 hour |
+| Key or model rejected (401, 403, 404) | Same: NVIDIA answers, Claude is paused for 1 hour |
+| Rate limit (429) | NVIDIA answers; Claude is paused for the `retry-after` time (30 s if absent, at most 5 minutes) |
+| Timeout, connection error, 5xx, overloaded, empty answer | NVIDIA answers that request; after 3 failures in a row Claude is paused for 2 minutes |
+| Other rejected request (400, 422) | NVIDIA answers that request; after 3 in a row Claude is paused for 10 minutes |
+| Claude declines a message (`stop_reason: "refusal"`) | NVIDIA answers that one message; Claude's health is not affected |
+
+While Claude is paused it is not called at all, so a spent credit costs no latency.
+When a pause ends, the next real request goes to Claude: a success clears the state, a
+failure pauses it again. With no credit this is one quickly rejected request per hour.
+A successful request resets the failure count.
+
+The Anthropic client retries once by itself (`max_retries=1`) and uses
+`LLM_TIMEOUT_SECONDS`. A Claude chat reply, lookups included, has 45 seconds; after
+that the NVIDIA path (its limits are in [contextual-chat.md](contextual-chat.md)) takes
+over.
+
+Server-side refusal fallback (`fallbacks`, a beta of the Messages API) is not used: a
+declined message is rare here and already has a fallback, and the beta would add a
+second response shape to the tool loop.
+
+`/status` shows bot operators an **AI Models** field: whether Claude is answering or
+paused (with the reason and the remaining time), the configured models, and per model
+the requests, tokens and, for Claude, an estimated cost since the bot started. The
+estimate uses list prices from `_CLAUDE_PRICES`; the Console's Cost page is the source
+of truth.
+
+## Claude request settings
+
+- **Translation and the yes/no check** (`ClaudeLLM`): `effort: "low"` and thinking
+  switched off in the way the model accepts (`disabled` on Haiku, `between_tools` on
+  Sonnet 5.5; Opus 5.5 and Fable always think, so the field is left out and the token
+  budget gets 2,048 tokens of headroom). Structured outputs are not used here: measured
+  on 2026-11-27 with `claude-haiku-5-5`, they raised the median time of a short
+  translation from 0.73 s to 1.6 s (one request took 8.9 s). The prompt asks for the JSON
+  shape and the parser accepts a fenced or prefixed object.
+- **Chat replies** (`ClaudeChatbotService`): adaptive thinking (the default) at
+  `effort: "low"`, `max_tokens` 4,096 because thinking counts toward it. A direct reply
+  is plain text. Tools are called in a manual loop of at most 3 rounds, up to 4 calls
+  per round, executed concurrently; all results of a round go back in one user message
+  and the assistant turn is passed back unchanged, thinking blocks included. On the
+  last round the tool list stays in the request and `tool_choice` is `none`.
+- No `temperature`, `top_p` or `top_k`: current Claude models reject them.
+- Random replies answer in JSON (`should_reply`, `reply`, `language`) through structured
+  outputs and never get tools.
+
+## Prompts
+
+Prompts are shared by both providers.
+
+- `services/translation_service.py`: one system prompt for every translation request.
+  The user turn is only a JSON object, `{"target_languages": [...], "text": "..."}`.
+  The answer is `{"language", "translations": [{"language", "text"}], "unknown_languages"}`;
+  an empty `text` means "already in that language".
+- `services/chat_prompts.py`: the system prompt says who the bot is, how it answers,
+  the reply length limit (`MAX_CHAT_RESPONSE_CHARS`) and the output format. There is one
+  fixed text per kind of reply (direct with tools, direct without, random). The user
+  turn holds the conversation as data: `<recent_chat>`, `<replied_to>`,
+  `<latest_message from='name'>` and the current time. Chat text cannot open or close
+  those tags.
+
+What changed against the earlier prompts, and why:
+
+- Instructions moved from the user turn to the system turn and are stated once (the
+  reply rules used to appear in both). The system prompt no longer depends on the
+  request, which is what makes it cacheable.
+- The chat model is told who wrote the latest message (it used to be `User:`) and what
+  time it is. History timestamps are `MM-DD HH:MM` in UTC instead of full ISO strings.
+- The model is told the character limit instead of only being cut off at it.
+- For game questions the prompt says to search the knowledge base first, with the
+  reason (models do not know Kingshot; see the 2026-11 benchmark).
+- A direct reply from Claude is plain text; the NVIDIA path keeps its JSON reply and its
+  recovery code.
+- `Reasoning: low.` was removed from the yes/no check: it was a setting of the retired
+  gpt-oss model.
+
+## Caching
+
+**Translation cache** (in memory, `TranslationService`): one entry per target language
+and text (after mentions, emoji and links are replaced by placeholders), 2,048 entries,
+24 hours. Before 2026-11-27 an entry was keyed by the whole set of target languages and
+by the command, so servers with different language sets, `!t`, `!en` and the Translate
+menu never shared a translation. Now they do, and a request asks the model only for the
+languages that are not cached yet. "Already in this language" is cached too. A target
+the model skipped, an unknown language and a failed request are not cached. The cache
+is lost on restart.
+
+**Prompt cache** (Claude): the system prompt is sent as a block with `cache_control`,
+which caches tools and system prompt together for 5 minutes. A direct reply with tools
+also sets top-level `cache_control`, so the second and third request of one reply read
+the conversation written by the first. Cached input costs a tenth (on Sonnet 5.5 a
+twentieth) of normal input; `Claude chat summary` log lines and `/status` show
+`cache_read_tokens`.
+
+Limits of this: the translation system prompt (about 430 tokens) is below the 512-token
+cache minimum, so translation requests are not cached; at Haiku prices that is about
+$0.05 per thousand translations. A chat entry lives 5 minutes after its last use, and a
+chat reply without a lookup pays the 25% write surcharge on its conversation without a
+later reader. Check `cache_read_tokens` in
+`/status` after a few days; if it stays near zero for the chat model, remove the
+top-level `cache_control` in `_converse`.
+
+## Checking a key, a model or a prompt
+
+```bash
+uv run --frozen python scripts/check_ai_providers.py                    # all configured providers
+uv run --frozen python scripts/check_ai_providers.py --provider claude
+uv run --frozen python scripts/check_ai_providers.py --env-file .env.prod
+```
+
+The script sends the bot's real prompts (four translations, two mentions with a
+stand-in knowledge tool, one random-reply candidate) to each provider directly, without
+the fallback, and prints answers, timings and token usage. It exits with 1 if anything
+failed. A Claude run costs well under one cent.
+
+## New dependency
+
+`anthropic==2.14.0` (the official SDK; it brings `httpx2`). The NVIDIA path keeps the
+OpenAI SDK.
+
+## Known limitations
+
+- Usage counters and the provider's health live in memory: a restart resets them, and a
+  restarted bot tries Claude again immediately.
+- The cost in `/status` is an estimate and knows only four Claude models.
+- A random-reply candidate that Claude's check rejects is not sent to NVIDIA; one that
+  fails on Claude is.
+- Thinking cannot be switched off on Opus 5.5 or Fable; with one of them as
+  `ANTHROPIC_MODEL` each translation takes seconds instead of a fraction of a second.
+
+## Verification (2026-11-27)
+
+- `uv run --frozen ruff check .` and `uv run --frozen pytest -q` pass.
+- `scripts/check_ai_providers.py --provider nvidia` against the live
+  `nvidia/nemotron-3.5-super-vl-120b-a12b` with the new prompts: all translations
+  correct with mentions and links intact, the Truegold question answered from the tool
+  result, the random candidate declined.
+- `scripts/check_ai_providers.py --provider claude` against the live API
+  (`claude-haiku-5-5` and `claude-sonnet-5-5`): all translations correct, including the
+  injection-style text, which was translated and not obeyed; the Truegold question
+  answered from the tool result in 1.7 s; the random candidate declined; cache reads on
+  the chat model. A translation takes 0.8 to 1.1 s, about the same as the NVIDIA model.

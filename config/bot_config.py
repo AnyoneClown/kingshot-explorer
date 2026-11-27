@@ -40,6 +40,13 @@ class BotConfig:
     nvidia_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
     nvidia_chat_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
     nvidia_embedding_model: str = "nvidia/nemotron-3.5-embed-1b"
+    # Optional: with a key, Claude answers first and NVIDIA is the fallback (translation
+    # and chat; embeddings always use NVIDIA). See docs/ai-providers.md.
+    anthropic_api_key: str | None = None
+    # Translation and the yes/no check before a random reply.
+    anthropic_model: str = "claude-haiku-5-5"
+    # Chat replies to mentions, with tools.
+    anthropic_chat_model: str = "claude-sonnet-5-5"
     random_reply_chance: float = 0.0
     random_reply_cooldown_seconds: int = 180
     chat_history_limit: int = 25
@@ -171,6 +178,9 @@ class BotConfig:
                 "NVIDIA_EMBEDDING_MODEL",
                 "nvidia/nemotron-3.5-embed-1b",
             ),
+            anthropic_api_key=(os.getenv("ANTHROPIC_API_KEY") or "").strip() or None,
+            anthropic_model=(os.getenv("ANTHROPIC_MODEL") or "").strip() or "claude-haiku-5-5",
+            anthropic_chat_model=(os.getenv("ANTHROPIC_CHAT_MODEL") or "").strip() or "claude-sonnet-5-5",
             random_reply_chance=_env_float("RANDOM_REPLY_CHANCE", 0),
             random_reply_cooldown_seconds=_env_int("RANDOM_REPLY_COOLDOWN_SECONDS", 180),
             chat_history_limit=_env_int("CHAT_HISTORY_LIMIT", 25),

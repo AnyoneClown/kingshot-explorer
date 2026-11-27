@@ -96,7 +96,8 @@ def test_status_shows_usage_and_hides_scheduler_errors_from_non_operators():
         )
         bot = SimpleNamespace(is_closed=lambda: False, latency=0.05, guilds=[1, 2])
         config = SimpleNamespace(
-            admin_user_ids={1}, nvidia_chat_model="model", chat_history_limit=5, random_reply_chance=0.0,
+            admin_user_ids={1}, nvidia_chat_model="model", nvidia_model="model", chat_history_limit=5,
+            random_reply_chance=0.0,
             auto_redeem_channels=set(),
         )
         handler = StatusHandler(

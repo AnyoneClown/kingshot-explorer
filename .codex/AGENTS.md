@@ -9,6 +9,8 @@ Project documentation lives in the repo-local `docs/` folder:
 - `docs/SCHEMAS.md` — field-level response dictionary and normalization notes.
 - `docs/INTEGRATION.md` — sibling-service integration guidance and API client examples.
 - `docs/event-calendar.md` — kingshot.net events API, `/calendar` and the daily calendar post.
+- `docs/ai-providers.md` — Claude and NVIDIA: which model does what, the fallback, prompts, caching and the provider check script.
+- `docs/contextual-chat.md` — retries and diagnostics of the NVIDIA chat path.
 
 When changing behavior, API integration, data shapes, or operational assumptions, update the relevant file in `docs/` with:
 

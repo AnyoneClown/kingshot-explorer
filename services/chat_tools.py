@@ -49,6 +49,10 @@ class ChatTool:
             },
         }
 
+    def claude_definition(self) -> dict:
+        """The same tool in the Claude Messages API format."""
+        return {"name": self.name, "description": self.description, "input_schema": self.parameters}
+
 
 class ToolError(Exception):
     """A user-facing tool failure (bad arguments, missing data)."""
@@ -85,6 +89,9 @@ class ChatToolRegistry:
 
     def definitions(self) -> list[dict]:
         return [tool.definition() for tool in self._tools.values()]
+
+    def claude_definitions(self) -> list[dict]:
+        return [tool.claude_definition() for tool in self._tools.values()]
 
     async def execute(self, name: str, arguments: Any, context: ToolContext) -> str:
         """Run one tool call and return its JSON result. Never raises."""
