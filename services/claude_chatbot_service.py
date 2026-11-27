@@ -14,22 +14,25 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from anthropic import AsyncAnthropic
 
 from services.chat_prompts import (
     EMPTY_DIRECT_MESSAGE,
     RANDOM_REPLY_SCHEMA,
+    AmbientDecision,
     ChatPrompt,
     build_gate_prompt,
     build_reply_prompt,
+    claude_user_content,
     clean_chat_text,
     history_lines,
+    parse_ambient_decision,
+    split_reaction,
 )
 from services.chat_tools import ChatToolRegistry, ToolContext
 from services.chatbot_service import ChatReply, IChatbotService
@@ -104,6 +107,10 @@ class ClaudeChatbotService(IChatbotService):
         reply_context: Optional[Dict[str, object]] = None,
         tool_context: Optional[ToolContext] = None,
         author: Optional[str] = None,
+        attachments: Optional[Sequence[object]] = None,
+        allow_reaction: bool = False,
+        allow_reply: bool = True,
+        named: bool = False,
     ) -> Optional[ChatReply]:
         cleaned_message = clean_chat_text(message)
         if not cleaned_message:
@@ -124,8 +131,19 @@ class ClaudeChatbotService(IChatbotService):
 
         try:
             async with asyncio.timeout(self._reply_timeout_seconds):
-                if not force_reply and not await self._passes_gate(cleaned_message, lines):
-                    return None
+                if not force_reply:
+                    decision = await self._ambient_decision(
+                        cleaned_message,
+                        lines,
+                        allow_reply=allow_reply,
+                        allow_reaction=allow_reaction,
+                        named=named,
+                        author=author,
+                    )
+                    if decision.action == "react":
+                        return ChatReply("", reaction=decision.reaction)
+                    if decision.action != "reply":
+                        return None
                 use_tools = bool(
                     force_reply
                     and self._tools
@@ -135,31 +153,46 @@ class ClaudeChatbotService(IChatbotService):
                 )
                 prompt = build_reply_prompt(
                     cleaned_message,
-                    lines,
+                    conversation_context,
                     reply_context,
                     force_reply=force_reply,
                     with_tools=use_tools,
                     json_output=not force_reply,
                     max_reply_chars=self._max_chat_response_chars,
                     author=author,
+                    attachments=attachments,
+                    allow_reaction=allow_reaction and force_reply,
                     now=self._now(),
                 )
                 if force_reply:
                     text = await self._converse(prompt, tool_context if use_tools else None)
-                    return self._reply(text, language=None)
+                    reaction, text = split_reaction(text) if allow_reaction else (None, text)
+                    return self._reply(text, language=None, reaction=reaction)
                 return self._random_reply(await self._converse(prompt, None, json_schema=RANDOM_REPLY_SCHEMA))
         finally:
             self._semaphore.release()
 
     # ------------------------------------------------------------------ model calls
 
-    async def _passes_gate(self, cleaned_message: str, lines: List[str]) -> bool:
-        prompt = build_gate_prompt(cleaned_message, lines)
+    async def _ambient_decision(
+        self,
+        cleaned_message: str,
+        lines: List[str],
+        *,
+        allow_reply: bool,
+        allow_reaction: bool,
+        named: bool = False,
+        author: Optional[str] = None,
+    ) -> AmbientDecision:
+        """The small model's call on a message nobody addressed to the bot."""
+        prompt = build_gate_prompt(
+            cleaned_message, lines, allow_reply=allow_reply, allow_reaction=allow_reaction, named=named, author=author
+        )
         response = await self._gate.complete(
             system=prompt.system, user=prompt.user, max_tokens=self.GATE_MAX_TOKENS
         )
-        decision = bool(re.match(r"^\W*yes\b", response.text.strip().lower()))
-        logger.debug("Random reply gate decision=%s", decision)
+        decision = parse_ambient_decision(response.text, allow_reply=allow_reply, allow_reaction=allow_reaction)
+        logger.debug("Random reply gate decision=%s", decision.action)
         return decision
 
     async def _converse(
@@ -187,7 +220,7 @@ class ClaudeChatbotService(IChatbotService):
 
         request_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
-        messages: List[Dict[str, Any]] = [{"role": "user", "content": prompt.user}]
+        messages: List[Dict[str, Any]] = [{"role": "user", "content": claude_user_content(prompt)}]
         tool_names: List[str] = []
         totals = LLMUsage()
         rounds = 0
@@ -251,11 +284,13 @@ class ClaudeChatbotService(IChatbotService):
 
     # ------------------------------------------------------------------ answers
 
-    def _reply(self, text: str, *, language: Optional[str]) -> ChatReply:
+    def _reply(self, text: str, *, language: Optional[str], reaction: Optional[str] = None) -> ChatReply:
         text = (text or "").strip()
-        if not text:
+        if not text and not reaction:
             raise LLMError(f"{self._model} returned an empty reply")
-        return ChatReply(truncate_cleanly(text, self._max_chat_response_chars), language=language)
+        return ChatReply(
+            truncate_cleanly(text, self._max_chat_response_chars), language=language, reaction=reaction
+        )
 
     def _random_reply(self, text: str) -> Optional[ChatReply]:
         """The model's decision on a random candidate; ``None`` when it stays out."""

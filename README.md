@@ -45,7 +45,11 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   its own role, which Discord's autocomplete also offers) can
   answer questions from this server's data (reminders, active gift codes,
   a Governor ID lookup, the kingdom's event calendar, the Kingshot knowledge base) through
-  read-only tools.
+  read-only tools. When it answers, it also looks at pictures, GIFs and stickers from the
+  message, the message it replies to and the recent chat (`CHAT_MAX_IMAGES`, default 4).
+- Emoji reactions where AI replies are on: the bot may answer thanks or praise with an
+  emoji alone, and now and then reacts to a funny message or to one that talks about it
+  (`REACTION_CHANCE`, `REACTION_COOLDOWN_SECONDS`, `REACTIONS_ENABLED`).
 - Event scheduling with a self-healing background scheduler, role pings and delivery tracking.
 - Player info lookups with a hero and governor gear/charm card, plus KVK history,
   comparisons and a KvK prep dossier.

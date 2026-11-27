@@ -23,3 +23,13 @@ text = """
 - **Update news.** From now on the bot posts a short note like this one when it learns something new, in your server's languages.
 
 Server managers can move these notes to another channel or turn them off: run `/settings` and press the `Update news` button."""
+
+[[update]]
+id = "2026-11-pictures-and-reactions"
+title = "The bot can see pictures and react now"
+text = """
+- **Pictures.** Mention the bot and ask about a screenshot, a picture or a GIF: it looks at the ones in your message, in the message you reply to and in the recent chat.
+- **Reactions.** The bot now reacts with emoji like everyone else: when you thank it, when a message makes it laugh, when someone talks about it.
+- **A stronger AI model** answers your questions and translates the chat.
+
+Pictures and reactions work where AI replies are on. Server managers switch them in `/settings` with the `AI Replies` button."""

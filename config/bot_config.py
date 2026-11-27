@@ -69,6 +69,18 @@ class BotConfig:
     translation_log_retention_days: int = 30
     # Minimum seconds between AI replies to the same user (direct mentions/replies).
     chat_user_cooldown_seconds: float = 10.0
+    # Pictures from chat the bot looks at for one reply to a mention (0: none).
+    chat_max_images: int = 4
+    # Emoji reactions, in servers with AI replies on: as (part of) an answer to a
+    # mention, and under messages nobody addressed to the bot.
+    reactions_enabled: bool = True
+    # Share of ordinary chat messages the bot considers reacting to (0: only messages
+    # that name it). A cheap model decides; most candidates get nothing.
+    reaction_chance: float = 0.15
+    # Minimum seconds between two such reactions in one channel.
+    reaction_cooldown_seconds: int = 120
+    # What members call the bot in text, besides its Discord names.
+    bot_names: tuple = ("clown", "клоун")
     # Knowledge chunks farther than this cosine distance are ignored (0..2).
     kingshot_rag_max_distance: float = 0.7
 
@@ -101,6 +113,12 @@ class BotConfig:
             raise ValueError("TRANSLATION_LOG_RETENTION_DAYS must be >= 0")
         if self.chat_user_cooldown_seconds < 0:
             raise ValueError("CHAT_USER_COOLDOWN_SECONDS must be >= 0")
+        if not 0 <= self.chat_max_images <= 10:
+            raise ValueError("CHAT_MAX_IMAGES must be between 0 and 10")
+        if not 0 <= self.reaction_chance <= 1:
+            raise ValueError("REACTION_CHANCE must be between 0 and 1")
+        if self.reaction_cooldown_seconds < 0:
+            raise ValueError("REACTION_COOLDOWN_SECONDS must be >= 0")
         if not 0 < self.kingshot_rag_max_distance <= 2:
             raise ValueError("KINGSHOT_RAG_MAX_DISTANCE must be in (0, 2]")
 
@@ -197,5 +215,12 @@ class BotConfig:
             llm_timeout_seconds=_env_float("LLM_TIMEOUT_SECONDS", 30),
             translation_log_retention_days=_env_int("TRANSLATION_LOG_RETENTION_DAYS", 30),
             chat_user_cooldown_seconds=_env_float("CHAT_USER_COOLDOWN_SECONDS", 10),
+            chat_max_images=_env_int("CHAT_MAX_IMAGES", 4),
+            reactions_enabled=parse_bool(os.getenv("REACTIONS_ENABLED"), True),
+            reaction_chance=_env_float("REACTION_CHANCE", 0.15),
+            reaction_cooldown_seconds=_env_int("REACTION_COOLDOWN_SECONDS", 120),
+            bot_names=tuple(
+                name.strip() for name in os.getenv("BOT_NAMES", "clown,клоун").split(",") if name.strip()
+            ),
             kingshot_rag_max_distance=_env_float("KINGSHOT_RAG_MAX_DISTANCE", 0.7),
         )

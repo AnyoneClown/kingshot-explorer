@@ -21,7 +21,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from openai import (
     APIConnectionError,
@@ -35,11 +35,15 @@ from openai import (
 
 from services.chat_prompts import (
     EMPTY_DIRECT_MESSAGE,
+    AmbientDecision,
     build_gate_prompt,
     build_reply_prompt,
     clean_chat_text,
     history_lines,
+    openai_user_content,
+    parse_ambient_decision,
 )
+from services.chat_reactions import normalize_reaction
 from services.chat_tools import ChatToolRegistry, ToolContext
 from services.llm_client import NVIDIA, LLMRefusalError, LLMUsage, LLMUsageTracker, ProviderHealth
 from services.text_utils import truncate_cleanly
@@ -48,15 +52,28 @@ logger = logging.getLogger(__name__)
 
 
 class ChatReply(str):
-    """Reply text plus metadata the handler can use (reply language, fallback marker)."""
+    """Reply text plus metadata the handler can use (reply language, fallback marker).
+
+    ``reaction`` is an emoji to put under the message being answered. The text is
+    empty when the reaction is the whole answer.
+    """
 
     language: Optional[str]
     is_fallback: bool
+    reaction: Optional[str]
 
-    def __new__(cls, text: str, *, language: Optional[str] = None, is_fallback: bool = False):
+    def __new__(
+        cls,
+        text: str,
+        *,
+        language: Optional[str] = None,
+        is_fallback: bool = False,
+        reaction: Optional[str] = None,
+    ):
         reply = super().__new__(cls, text)
         reply.language = language
         reply.is_fallback = is_fallback
+        reply.reaction = reaction
         return reply
 
 
@@ -73,10 +90,22 @@ class IChatbotService(ABC):
         reply_context: Optional[Dict[str, object]] = None,
         tool_context: Optional[ToolContext] = None,
         author: Optional[str] = None,
+        attachments: Optional[Sequence[object]] = None,
+        allow_reaction: bool = False,
+        allow_reply: bool = True,
+        named: bool = False,
     ) -> Optional[str]:
         """Generate a short chat reply based on recent conversation context.
 
-        ``author`` is the display name of whoever wrote ``message``.
+        ``author`` is the display name of whoever wrote ``message``. ``attachments``
+        is what was posted with it: a ``ChatImage`` the model may look at, or a short
+        description of something it cannot see ("video"). History entries and
+        ``reply_context`` may carry the same under ``"attachments"``.
+
+        With ``allow_reaction`` the answer may carry an emoji reaction
+        (``ChatReply.reaction``), with or without text. For a message that was not
+        addressed to the bot (``force_reply=False``), ``allow_reply=False`` limits the
+        answer to a reaction, and ``named`` says the message mentions the bot by name.
         """
 
 
@@ -264,25 +293,32 @@ class ChatbotService(IChatbotService):
     def _build_messages(
         self,
         cleaned_message: str,
-        lines: List[str],
+        conversation_context: List[Dict[str, object]],
         reply_context: Optional[Dict[str, object]],
         *,
         force_reply: bool,
         with_tools: bool,
         author: Optional[str] = None,
-    ) -> List[Dict[str, str]]:
+        attachments: Optional[Sequence[object]] = None,
+        allow_reaction: bool = False,
+    ) -> List[Dict[str, Any]]:
         prompt = build_reply_prompt(
             cleaned_message,
-            lines,
+            conversation_context,
             reply_context,
             force_reply=force_reply,
             with_tools=with_tools,
             json_output=True,
             max_reply_chars=self._max_chat_response_chars,
             author=author,
+            attachments=attachments,
+            allow_reaction=allow_reaction,
             now=self._now(),
         )
-        return [{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}]
+        return [
+            {"role": "system", "content": prompt.system},
+            {"role": "user", "content": openai_user_content(prompt)},
+        ]
 
     # ------------------------------------------------------------------ model calls
 
@@ -474,11 +510,25 @@ class ChatbotService(IChatbotService):
             )
         return ""
 
-    async def _passes_random_gate(self, cleaned_message: str, lines: List[str]) -> bool:
-        """Cheap yes/no check before paying for a full thinking-model reply."""
+    async def _ambient_decision(
+        self,
+        cleaned_message: str,
+        lines: List[str],
+        *,
+        allow_reply: bool,
+        allow_reaction: bool,
+        named: bool = False,
+        author: Optional[str] = None,
+    ) -> AmbientDecision:
+        """Cheap check of a message nobody addressed to the bot: nothing, a reaction, or a reply.
+
+        "Reply" only means the full chat model is asked next; it may still decline.
+        """
         if not self._gate_model:
-            return True
-        prompt = build_gate_prompt(cleaned_message, lines)
+            return AmbientDecision("reply" if allow_reply else "none")
+        prompt = build_gate_prompt(
+            cleaned_message, lines, allow_reply=allow_reply, allow_reaction=allow_reaction, named=named, author=author
+        )
         messages = [{"role": "system", "content": prompt.system}, {"role": "user", "content": prompt.user}]
         try:
             async with asyncio.timeout(self.GATE_TIMEOUT_SECONDS):
@@ -492,14 +542,14 @@ class ChatbotService(IChatbotService):
                 )
         except Exception as exc:
             logger.warning("Random reply gate failed, skipping reply: %s", exc)
-            return False
+            return AmbientDecision()
         self._record_usage(self._gate_model, getattr(response, "usage", None))
         choices = getattr(response, "choices", None) or []
         if not choices:
-            return False
-        answer = self._strip_reasoning_tags(self._content_text(choices[0].message.content)).lower()
-        decision = bool(re.match(r"^\W*yes\b", answer))
-        logger.debug("Random reply gate decision=%s", decision)
+            return AmbientDecision()
+        answer = self._strip_reasoning_tags(self._content_text(choices[0].message.content))
+        decision = parse_ambient_decision(answer, allow_reply=allow_reply, allow_reaction=allow_reaction)
+        logger.debug("Random reply gate decision=%s", decision.action)
         return decision
 
     # ------------------------------------------------------------------ public API
@@ -513,6 +563,10 @@ class ChatbotService(IChatbotService):
         reply_context: Optional[Dict[str, object]] = None,
         tool_context: Optional[ToolContext] = None,
         author: Optional[str] = None,
+        attachments: Optional[Sequence[object]] = None,
+        allow_reaction: bool = False,
+        allow_reply: bool = True,
+        named: bool = False,
     ) -> Optional[str]:
         cleaned_message = self._clean_text(message)
         if not cleaned_message:
@@ -551,12 +605,27 @@ class ChatbotService(IChatbotService):
             )
         try:
             try:
-                if not force_reply and not await self._passes_random_gate(cleaned_message, lines):
-                    return None
+                if not force_reply:
+                    decision = await self._ambient_decision(
+                        cleaned_message,
+                        lines,
+                        allow_reply=allow_reply,
+                        allow_reaction=allow_reaction,
+                        named=named,
+                        author=author,
+                    )
+                    if decision.action == "react":
+                        return self._log_ready(
+                            ChatReply("", reaction=decision.reaction), force_reply, used_tool_model, request_id
+                        )
+                    if decision.action != "reply":
+                        return None
 
                 if force_reply and self._tools_available(tool_context):
                     tool_messages = self._build_messages(
-                        cleaned_message, lines, reply_context, force_reply=True, with_tools=True, author=author
+                        cleaned_message, conversation_context, reply_context,
+                        force_reply=True, with_tools=True, author=author, attachments=attachments,
+                        allow_reaction=allow_reaction,
                     )
                     try:
                         async with asyncio.timeout(self._reply_timeout_seconds):
@@ -581,13 +650,17 @@ class ChatbotService(IChatbotService):
                             "Tool-calling chat failed (request_id=%s), using plain reply: %s", request_id, exc
                         )
                         tool_text = ""
-                    reply = self._finalize_reply(tool_text, force_reply=True, allow_fallback=False)
+                    reply = self._finalize_reply(
+                        tool_text, force_reply=True, allow_fallback=False, allow_reaction=allow_reaction
+                    )
                     if reply is not None:
                         used_tool_model = True
                         return self._log_ready(reply, force_reply, used_tool_model, request_id)
 
                 plain_messages = self._build_messages(
-                    cleaned_message, lines, reply_context, force_reply=force_reply, with_tools=False, author=author
+                    cleaned_message, conversation_context, reply_context,
+                    force_reply=force_reply, with_tools=False, author=author, attachments=attachments,
+                    allow_reaction=allow_reaction and force_reply,
                 )
                 # Random candidates get one attempt and stay silent on failure.
                 max_attempts = self.MAX_TRANSIENT_ATTEMPTS if force_reply else 1
@@ -621,7 +694,12 @@ class ChatbotService(IChatbotService):
                         )
                     else:
                         logger.debug("Contextual reply raw model response: %r", _truncate_for_log(response_text, 300))
-                        reply = self._finalize_reply(response_text, force_reply=force_reply, allow_fallback=False)
+                        reply = self._finalize_reply(
+                            response_text,
+                            force_reply=force_reply,
+                            allow_fallback=False,
+                            allow_reaction=allow_reaction and force_reply,
+                        )
                         if reply is not None:
                             return self._log_ready(reply, force_reply, used_tool_model, request_id)
                         if not force_reply:
@@ -685,12 +763,19 @@ class ChatbotService(IChatbotService):
         return reply
 
     def _finalize_reply(
-        self, response_text: str, *, force_reply: bool, allow_fallback: bool = True
+        self,
+        response_text: str,
+        *,
+        force_reply: bool,
+        allow_fallback: bool = True,
+        allow_reaction: bool = False,
     ) -> Optional[ChatReply]:
         """Parse a model answer; ``None`` means no usable reply (or a declined random reply).
 
         With ``allow_fallback`` a forced reply with no usable content becomes the
-        fallback text; the generation loop disables it to retry instead.
+        fallback text; the generation loop disables it to retry instead. With
+        ``allow_reaction`` an emoji in ``"reaction"`` is kept, and is a complete
+        answer when ``"reply"`` is empty.
         """
         fallback = (
             ChatReply(truncate_cleanly(self._FORCED_REPLY_FALLBACK, self._max_chat_response_chars), is_fallback=True)
@@ -711,14 +796,17 @@ class ChatbotService(IChatbotService):
             logger.debug("Contextual reply skipped: model decided not to reply")
             return None
 
+        reaction = normalize_reaction(payload.get("reaction")) if allow_reaction else None
         reply = payload.get("reply")
         reply = reply.strip() if isinstance(reply, str) else ""
         if not reply:
-            return fallback
+            return ChatReply("", reaction=reaction) if reaction else fallback
 
         language = payload.get("language")
         language = language.strip()[:40] if isinstance(language, str) and language.strip() else None
-        return ChatReply(truncate_cleanly(reply, self._max_chat_response_chars), language=language)
+        return ChatReply(
+            truncate_cleanly(reply, self._max_chat_response_chars), language=language, reaction=reaction
+        )
 
 
 class FallbackChatbotService(IChatbotService):
@@ -743,12 +831,20 @@ class FallbackChatbotService(IChatbotService):
         reply_context: Optional[Dict[str, object]] = None,
         tool_context: Optional[ToolContext] = None,
         author: Optional[str] = None,
+        attachments: Optional[Sequence[object]] = None,
+        allow_reaction: bool = False,
+        allow_reply: bool = True,
+        named: bool = False,
     ) -> Optional[str]:
         options = {
             "force_reply": force_reply,
             "reply_context": reply_context,
             "tool_context": tool_context,
             "author": author,
+            "attachments": attachments,
+            "allow_reaction": allow_reaction,
+            "allow_reply": allow_reply,
+            "named": named,
         }
         if self._health.available():
             try:

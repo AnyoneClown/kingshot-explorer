@@ -1,0 +1,188 @@
+"""Pictures from chat, made small enough to show to a chat model.
+
+The handler collects a ``MediaRef`` for every picture in a message (attachment, GIF,
+sticker). ``ChatImageLoader`` downloads the ones the bot is going to look at, shrinks
+them and turns them into JPEG, because the price of a picture grows with its size in
+pixels. An animation becomes a strip of a few frames.
+
+Only Discord's own hosts are ever downloaded from: the bot runs on a home network and
+must not fetch an address a chat member chose.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import logging
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Optional
+from urllib.parse import urlsplit
+
+import httpx
+from PIL import Image
+
+logger = logging.getLogger(__name__)
+
+# Decoded size above which a picture is not opened at all (a 50-megapixel RGB image
+# needs about 150 MB of memory; the bot has 512 MB).
+MAX_PIXELS = 50_000_000
+ANIMATION_FRAMES = 3
+# Transparent areas are shown on Discord's dark background, as members see them.
+_BACKGROUND = (49, 51, 56)
+_FRAME_GAP = 8
+
+
+@dataclass(frozen=True)
+class MediaRef:
+    """A picture posted in chat that the bot could look at."""
+
+    url: str
+    # Identifies the picture across requests (the URL itself carries an expiring signature).
+    key: str
+    name: str = ""
+    size: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class ChatImage:
+    """A picture ready to be sent to a model."""
+
+    key: str
+    data: bytes
+    media_type: str = "image/jpeg"
+    # More than 1: that many frames of an animation, side by side, left to right.
+    frames: int = 1
+
+    @property
+    def base64(self) -> str:
+        return base64.standard_b64encode(self.data).decode("ascii")
+
+
+def _flatten(image: Image.Image) -> Image.Image:
+    """An RGB copy of the current frame, with transparency replaced by the background."""
+    if image.mode in ("RGBA", "LA", "P", "PA"):
+        rgba = image.convert("RGBA")
+        canvas = Image.new("RGB", rgba.size, _BACKGROUND)
+        canvas.paste(rgba, mask=rgba.getchannel("A"))
+        return canvas
+    return image.convert("RGB")
+
+
+def render_image(raw: bytes, *, key: str, max_side: int) -> Optional[ChatImage]:
+    """Shrink a downloaded picture to ``max_side`` pixels and encode it as JPEG.
+
+    Returns ``None`` for anything that is not a picture Pillow can open safely.
+    """
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.width * image.height > MAX_PIXELS:
+                logger.info("Chat image skipped: %sx%s pixels is too large", image.width, image.height)
+                return None
+            count = int(getattr(image, "n_frames", 1) or 1)
+            if count > 1:
+                # First, middle and last frame say more about a GIF than its first frame.
+                indexes = sorted({0, count // 2, count - 1})[:ANIMATION_FRAMES]
+                side = max(256, max_side // 2)
+                tiles = []
+                for index in indexes:
+                    image.seek(index)
+                    tile = _flatten(image)
+                    tile.thumbnail((side, side))
+                    tiles.append(tile)
+                width = sum(tile.width for tile in tiles) + _FRAME_GAP * (len(tiles) - 1)
+                result = Image.new("RGB", (width, max(tile.height for tile in tiles)), _BACKGROUND)
+                left = 0
+                for tile in tiles:
+                    result.paste(tile, (left, 0))
+                    left += tile.width + _FRAME_GAP
+                frames = len(tiles)
+            else:
+                # Lets the JPEG decoder skip pixels that would be thrown away anyway.
+                image.draft("RGB", (max_side, max_side))
+                result = _flatten(image)
+                result.thumbnail((max_side, max_side))
+                frames = 1
+            buffer = io.BytesIO()
+            result.save(buffer, "JPEG", quality=85)
+            return ChatImage(key=key, data=buffer.getvalue(), frames=frames)
+    except Exception as exc:  # truncated files, unknown formats, decompression bombs
+        logger.info("Chat image could not be read (%s): %s", type(exc).__name__, exc)
+        return None
+
+
+class ChatImageLoader:
+    """Downloads pictures from Discord and prepares them for a model."""
+
+    ALLOWED_HOSTS = ("discordapp.com", "discordapp.net")
+
+    def __init__(
+        self,
+        *,
+        client: Optional[httpx.AsyncClient] = None,
+        max_download_bytes: int = 12 * 1024 * 1024,
+        timeout_seconds: float = 8.0,
+        cache_size: int = 48,
+    ):
+        # Redirects are not followed: a redirect could lead away from the allowed hosts.
+        self._client = client or httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False)
+        self._max_download_bytes = max_download_bytes
+        # The same picture stays in the chat history of the next replies in a channel.
+        self._cache: "OrderedDict[tuple[str, int], ChatImage]" = OrderedDict()
+        self._cache_size = cache_size
+
+    @classmethod
+    def is_allowed(cls, url: str) -> bool:
+        parts = urlsplit(url or "")
+        host = (parts.hostname or "").lower()
+        return parts.scheme == "https" and any(
+            host == allowed or host.endswith("." + allowed) for allowed in cls.ALLOWED_HOSTS
+        )
+
+    async def load(self, ref: MediaRef, *, max_side: int) -> Optional[ChatImage]:
+        """The picture behind ``ref``, or ``None`` when it cannot be shown. Never raises."""
+        cache_key = (ref.key, max_side)
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            self._cache.move_to_end(cache_key)
+            return cached
+        if not self.is_allowed(ref.url):
+            logger.info("Chat image skipped: not a Discord address (%s)", urlsplit(ref.url or "").hostname)
+            return None
+        if ref.size is not None and ref.size > self._max_download_bytes:
+            logger.info("Chat image skipped: %s bytes is too large", ref.size)
+            return None
+        try:
+            raw = await self._download(ref.url)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.info("Chat image download failed (%s): %s", type(exc).__name__, exc)
+            return None
+        if raw is None:
+            return None
+        image = await asyncio.to_thread(render_image, raw, key=ref.key, max_side=max_side)
+        if image is not None and self._cache_size > 0:
+            self._cache[cache_key] = image
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
+        return image
+
+    async def _download(self, url: str) -> Optional[bytes]:
+        chunks: list[bytes] = []
+        total = 0
+        async with self._client.stream("GET", url) as response:
+            if response.status_code != 200:
+                logger.info("Chat image download answered HTTP %s", response.status_code)
+                return None
+            async for chunk in response.aiter_bytes():
+                total += len(chunk)
+                if total > self._max_download_bytes:
+                    logger.info("Chat image skipped: larger than %s bytes", self._max_download_bytes)
+                    return None
+                chunks.append(chunk)
+        return b"".join(chunks)
+
+    async def close(self) -> None:
+        await self._client.aclose()

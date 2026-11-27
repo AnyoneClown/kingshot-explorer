@@ -36,6 +36,7 @@ from handlers import (
 )
 from handlers.permissions import AccessPolicy, build_denied_embed
 from handlers.ui import EmbedColors
+from services.chat_images import ChatImageLoader
 from services.chat_tools import build_chat_tool_registry
 from services.chatbot_service import FallbackChatbotService, IChatbotService
 from services.claude_chatbot_service import ClaudeChatbotService
@@ -323,6 +324,10 @@ class TranslatorBot:
 
         # Initialize handlers
         logger.info("Initializing handlers...")
+        self.chat_image_loader: ChatImageLoader | None = None
+        if config.chat_max_images > 0:
+            self.chat_image_loader = ChatImageLoader()
+            self.bot.add_cleanup("chat image client", self.chat_image_loader.close)
         self.translation_handler = TranslationHandler(
             self.translation_service,
             self.chatbot_service,
@@ -331,6 +336,7 @@ class TranslatorBot:
             interaction_tracking_service=self.interaction_tracking_service,
             guild_configuration_service=self.guild_configuration_service,
             access_policy=self.access_policy,
+            image_loader=self.chat_image_loader,
         )
         self.update_news_handler = UpdateNewsHandler(
             self.bot,

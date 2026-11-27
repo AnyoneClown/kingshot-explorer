@@ -110,6 +110,67 @@ What changed against the earlier prompts, and why:
 - `Reasoning: low.` was removed from the yes/no check: it was a setting of the retired
   gpt-oss model.
 
+## Pictures in chat
+
+When the bot answers a mention or a reply (not a random reply), it looks at pictures
+from the conversation: image attachments, GIFs, and PNG, APNG or GIF stickers.
+
+- **Which ones:** at most `CHAT_MAX_IMAGES` (default 4, `0` switches this off) per
+  reply, newest first: pictures in the message being answered, then in the message it
+  replies to, then in the recent history. The bot's own picture cards are not re-read.
+- **How:** `ChatImageLoader` (`services/chat_images.py`) downloads the file, shrinks it
+  (1280 px on the long side for the first two groups, 768 px for history) and sends it as
+  JPEG; a 1280 x 720 picture is about 1,200 input tokens on Claude. An animated GIF
+  becomes one picture with its first, middle and last frame side by side. A GIF from
+  Discord's picker is a link with a video, so its preview frame is used.
+- **In the prompt:** each message line carries a marker where the picture was posted,
+  `[image 2]` for one the model can see (sent under the same number) and
+  `[image, not shown]`, `[video, not shown]`, `[file plan.pdf, not shown]` for what it
+  cannot. A message with only a picture is now part of the history; it used to be dropped.
+- **Both providers** get the pictures (the NVIDIA model is a vision model too).
+- **Safety:** only `https` addresses on `discordapp.com` and `discordapp.net` are
+  downloaded, and redirects are not followed: the bot runs on a home network and must not
+  fetch an address a chat member chose. For link embeds Discord's proxy address is used.
+  Files over 12 MB or 50 megapixels are skipped. The last 48 prepared pictures are kept in
+  memory, because the same picture stays in the history of the next replies.
+- **Privacy:** a picture is sent to the AI provider only as part of answering a mention
+  in a server that has AI replies switched on; nothing is stored by the bot.
+- **Not covered:** videos, audio, Lottie stickers, custom emoji, and text inside pictures
+  for chat translation (translation still reads message text only). A random-reply
+  candidate is told that a picture was posted but does not see it.
+
+## Reactions
+
+In servers with AI replies on (the `AI Replies` button in `/settings`), the bot can put
+an emoji under a message. `REACTIONS_ENABLED=false` switches all of it off.
+
+- **Answering a mention or a reply.** The chat model may react instead of, or in
+  addition to, writing: thanks or praise gets an emoji and no text. Claude starts its
+  answer with a `REACTION: <emoji>` line, the NVIDIA model fills a `"reaction"` field of
+  its JSON answer. No extra request.
+- **A message that names the bot** without mentioning it ("clown carried us", "клоуна
+  не зупинити"): the bot's Discord names plus `BOT_NAMES` (default `clown,клоун`), as
+  whole words with up to two letters of case ending.
+- **A random share of ordinary messages** (`REACTION_CHANCE`, default 0.15).
+
+For the last two, the small model (`ANTHROPIC_MODEL`, fallback `NVIDIA_MODEL`) gets the
+last six chat lines and answers `NO`, `REACT <emoji>` or, when the message was also
+picked as a random-reply candidate, `REPLY`. It is the same request that used to be the
+yes/no check before a random reply, about 400 input tokens ($0.00004 on Haiku). The
+prompt tells it to stay out of announcements, arguments, bad news and sensitive moments.
+
+Limits: one such reaction per channel in `REACTION_COOLDOWN_SECONDS` (default 120); a
+candidate that gets no reaction does not use up the pause. Messages without words,
+commands for other bots and messages from bots are never candidates. Reactions to a
+mention are not limited beyond the per-user reply cooldown.
+
+Only an emoji from the list in `services/chat_reactions.py` (20 standard ones) is ever
+sent to Discord; anything else a model proposes is dropped. Without the Add Reactions
+permission the bot logs it and carries on.
+
+Not covered: custom server emoji, and reacting to a picture (the small model is told
+that a picture was posted but does not see it).
+
 ## Caching
 
 **Translation cache** (in memory, `TranslationService`): one entry per target language
@@ -145,7 +206,8 @@ uv run --frozen python scripts/check_ai_providers.py --env-file .env.prod
 ```
 
 The script sends the bot's real prompts (four translations, two mentions with a
-stand-in knowledge tool, one random-reply candidate) to each provider directly, without
+stand-in knowledge tool, a question about a drawn screenshot, a question about a drawn
+GIF in the history, four reaction cases, one random-reply candidate) to each provider directly, without
 the fallback, and prints answers, timings and token usage. It exits with 1 if anything
 failed. A Claude run costs well under one cent.
 
@@ -171,6 +233,11 @@ OpenAI SDK.
   `nvidia/nemotron-3.5-super-vl-120b-a12b` with the new prompts: all translations
   correct with mentions and links intact, the Truegold question answered from the tool
   result, the random candidate declined.
+- Pictures, both live providers: each read the time and the name written on the test
+  screenshot. Claude described the test GIF correctly as a ball moving left to right;
+  the NVIDIA model saw the three frames but did not read them as movement.
+- Reactions, both live providers: thanks to the bot got an emoji and no text, a funny
+  message got 💀, a message naming the bot got an emoji, an argument got nothing.
 - `scripts/check_ai_providers.py --provider claude` against the live API
   (`claude-haiku-5-5` and `claude-sonnet-5-5`): all translations correct, including the
   injection-style text, which was translated and not obeyed; the Truegold question
