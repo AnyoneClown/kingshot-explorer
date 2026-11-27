@@ -29,6 +29,9 @@ from anthropic import AsyncAnthropic  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
 from openai import AsyncOpenAI  # noqa: E402
 
+from PIL import Image, ImageDraw  # noqa: E402
+
+from services.chat_images import render_image  # noqa: E402
 from services.chat_tools import ChatTool, ChatToolRegistry, ToolContext  # noqa: E402
 from services.chatbot_service import ChatbotService  # noqa: E402
 from services.claude_chatbot_service import ClaudeChatbotService  # noqa: E402
@@ -49,6 +52,31 @@ QUESTIONS = [
     ("Olena", "@AI Clown скільки Truegold треба на Town Center 25?", True),
     ("Marco", "@AI Clown are you smarter than my alliance leader?", False),
 ]
+
+
+def test_pictures() -> list:
+    """A drawn "screenshot" with text and a three-frame animation, prepared like real chat pictures."""
+    import io
+
+    shot = Image.new("RGB", (1200, 700), (30, 60, 120))
+    draw = ImageDraw.Draw(shot)
+    draw.rectangle((60, 60, 420, 300), fill=(200, 40, 40))
+    draw.text((80, 360), "BEAR TRAP RALLY 19:30 UTC - leader: Marco", fill=(255, 255, 255), font_size=40)
+    buffer = io.BytesIO()
+    shot.save(buffer, "PNG")
+
+    frames = []
+    for index, color in enumerate([(220, 30, 30), (30, 200, 30), (30, 30, 220)]):
+        frame = Image.new("RGB", (300, 200), (20, 20, 20))
+        ImageDraw.Draw(frame).ellipse((40 + index * 80, 60, 120 + index * 80, 140), fill=color)
+        frames.append(frame)
+    animation = io.BytesIO()
+    frames[0].save(animation, "GIF", save_all=True, append_images=frames[1:], duration=200, loop=0)
+
+    return [
+        render_image(buffer.getvalue(), key="check:screenshot", max_side=1280),
+        render_image(animation.getvalue(), key="check:gif", max_side=768),
+    ]
 
 
 def knowledge_registry() -> ChatToolRegistry:
@@ -112,6 +140,47 @@ async def check(name: str, translation: TranslationService, chat, usage: LLMUsag
                 question, HISTORY, force_reply=True, tool_context=context, author=author
             ),
         )
+    screenshot, animation = test_pictures()
+    ok &= await timed(
+        "chat about a picture (text: BEAR TRAP RALLY 19:30 UTC, leader Marco; a red rectangle)",
+        chat.generate_contextual_reply(
+            "@AI Clown what time is the rally on this screenshot and who leads it?",
+            HISTORY,
+            force_reply=True,
+            tool_context=context,
+            author="Olena",
+            attachments=[screenshot],
+        ),
+    )
+    ok &= await timed(
+        "chat about an animation in the history (a ball moving left to right: red, green, blue)",
+        chat.generate_contextual_reply(
+            "@AI Clown what happens in the gif Marco posted?",
+            HISTORY + [{"author": "Marco", "content": "", "attachments": [animation]}],
+            force_reply=True,
+            tool_context=context,
+            author="Olena",
+        ),
+    )
+    for label, question, options in (
+        ("thanks to the bot (a reaction alone is a good answer)", "@AI Clown thanks, you are the best bot",
+         {"force_reply": True, "tool_context": context}),
+        ("ordinary chat, funny (a laughing reaction is a good answer)",
+         "I sent my whole march to my own alliance leader's castle again 💀",
+         {"force_reply": False, "allow_reply": False}),
+        ("ordinary chat that names the bot", "honestly the clown explains this game better than the wiki",
+         {"force_reply": False, "allow_reply": False, "named": True}),
+        ("ordinary chat, an argument (None is the right answer)",
+         "stop blaming me for the lost castle, you never show up to rallies either",
+         {"force_reply": False, "allow_reply": False}),
+    ):
+        async def reaction_of(question=question, options=options):
+            reply = await chat.generate_contextual_reply(
+                question, HISTORY, author="Marco", allow_reaction=True, **options
+            )
+            return None if reply is None else {"reaction": reply.reaction, "text": str(reply)}
+
+        ok &= await timed(f"reactions: {label}", reaction_of())
     ok &= await timed(
         "random reply to a short reaction (None is the right answer)",
         chat.generate_contextual_reply("ok thanks everyone", HISTORY, force_reply=False),

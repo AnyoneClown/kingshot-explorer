@@ -5,12 +5,14 @@ import random
 import re
 import time
 from typing import Dict, List
+from urllib.parse import urlsplit
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from handlers.ui import EmbedColors, build_status_embed
+from services.chat_images import ChatImageLoader, MediaRef
 from services.chat_tools import ToolContext
 from services.chatbot_service import IChatbotService
 from services.guild_configuration_service import GuildConfigurationService
@@ -46,6 +48,10 @@ LOCALE_LANGUAGES = {
     "th": "Thai", "id": "Indonesian", "hi": "Hindi",
 }
 TRANSLATE_MENU_COOLDOWN_SECONDS = 5.0
+# Attachments the chat model can look at (by content type, or by name when Discord sent none).
+_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+# Sticker formats that are pictures; a Lottie sticker is a JSON animation.
+_PICTURE_STICKER_FORMATS = {"png", "apng", "gif"}
 
 
 def language_for_locale(locale) -> str:
@@ -65,6 +71,12 @@ class TranslationHandler:
     # rather than answered minutes late or pushing the API key over its rate limit.
     MAX_CONCURRENT_AUTO_TRANSLATIONS = 3
     MAX_PENDING_AUTO_TRANSLATIONS = 12
+    # Pictures the bot looks at for one reply (``CHAT_MAX_IMAGES``). A picture in the
+    # message being answered, or in the one it replies to, keeps enough detail to read a
+    # screenshot; pictures from earlier chat are context and get a smaller, cheaper copy.
+    DEFAULT_MAX_CHAT_IMAGES = 4
+    DIRECT_IMAGE_SIDE = 1280
+    CONTEXT_IMAGE_SIDE = 768
 
     def __init__(
         self,
@@ -75,6 +87,7 @@ class TranslationHandler:
         interaction_tracking_service: InteractionTrackingService | None = None,
         guild_configuration_service: GuildConfigurationService | None = None,
         access_policy=None,
+        image_loader: ChatImageLoader | None = None,
     ):
         """
         Initialize translation handler.
@@ -85,12 +98,16 @@ class TranslationHandler:
             bot: Discord bot instance
             config: Bot configuration (chat limits, legacy banned list and role name)
             access_policy: ``AccessPolicy``; banned users are ignored everywhere
+            image_loader: downloads pictures for chat replies; without it the chat
+                model is only told that a picture was posted
         """
+        self._image_loader = image_loader
         self._translation_service = translation_service
         self._chatbot_service = chatbot_service
         self._bot = bot
         self._config = config
         self._last_chat_reply_at: Dict[int, float] = {}
+        self._last_reaction_at: Dict[int, float] = {}
         self._last_user_reply_at: Dict[int, float] = {}
         self._interaction_tracking_service = interaction_tracking_service or InteractionTrackingService()
         self._guild_configuration_service = guild_configuration_service
@@ -640,9 +657,14 @@ class TranslationHandler:
         if not (message.content or "").strip() and not direct_trigger:
             return
 
-        if not await self._should_attempt_reply(message, direct_trigger=direct_trigger):
+        reply_candidate = await self._should_attempt_reply(message, direct_trigger=direct_trigger)
+        # A message nobody addressed to the bot may still get an emoji from it.
+        named = not direct_trigger and self._names_bot(message)
+        reaction_candidate = not direct_trigger and await self._should_consider_reaction(message, named=named)
+        if not reply_candidate and not reaction_candidate:
             return
 
+        previous_reaction_at = self._last_reaction_at.get(message.channel.id)
         if direct_trigger:
             # Random candidates are limited by the channel cooldown; they must not use up
             # the user's slot, or a real question right afterwards would be ignored.
@@ -651,12 +673,16 @@ class TranslationHandler:
                 return
         else:
             # Claim the channel before generating: a second candidate arriving while the
-            # model is still writing must not produce a second random reply.
-            self._last_chat_reply_at[message.channel.id] = time.monotonic()
+            # model is still deciding must not produce a second random reply or reaction.
+            if reply_candidate:
+                self._last_chat_reply_at[message.channel.id] = time.monotonic()
+            if reaction_candidate:
+                self._last_reaction_at[message.channel.id] = time.monotonic()
 
         try:
             history = await self._collect_conversation_context(message)
             reply_context = await self._collect_reply_context(message)
+            latest = self._with_media({}, message)
             tool_context = (
                 ToolContext(guild_id=guild_id, channel_id=message.channel.id, user_id=message.author.id)
                 if direct_trigger and guild_id
@@ -664,6 +690,9 @@ class TranslationHandler:
             )
             typing = message.channel.typing() if direct_trigger else contextlib.nullcontext()
             async with typing:
+                # The bot looks at pictures only when it was asked something; a random
+                # candidate is told that a picture was posted, nothing more.
+                await self._show_pictures(latest, reply_context, history, look=direct_trigger)
                 reply_text = await self._chatbot_service.generate_contextual_reply(
                     self._content_for_ai(message),
                     history,
@@ -671,15 +700,33 @@ class TranslationHandler:
                     reply_context=reply_context,
                     tool_context=tool_context,
                     author=getattr(message.author, "display_name", None),
+                    attachments=latest.get("attachments"),
+                    allow_reaction=self._reactions_enabled() if direct_trigger else reaction_candidate,
+                    allow_reply=reply_candidate,
+                    named=named,
                 )
 
+            reaction = getattr(reply_text, "reaction", None)
+            if reaction:
+                await self._add_reaction(message, reaction, direct=direct_trigger)
+            elif reaction_candidate:
+                # Nothing to react to: the channel's pause between reactions was not used.
+                if previous_reaction_at is None:
+                    self._last_reaction_at.pop(message.channel.id, None)
+                else:
+                    self._last_reaction_at[message.channel.id] = previous_reaction_at
+
+            if not direct_trigger and not reply_candidate:
+                # Only a reaction was on offer for this message.
+                reply_text = ""
             if not reply_text:
-                logger.info(
-                    "Contextual chat produced no reply for message %s in channel %s (direct_trigger=%s)",
-                    message.id,
-                    message.channel.id,
-                    direct_trigger,
-                )
+                if not reaction:
+                    logger.info(
+                        "Contextual chat produced no reply for message %s in channel %s (direct_trigger=%s)",
+                        message.id,
+                        message.channel.id,
+                        direct_trigger,
+                    )
                 return
 
             await self._send_reply(
@@ -694,6 +741,61 @@ class TranslationHandler:
             self._last_chat_reply_at[message.channel.id] = time.monotonic()
         except Exception as e:
             logger.error(f"Contextual chat error: {e}", exc_info=True)
+
+    # ------------------------------------------------------------------ reactions
+
+    def _reactions_enabled(self) -> bool:
+        return bool(getattr(self._config, "reactions_enabled", False))
+
+    def _names_bot(self, message: discord.Message) -> bool:
+        """True when the text talks about the bot by name ("clown is on fire today") without a mention."""
+        names = set(getattr(self._config, "bot_names", None) or ())
+        bot_user = self._bot.user
+        names.update(
+            getattr(source, attribute, None)
+            for source in (bot_user, getattr(getattr(message, "guild", None), "me", None))
+            for attribute in ("display_name", "name")
+        )
+        text = str(getattr(message, "content", "") or "").casefold()
+        return any(
+            # Two extra letters cover the case endings of inflected languages ("клоуна", "clowns").
+            re.search(rf"(?<!\w){re.escape(name.casefold())}\w{{0,2}}(?!\w)", text)
+            for name in names
+            if isinstance(name, str) and len(name.strip()) >= 3
+        )
+
+    async def _should_consider_reaction(self, message: discord.Message, *, named: bool) -> bool:
+        """Whether to ask the model if a message nobody addressed to the bot deserves an emoji.
+
+        Asked for every message that names the bot and for a random share of the rest,
+        at most once per channel in ``REACTION_COOLDOWN_SECONDS``.
+        """
+        if not self._reactions_enabled():
+            return False
+        content = (message.content or "").strip()
+        if not has_translatable_text(content) or _COMMAND_LIKE.match(content):
+            return False
+        last = self._last_reaction_at.get(message.channel.id)
+        cooldown = float(getattr(self._config, "reaction_cooldown_seconds", 120.0))
+        if last is not None and time.monotonic() - last < cooldown:
+            return False
+        if not named and random.random() >= float(getattr(self._config, "reaction_chance", 0.0)):
+            return False
+        guild_id = message.guild.id if message.guild else None
+        # Reactions belong to the same per-server switch as AI replies.
+        return await self._ai_replies_enabled_for_guild(guild_id, default_enabled=False)
+
+    async def _add_reaction(self, message: discord.Message, emoji: str, *, direct: bool) -> None:
+        """Put an emoji under a message; a missing permission or a deleted message is not an error."""
+        try:
+            await message.add_reaction(emoji)
+        except Exception as exc:
+            logger.info("Could not react to message %s: %s", message.id, exc)
+            return
+        logger.info(
+            "Reacted to message %s in channel %s with %s (direct_trigger=%s)",
+            message.id, message.channel.id, emoji, direct,
+        )
 
     def _claim_user_reply_slot(self, user_id: int) -> bool:
         """Allow at most one AI reply attempt per user per cooldown window."""
@@ -880,18 +982,20 @@ class TranslationHandler:
             if previous.author.bot and previous.author != self._bot.user:
                 continue
 
-            content = self._content_for_ai(previous)
-            if not content:
+            is_own = previous.author == self._bot.user
+            entry = {
+                "author": previous.author.display_name,
+                "is_bot": is_own,
+                "timestamp": previous.created_at.isoformat(),
+                "content": self._content_for_ai(previous),
+            }
+            # The bot's own picture cards are not re-read as chat context.
+            if not is_own:
+                self._with_media(entry, previous)
+            if not entry["content"] and "media" not in entry and "notes" not in entry:
                 continue
 
-            collected.append(
-                {
-                    "author": previous.author.display_name,
-                    "is_bot": previous.author == self._bot.user,
-                    "timestamp": previous.created_at.isoformat(),
-                    "content": content,
-                }
-            )
+            collected.append(entry)
 
         collected.reverse()
         return collected
@@ -915,16 +1019,106 @@ class TranslationHandler:
         if replied_to is None:
             return None
 
-        content = self._content_for_ai(replied_to)
-        if not content:
+        entry = self._with_media(
+            {
+                "author": replied_to.author.display_name,
+                "is_bot": replied_to.author == self._bot.user,
+                "timestamp": replied_to.created_at.isoformat(),
+                "content": self._content_for_ai(replied_to),
+            },
+            replied_to,
+        )
+        if not entry["content"] and "media" not in entry and "notes" not in entry:
             return None
+        return entry
 
-        return {
-            "author": replied_to.author.display_name,
-            "is_bot": replied_to.author == self._bot.user,
-            "timestamp": replied_to.created_at.isoformat(),
-            "content": content,
-        }
+    # ------------------------------------------------------------------ pictures
+
+    @staticmethod
+    def _with_media(entry: Dict[str, object], message) -> Dict[str, object]:
+        """Add what was posted with a message: pictures under ``media``, the rest under ``notes``."""
+        media: List[MediaRef] = []
+        notes: List[str] = []
+        for attachment in getattr(message, "attachments", None) or ():
+            name = str(getattr(attachment, "filename", "") or "")
+            kind = str(getattr(attachment, "content_type", "") or "").lower()
+            url = getattr(attachment, "url", None)
+            if url and (kind.startswith("image/") or (not kind and name.lower().endswith(_IMAGE_EXTENSIONS))):
+                media.append(
+                    MediaRef(
+                        url=url,
+                        key=f"attachment:{getattr(attachment, 'id', url)}",
+                        name=name,
+                        size=getattr(attachment, "size", None),
+                    )
+                )
+            elif kind.startswith("video/"):
+                notes.append("video")
+            elif kind.startswith("audio/"):
+                notes.append("audio")
+            else:
+                notes.append(f"file {name}" if name else "file")
+        for embed in getattr(message, "embeds", None) or ():
+            # A GIF from Discord's picker is a link with a video: its preview frame is the picture.
+            # Discord's proxy address is used, never the address the member posted.
+            url = getattr(getattr(embed, "thumbnail", None), "proxy_url", None) or getattr(
+                getattr(embed, "image", None), "proxy_url", None
+            )
+            if url and getattr(embed, "type", None) in ("image", "gifv", "rich"):
+                media.append(MediaRef(url=url, key=f"embed:{urlsplit(url).path}", name="gif"))
+        for sticker in getattr(message, "stickers", None) or ():
+            name = str(getattr(sticker, "name", "") or "")
+            url = getattr(sticker, "url", None)
+            if url and getattr(getattr(sticker, "format", None), "name", None) in _PICTURE_STICKER_FORMATS:
+                media.append(MediaRef(url=url, key=f"sticker:{getattr(sticker, 'id', url)}", name=name))
+            else:
+                notes.append(f"sticker {name}".strip())
+        if media:
+            entry["media"] = media
+        if notes:
+            entry["notes"] = notes
+        return entry
+
+    async def _show_pictures(
+        self,
+        latest: Dict[str, object],
+        reply_context: Dict[str, object] | None,
+        history: List[Dict[str, object]],
+        *,
+        look: bool,
+    ) -> None:
+        """Turn each entry's ``media`` and ``notes`` into the ``attachments`` the chat model gets.
+
+        With ``look``, up to the configured number of pictures are downloaded, the
+        newest first: the message being answered, the one it replies to, then earlier
+        chat. Every other picture is passed on as the word "image".
+        """
+        holders = [(latest, self.DIRECT_IMAGE_SIDE)]
+        if reply_context is not None:
+            holders.append((reply_context, self.DIRECT_IMAGE_SIDE))
+        holders += [(entry, self.CONTEXT_IMAGE_SIDE) for entry in reversed(history)]
+
+        limit = getattr(self._config, "chat_max_images", None)
+        limit = self.DEFAULT_MAX_CHAT_IMAGES if limit is None else int(limit)
+        wanted: Dict[str, tuple[MediaRef, int]] = {}
+        if look and self._image_loader is not None:
+            for holder, side in holders:
+                for ref in holder.get("media", ()):
+                    if ref.key not in wanted and len(wanted) < limit:
+                        wanted[ref.key] = (ref, side)
+        loaded = dict(
+            zip(
+                wanted,
+                await asyncio.gather(*(self._image_loader.load(ref, max_side=side) for ref, side in wanted.values())),
+            )
+        ) if wanted else {}
+
+        for holder, _ in holders:
+            media = holder.pop("media", ())
+            notes = holder.pop("notes", ())
+            attachments = [loaded.get(ref.key) or "image" for ref in media] + list(notes)
+            if attachments:
+                holder["attachments"] = attachments
 
     # ------------------------------------------------------------------ formatting
 

@@ -358,7 +358,16 @@ def test_fallback_chat_answers_with_claude_and_passes_everything_through():
     claude, nvidia = StubChat(["from claude"]), StubChat([])
     service = FallbackChatbotService(claude, nvidia, ProviderHealth("Claude"))
 
-    result = ask(service, reply_context={"author": "B", "content": "y"}, tool_context=CONTEXT, author="Carol")
+    result = ask(
+        service,
+        reply_context={"author": "B", "content": "y"},
+        tool_context=CONTEXT,
+        author="Carol",
+        attachments=["video"],
+        allow_reaction=True,
+        allow_reply=False,
+        named=True,
+    )
 
     assert result == "from claude" and nvidia.calls == []
     assert claude.calls == [
@@ -370,6 +379,10 @@ def test_fallback_chat_answers_with_claude_and_passes_everything_through():
                 "reply_context": {"author": "B", "content": "y"},
                 "tool_context": CONTEXT,
                 "author": "Carol",
+                "attachments": ["video"],
+                "allow_reaction": True,
+                "allow_reply": False,
+                "named": True,
             },
         )
     ]
