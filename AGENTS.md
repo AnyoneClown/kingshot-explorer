@@ -12,9 +12,3 @@ Read [local project instructions](.codex/AGENTS.md) for documentation rules and 
 |---|---|
 | Apply database migrations | `uv run alembic upgrade head` |
 | Run the bot | `uv run python main.py` |
-
-## Knowledge graph
-
-`graphify-out/` holds the local code graph. Git ignores it. See [.graphifyignore](.graphifyignore) for the scan scope.
-For code relationships, run `graphify query "<question>"` before you search the source.
-After code changes, run `graphify update .` to refresh the AST graph.
