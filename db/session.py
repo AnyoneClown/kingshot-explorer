@@ -10,7 +10,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from db.models import Base
 
 logger = logging.getLogger(__name__)
 
@@ -83,20 +82,6 @@ class DatabaseManager:
         )
 
         logger.info("DatabaseManager initialized")
-
-    async def create_tables(self):
-        """Create all tables in the database."""
-        logger.info("Creating database tables...")
-        async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        logger.info("Database tables created successfully")
-
-    async def drop_tables(self):
-        """Drop all tables in the database (use with caution!)."""
-        logger.warning("Dropping all database tables...")
-        async with self.engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
-        logger.info("Database tables dropped")
 
     @asynccontextmanager
     async def session(self) -> AsyncGenerator[AsyncSession, None]:
@@ -212,15 +197,3 @@ def get_db() -> DatabaseManager:
     if _db_manager is None:
         raise RuntimeError("Database manager not initialized. Call init_db() first.")
     return _db_manager
-
-
-async def get_session() -> AsyncGenerator[AsyncSession, None]:
-    """
-    Dependency injection helper for getting database sessions.
-
-    Yields:
-        AsyncSession: Database session
-    """
-    db = get_db()
-    async with db.session() as session:
-        yield session

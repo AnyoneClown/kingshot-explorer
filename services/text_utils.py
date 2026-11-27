@@ -1,8 +1,9 @@
-"""Small text helpers shared by translation and chat replies."""
+"""Small text and value helpers shared across the bot."""
 
 from __future__ import annotations
 
 import re
+from typing import Any
 
 _SENTENCE_END = re.compile(r"[.!?…。！？](?:[\"')\]]*)(?=\s|$)")
 _CJK_SENTENCE_END = re.compile(r"[。！？]")
@@ -88,3 +89,14 @@ def split_for_discord(text: str, limit: int = 1900, *, max_chunks: int | None = 
             chunks.append(chunk)
         remaining = remaining[cut:].lstrip()
     return chunks
+
+
+def positive_int(value: Any) -> int | None:
+    """``value`` as an integer above zero, or ``None`` (IDs and ranks from API payloads)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None

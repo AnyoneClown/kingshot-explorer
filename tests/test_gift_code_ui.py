@@ -3,12 +3,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from handlers.gift_code_handler import (
-    GiftCodeHandler,
-    MyAccountsView,
-    PlayerListPaginationView,
-    PlayerSearchModal,
-)
+from handlers.gift_code_handler import GiftCodeHandler
+from handlers.gift_members import MyAccountsView
+from handlers.gift_roster import PlayerListPaginationView, PlayerSearchModal
 
 
 def make_handler():

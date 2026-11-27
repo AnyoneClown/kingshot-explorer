@@ -34,3 +34,11 @@
 **/values.dev.yaml
 LICENSE
 README.md
+
+# Not needed to run the bot (the game artwork in images/ and assets/ is).
+tests
+docs
+.github
+.codex
+**/.pytest_cache
+**/.ruff_cache

@@ -11,13 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from db.models import GiftCode, GiftCodeRedemption, RegisteredPlayer, User
-from handlers.gift_code_handler import (
-    GiftCodeHandler,
-    PlayerListPaginationView,
-    RemovePlayerConfirmView,
-    RosterHealthView,
-    bounded_join,
-)
+from handlers.gift_code_handler import GiftCodeHandler
+from handlers.gift_common import bounded_join
+from handlers.gift_roster import PlayerListPaginationView, RemovePlayerConfirmView, RosterHealthView
 from services.gift_code_service import GiftCodeService
 from services.gift_redemption_service import FailingPlayer, RedemptionJob
 from services.interaction_tracking_service import InteractionTrackingService

@@ -128,10 +128,6 @@ class PlayerRegistryService:
 
     # ------------------------------------------------------------------ profiles
 
-    async def get_registered_player(self, player_id: str, session: Optional[Any] = None):
-        async with self._session(session) as db_session:
-            return await RegisteredPlayerRepository(db_session).get(player_id)
-
     async def get_registered_player_by_uid(self, player_uid: str, session: Optional[Any] = None):
         async with self._session(session) as db_session:
             return await RegisteredPlayerRepository(db_session).get_by_uid(player_uid)

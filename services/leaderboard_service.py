@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Sequence
 
 from services.card_drawing import compact_number
+from services.text_utils import positive_int
 
 logger = logging.getLogger(__name__)
 
@@ -215,8 +216,8 @@ class LeaderboardService:
         return snapshot
 
     def _entry(self, board: Board, raw: dict[str, Any], index: int) -> BoardEntry:
-        rank = _positive_int(raw.get("rank")) or index + 1
-        entry_id = _positive_int(raw.get("uid"))
+        rank = positive_int(raw.get("rank")) or index + 1
+        entry_id = positive_int(raw.get("uid"))
         value = board.value(raw.get("score"))
         entry = BoardEntry(rank=rank, id=entry_id, value=value, text=board.text(value))
         if board.alliance:
@@ -229,7 +230,7 @@ class LeaderboardService:
         alliance = raw.get("alliance")
         if isinstance(alliance, dict):
             entry.tag = _text(alliance.get("abbr"))
-            entry.alliance_id = _positive_int(alliance.get("aid"))
+            entry.alliance_id = positive_int(alliance.get("aid"))
             if entry.alliance_id is not None:
                 self._remember_alliance(entry.alliance_id, entry.tag, _text(alliance.get("name")))
         return entry
@@ -305,16 +306,6 @@ def _number(value: Any) -> Optional[float]:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _positive_int(value: Any) -> Optional[int]:
-    if isinstance(value, bool):
-        return None
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return None
-    return parsed if parsed > 0 else None
 
 
 def _text(value: Any) -> str:

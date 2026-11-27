@@ -108,16 +108,3 @@ def setup_logging(log_level: str = "INFO") -> None:
     else:
         root_logger.info("Console logging only (no file logging)")
     root_logger.info("=" * 80)
-
-
-def get_logger(name: str) -> logging.Logger:
-    """
-    Get a logger instance for a module.
-
-    Args:
-        name: Name of the module (usually __name__)
-
-    Returns:
-        Configured logger instance
-    """
-    return logging.getLogger(name)

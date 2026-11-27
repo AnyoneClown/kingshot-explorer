@@ -9,7 +9,8 @@ import discord
 import pytest
 from discord.ext import commands
 
-from handlers.gift_code_handler import ALLIANCE_LOADING_VALUE, GiftCodeHandler
+from handlers.gift_code_handler import GiftCodeHandler
+from handlers.gift_common import ALLIANCE_LOADING_VALUE
 from services.kingshot_data_service import KingshotDataService
 from services.mightpulse_service import MightPulseUnavailableError
 
