@@ -470,6 +470,8 @@ def test_direct_reply_passes_server_scoped_tool_context_and_never_pings():
     kwargs = chatbot.calls[0][1]
     assert kwargs["force_reply"] is True
     assert (kwargs["tool_context"].guild_id, kwargs["tool_context"].channel_id) == (456, 789)
+    # The model is told who is asking.
+    assert kwargs["author"] == "User"
     reply = message.replies[0]
     assert reply["content"] == "Power is up 5%."
     assert reply["allowed_mentions"].everyone is False and reply["allowed_mentions"].users is False

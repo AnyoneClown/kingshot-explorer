@@ -40,7 +40,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
 - Right-click a message → **Apps → Translate** shows a private translation in the
   reader's own Discord language. Forwarded messages are translated from the forwarded
   text.
-- NVIDIA NIM powered translation plus contextual chat replies. Mentioning the bot (or
+- AI translation plus contextual chat replies: Claude when an Anthropic key is set, with
+  NVIDIA NIM as the fallback (and the only provider without a key). Mentioning the bot (or
   its own role, which Discord's autocomplete also offers) can
   answer questions from this server's data (reminders, active gift codes,
   a Governor ID lookup, the kingdom's event calendar, the Kingshot knowledge base) through
@@ -173,6 +174,8 @@ NVIDIA_API_KEY=your_nvidia_api_key_here
 NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
 NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
 NVIDIA_CHAT_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
+# Optional: Claude answers first, NVIDIA is the fallback (docs/ai-providers.md)
+# ANTHROPIC_API_KEY=sk-ant-...
 KS_DATA_API_KEY=your_kingshot_data_api_key
 KS_DATA_API_BASE_URL=https://ks.jeab.dev
 KS_DATA_TIMEOUT_SECONDS=30
@@ -445,7 +448,15 @@ main.py      Application entrypoint
 - `/settings` can turn contextual AI replies on or off for a server, including direct mentions/replies and random chat replies.
 - Banned Discord users (`BANNED_PLAYERS`) are ignored by slash commands, translation and AI replies.
 
-Contextual replies use the OpenAI SDK against the NIM endpoint, streaming
+With `ANTHROPIC_API_KEY` set, translation uses `ANTHROPIC_MODEL` (default
+`claude-haiku-5-5`) and replies to mentions use `ANTHROPIC_CHAT_MODEL` (default
+`claude-sonnet-5-5`, with the same read-only tools). When Claude's credit is used up, its
+key or model is rejected, or it keeps failing, the NVIDIA models below answer instead and
+Claude is tried again later; `/status` shows bot operators which provider is answering and
+what the models have used. See [AI providers](docs/ai-providers.md). Embeddings for the
+knowledge base always use NVIDIA.
+
+On NVIDIA, contextual replies use the OpenAI SDK against the NIM endpoint, streaming
 `NVIDIA_CHAT_MODEL` (default `nvidia/nemotron-3.5-super-vl-120b-a12b`) with thinking
 enabled via `chat_template_kwargs`, temperature `1`, top-p `0.95`, seed `42` and a
 4,096-token ceiling. Internal reasoning is discarded; only final answer content is

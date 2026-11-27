@@ -1,5 +1,10 @@
 # Contextual chat recovery
 
+> This file describes the **NVIDIA** chat path (`services/chatbot_service.py`). With an
+> Anthropic key, Claude answers first and this path is the fallback: see
+> [ai-providers.md](ai-providers.md). The prompts quoted in older sections below were
+> replaced on 2026-11-27 by the shared prompts in `services/chat_prompts.py`.
+
 `services/chatbot_service.py` generates conversational Discord replies by streaming
 `NVIDIA_CHAT_MODEL` through the OpenAI SDK (`AsyncOpenAI`, the same NIM client used
 for translation). `main.py` configures the chat model separately from the translation

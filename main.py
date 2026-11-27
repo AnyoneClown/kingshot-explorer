@@ -15,6 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
+from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 
 from config import BotConfig
@@ -36,8 +37,18 @@ from handlers import (
 from handlers.permissions import AccessPolicy, build_denied_embed
 from handlers.ui import EmbedColors
 from services.chat_tools import build_chat_tool_registry
+from services.chatbot_service import FallbackChatbotService, IChatbotService
+from services.claude_chatbot_service import ClaudeChatbotService
 from services.kvk_dossier_service import KvKDossierService
 from services.leaderboard_service import LeaderboardService
+from services.llm_client import (
+    ClaudeLLM,
+    FallbackLLM,
+    LLMClient,
+    LLMUsageTracker,
+    NvidiaLLM,
+    ProviderHealth,
+)
 from services.usage_stats_service import UsageStatsService
 from services import (
     EventSchedulerService,
@@ -207,10 +218,30 @@ class TranslatorBot:
             max_retries=1,
         )
         self.bot.add_cleanup("NVIDIA client", self.nvidia_client.close)
-        self.translation_service = TranslationService(
-            self.nvidia_client,
-            model=config.nvidia_model,
-        )
+        self.llm_usage = LLMUsageTracker()
+        translation_llm: LLMClient = NvidiaLLM(self.nvidia_client, config.nvidia_model, usage=self.llm_usage)
+        # With an Anthropic key, Claude answers first; NVIDIA takes over while Claude is
+        # out of credit or failing (docs/ai-providers.md).
+        self.claude_client: AsyncAnthropic | None = None
+        self.claude_health: ProviderHealth | None = None
+        if config.anthropic_api_key:
+            self.claude_client = AsyncAnthropic(
+                api_key=config.anthropic_api_key,
+                timeout=config.llm_timeout_seconds,
+                max_retries=1,
+            )
+            self.bot.add_cleanup("Claude client", self.claude_client.close)
+            self.claude_health = ProviderHealth("Claude")
+            translation_llm = FallbackLLM([
+                ClaudeLLM(
+                    self.claude_client,
+                    config.anthropic_model,
+                    health=self.claude_health,
+                    usage=self.llm_usage,
+                ),
+                translation_llm,
+            ])
+        self.translation_service = TranslationService(translation_llm)
         self.event_scheduler_service = EventSchedulerService(self.db_manager)
         self.gift_code_service = GiftCodeService(self.db_manager)
         self.player_registry_service = PlayerRegistryService(self.db_manager)
@@ -265,7 +296,7 @@ class TranslatorBot:
             calendar_service=self.kingshot_calendar_service,
             guild_configuration_service=self.guild_configuration_service,
         )
-        self.chatbot_service = ChatbotService(
+        self.chatbot_service: IChatbotService = ChatbotService(
             self.nvidia_client,
             model=config.nvidia_chat_model,
             seed=42,
@@ -273,7 +304,21 @@ class TranslatorBot:
             gate_model=config.nvidia_model,
             tools=self.chat_tool_registry,
             max_chat_response_chars=config.max_chat_response_chars,
+            usage=self.llm_usage,
         )
+        if self.claude_client is not None and self.claude_health is not None:
+            self.chatbot_service = FallbackChatbotService(
+                ClaudeChatbotService(
+                    self.claude_client,
+                    model=config.anthropic_chat_model,
+                    gate_model=config.anthropic_model,
+                    tools=self.chat_tool_registry,
+                    max_chat_response_chars=config.max_chat_response_chars,
+                    usage=self.llm_usage,
+                ),
+                self.chatbot_service,
+                self.claude_health,
+            )
         logger.info("All services initialized")
 
         # Initialize handlers
@@ -356,6 +401,8 @@ class TranslatorBot:
             started_at=self.started_at,
             access_policy=self.access_policy,
             usage_stats_service=self.usage_stats_service,
+            llm_usage=self.llm_usage,
+            claude_health=self.claude_health,
         )
         self.help_handler = HelpHandler(
             self.bot,

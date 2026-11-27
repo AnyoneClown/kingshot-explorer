@@ -115,11 +115,12 @@ async def test_status_distinguishes_disabled_and_stopped_workers():
 
     assert fields["Scheduler"] == "⚠️ Stopped"
     assert fields["Gift Polling"] == "⏸️ Disabled"
-    assert fields["AI Chat Model"] == "`nvidia/nemotron-3.5-super-vl-120b-a12b`"
+    # Without an Anthropic key the NVIDIA model answers everything.
+    assert fields["AI Models"] == "**NVIDIA** · answering\n`nvidia/nemotron-3.5-super-vl-120b-a12b`"
     assert embed.color == EmbedColors.WARNING
 
     member_fields = field_values(await render_status(handler, user_id=999))
-    assert "AI Chat Model" not in member_fields
+    assert "AI Models" not in member_fields
     assert "Guilds" not in member_fields
     assert member_fields["Scheduler"] == "⚠️ Stopped"
 
@@ -208,3 +209,46 @@ def test_bot_registers_status_command():
     assert app.bot.tree.get_command("status") is not None
     assert app.bot.tree.get_command("alliance") is None
     assert app.bot.tree.get_command("calendar") is not None
+
+
+@pytest.mark.asyncio
+async def test_status_shows_which_ai_provider_answers_and_what_it_used():
+    import anthropic
+    import httpx2
+
+    from services.llm_client import LLMUsage, LLMUsageTracker, ProviderHealth
+
+    now = [0.0]
+    health = ProviderHealth("Claude", clock=lambda: now[0])
+    usage = LLMUsageTracker()
+    usage.record("claude", "claude-sonnet-5-5", LLMUsage(40_000, 10_000, 100_000, 10_000))
+    usage.record("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b", LLMUsage(1_200, 300))
+    handler = StatusHandler(
+        FakeBot(),
+        make_config(),
+        FakeDatabaseHealth(),
+        started_at=datetime.now(timezone.utc),
+        llm_usage=usage,
+        claude_health=health,
+    )
+
+    healthy = field_values(await render_status(handler))["AI Models"]
+    assert healthy.splitlines() == [
+        "**Claude** · answering",
+        "`claude-sonnet-5-5` chat · `claude-haiku-5-5` translation",
+        "**NVIDIA** · fallback",
+        "`nvidia/nemotron-3.5-super-vl-120b-a12b`",
+        "Since the bot started:",
+        # $0.08 input + $0.10 output + $0.01 cache read + $0.025 cache write
+        "`claude-sonnet-5-5`: 1 requests, 150,000 tokens in (100,000 from cache), 10,000 out, about $0.21",
+        "`nvidia/nemotron-3.5-super-vl-120b-a12b`: 1 requests, 1,200 tokens in, 300 out",
+    ]
+
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    health.record_failure(
+        anthropic.PaymentRequiredError("no credit", response=httpx2.Response(402, request=request), body=None)
+    )
+    now[0] += 30 * 60 + 5
+
+    paused = field_values(await render_status(handler))["AI Models"]
+    assert paused.splitlines()[0] == "**Claude** · paused for 30m (credit balance or spend limit reached)"

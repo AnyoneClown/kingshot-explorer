@@ -670,6 +670,7 @@ class TranslationHandler:
                     force_reply=direct_trigger,
                     reply_context=reply_context,
                     tool_context=tool_context,
+                    author=getattr(message.author, "display_name", None),
                 )
 
             if not reply_text:
