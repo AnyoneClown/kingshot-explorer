@@ -8,20 +8,26 @@ from discord import app_commands
 from discord.ext import commands
 
 from services import player_card_renderer as card_renderer
-from services import ranking_card_renderer
+from services import scout_card_renderer
 from services.card_drawing import as_number, compact_number
 from services.leaderboard_service import town_center_label
 from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError
 from services.interaction_tracking_service import InteractionTrackingService
 from services.kingshot_data_service import KingshotDataService
 from handlers.kingdom_default import defer_for_kingdom
-from handlers.ui import EmbedColors, card_files, render_card
+from handlers.ui import EmbedColors, card_file, render_card
 
 logger = logging.getLogger(__name__)
 
 MAX_KINGDOM_NUMBER = 99999
-# /scout always shows this many players: one card, no paging.
-SCOUT_PLAYERS = ranking_card_renderer.MAX_SCOUT_ROWS
+# /scout shows this many players unless the command asks for another number.
+SCOUT_DEFAULT_PLAYERS = scout_card_renderer.DEFAULT_SCOUT_PLAYERS
+SCOUT_MAX_PLAYERS = scout_card_renderer.MAX_SCOUT_PLAYERS
+# What the badges on a scout card mean; shown above the first picture.
+SCOUT_CARD_LEGEND = (
+    "Under each player is the Arena defense: hero level and stars, exclusive weapon, hero gear "
+    "(`+` is enhancement, red once past +100; the corner number is mastery)."
+)
 
 
 class PlayerInfoHandler:
@@ -38,9 +44,10 @@ class PlayerInfoHandler:
     RENDER_CONCURRENCY = 2
     MYSTIC_TRIAL_BOARD_TYPE = 20
     SCOUT_BOARD_TYPE = MYSTIC_TRIAL_BOARD_TYPE
-    SCOUT_PLAYERS = SCOUT_PLAYERS
-    # The card is posted after this long, with or without the players' profiles.
-    SCOUT_PROFILE_SECONDS = 8.0
+    SCOUT_DEFAULT_PLAYERS = SCOUT_DEFAULT_PLAYERS
+    SCOUT_MAX_PLAYERS = SCOUT_MAX_PLAYERS
+    # The report is posted after this long, with or without the players' profiles and lineups.
+    SCOUT_LOOKUP_SECONDS = 8.0
 
     def __init__(
         self,
@@ -78,15 +85,19 @@ class PlayerInfoHandler:
 
         @self._bot.tree.command(
             name="scout",
-            description=f"Top {SCOUT_PLAYERS} Mystic Trial players of a kingdom: Town Center, power and score",
+            description="Top Mystic Trial players of a kingdom: power, Arena heroes and their gear",
         )
-        @app_commands.describe(kingdom="Kingdom number. Leave empty to use this server's kingdom")
+        @app_commands.describe(
+            kingdom="Kingdom number. Leave empty to use this server's kingdom",
+            top=f"How many top players to show, 1 to {SCOUT_MAX_PLAYERS}. Leave empty for {SCOUT_DEFAULT_PLAYERS}",
+        )
         async def scout_kingdom(
             interaction: discord.Interaction,
             kingdom: Optional[app_commands.Range[int, 1, MAX_KINGDOM_NUMBER]] = None,
+            top: app_commands.Range[int, 1, SCOUT_MAX_PLAYERS] = SCOUT_DEFAULT_PLAYERS,
         ):
             """Scout top Mystic Trial players in a kingdom."""
-            await self._handle_scout_slash(interaction, kingdom)
+            await self._handle_scout_slash(interaction, kingdom, top)
 
     async def _handle_player_stats_slash(self, interaction: discord.Interaction, player_id: str):
         """
@@ -239,19 +250,25 @@ class PlayerInfoHandler:
                 )
             )
 
-    async def _handle_scout_slash(self, interaction: discord.Interaction, kingdom_number: int | None = None):
-        """Post the scout report of a kingdom: one card, no controls.
+    async def _handle_scout_slash(
+        self,
+        interaction: discord.Interaction,
+        kingdom_number: int | None = None,
+        top: int = SCOUT_DEFAULT_PLAYERS,
+    ):
+        """Post the scout report of a kingdom: picture cards, no controls.
 
         Without a kingdom the server's kingdom is used. Discord enforces the option
-        range, but the value is validated again before deferring and rejected privately.
+        ranges, but the values are validated again before deferring and rejected privately.
         """
+        problem = None
         if kingdom_number is not None and not 1 <= kingdom_number <= MAX_KINGDOM_NUMBER:
+            problem = ("⚠️ Invalid Kingdom Number", f"Kingdom number must be between 1 and {MAX_KINGDOM_NUMBER}.")
+        elif not 1 <= top <= self.SCOUT_MAX_PLAYERS:
+            problem = ("⚠️ Invalid Number of Players", f"`top` must be between 1 and {self.SCOUT_MAX_PLAYERS}.")
+        if problem is not None:
             await interaction.response.send_message(
-                embed=discord.Embed(
-                    title="⚠️ Invalid Kingdom Number",
-                    description=f"Kingdom number must be between 1 and {MAX_KINGDOM_NUMBER}.",
-                    color=EmbedColors.WARNING,
-                ),
+                embed=discord.Embed(title=problem[0], description=problem[1], color=EmbedColors.WARNING),
                 ephemeral=True,
             )
             return
@@ -278,8 +295,9 @@ class PlayerInfoHandler:
             return
 
         logger.info(
-            "Scout command for kingdom %s requested by %s in guild %s",
+            "Scout command for kingdom %s (top %s) requested by %s in guild %s",
             kingdom_number,
+            top,
             interaction.user.id,
             getattr(getattr(interaction, "guild", None), "id", None),
         )
@@ -288,7 +306,7 @@ class PlayerInfoHandler:
             board_result = await self._kingshot_data_service.get_kingdom_board(
                 self.SCOUT_BOARD_TYPE,
                 kingdom_number,
-                limit=self.SCOUT_PLAYERS,
+                limit=top,
                 resolve=True,
             )
             if not board_result.get("success"):
@@ -301,7 +319,7 @@ class PlayerInfoHandler:
                 await reply.fail(embed)
                 return
 
-            entries = self._extract_leaderboard_entries(board_result.get("data"))[: self.SCOUT_PLAYERS]
+            entries = self._extract_leaderboard_entries(board_result.get("data"))[:top]
             if not entries:
                 await reply.fail(
                     discord.Embed(
@@ -312,20 +330,15 @@ class PlayerInfoHandler:
                 )
                 return
 
-            profiles = await self._scout_profiles(entries)
+            profiles, lineups = await self._scout_lookups(entries)
             players = [
-                self._scout_player(entry, profile, index, kingdom_number)
-                for index, (entry, profile) in enumerate(zip(entries, profiles))
+                self._scout_player(entry, profile, index, kingdom_number, heroes)
+                for index, (entry, profile, heroes) in enumerate(zip(entries, profiles, lineups))
             ]
-            card = await render_card(
-                ranking_card_renderer.render_scout_card,
-                f"Kingdom {kingdom_number} · Scout report",
-                [player["row"] for player in players],
-                note=f"Mystic Trial top {len(players)}",
-            )
+            cards = await self._render_scout_cards(kingdom_number, [player["row"] for player in players])
             await reply.send(
-                embed=self._build_scout_embed(kingdom_number, players, pictures=bool(card)),
-                files=card_files(card, ranking_card_renderer.SCOUT_FILENAME),
+                embeds=self._build_scout_embeds(kingdom_number, players, pictures=len(cards)),
+                files=[card_file(card, scout_card_renderer.card_filename(index)) for index, card in enumerate(cards)],
             )
             logger.info("Successfully sent scout report for kingdom %s", kingdom_number)
 
@@ -339,28 +352,38 @@ class PlayerInfoHandler:
                 )
             )
 
-    async def _scout_profiles(self, entries: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
-        """The profile of each board entry, or None where it could not be loaded in time.
+    async def _scout_lookups(
+        self, entries: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any] | None], list[list[Any] | None]]:
+        """The profile and the Arena lineup of each board entry; None where one did not load in time.
 
-        The board names the players and their alliances but not their Town Center level
-        or power, so each player needs one profile request. They run together, and the
-        report is not held up by a slow one: its row is then drawn without those columns.
+        The board names the players and their alliances but not their Town Center level,
+        power or heroes, so each player needs a profile request and an Arena request.
+        They all run together, and the report is not held up by a slow one: that
+        player is then drawn without the columns or the lineup it would have filled.
         """
-        tasks = [asyncio.create_task(self._scout_profile(entry)) for entry in entries]
+        profile_tasks = [asyncio.create_task(self._scout_profile(entry)) for entry in entries]
+        lineup_tasks = [
+            asyncio.create_task(self._scout_heroes(entry, profile_task))
+            for entry, profile_task in zip(entries, profile_tasks)
+        ]
+        tasks = [*profile_tasks, *lineup_tasks]
         if not tasks:
-            return []
-        _, unfinished = await asyncio.wait(tasks, timeout=self.SCOUT_PROFILE_SECONDS)
-        profiles: list[dict[str, Any] | None] = []
+            return [], []
+        _, unfinished = await asyncio.wait(tasks, timeout=self.SCOUT_LOOKUP_SECONDS)
+        results: list[Any] = []
         for task in tasks:
             if task in unfinished:
                 task.cancel()
-                profiles.append(None)
+                results.append(None)
+            elif task.cancelled():
+                results.append(None)
             elif task.exception() is not None:
-                logger.warning("Scout profile lookup failed", exc_info=task.exception())
-                profiles.append(None)
+                logger.warning("Scout lookup failed", exc_info=task.exception())
+                results.append(None)
             else:
-                profiles.append(task.result())
-        return profiles
+                results.append(task.result())
+        return results[: len(entries)], results[len(entries) :]
 
     async def _scout_profile(self, entry: dict[str, Any]) -> dict[str, Any] | None:
         profile = entry.get("player")
@@ -370,6 +393,43 @@ class PlayerInfoHandler:
         fid = self._extract_entry_fid(entry)
         return await self._get_kingshot_data_player(str(fid) if fid is not None else None, uid=uid)
 
+    async def _scout_heroes(self, entry: dict[str, Any], profile_lookup: "asyncio.Task") -> list[Any] | None:
+        """The Arena defense of a board entry. The Arena is keyed by the internal UID:
+        the board normally has it, otherwise it is taken from the player's profile."""
+        embedded = entry.get("player") if isinstance(entry.get("player"), dict) else None
+        uid = self._extract_player_uid(entry, embedded)
+        if uid is None:
+            try:
+                profile = await profile_lookup
+            except Exception:
+                # The profile lookup reports its own failure.
+                return None
+            uid = self._extract_player_uid({}, profile)
+        return await self._fetch_arena_heroes(uid)
+
+    async def _render_scout_cards(
+        self, kingdom_number: int, rows: list[scout_card_renderer.ScoutPlayer]
+    ) -> list[bytes]:
+        """The report's pictures, or none at all when one of them cannot be drawn."""
+        cards: list[bytes] = []
+        shown = 0
+        chunks = scout_card_renderer.split_players(rows)
+        for chunk in chunks:
+            async with self._render_semaphore:
+                card = await render_card(
+                    scout_card_renderer.render_scout_card,
+                    f"Kingdom {kingdom_number} · Scout report",
+                    chunk,
+                    note=f"Mystic Trial top {len(rows)}",
+                    count=len(chunk) if len(chunks) == 1 else f"{shown + 1}–{shown + len(chunk)}",
+                    assets=self.ASSET_DIRS,
+                )
+            if card is None:
+                return []
+            cards.append(card)
+            shown += len(chunk)
+        return cards
+
     @classmethod
     def _scout_player(
         cls,
@@ -377,10 +437,12 @@ class PlayerInfoHandler:
         profile: dict[str, Any] | None,
         index: int,
         kingdom_number: int,
+        heroes: list[Any] | None = None,
     ) -> dict[str, Any]:
         """One player of the report: the card row and the Governor ID.
 
-        Rank and score are the board's; a profile only adds what the board lacks.
+        Rank and score are the board's; a profile only adds what the board lacks, and
+        ``heroes`` is the Arena lineup as the Data API returned it.
         """
         profile = profile or {}
         data = cls._build_player_data_from_kingshot(profile, entry, kingdom_number)
@@ -389,30 +451,38 @@ class PlayerInfoHandler:
             {},
         )
         rank = entry.get("rank")
-        score = as_number(entry.get("score"))
         level = as_number(data.get("level"))
         power = as_number(profile.get("power"))
-        row = ranking_card_renderer.ScoutRow(
+        row = scout_card_renderer.ScoutPlayer(
             name=str(data.get("name") or "Unknown player"),
             rank=rank if isinstance(rank, int) and not isinstance(rank, bool) else index + 1,
             tag=str(alliance.get("abbr") or ""),
             town_center=town_center_label(int(level)) if level is not None and level > 0 else "",
             power=compact_number(power) if power is not None and power > 0 else "",
             score=cls._format_number(entry["score"]) if entry.get("score") is not None else "",
-            value=score,
+            heroes=scout_card_renderer.lineup_from_arena(heroes),
         )
         return {"row": row, "player_id": data["playerId"] if data["playerId"] != "Unavailable" else None}
 
     @staticmethod
-    def _build_scout_embed(kingdom_number: int, players: list[dict[str, Any]], *, pictures: bool) -> discord.Embed:
-        """The report's embed. With ``pictures`` the ranking is on the attached card."""
+    def _build_scout_embeds(kingdom_number: int, players: list[dict[str, Any]], *, pictures: int) -> list[discord.Embed]:
+        """The report's embeds: one per picture, or a single one that lists the players as text.
+
+        The first embed carries the title and the Governor IDs, the last one the footer.
+        """
         embed = discord.Embed(
             title=f"🔎 Scout Report · Kingdom {kingdom_number}",
             description=f"**Mystic Trial · top {len(players)}**",
             color=EmbedColors.INFO,
         )
+        embeds = [embed]
         if pictures:
-            embed.set_image(url=f"attachment://{ranking_card_renderer.SCOUT_FILENAME}")
+            embed.description += f"\n{SCOUT_CARD_LEGEND}"
+            embed.set_image(url=f"attachment://{scout_card_renderer.card_filename(0)}")
+            for index in range(1, pictures):
+                more = discord.Embed(color=EmbedColors.INFO)
+                more.set_image(url=f"attachment://{scout_card_renderer.card_filename(index)}")
+                embeds.append(more)
         else:
             lines = []
             for player in players:
@@ -427,8 +497,8 @@ class PlayerInfoHandler:
         ids = [f"#{player['row'].rank} `{player['player_id']}`" for player in players if player["player_id"]]
         if ids:
             embed.add_field(name="Governor IDs", value=" · ".join(ids)[:1024], inline=False)
-        embed.set_footer(text="/player with a Governor ID opens a profile · /leaderboard has the full ranking")
-        return embed
+        embeds[-1].set_footer(text="/player with a Governor ID opens a profile · /leaderboard has the full ranking")
+        return embeds
 
     @staticmethod
     async def _return_profile(profile: dict[str, Any]) -> dict[str, Any]:

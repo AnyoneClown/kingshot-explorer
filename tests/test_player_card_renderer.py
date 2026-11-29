@@ -130,6 +130,18 @@ def test_hero_level_badge_overlays_portrait_without_resizing(tmp_path):
     assert leveled_image.pixels[bottom_left : bottom_left + 3] != plain_image.pixels[bottom_left : bottom_left + 3]
 
 
+def test_hero_level_is_the_training_level_when_that_is_higher(tmp_path):
+    assets = _assets(tmp_path)
+    _png(assets.heroes / "50024.png", (200, 200, 200, 255), size=(76, 134))
+
+    # A hero in the training camp reports lv 1 and its real level in training_lev.
+    trained = card_renderer.render_player_card([{"id": 50024, "lv": 1, "training_lev": 80}], None, assets)
+    leveled = card_renderer.render_player_card([{"id": 50024, "lv": 80, "training_lev": None}], None, assets)
+    low = card_renderer.render_player_card([{"id": 50024, "lv": 1}], None, assets)
+
+    assert trained.png == leveled.png != low.png
+
+
 def test_unknown_or_corrupt_hero_images_are_skipped(tmp_path):
     assets = _assets(tmp_path)
     (assets.heroes / "50001.png").write_bytes(b"not a png")

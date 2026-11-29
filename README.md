@@ -55,7 +55,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   comparisons and a KvK prep dossier.
 - Gift code polling and auto-redemption for registered players.
 - Searchable kingdom rosters for managers, with enabled/disabled filters.
-- Scout reports and KvK history as single picture cards, without controls.
+- Scout reports (top players with their Arena lineups) and KvK history as picture cards,
+  without controls.
 - Accounts added later get the codes that are still active.
 - Reminders in the server's timezone, with save previews and edit/cancel controls.
 - Unified player profile storage in a single players table.
@@ -337,11 +338,17 @@ Additional commands are provided by translation, event, player info, KVK, and da
   governor gear strip (equipment with its charms; "Equipment hidden" when the player
   hides it). Lookups use the KingShot Data API; when it is unavailable the bot says so
   instead of reporting the player as not found.
-- `/scout [kingdom]` posts one card with the top 5 Mystic Trial players of a kingdom:
-  rank, alliance tag and name, Town Center level, power and trial stages. It has no
-  controls; `/player` opens a profile and `/leaderboard` the full ranking. Town Center
-  and power come from one profile request per player (run together, 8 seconds at most);
-  a row whose profile is missing shows `–` there.
+- `/scout [kingdom] [top]` posts the top Mystic Trial players of a kingdom as picture
+  cards: rank, alliance tag and name, Town Center level, power and trial stages, and
+  under each player the Arena defense — five heroes with level and stars, the exclusive
+  weapon with its level and the hero gear with its enhancement and mastery levels. `top`
+  is 1 to 10 players and 5 when left empty; a picture holds five players at most, so a
+  top 10 is two pictures in one message. It has no controls; `/player` opens a profile
+  and `/leaderboard` the full ranking. Town Center, power and the lineup come from one
+  profile request and one Arena request per player (run together, 8 seconds at most); a
+  player whose profile is missing shows `–` in those columns, and one whose lineup is
+  missing says so. Governor gear is not shown: the Data API serves it only on a `full`
+  profile read, which the bot never makes (see `docs/kingshot-data-api.md`).
 - `/leaderboard` shows the game's rankings as a picture card: Personal Power, Kill Count,
   Alliance Power and Kills, Town Center Level, hero, pet and master power, Island
   Prosperity, Rebel Conquest, Mystic Trial and the six trial towers. `board` picks the
@@ -384,8 +391,8 @@ docker compose up -d translator-bot-local
 - `/kvk` draws a kingdom's history as a card and a comparison as a card with one row per
   metric and the better side highlighted; the prep dossier draws top alliances, top
   power and top kills of both kingdoms in two columns on one scale; `/scout` draws its
-  top-5 report and `/leaderboard` any ranking board, with bars on the scale of the
-  board's first place.
+  report with the players' Arena lineups (`services/scout_card_renderer.py`) and
+  `/leaderboard` any ranking board, with bars on the scale of the board's first place.
   Player and alliance names are drawn in Latin, Cyrillic, Greek, Chinese, Japanese,
   Korean and Thai; characters outside those (emoji, Arabic and other scripts that need
   shaping) are left out, and a name with none left is labeled as unsupported.

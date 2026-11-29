@@ -175,7 +175,9 @@ def build_hero_loadouts(heroes: Iterable[Any], assets: AssetDirs) -> list[dict[s
         hero_id = hero.get("id")
         if hero_id in (None, ""):
             continue
-        portrait = _hero_portrait(str(assets.heroes / f"{hero_id}.png"), _coerce_level(hero.get("lv")))
+        # A hero in the training camp reports ``lv`` 1 and its real level in ``training_lev``.
+        level = max(_coerce_level(hero.get("lv")), _coerce_level(hero.get("training_lev")))
+        portrait = _hero_portrait(str(assets.heroes / f"{hero_id}.png"), level)
         if portrait is None:
             continue
         loadouts.append(
