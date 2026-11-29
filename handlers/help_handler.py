@@ -38,7 +38,7 @@ SECTIONS = (
         False,
         (
             ("player", "a player's profile: stats, heroes and governor gear"),
-            ("scout", "the top 5 Mystic Trial players of a kingdom"),
+            ("scout", "a kingdom's top Mystic Trial players with their Arena heroes and hero gear"),
             ("leaderboard", "rankings: power, kills, alliances, trials"),
             ("kvk", "a kingdom's KvK history, or two kingdoms compared"),
             ("calendar", "the kingdom's events today, this week and next week"),
