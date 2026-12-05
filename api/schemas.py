@@ -26,7 +26,9 @@ class ApiModel(BaseModel):
 
 
 class Me(ApiModel):
-    email: str
+    id: str
+    name: str
+    role: str  # "admin" or "user"
 
 
 class DayCount(ApiModel):
@@ -89,7 +91,8 @@ class PlayerRow(ApiModel):
     enabled: bool
     created_at: Timestamp
     updated_at: Timestamp
-    added_by_id: str
+    # Who added the player: for admins only.
+    added_by_id: str | None
     added_by_name: str | None
 
 
@@ -112,7 +115,8 @@ class RedemptionRow(ApiModel):
     code: str
     player_id: str
     player_name: str | None
-    user_id: str
+    # Who asked for the redemption and where: for admins only.
+    user_id: str | None
     guild_id: str | None
     success: bool
     error_code: str | None
@@ -121,17 +125,18 @@ class RedemptionRow(ApiModel):
 
 
 class Totals(ApiModel):
-    users: int
-    users_active_7d: int = Field(alias="usersActive7d")
-    guilds: int
     players: int
     players_enabled: int
     codes: int
     codes_active: int
     codes_pending: int
-    reminders_active: int
-    reminders_failing: int
-    translations: int
+    # The rest is for admins; a user gets null.
+    users: int | None = None
+    users_active_7d: int | None = Field(default=None, alias="usersActive7d")
+    guilds: int | None = None
+    reminders_active: int | None = None
+    reminders_failing: int | None = None
+    translations: int | None = None
     redemptions_30d: int = Field(alias="redemptions30d")
     redemptions_ok_30d: int = Field(alias="redemptionsOk30d")
 

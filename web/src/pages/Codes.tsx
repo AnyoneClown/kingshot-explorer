@@ -8,6 +8,7 @@ import { CodeStatus, isExpired } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { dateTime, errorNote, num, percent, plural } from "../format";
+import { useIsAdmin } from "../me";
 
 const COLUMNS: Column<CodeRow>[] = [
   { key: "code", header: "Код", sort: (code) => code.code.toLowerCase(), render: (code) => <span className="primary">{code.code}</span> },
@@ -105,6 +106,7 @@ export function CodesPage() {
 
 function CodeDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const { data, error, reload } = useApi<CodeDetail>(`/codes/${encodeURIComponent(id)}`);
+  const admin = useIsAdmin();
   const code = data?.code.code === id ? data.code : undefined;
   const total = code ? code.ok + code.failed : 0;
 
@@ -159,24 +161,28 @@ function CodeDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             </ul>
           )}
 
-          <h3>Оголошення в Discord, {num(data.announcements.length)}</h3>
-          {data.announcements.length === 0 ? (
-            <p className="count">Бот не публікував оголошень про цей код.</p>
-          ) : (
-            <ul className="mini">
-              {data.announcements.map((entry) => (
-                <li key={entry.channelId}>
-                  <div className="line">
-                    <span>
-                      канал <CopyId value={entry.channelId} />
-                    </span>
-                    <span className="right">
-                      <When iso={entry.createdAt} />
-                    </span>
-                  </div>
-                </li>
-              ))}
-            </ul>
+          {admin && (
+            <>
+              <h3>Оголошення в Discord, {num(data.announcements.length)}</h3>
+              {data.announcements.length === 0 ? (
+                <p className="count">Бот не публікував оголошень про цей код.</p>
+              ) : (
+                <ul className="mini">
+                  {data.announcements.map((entry) => (
+                    <li key={entry.channelId}>
+                      <div className="line">
+                        <span>
+                          канал <CopyId value={entry.channelId} />
+                        </span>
+                        <span className="right">
+                          <When iso={entry.createdAt} />
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
         </>
       )}

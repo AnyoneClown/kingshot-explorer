@@ -7,7 +7,7 @@ import pytest
 import pytest_asyncio
 
 from api.app import create_app
-from api.auth import AccessSettings
+from api.auth import AuthSettings, DiscordAuth
 from db.models import (
     CommandUsageDaily,
     GiftCode,
@@ -25,19 +25,28 @@ NOW = datetime.now(timezone.utc)
 TODAY = NOW.date()
 ANNA, BORYS, NOBODY = 111111111111111111, 222222222222222222, 333333333333333333
 FKA_SERVER, QUIET_SERVER = 900000000000000001, 900000000000000002
+ANNOUNCE_CHANNEL, ANNOUNCE_MESSAGE = 555000000000000001, 777000000000000001
 
 
 def ago(**delta) -> datetime:
     return NOW - timedelta(**delta)
 
 
-class SignedIn:
-    """Access has already let the request through."""
+SITE = "https://kingshot.test"
+AUTH = DiscordAuth(
+    AuthSettings(client_id="1", client_secret="secret", public_url=SITE, admin_ids=frozenset({ANNA}))
+)
+# What a page of the site sends with a change.
+FROM_SITE = {"Origin": SITE}
 
-    settings = AccessSettings(team_domain="https://kingshot.cloudflareaccess.com", audience="aud")
 
-    async def authenticate(self, token, *, local=False):
-        return "admin@example.com"
+def client(db, who: int | None, *, site_dir=None) -> httpx.AsyncClient:
+    """A browser on the site: signed in as ``who`` (Anna is the admin), or not at all."""
+    app = create_app(db=db, auth=AUTH, site_dir=site_dir)
+    browser = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=SITE)
+    if who is not None:
+        browser.cookies.set(AUTH.session_cookie, AUTH.issue_session(AUTH.user(who, "someone")))
+    return browser
 
 
 def redemption(code, player, *, user=ANNA, ok=True, error=None, message=None, when=None, guild=FKA_SERVER):
@@ -98,7 +107,9 @@ async def seed(db: SqliteDb) -> None:
                 redemption("FRESH2026", "1003", user=BORYS, ok=False, error="40014", message="CDK NOT FOUND."),
                 redemption("FRESH2026", "1001", when=ago(days=2), guild=None),
                 redemption("OLDCODE", "1001", when=ago(days=45)),
-                GiftCodeAnnouncement(gift_code="FRESH2026", channel_id=555, message_id=777, created_at=ago(days=1)),
+                GiftCodeAnnouncement(
+                    gift_code="FRESH2026", channel_id=ANNOUNCE_CHANNEL, message_id=ANNOUNCE_MESSAGE, created_at=ago(days=1)
+                ),
                 CommandUsageDaily(usage_date=TODAY, guild_id=FKA_SERVER, command_name="gift", uses=7),
                 CommandUsageDaily(usage_date=TODAY - timedelta(days=3), guild_id=FKA_SERVER, command_name="scout", uses=2),
                 CommandUsageDaily(usage_date=TODAY - timedelta(days=60), guild_id=FKA_SERVER, command_name="gift", uses=40),
@@ -126,16 +137,28 @@ async def seed(db: SqliteDb) -> None:
 
 
 @pytest_asyncio.fixture
-async def api():
+async def db():
     db = database()
     await seed(db)
-    app = create_app(db=db, verifier=SignedIn(), site_dir=None)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kingshot.test") as client:
-        yield client
+    return db
 
 
-async def get(client: httpx.AsyncClient, path: str, **params):
-    response = await client.get(f"/api{path}", params=params)
+@pytest_asyncio.fixture
+async def api(db):
+    """The site as the admin sees it."""
+    async with client(db, ANNA) as browser:
+        yield browser
+
+
+@pytest_asyncio.fixture
+async def as_user(db):
+    """The site as any other signed-in Discord account sees it."""
+    async with client(db, BORYS) as browser:
+        yield browser
+
+
+async def get(browser: httpx.AsyncClient, path: str, **params):
+    response = await browser.get(f"/api{path}", params=params)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -255,7 +278,9 @@ async def test_code_page_groups_failures_by_reason(api):
         {"errorCode": "40007", "count": 2, "sample": "TIME ERROR."},
         {"errorCode": "40014", "count": 1, "sample": "CDK NOT FOUND."},
     ]
-    assert [(entry["channelId"], entry["messageId"]) for entry in detail["announcements"]] == [("555", "777")]
+    assert [(entry["channelId"], entry["messageId"]) for entry in detail["announcements"]] == [
+        (str(ANNOUNCE_CHANNEL), str(ANNOUNCE_MESSAGE))
+    ]
 
 
 @pytest.mark.asyncio
@@ -341,15 +366,15 @@ async def test_search_finds_people_players_codes_and_servers(api):
 
 
 @pytest.mark.asyncio
-async def test_the_api_only_reads_and_is_never_cached(api):
+async def test_answers_are_never_cached_and_unknown_changes_are_refused(api):
     answer = await api.get("/api/users")
     assert answer.headers["cache-control"] == "no-store"
     assert answer.headers["x-content-type-options"] == "nosniff"
 
     for method in ("POST", "PUT", "PATCH", "DELETE"):
-        refused = await api.request(method, f"/api/users/{ANNA}")
+        refused = await api.request(method, f"/api/users/{ANNA}", headers=FROM_SITE)
         assert refused.status_code == 405, method
-        assert refused.json() == {"error": "Method not allowed"}
+        assert (await api.request(method, "/api/nothing", headers=FROM_SITE)).status_code == 405, method
     assert len(await get(api, "/users")) == 3
 
 
@@ -361,12 +386,170 @@ async def test_a_database_failure_is_reported_without_details():
 
             raise OperationalError("SELECT secret", {}, Exception("password=hunter2"))
 
-    app = create_app(db=Broken(), verifier=SignedIn(), site_dir=None)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kingshot.test") as client:
-        response = await client.get("/api/users")
+    async with client(Broken(), ANNA) as browser:
+        response = await browser.get("/api/users")
 
     assert response.status_code == 503
     assert response.json() == {"error": "The database did not answer. Try again in a moment."}
+
+
+# --- what a user (not an admin) gets ---------------------------------------------------
+
+ADMIN_ONLY = ["/users", f"/users/{ANNA}", "/servers", f"/servers/{FKA_SERVER}", "/reminders", "/translations"]
+FOR_EVERYONE = [
+    "/me", "/overview", "/players", "/players?q=dragon&sort=name", "/players/1001", "/players/1003", "/codes",
+    "/codes/FRESH2026", "/redemptions", "/redemptions?player=1003", "/search?q=anna", "/search?q=dragon",
+    f"/search?q={ANNA}", "/search?q=830",
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ADMIN_ONLY)
+async def test_accounts_servers_reminders_and_message_text_are_for_admins(as_user, path, db):
+    response = await as_user.get(f"/api{path}")
+
+    assert (response.status_code, response.json()) == (403, {"error": "Admins only"})
+    async with client(db, None) as signed_out:
+        assert (await signed_out.get(f"/api{path}")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_nobody_signed_out_reads_anything(db):
+    async with client(db, None) as signed_out:
+        for path in FOR_EVERYONE:
+            assert (await signed_out.get(f"/api{path}")).status_code == 401, path
+
+
+@pytest.mark.asyncio
+async def test_a_user_sees_game_data_without_anything_about_discord_accounts_or_servers(as_user):
+    private = [
+        str(ANNA), str(NOBODY), "anna", "Anna K", "quiet_one",
+        str(FKA_SERVER), str(QUIET_SERVER), str(ANNOUNCE_CHANNEL), str(ANNOUNCE_MESSAGE),
+        "Bear trap", "Missing Access", "Привіт", "Europe/Kyiv",
+    ]
+    for path in FOR_EVERYONE:
+        response = await as_user.get(f"/api{path}")
+        assert response.status_code == 200, path
+        if path == "/search?q=anna" or path == f"/search?q={ANNA}":
+            assert response.json() == {"users": [], "players": [], "codes": [], "guilds": []}
+        if path == "/me":
+            assert response.json() == {"id": str(BORYS), "name": "someone", "role": "user"}
+            continue
+        text = response.text
+        for secret in [*private, str(BORYS), "borys"]:
+            assert secret not in text, f"{secret!r} in {path}"
+
+
+@pytest.mark.asyncio
+async def test_a_users_overview_has_only_the_game_side(as_user):
+    overview = await get(as_user, "/overview")
+
+    assert overview["totals"] == {
+        "players": 4,
+        "playersEnabled": 3,
+        "codes": 2,
+        "codesActive": 1,
+        "codesPending": 1,
+        "users": None,
+        "usersActive7d": None,
+        "guilds": None,
+        "remindersActive": None,
+        "remindersFailing": None,
+        "translations": None,
+        "redemptions30d": 5,
+        "redemptionsOk30d": 2,
+    }
+    assert (overview["commands"], overview["failingReminders"], overview["recentUsers"]) == ([], [], [])
+    assert len(overview["recentCodes"]) == 2 and len(overview["redemptionsByDay"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_user_gets_players_but_not_who_added_them(as_user, api):
+    mine = (await get(as_user, "/players/1003"))["player"]
+    theirs = (await get(api, "/players/1003"))["player"]
+
+    assert (mine["name"], mine["addedById"], mine["addedByName"]) == ("Zed 100%", None, None)
+    assert (theirs["addedById"], theirs["addedByName"]) == (str(BORYS), "borys")
+    # Searching by the name of who added a player works for the admin only.
+    assert (await get(as_user, "/players", q="borys"))["total"] == 0
+    assert (await get(api, "/players", q="borys"))["total"] == 2
+    redemption = (await get(as_user, "/redemptions", player="1003"))["rows"][0]
+    assert (redemption["userId"], redemption["guildId"], redemption["playerName"]) == (None, None, "Zed 100%")
+    assert (await get(as_user, "/codes/FRESH2026"))["announcements"] == []
+    assert (await get(as_user, "/search", q="830"))["guilds"] == []
+
+
+# --- what an admin can change ----------------------------------------------------------
+
+
+async def stored(db, model, **where):
+    from sqlalchemy import select
+
+    async with db.session() as session:
+        return (await session.execute(select(model).filter_by(**where))).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_an_admin_switches_code_redemption_for_a_player_off_and_on(api, db):
+    off = await api.patch("/api/players/1001", json={"enabled": False}, headers=FROM_SITE)
+
+    assert off.status_code == 200
+    assert (off.json()["playerId"], off.json()["enabled"], off.json()["addedByName"]) == ("1001", False, "Anna K")
+    assert (await stored(db, RegisteredPlayer, player_id="1001")).enabled is False
+    assert (await get(api, "/players", state="off"))["total"] == 2
+
+    again = await api.patch("/api/players/1001", json={"enabled": False}, headers=FROM_SITE)
+    on = await api.patch("/api/players/1001", json={"enabled": True}, headers=FROM_SITE)
+    assert (again.json()["enabled"], on.json()["enabled"]) == (False, True)
+    assert (await stored(db, RegisteredPlayer, player_id="1001")).enabled is True
+
+
+@pytest.mark.asyncio
+async def test_a_change_to_a_player_needs_a_player_and_a_clear_answer(api, db):
+    missing = await api.patch("/api/players/9999", json={"enabled": False}, headers=FROM_SITE)
+    vague = await api.patch("/api/players/1001", json={"enabled": "maybe"}, headers=FROM_SITE)
+    empty = await api.patch("/api/players/1001", json={}, headers=FROM_SITE)
+
+    assert (missing.status_code, vague.status_code, empty.status_code) == (404, 422, 422)
+    assert (await stored(db, RegisteredPlayer, player_id="1001")).enabled is True
+
+
+@pytest.mark.asyncio
+async def test_an_admin_cancels_a_reminder_for_good(api, db):
+    reminder = await stored(db, ScheduledReminder, message="Bear trap")
+
+    cancelled = await api.post(f"/api/reminders/{reminder.id}/cancel", headers=FROM_SITE)
+    again = await api.post(f"/api/reminders/{reminder.id}/cancel", headers=FROM_SITE)
+
+    assert cancelled.status_code == 200 and again.status_code == 200
+    assert (cancelled.json()["message"], cancelled.json()["isActive"], again.json()["isActive"]) == (
+        "Bear trap", False, False,
+    )
+    assert (await stored(db, ScheduledReminder, message="Bear trap")).is_active is False
+    assert (await get(api, "/overview"))["totals"]["remindersActive"] == 0
+    for unknown in ("999999", "abc"):
+        assert (await api.post(f"/api/reminders/{unknown}/cancel", headers=FROM_SITE)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_only_an_admin_on_the_site_itself_can_change_anything(api, as_user, db):
+    reminder = await stored(db, ScheduledReminder, message="Bear trap")
+    changes = [
+        ("PATCH", "/api/players/1001", {"enabled": False}),
+        ("POST", f"/api/reminders/{reminder.id}/cancel", None),
+    ]
+    for method, path, body in changes:
+        as_a_user = await as_user.request(method, path, json=body, headers=FROM_SITE)
+        assert (as_a_user.status_code, as_a_user.json()) == (403, {"error": "Admins only"}), path
+        async with client(db, None) as signed_out:
+            assert (await signed_out.request(method, path, json=body, headers=FROM_SITE)).status_code == 401, path
+        # The admin's own browser, made to send the change by a page of another site.
+        for origin in ({}, {"Origin": "https://evil.example"}):
+            forged = await api.request(method, path, json=body, headers=origin)
+            assert (forged.status_code, forged.json()) == (403, {"error": "Cross-site request refused"}), path
+
+    assert (await stored(db, RegisteredPlayer, player_id="1001")).enabled is True
+    assert (await stored(db, ScheduledReminder, message="Bear trap")).is_active is True
 
 
 # --- the built site --------------------------------------------------------------------
@@ -374,15 +557,15 @@ async def test_a_database_failure_is_reported_without_details():
 
 @pytest_asyncio.fixture
 async def site(tmp_path):
+    """The built site as a visitor who has not signed in gets it: the page holds no data."""
     built = tmp_path / "dist"
     (built / "assets").mkdir(parents=True)
     (built / "index.html").write_text("<!doctype html><title>FKA</title>")
     (built / "assets" / "app-abc123.js").write_text("console.log('fka')")
     (built / "favicon.svg").write_text("<svg/>")
     (tmp_path / "secret.txt").write_text("outside the site")
-    app = create_app(db=SqliteDb(), verifier=SignedIn(), site_dir=built)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kingshot.test") as client:
-        yield client
+    async with client(SqliteDb(), None, site_dir=built) as browser:
+        yield browser
 
 
 @pytest.mark.asyncio
@@ -406,7 +589,7 @@ async def test_built_files_are_served_and_hashed_ones_are_cached(site):
 
     assert (no_icon.status_code, head.status_code, head.text) == (404, 200, "")
     assert script.text == "console.log('fka')"
-    assert script.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert script.headers["cache-control"] == "public, max-age=31536000, immutable"
     assert icon.text == "<svg/>" and icon.headers["cache-control"] == "no-store"
     assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"
 
@@ -425,3 +608,4 @@ async def test_unknown_api_addresses_do_not_fall_through_to_the_page(site):
 
     assert response.status_code == 404
     assert response.json() == {"error": "Not found"}
+    assert (await site.get("/api/players")).status_code == 401

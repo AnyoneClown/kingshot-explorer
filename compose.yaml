@@ -61,6 +61,9 @@ services:
       dockerfile: Dockerfile
     container_name: kingshot-web
     env_file:
+      # Optional: a place for the site's Discord client secret alone. .env.local wins.
+      - path: .env
+        required: false
       - .env.local
     command:
       - uvicorn

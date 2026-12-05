@@ -6,16 +6,22 @@ import { Failure, Loading, Ratio, When } from "../components/bits";
 import { CommandBars, DailyRedemptions, RedemptionLegend } from "../components/charts";
 import { CodeStatus, reminderSchedule } from "../components/domain";
 import { num, percent, plural } from "../format";
+import { useIsAdmin } from "../me";
 
 export function OverviewPage() {
   const { data, error, reload } = useApi<Overview>("/overview");
+  const admin = useIsAdmin();
 
   return (
     <main className="page">
       <div className="page-head">
         <div>
           <h1>Огляд</h1>
-          <p>Що бот зробив за останній місяць і що зараз потребує уваги.</p>
+          <p>
+            {admin
+              ? "Що бот зробив за останній місяць і що зараз потребує уваги."
+              : "Подарункові коди KingShot: що бот знайшов і кому активував за останній місяць."}
+          </p>
         </div>
       </div>
       {error && !data ? <Failure message={error} retry={reload} /> : !data ? <Loading lines={9} /> : <Content data={data} />}
@@ -25,13 +31,16 @@ export function OverviewPage() {
 
 function Content({ data }: { data: Overview }) {
   const { totals } = data;
+  const admin = useIsAdmin();
   const failed30d = totals.redemptions30d - totals.redemptionsOk30d;
 
   return (
     <>
       <dl className="facts">
-        <Fact to="/users" label="Користувачі" figure={totals.users} note={`${num(totals.usersActive7d)} були цього тижня`} />
-        <Fact to="/servers" label="Сервери" figure={totals.guilds} note="з налаштуваннями бота" />
+        {totals.users !== null && (
+          <Fact to="/users" label="Користувачі" figure={totals.users} note={`${num(totals.usersActive7d ?? 0)} були цього тижня`} />
+        )}
+        {totals.guilds !== null && <Fact to="/servers" label="Сервери" figure={totals.guilds} note="з налаштуваннями бота" />}
         <Fact
           to="/players"
           label="Гравці у списку"
@@ -44,18 +53,27 @@ function Content({ data }: { data: Overview }) {
           figure={totals.codes}
           note={totals.codesPending > 0 ? `${num(totals.codesPending)} зараз активується` : `${num(totals.codesActive)} ще дійсні`}
         />
-        <Fact
-          to="/reminders"
-          label="Активні нагадування"
-          figure={totals.remindersActive}
-          note={
-            totals.remindersFailing > 0
-              ? `${num(totals.remindersFailing)} з помилкою`
-              : totals.remindersActive > 0
-                ? "усі працюють"
-                : "активних зараз немає"
-          }
-        />
+        {totals.remindersActive !== null ? (
+          <Fact
+            to="/reminders"
+            label="Активні нагадування"
+            figure={totals.remindersActive}
+            note={
+              (totals.remindersFailing ?? 0) > 0
+                ? `${num(totals.remindersFailing ?? 0)} з помилкою`
+                : totals.remindersActive > 0
+                  ? "усі працюють"
+                  : "активних зараз немає"
+            }
+          />
+        ) : (
+          <Fact
+            to="/redemptions"
+            label="Активації за 30 днів"
+            figure={totals.redemptions30d}
+            note={`${percent(totals.redemptionsOk30d, totals.redemptions30d)} успішні`}
+          />
+        )}
       </dl>
 
       {data.failingReminders.length > 0 && (
@@ -115,39 +133,43 @@ function Content({ data }: { data: Overview }) {
           </ul>
         </section>
 
-        <section className="section">
-          <div className="section-head">
-            <h2>Команди за 30 днів</h2>
-          </div>
-          {data.commands.length > 0 ? (
-            <CommandBars commands={data.commands} />
-          ) : (
-            <p className="count">За цей час командами не користувалися.</p>
-          )}
-        </section>
+        {admin && (
+          <section className="section">
+            <div className="section-head">
+              <h2>Команди за 30 днів</h2>
+            </div>
+            {data.commands.length > 0 ? (
+              <CommandBars commands={data.commands} />
+            ) : (
+              <p className="count">За цей час командами не користувалися.</p>
+            )}
+          </section>
+        )}
 
-        <section className="section">
-          <div className="section-head">
-            <h2>Нещодавно були в боті</h2>
-            <Link to="/users">Усі користувачі</Link>
-          </div>
-          <ul className="rows">
-            {data.recentUsers.map((user) => (
-              <li key={user.id}>
-                <div className="grow">
-                  <Link className="primary" to={`/users/${user.id}`}>
-                    {user.displayName ?? user.username}
-                  </Link>
-                  <span className="sub">@{user.username}</span>
-                </div>
-                <div className="right">
-                  <When iso={user.lastSeen} />
-                  <div>{plural(user.players, "гравець", "гравці", "гравців")}</div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
+        {admin && (
+          <section className="section">
+            <div className="section-head">
+              <h2>Нещодавно були в боті</h2>
+              <Link to="/users">Усі користувачі</Link>
+            </div>
+            <ul className="rows">
+              {data.recentUsers.map((user) => (
+                <li key={user.id}>
+                  <div className="grow">
+                    <Link className="primary" to={`/users/${user.id}`}>
+                      {user.displayName ?? user.username}
+                    </Link>
+                    <span className="sub">@{user.username}</span>
+                  </div>
+                  <div className="right">
+                    <When iso={user.lastSeen} />
+                    <div>{plural(user.players, "гравець", "гравці", "гравців")}</div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </div>
     </>
   );
