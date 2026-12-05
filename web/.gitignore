@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# The repository root ignores every *.json; these are source.
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.*.json

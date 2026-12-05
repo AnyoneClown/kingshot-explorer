@@ -1,0 +1,40 @@
+import { type ReactNode, useEffect, useRef } from "react";
+
+import { CloseIcon } from "./bits";
+
+interface Props {
+  title: ReactNode;
+  subtitle?: ReactNode;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+/** The detail of one row, beside the list on wide screens and over it on narrow ones. */
+export function Drawer({ title, subtitle, onClose, children }: Props) {
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <aside className="drawer" aria-label="Деталі">
+      <div className="drawer-head">
+        <div>
+          <h2 ref={heading} tabIndex={-1}>
+            {title}
+          </h2>
+          {subtitle && <p>{subtitle}</p>}
+        </div>
+        <button type="button" className="icon-button" onClick={onClose} aria-label="Закрити деталі">
+          <CloseIcon />
+        </button>
+      </div>
+      <div className="drawer-body">{children}</div>
+    </aside>
+  );
+}
