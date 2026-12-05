@@ -68,6 +68,30 @@ jobs:
       - name: Run card tests in the classic theme
         run: BOT_THEME=classic uv run pytest -q tests/test_card_theme.py tests/test_*_card_renderer.py
 
+  web:
+    name: Web site
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type-check and build
+        run: npm run build
+
   docker:
     name: Docker build
     runs-on: ubuntu-latest

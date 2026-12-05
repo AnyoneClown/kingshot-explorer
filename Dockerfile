@@ -7,6 +7,16 @@
 # Want to help us make this template better? Share your feedback here: https://forms.gle/ybq9Krt8jtBL3iCk7
 
 ARG PYTHON_VERSION=3.12.3
+ARG NODE_VERSION=24
+
+# The web site (web/) is built here and only its finished files go into the image.
+FROM node:${NODE_VERSION}-slim AS site
+WORKDIR /site
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY web/ ./
+RUN npm run build
+
 FROM python:${PYTHON_VERSION}-slim AS base
 
 # Pin uv so image builds are reproducible (bump deliberately).
@@ -45,6 +55,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Copy the source code into the container.
 COPY . .
+COPY --from=site /site/dist ./web/dist
 
 # Create logs directory and set permissions before switching user
 RUN mkdir -p /app/logs && chown -R appuser:appuser /app/logs
@@ -57,5 +68,5 @@ USER appuser
 # `migrate` service in compose.yaml or `alembic upgrade head` before starting.
 STOPSIGNAL SIGTERM
 
-# Run the application.
+# Run the bot. The web service in compose.yaml starts the API from the same image.
 CMD ["python", "main.py"]

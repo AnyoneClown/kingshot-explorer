@@ -10,14 +10,17 @@ dependencies = [
     "anthropic==2.14.0",
     "asyncpg==0.30.0",
     "discord.py==2.6.4",
+    "fastapi==0.165.2",
     "greenlet==3.3.0",
     "httpx==0.28.1",
     "openai==2.6.1",
     "pillow==13.0.0",
     "psycopg2-binary==2.9.10",
+    "pyjwt[crypto]==2.15.1",
     "python-dotenv==1.2.1",
     "SQLAlchemy==2.0.36",
     "sqlalchemy-cockroachdb==2.0.2",
+    "uvicorn==0.55.0",
 ]
 
 [dependency-groups]

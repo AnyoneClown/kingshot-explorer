@@ -38,6 +38,8 @@ README.md
 # Not needed to run the bot (the game artwork in images/ and assets/ is).
 tests
 docs
+# Built inside the image from web/ (see Dockerfile).
+web/dist
 .github
 .codex
 **/.pytest_cache

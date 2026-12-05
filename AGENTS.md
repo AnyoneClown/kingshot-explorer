@@ -1,6 +1,6 @@
 # DS Translator Bot — Agent Guide
 
-Python Discord bot for translation, scheduling, player lookup, KvK tracking and gift-code automation. Python requirements and dependencies are in [pyproject.toml](pyproject.toml).
+Python Discord bot for translation, scheduling, player lookup, KvK tracking and gift-code automation, with a web site (`web/`) and its HTTP API (`api/`) over the same database. Python requirements and dependencies are in [pyproject.toml](pyproject.toml).
 
 ## Project instructions
 
@@ -12,3 +12,4 @@ Read [local project instructions](.codex/AGENTS.md) for documentation rules and 
 |---|---|
 | Apply database migrations | `uv run alembic upgrade head` |
 | Run the bot | `uv run python main.py` |
+| Run the web API ([docs/web.md](docs/web.md)) | `uv run uvicorn api.app:create_app --factory --port 8100` |
