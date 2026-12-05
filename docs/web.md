@@ -36,8 +36,10 @@ game answered), which the bot already shows to any member in Discord. Everything
 Discord accounts and servers (names, ids, who added what, settings, reminders, message
 text) is for admins.
 
-The UI is in Ukrainian. The database stores no server names, so a server is shown as the
-kingdom chosen in `/settings` plus its Discord id; two servers of one kingdom differ only by id.
+The UI is in English by default. A switch in the top bar (and on the sign-in page) changes
+it to Ukrainian; the choice is remembered in the browser. The database stores no server
+names, so a server is shown as the kingdom chosen in `/settings` plus its Discord id; two
+servers of one kingdom differ only by id.
 
 ## Layout
 
@@ -49,6 +51,7 @@ kingdom chosen in `/settings` plus its Discord id; two servers of one kingdom di
 | `api/actions.py` | What an admin can change, through the bot's own repositories and services |
 | `api/schemas.py` | Response shapes (Pydantic); camelCase on the wire |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
+| `web/src/i18n.ts` | The two languages of the page: which one is active, `t(en, uk)`, the switch |
 | `web/src/` | Pages, components, styles; `components/SignIn.tsx` is the page before sign-in |
 
 Decisions worth knowing:
@@ -65,6 +68,12 @@ Decisions worth knowing:
   queries select `NULL` in their place (`private=False` is the default), so a new route
   cannot leak them by forgetting a filter. The page hides what the server would refuse, but
   the server decides.
+- **Both languages of a text are written where it is used**: `t("Players", "Гравці")`, and
+  `plural(n, ["player", "players"], ["гравець", "гравці", "гравців"])` for counts. There
+  are no key files to keep in step, and TypeScript refuses a text with one language
+  missing. The language is read once when the page loads and switching it reloads the
+  page, so texts in constants (table columns, menu sections) need no special handling.
+  Dates and numbers follow the language (`en-GB` or `uk-UA`).
 - **Admin actions call the bot's code** (`RegisteredPlayerRepository.set_enabled_many`,
   `EventSchedulerService.cancel_event`), so "switched off" and "cancelled" mean the same on
   the site and in Discord. The bot reads players and reminders from the database on every
@@ -202,6 +211,9 @@ A schema change in `db/models.py` that renames or drops a column the site reads 
 - Nothing is open without sign-in.
 - A session cannot be revoked on its own; see "Security".
 - No server, channel or role names (not stored); ids only. No avatars.
+- The page starts in English whatever the browser's language is; Ukrainian is chosen by
+  hand. Texts that come from the data (reminder messages, the game's answers, error
+  messages stored by the bot) are shown as stored.
 - Charts and "30 days" windows use UTC days.
 - Offset paging on the redemptions log; fine at the current size (tens of thousands of rows).
 - Background work (gift-code polling, reminders, the calendar, update news) still runs
@@ -214,7 +226,7 @@ Hyperdrive. It was replaced the same day by this API so that the web side shares
 Python code and runs next to it on the Raspberry Pi. It was deployed at
 `fka.anyoneclown.com`, the address first chosen for the site. The Worker `fka-admin` (with
 that address) and the Hyperdrive configuration `fka-admin-db` in the Cloudflare account
-belong to that version and are to be deleted once the site runs from the Pi.
+belonged to that version; both were deleted on 2026-12-06, after the site ran from the Pi.
 
 Sign-in was first built on Cloudflare Access (a login page Cloudflare puts in front of a
 site). It was replaced by sign-in with Discord before Access was ever switched on: the
@@ -239,7 +251,11 @@ the Cloudflare account needed no extra product.
   as an admin (all sections; switching a player's codes off; cancelling a reminder with its
   confirmation), and signed out (the sign-in page, a failure reason, the return address).
   No console errors.
-- On the Raspberry Pi through the tunnel (the version before Discord sign-in):
-  `https://kingshot.anyoneclown.com/healthz` answers `ok`.
-- Not verified: the real round trip through Discord (it needs the application's client
-  secret and the redirect address registered in the Developer Portal).
+- On the Raspberry Pi through the tunnel: `/healthz` answers `ok`, `/api` answers 401
+  without a session, `/auth/login` redirects to Discord with the `__Host-signin` cookie, and
+  a real sign-in by a bot operator through Discord ended in an `admin` session (2026-12-06).
+- Both languages in the browser over the sample database (2026-12-06): every section, the
+  detail drawers and the sign-in page in English; the switch to Ukrainian and back; dates,
+  plurals and the page title follow the language.
+- Not verified on the live site: a real sign-in by a non-operator account (a `user`), and the
+  two admin actions against production data.

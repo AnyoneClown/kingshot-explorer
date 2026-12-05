@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { t } from "./i18n";
 
 export interface ApiState<T> {
   data: T | undefined;
@@ -31,8 +32,11 @@ export const session = {
   },
 };
 
-const NO_CONNECTION = "Немає зв'язку з сервером. Перевірте інтернет і спробуйте ще раз.";
-const SIGNED_OUT = "Сесія закінчилась. Увійдіть знову.";
+const NO_CONNECTION = t(
+  "Can't reach the server. Check your connection and try again.",
+  "Немає зв'язку з сервером. Перевірте інтернет і спробуйте ще раз.",
+);
+const SIGNED_OUT = t("Your session has ended. Sign in again.", "Сесія закінчилась. Увійдіть знову.");
 
 async function call(path: string, init: RequestInit): Promise<Response> {
   let response: Response;
@@ -51,9 +55,11 @@ async function call(path: string, init: RequestInit): Promise<Response> {
 
 async function request<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await call(`/api${path}`, { signal, headers: { Accept: "application/json" } });
-  if (response.status === 404) throw new Error("Такого запису немає.");
-  if (response.status === 403) throw new Error("Цей розділ бачать лише адміністратори.");
-  if (!response.ok) throw new Error("База даних не відповіла. Спробуйте ще раз за хвилину.");
+  if (response.status === 404) throw new Error(t("There is no such record.", "Такого запису немає."));
+  if (response.status === 403) throw new Error(t("Only admins can see this section.", "Цей розділ бачать лише адміністратори."));
+  if (!response.ok) {
+    throw new Error(t("The database didn't answer. Try again in a minute.", "База даних не відповіла. Спробуйте ще раз за хвилину."));
+  }
   return (await response.json()) as T;
 }
 
@@ -64,9 +70,9 @@ export async function send<T>(method: "PATCH" | "POST", path: string, body?: unk
     headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (response.status === 404) throw new Error("Такого запису вже немає.");
-  if (response.status === 403) throw new Error("Це може робити лише адміністратор.");
-  if (!response.ok) throw new Error("Не вдалося зберегти. Спробуйте ще раз за хвилину.");
+  if (response.status === 404) throw new Error(t("That record no longer exists.", "Такого запису вже немає."));
+  if (response.status === 403) throw new Error(t("Only an admin can do this.", "Це може робити лише адміністратор."));
+  if (!response.ok) throw new Error(t("Couldn't save. Try again in a minute.", "Не вдалося зберегти. Спробуйте ще раз за хвилину."));
   // Every list and detail may show what just changed.
   cache.clear();
   return (await response.json()) as T;

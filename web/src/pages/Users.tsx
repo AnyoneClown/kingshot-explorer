@@ -8,11 +8,12 @@ import { ServerLink } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { date, num, plural } from "../format";
+import { t } from "../i18n";
 
 const COLUMNS: Column<UserRow>[] = [
   {
     key: "name",
-    header: "Користувач",
+    header: t("User", "Користувач"),
     sort: (user) => (user.displayName ?? user.username).toLowerCase(),
     render: (user) => (
       <>
@@ -22,11 +23,11 @@ const COLUMNS: Column<UserRow>[] = [
     ),
   },
   { key: "id", header: "Discord ID", kind: "dim", render: (user) => <CopyId value={user.id} /> },
-  { key: "seen", header: "Був у боті", sort: (user) => user.lastSeen, render: (user) => <When iso={user.lastSeen} /> },
-  { key: "joined", header: "Уперше", kind: "dim", sort: (user) => user.joinedAt, render: (user) => date(user.joinedAt) },
-  { key: "players", header: "Гравців додав", kind: "num", sort: (user) => user.players, render: (user) => num(user.players) },
-  { key: "redemptions", header: "Активацій", kind: "num", sort: (user) => user.redemptions, render: (user) => num(user.redemptions) },
-  { key: "translations", header: "Перекладів", kind: "num", sort: (user) => user.translations, render: (user) => num(user.translations) },
+  { key: "seen", header: t("Last active", "Був у боті"), sort: (user) => user.lastSeen, render: (user) => <When iso={user.lastSeen} /> },
+  { key: "joined", header: t("First seen", "Уперше"), kind: "dim", sort: (user) => user.joinedAt, render: (user) => date(user.joinedAt) },
+  { key: "players", header: t("Players added", "Гравців додав"), kind: "num", sort: (user) => user.players, render: (user) => num(user.players) },
+  { key: "redemptions", header: t("Redemptions", "Активацій"), kind: "num", sort: (user) => user.redemptions, render: (user) => num(user.redemptions) },
+  { key: "translations", header: t("Translations", "Перекладів"), kind: "num", sort: (user) => user.translations, render: (user) => num(user.translations) },
 ];
 
 export function UsersPage() {
@@ -51,31 +52,36 @@ export function UsersPage() {
       <main className="page">
         <div className="page-head">
           <div>
-            <h1>Користувачі</h1>
-            <p>Усі, хто хоч раз скористався ботом у Discord: командою, кнопкою чи перекладом.</p>
+            <h1>{t("Users", "Користувачі")}</h1>
+            <p>
+              {t(
+                "Everyone who has used the bot in Discord at least once: a command, a button or a translation.",
+                "Усі, хто хоч раз скористався ботом у Discord: командою, кнопкою чи перекладом.",
+              )}
+            </p>
           </div>
         </div>
         <div className="toolbar">
           <input
             className="field"
             type="search"
-            placeholder="Ім'я, @нік або ID"
-            aria-label="Фільтр користувачів"
+            placeholder={t("Name, @handle or ID", "Ім'я, @нік або ID")}
+            aria-label={t("Filter users", "Фільтр користувачів")}
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
           />
           <span className="spacer" />
-          {data && <span className="count">{plural(rows.length, "користувач", "користувачі", "користувачів")}</span>}
+          {data && <span className="count">{plural(rows.length, ["user", "users"], ["користувач", "користувачі", "користувачів"])}</span>}
         </div>
         {error && !data ? (
           <Failure message={error} retry={reload} />
         ) : !data ? (
           <Loading />
         ) : rows.length === 0 ? (
-          <Empty title="Нікого не знайдено">Спробуйте іншу частину імені або повний Discord ID.</Empty>
+          <Empty title={t("Nobody found", "Нікого не знайдено")}>{t("Try another part of the name or the full Discord ID.", "Спробуйте іншу частину імені або повний Discord ID.")}</Empty>
         ) : (
           <Table
-            label="Користувачі"
+            label={t("Users", "Користувачі")}
             columns={COLUMNS}
             rows={rows}
             rowKey={(user) => user.id}
@@ -95,7 +101,7 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const user = data?.user.id === id ? data.user : undefined;
 
   return (
-    <Drawer title={user ? (user.displayName ?? user.username) : "Користувач"} subtitle={user && `@${user.username}`} onClose={onClose}>
+    <Drawer title={user ? (user.displayName ?? user.username) : t("User", "Користувач")} subtitle={user && `@${user.username}`} onClose={onClose}>
       {error && !user ? (
         <Failure message={error} retry={reload} />
       ) : !user || !data ? (
@@ -107,20 +113,20 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <dd>
               <CopyId value={user.id} />
             </dd>
-            <dt>Уперше в боті</dt>
+            <dt>{t("First seen in the bot", "Уперше в боті")}</dt>
             <dd>{date(user.joinedAt)}</dd>
-            <dt>Востаннє</dt>
+            <dt>{t("Last seen", "Востаннє")}</dt>
             <dd>
               <When iso={user.lastSeen} />
             </dd>
-            <dt>Активації</dt>
+            <dt>{t("Redemptions", "Активації")}</dt>
             <dd>
-              {num(data.redemptionsOk)} успішних, {num(data.redemptionsFailed)} невдалих
+              {t(`${num(data.redemptionsOk)} successful, ${num(data.redemptionsFailed)} failed`, `${num(data.redemptionsOk)} успішних, ${num(data.redemptionsFailed)} невдалих`)}
             </dd>
-            <dt>Сервери</dt>
+            <dt>{t("Servers", "Сервери")}</dt>
             <dd>
               {data.guildIds.length === 0 ? (
-                "не видно з журналів"
+                t("not visible in the logs", "не видно з журналів")
               ) : (
                 <span className="tags">
                   {data.guildIds.map((guildId) => (
@@ -131,28 +137,28 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             </dd>
           </dl>
 
-          <h3>Додані гравці, {num(data.players.length)}</h3>
+          <h3>{t("Players added,", "Додані гравці,")} {num(data.players.length)}</h3>
           {data.players.length === 0 ? (
-            <p className="count">Цей користувач не додавав ігрових акаунтів.</p>
+            <p className="count">{t("This user hasn't added any game accounts.", "Цей користувач не додавав ігрових акаунтів.")}</p>
           ) : (
             <ul className="mini">
               {data.players.map((player) => (
                 <li key={player.id}>
                   <div className="line">
                     <Link to={`/players/${encodeURIComponent(player.playerId)}`}>{player.name ?? player.playerId}</Link>
-                    <span className="right">{player.kingdom ? `королівство ${player.kingdom}` : "королівство невідоме"}</span>
+                    <span className="right">{player.kingdom ? t(`kingdom ${player.kingdom}`, `королівство ${player.kingdom}`) : t("kingdom unknown", "королівство невідоме")}</span>
                   </div>
                   <div className="detail">
-                    ID {player.playerId} {!player.enabled && <Tag tone="quiet">коди вимкнено</Tag>}
+                    ID {player.playerId} {!player.enabled && <Tag tone="quiet">{t("codes off", "коди вимкнено")}</Tag>}
                   </div>
                 </li>
               ))}
             </ul>
           )}
 
-          <h3>Останні переклади, {num(user.translations)}</h3>
+          <h3>{t("Latest translations,", "Останні переклади,")} {num(user.translations)}</h3>
           {data.translations.length === 0 ? (
-            <p className="count">Перекладів у журналі немає.</p>
+            <p className="count">{t("No translations in the log.", "Перекладів у журналі немає.")}</p>
           ) : (
             <ul className="mini">
               {data.translations.map((entry) => (

@@ -270,6 +270,21 @@ kbd {
   font-weight: 500;
 }
 
+.link-button.lang {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.link-button.lang:hover {
+  color: var(--text);
+}
+
+.bar-tools .lang {
+  padding: 0 4px;
+}
+
 .link-button.sign-out {
   color: var(--muted);
   font-size: 13px;
@@ -282,7 +297,14 @@ kbd {
 
 /* --- sign-in --------------------------------------------------------------------- */
 
+.signin-language {
+  position: absolute;
+  top: 18px;
+  right: var(--page-pad);
+}
+
 .signin {
+  position: relative;
   display: grid;
   align-items: center;
   min-height: 100dvh;

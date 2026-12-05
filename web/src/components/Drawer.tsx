@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { CloseIcon } from "./bits";
+import { t } from "../i18n";
 
 interface Props {
   title: ReactNode;
@@ -22,7 +23,7 @@ export function Drawer({ title, subtitle, onClose, children }: Props) {
   }, [onClose]);
 
   return (
-    <aside className="drawer" aria-label="Деталі">
+    <aside className="drawer" aria-label={t("Details", "Деталі")}>
       <div className="drawer-head">
         <div>
           <h2 ref={heading} tabIndex={-1}>
@@ -30,7 +31,7 @@ export function Drawer({ title, subtitle, onClose, children }: Props) {
           </h2>
           {subtitle && <p>{subtitle}</p>}
         </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label="Закрити деталі">
+        <button type="button" className="icon-button" onClick={onClose} aria-label={t("Close details", "Закрити деталі")}>
           <CloseIcon />
         </button>
       </div>

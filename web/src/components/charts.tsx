@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { CommandUse, DayCount } from "../types";
 import { commandLabel, lastDays, longDay, num, shortDay } from "../format";
+import { t } from "../i18n";
 
 function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
   const ref = useRef<T>(null);
@@ -59,7 +60,7 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
   return (
     <div className="chart" ref={ref}>
       {width > 0 && (
-        <svg height={HEIGHT} role="img" aria-label={`Активації кодів за останні ${days} днів, по днях`} onMouseLeave={() => setHover(null)}>
+        <svg height={HEIGHT} role="img" aria-label={t(`Code redemptions over the last ${days} days, by day`, `Активації кодів за останні ${days} днів, по днях`)} onMouseLeave={() => setHover(null)}>
           {[0, 0.5, 1].map((fraction) => {
             const y = baseline - plotHeight * fraction;
             return (
@@ -121,23 +122,23 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
           <strong>{longDay(hovered.day)}</strong>
           <div>
             <i style={{ background: "var(--series-ok)" }} />
-            Успішні <b>{num(hovered.ok)}</b>
+            {t("Successful", "Успішні")} <b>{num(hovered.ok)}</b>
           </div>
           <div>
             <i style={{ background: "var(--series-fail)" }} />
-            Невдалі <b>{num(hovered.failed)}</b>
+            {t("Failed", "Невдалі")} <b>{num(hovered.failed)}</b>
           </div>
         </div>
       )}
       <details className="as-table">
-        <summary>Показати таблицею</summary>
+        <summary>{t("Show as a table", "Показати таблицею")}</summary>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>День</th>
-                <th className="num">Успішні</th>
-                <th className="num">Невдалі</th>
+                <th>{t("Day", "День")}</th>
+                <th className="num">{t("Successful", "Успішні")}</th>
+                <th className="num">{t("Failed", "Невдалі")}</th>
               </tr>
             </thead>
             <tbody>
@@ -161,11 +162,11 @@ export function RedemptionLegend() {
     <div className="legend">
       <span>
         <i style={{ background: "var(--series-ok)" }} />
-        Успішні
+        {t("Successful", "Успішні")}
       </span>
       <span>
         <i style={{ background: "var(--series-fail)" }} />
-        Невдалі
+        {t("Failed", "Невдалі")}
       </span>
     </div>
   );

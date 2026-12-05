@@ -7,15 +7,16 @@ import { Empty, Failure, Loading, Pager } from "../components/bits";
 import { ResultTag } from "../components/domain";
 import { type Column, Table } from "../components/Table";
 import { dateTime, errorNote, num, plural } from "../format";
+import { t } from "../i18n";
 
 const PAGE = 100;
 
 const COLUMNS: Column<RedemptionRow>[] = [
-  { key: "when", header: "Коли", kind: "dim", render: (row) => dateTime(row.createdAt) },
-  { key: "code", header: "Код", render: (row) => <Link to={`/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link> },
+  { key: "when", header: t("When", "Коли"), kind: "dim", render: (row) => dateTime(row.createdAt) },
+  { key: "code", header: t("Code", "Код"), render: (row) => <Link to={`/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link> },
   {
     key: "player",
-    header: "Гравець",
+    header: t("Player", "Гравець"),
     render: (row) => (
       <>
         <Link className="primary" to={`/players/${encodeURIComponent(row.playerId)}`}>
@@ -25,8 +26,8 @@ const COLUMNS: Column<RedemptionRow>[] = [
       </>
     ),
   },
-  { key: "result", header: "Результат", render: (row) => <ResultTag row={row} /> },
-  { key: "message", header: "Відповідь гри", kind: "wrap", render: (row) => row.message ?? <span className="dim">немає</span> },
+  { key: "result", header: t("Result", "Результат"), render: (row) => <ResultTag row={row} /> },
+  { key: "message", header: t("Game's answer", "Відповідь гри"), kind: "wrap", render: (row) => row.message ?? <span className="dim">{t("none", "немає")}</span> },
 ];
 
 export function RedemptionsPage() {
@@ -69,37 +70,42 @@ export function RedemptionsPage() {
     <main className="page">
       <div className="page-head">
         <div>
-          <h1>Активації</h1>
-          <p>Кожна спроба бота активувати код для гравця, від найновішої. Фільтруйте за кодом, гравцем або причиною відмови.</p>
+          <h1>{t("Redemptions", "Активації")}</h1>
+          <p>
+            {t(
+              "Every attempt by the bot to redeem a code for a player, newest first. Filter by code, player or failure reason.",
+              "Кожна спроба бота активувати код для гравця, від найновішої. Фільтруйте за кодом, гравцем або причиною відмови.",
+            )}
+          </p>
         </div>
       </div>
       <div className="toolbar">
         <input
           className="field"
           type="search"
-          placeholder="Код повністю"
-          aria-label="Код"
+          placeholder={t("Full code", "Код повністю")}
+          aria-label={t("Code", "Код")}
           value={code}
           onChange={(event) => setCode(event.target.value)}
         />
         <input
           className="field"
           type="search"
-          placeholder="ID або ім'я гравця"
-          aria-label="Гравець"
+          placeholder={t("Player ID or name", "ID або ім'я гравця")}
+          aria-label={t("Player", "Гравець")}
           value={player}
           onChange={(event) => setPlayer(event.target.value)}
         />
-        <select className="field" aria-label="Результат" value={result} onChange={(event) => change("result", event.target.value)}>
-          <option value="">Будь-який результат</option>
-          <option value="ok">Успішні</option>
-          <option value="failed">Невдалі</option>
+        <select className="field" aria-label={t("Result", "Результат")} value={result} onChange={(event) => change("result", event.target.value)}>
+          <option value="">{t("Any result", "Будь-який результат")}</option>
+          <option value="ok">{t("Successful", "Успішні")}</option>
+          <option value="failed">{t("Failed", "Невдалі")}</option>
         </select>
-        <select className="field" aria-label="Причина відмови" value={errorCode} onChange={(event) => change("error", event.target.value)}>
-          <option value="">Будь-яка причина</option>
+        <select className="field" aria-label={t("Failure reason", "Причина відмови")} value={errorCode} onChange={(event) => change("error", event.target.value)}>
+          <option value="">{t("Any reason", "Будь-яка причина")}</option>
           {data?.errorCodes.map((entry) => (
             <option key={entry.errorCode} value={entry.errorCode}>
-              {errorNote(entry.errorCode) ?? `код ${entry.errorCode}`} ({num(entry.count)})
+              {errorNote(entry.errorCode) ?? t(`code ${entry.errorCode}`, `код ${entry.errorCode}`)} ({num(entry.count)})
             </option>
           ))}
         </select>
@@ -113,21 +119,21 @@ export function RedemptionsPage() {
               setParams({}, { replace: true });
             }}
           >
-            Скинути фільтри
+            {t("Clear filters", "Скинути фільтри")}
           </button>
         )}
         <span className="spacer" />
-        {data && <span className="count">{plural(data.total, "запис", "записи", "записів")}</span>}
+        {data && <span className="count">{plural(data.total, ["entry", "entries"], ["запис", "записи", "записів"])}</span>}
       </div>
       {error && !data ? (
         <Failure message={error} retry={reload} />
       ) : !data ? (
         <Loading lines={10} />
       ) : data.rows.length === 0 ? (
-        <Empty title="Записів немає">За такими фільтрами бот нічого не активував.</Empty>
+        <Empty title={t("No entries", "Записів немає")}>{t("The bot redeemed nothing that matches these filters.", "За такими фільтрами бот нічого не активував.")}</Empty>
       ) : (
         <>
-          <Table label="Активації" columns={COLUMNS} rows={data.rows} rowKey={(row) => row.id} stale={loading} />
+          <Table label={t("Redemptions", "Активації")} columns={COLUMNS} rows={data.rows} rowKey={(row) => row.id} stale={loading} />
           <Pager total={data.total} offset={offset} limit={PAGE} onChange={(value) => change("offset", value ? String(value) : "")} />
         </>
       )}

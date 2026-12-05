@@ -6,6 +6,7 @@ import { Failure, Loading, Ratio, When } from "../components/bits";
 import { CommandBars, DailyRedemptions, RedemptionLegend } from "../components/charts";
 import { CodeStatus, reminderSchedule } from "../components/domain";
 import { num, percent, plural } from "../format";
+import { t } from "../i18n";
 import { useIsAdmin } from "../me";
 
 export function OverviewPage() {
@@ -16,11 +17,17 @@ export function OverviewPage() {
     <main className="page">
       <div className="page-head">
         <div>
-          <h1>Огляд</h1>
+          <h1>{t("Overview", "Огляд")}</h1>
           <p>
             {admin
-              ? "Що бот зробив за останній місяць і що зараз потребує уваги."
-              : "Подарункові коди KingShot: що бот знайшов і кому активував за останній місяць."}
+              ? t(
+                "What the bot did over the last month and what needs attention now.",
+                "Що бот зробив за останній місяць і що зараз потребує уваги.",
+              )
+              : t(
+                "KingShot gift codes: what the bot found and redeemed over the last month.",
+                "Подарункові коди KingShot: що бот знайшов і кому активував за останній місяць.",
+              )}
           </p>
         </div>
       </div>
@@ -38,40 +45,44 @@ function Content({ data }: { data: Overview }) {
     <>
       <dl className="facts">
         {totals.users !== null && (
-          <Fact to="/users" label="Користувачі" figure={totals.users} note={`${num(totals.usersActive7d ?? 0)} були цього тижня`} />
+          <Fact to="/users" label={t("Users", "Користувачі")} figure={totals.users} note={t(`${num(totals.usersActive7d ?? 0)} active this week`, `${num(totals.usersActive7d ?? 0)} були цього тижня`)} />
         )}
-        {totals.guilds !== null && <Fact to="/servers" label="Сервери" figure={totals.guilds} note="з налаштуваннями бота" />}
+        {totals.guilds !== null && <Fact to="/servers" label={t("Servers", "Сервери")} figure={totals.guilds} note={t("with bot settings", "з налаштуваннями бота")} />}
         <Fact
           to="/players"
-          label="Гравці у списку"
+          label={t("Players on the list", "Гравці у списку")}
           figure={totals.players}
-          note={`${num(totals.playersEnabled)} отримують коди`}
+          note={t(`${num(totals.playersEnabled)} get codes`, `${num(totals.playersEnabled)} отримують коди`)}
         />
         <Fact
           to="/codes"
-          label="Подарункові коди"
+          label={t("Gift codes", "Подарункові коди")}
           figure={totals.codes}
-          note={totals.codesPending > 0 ? `${num(totals.codesPending)} зараз активується` : `${num(totals.codesActive)} ще дійсні`}
+          note={
+            totals.codesPending > 0
+              ? t(`${num(totals.codesPending)} being redeemed now`, `${num(totals.codesPending)} зараз активується`)
+              : t(`${num(totals.codesActive)} still valid`, `${num(totals.codesActive)} ще дійсні`)
+          }
         />
         {totals.remindersActive !== null ? (
           <Fact
             to="/reminders"
-            label="Активні нагадування"
+            label={t("Active reminders", "Активні нагадування")}
             figure={totals.remindersActive}
             note={
               (totals.remindersFailing ?? 0) > 0
-                ? `${num(totals.remindersFailing ?? 0)} з помилкою`
+                ? t(`${num(totals.remindersFailing ?? 0)} failing`, `${num(totals.remindersFailing ?? 0)} з помилкою`)
                 : totals.remindersActive > 0
-                  ? "усі працюють"
-                  : "активних зараз немає"
+                  ? t("all running", "усі працюють")
+                  : t("none active now", "активних зараз немає")
             }
           />
         ) : (
           <Fact
             to="/redemptions"
-            label="Активації за 30 днів"
+            label={t("Redemptions in 30 days", "Активації за 30 днів")}
             figure={totals.redemptions30d}
-            note={`${percent(totals.redemptionsOk30d, totals.redemptions30d)} успішні`}
+            note={t(`${percent(totals.redemptionsOk30d, totals.redemptions30d)} successful`, `${percent(totals.redemptionsOk30d, totals.redemptions30d)} успішні`)}
           />
         )}
       </dl>
@@ -79,13 +90,21 @@ function Content({ data }: { data: Overview }) {
       {data.failingReminders.length > 0 && (
         <div className="notice" role="status">
           <div>
-            <strong>{plural(data.failingReminders.length, "нагадування", "нагадування", "нагадувань")} не надсилається.</strong>{" "}
+            <strong>
+              {plural(
+                data.failingReminders.length,
+                ["reminder is not being sent.", "reminders are not being sent."],
+                ["нагадування не надсилається.", "нагадування не надсилаються.", "нагадувань не надсилається."],
+              )}
+            </strong>{" "}
             {data.failingReminders.map((reminder) => (
               <span key={reminder.id}>
-                «{reminder.message.slice(0, 60)}» ({reminderSchedule(reminder)}): {reminder.lastError}.{" "}
+                {t("“", "«")}
+                {reminder.message.slice(0, 60)}
+                {t("”", "»")} ({reminderSchedule(reminder)}): {reminder.lastError}.{" "}
               </span>
             ))}
-            <Link to="/reminders">Відкрити нагадування</Link>
+            <Link to="/reminders">{t("Open reminders", "Відкрити нагадування")}</Link>
           </div>
         </div>
       )}
@@ -93,10 +112,12 @@ function Content({ data }: { data: Overview }) {
       <section className="section panel">
         <div className="chart-head">
           <div>
-            <h2>Активації кодів за 30 днів</h2>
+            <h2>{t("Code redemptions in 30 days", "Активації кодів за 30 днів")}</h2>
             <p>
-              {num(totals.redemptions30d)} спроб, {percent(totals.redemptionsOk30d, totals.redemptions30d)} успішні,{" "}
-              {num(failed30d)} невдалих. Дні за UTC.
+              {t(
+                `${num(totals.redemptions30d)} attempts, ${percent(totals.redemptionsOk30d, totals.redemptions30d)} successful, ${num(failed30d)} failed. Days are in UTC.`,
+                `${num(totals.redemptions30d)} спроб, ${percent(totals.redemptionsOk30d, totals.redemptions30d)} успішні, ${num(failed30d)} невдалих. Дні за UTC.`,
+              )}
             </p>
           </div>
           <RedemptionLegend />
@@ -107,8 +128,8 @@ function Content({ data }: { data: Overview }) {
       <div className="columns">
         <section className="section">
           <div className="section-head">
-            <h2>Останні коди</h2>
-            <Link to="/codes">Усі коди</Link>
+            <h2>{t("Latest codes", "Останні коди")}</h2>
+            <Link to="/codes">{t("All codes", "Усі коди")}</Link>
           </div>
           <ul className="rows">
             {data.recentCodes.map((code) => (
@@ -118,14 +139,14 @@ function Content({ data }: { data: Overview }) {
                     {code.code}
                   </Link>
                   <span className="sub">
-                    знайдено <When iso={code.discoveredAt} />
+                    {t("found", "знайдено")} <When iso={code.discoveredAt} />
                   </span>
                 </div>
                 <CodeStatus code={code} />
                 <div className="right">
                   <Ratio ok={code.ok} failed={code.failed} />
                   <div style={{ marginTop: 4 }}>
-                    {num(code.ok)} з {num(code.ok + code.failed)}
+                    {num(code.ok)} {t("of", "з")} {num(code.ok + code.failed)}
                   </div>
                 </div>
               </li>
@@ -136,12 +157,12 @@ function Content({ data }: { data: Overview }) {
         {admin && (
           <section className="section">
             <div className="section-head">
-              <h2>Команди за 30 днів</h2>
+              <h2>{t("Commands in 30 days", "Команди за 30 днів")}</h2>
             </div>
             {data.commands.length > 0 ? (
               <CommandBars commands={data.commands} />
             ) : (
-              <p className="count">За цей час командами не користувалися.</p>
+              <p className="count">{t("No commands were used in this time.", "За цей час командами не користувалися.")}</p>
             )}
           </section>
         )}
@@ -149,8 +170,8 @@ function Content({ data }: { data: Overview }) {
         {admin && (
           <section className="section">
             <div className="section-head">
-              <h2>Нещодавно були в боті</h2>
-              <Link to="/users">Усі користувачі</Link>
+              <h2>{t("Recently active in the bot", "Нещодавно були в боті")}</h2>
+              <Link to="/users">{t("All users", "Усі користувачі")}</Link>
             </div>
             <ul className="rows">
               {data.recentUsers.map((user) => (
@@ -163,7 +184,7 @@ function Content({ data }: { data: Overview }) {
                   </div>
                   <div className="right">
                     <When iso={user.lastSeen} />
-                    <div>{plural(user.players, "гравець", "гравці", "гравців")}</div>
+                    <div>{plural(user.players, ["player", "players"], ["гравець", "гравці", "гравців"])}</div>
                   </div>
                 </li>
               ))}
