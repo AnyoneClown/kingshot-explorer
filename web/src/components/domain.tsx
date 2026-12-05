@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import type { CodeRow, GuildRow, RedemptionRow, ReminderRow } from "../types";
 import { useApi } from "../api";
 import { dateTime, errorNote, plural, serverName } from "../format";
+import { t } from "../i18n";
 import { Tag, When } from "./bits";
 
 export function isExpired(code: CodeRow): boolean {
@@ -11,34 +12,34 @@ export function isExpired(code: CodeRow): boolean {
 }
 
 export function CodeStatus({ code }: { code: CodeRow }) {
-  if (isExpired(code)) return <Tag tone="quiet">Минув</Tag>;
-  if (code.status === "pending") return <Tag tone="warn">Активується</Tag>;
-  return <Tag tone="good">Дійсний</Tag>;
+  if (isExpired(code)) return <Tag tone="quiet">{t("Expired", "Минув")}</Tag>;
+  if (code.status === "pending") return <Tag tone="warn">{t("Redeeming", "Активується")}</Tag>;
+  return <Tag tone="good">{t("Valid", "Дійсний")}</Tag>;
 }
 
 export function ResultTag({ row }: { row: Pick<RedemptionRow, "success" | "errorCode"> }) {
-  if (row.success) return <Tag tone="good">Успішно</Tag>;
+  if (row.success) return <Tag tone="good">{t("Success", "Успішно")}</Tag>;
   const note = errorNote(row.errorCode);
   return (
     <Tag tone="bad">
-      {note ?? "Невдало"}
-      {!note && row.errorCode ? `, код ${row.errorCode}` : ""}
+      {note ?? t("Failed", "Невдало")}
+      {!note && row.errorCode ? t(`, code ${row.errorCode}`, `, код ${row.errorCode}`) : ""}
     </Tag>
   );
 }
 
 export function reminderSchedule(reminder: ReminderRow): string {
   const when = dateTime(reminder.reminderTime);
-  if (!reminder.repeatEveryDays) return `${when}, один раз`;
-  if (reminder.repeatEveryDays === 1) return `${when}, щодня`;
-  if (reminder.repeatEveryDays === 7) return `${when}, щотижня`;
-  return `${when}, кожні ${plural(reminder.repeatEveryDays, "день", "дні", "днів")}`;
+  if (!reminder.repeatEveryDays) return `${when}, ${t("once", "один раз")}`;
+  if (reminder.repeatEveryDays === 1) return `${when}, ${t("daily", "щодня")}`;
+  if (reminder.repeatEveryDays === 7) return `${when}, ${t("weekly", "щотижня")}`;
+  return `${when}, ${t("every", "кожні")} ${plural(reminder.repeatEveryDays, ["day", "days"], ["день", "дні", "днів"])}`;
 }
 
 export function ReminderState({ reminder }: { reminder: ReminderRow }) {
-  if (!reminder.isActive) return <Tag tone="quiet">Вимкнено</Tag>;
-  if (reminder.lastError) return <Tag tone="bad">Помилка</Tag>;
-  return <Tag tone="good">Працює</Tag>;
+  if (!reminder.isActive) return <Tag tone="quiet">{t("Off", "Вимкнено")}</Tag>;
+  if (reminder.lastError) return <Tag tone="bad">{t("Error", "Помилка")}</Tag>;
+  return <Tag tone="good">{t("Running", "Працює")}</Tag>;
 }
 
 /** A short history of redemptions, newest first, for a drawer. */

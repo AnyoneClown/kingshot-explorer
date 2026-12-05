@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router";
 
 import type { Me } from "./types";
 import { session, useApi } from "./api";
+import { t } from "./i18n";
 import { Empty, Failure, Loading } from "./components/bits";
 import { Shell } from "./components/Shell";
 import { SignIn } from "./components/SignIn";
@@ -45,7 +46,7 @@ export function App() {
             path="*"
             element={
               <main className="page">
-                <Empty title="Такої сторінки немає">Оберіть розділ у верхньому меню.</Empty>
+                <Empty title={t("There is no such page", "Такої сторінки немає")}>{t("Pick a section in the top menu.", "Оберіть розділ у верхньому меню.")}</Empty>
               </main>
             }
           />
@@ -58,8 +59,11 @@ export function App() {
 function AdminsOnly() {
   return (
     <main className="page">
-      <Empty title="Цей розділ бачать лише адміністратори">
-        Вам відкриті огляд, гравці, коди та активації: вони у верхньому меню.
+      <Empty title={t("Only admins can see this section", "Цей розділ бачать лише адміністратори")}>
+        {t(
+          "You can open the overview, players, codes and redemptions from the top menu.",
+          "Вам відкриті огляд, гравці, коди та активації: вони у верхньому меню.",
+        )}
       </Empty>
     </main>
   );

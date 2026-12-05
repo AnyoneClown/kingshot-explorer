@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from "react";
 
 import { dateTime, num, relative } from "../format";
+import { OTHER_LANG, switchLanguage, t } from "../i18n";
 
 export function Tag({ tone, children }: { tone?: "good" | "warn" | "bad" | "quiet"; children: ReactNode }) {
   return <span className={tone ? `tag ${tone}` : "tag"}>{children}</span>;
@@ -8,7 +9,7 @@ export function Tag({ tone, children }: { tone?: "good" | "warn" | "bad" | "quie
 
 /** A relative time whose exact moment shows on hover. */
 export function When({ iso }: { iso: string | null }) {
-  if (!iso) return <span className="dim">немає</span>;
+  if (!iso) return <span className="dim">{t("none", "немає")}</span>;
   return <time dateTime={iso} title={dateTime(iso)}>{relative(iso)}</time>;
 }
 
@@ -19,7 +20,7 @@ export function CopyId({ value }: { value: string }) {
     <button
       type="button"
       className="copy-id"
-      title="Скопіювати"
+      title={t("Copy", "Скопіювати")}
       onClick={(event) => {
         event.stopPropagation();
         void navigator.clipboard.writeText(value).then(() => {
@@ -28,7 +29,7 @@ export function CopyId({ value }: { value: string }) {
         });
       }}
     >
-      {copied ? "Скопійовано" : value}
+      {copied ? t("Copied", "Скопійовано") : value}
     </button>
   );
 }
@@ -89,10 +90,10 @@ export function ConfirmButton({
             .finally(() => setBusy(false));
         }}
       >
-        {busy ? "Зберігаю…" : confirmLabel}
+        {busy ? t("Saving…", "Зберігаю…") : confirmLabel}
       </button>
       <button type="button" className="button" disabled={busy} onClick={() => setAsking(false)}>
-        Ні, залишити
+        {t("No, keep it", "Ні, залишити")}
       </button>
     </span>
   );
@@ -100,7 +101,7 @@ export function ConfirmButton({
 
 export function Loading({ lines = 6 }: { lines?: number }) {
   return (
-    <div className="skeleton" role="status" aria-label="Завантаження">
+    <div className="skeleton" role="status" aria-label={t("Loading", "Завантаження")}>
       {Array.from({ length: lines }, (_, index) => (
         <i key={index} />
       ))}
@@ -111,11 +112,11 @@ export function Loading({ lines = 6 }: { lines?: number }) {
 export function Failure({ message, retry }: { message: string; retry: () => void }) {
   return (
     <div className="state" role="alert">
-      <strong>Не вдалося завантажити</strong>
+      <strong>{t("Couldn't load", "Не вдалося завантажити")}</strong>
       {message}
       <div>
         <button type="button" className="button" onClick={retry}>
-          Спробувати ще раз
+          {t("Try again", "Спробувати ще раз")}
         </button>
       </div>
     </div>
@@ -148,17 +149,34 @@ export function Pager({
   return (
     <div className="pager">
       <span className="count">
-        {num(from)}–{num(to)} з {num(total)}
+        {num(from)}–{num(to)} {t("of", "з")} {num(total)}
       </span>
       <div className="pager-buttons">
         <button type="button" className="button" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>
-          Попередні
+          {t("Previous", "Попередні")}
         </button>
         <button type="button" className="button" disabled={to >= total} onClick={() => onChange(offset + limit)}>
-          Наступні
+          {t("Next", "Наступні")}
         </button>
       </div>
     </div>
+  );
+}
+
+/** Switches between English and Ukrainian. It names the other language, in that language. */
+export function LanguageButton({ short = false }: { short?: boolean }) {
+  const ukrainian = OTHER_LANG === "uk";
+  return (
+    <button
+      type="button"
+      className="link-button lang"
+      lang={OTHER_LANG}
+      title={ukrainian ? "Перейти на українську" : "Switch to English"}
+      aria-label={ukrainian ? "Перейти на українську" : "Switch to English"}
+      onClick={switchLanguage}
+    >
+      {short ? (ukrainian ? "UA" : "EN") : ukrainian ? "Українською" : "In English"}
+    </button>
   );
 }
 

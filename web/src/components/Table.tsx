@@ -1,5 +1,6 @@
 import { type ReactNode, useMemo, useState } from "react";
 
+import { LANG } from "../i18n";
 import { SortIcon } from "./bits";
 
 export interface Column<T> {
@@ -28,7 +29,7 @@ function compare(a: string | number | null, b: string | number | null): number {
   if (a === null) return 1;
   if (b === null) return -1;
   if (typeof a === "number" && typeof b === "number") return a - b;
-  return String(a).localeCompare(String(b), "uk", { numeric: true, sensitivity: "base" });
+  return String(a).localeCompare(String(b), LANG, { numeric: true, sensitivity: "base" });
 }
 
 export function Table<T>({ label, columns, rows, rowKey, onOpen, selectedKey, initialSort, stale }: Props<T>) {

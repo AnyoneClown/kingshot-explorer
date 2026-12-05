@@ -4,20 +4,21 @@ import { Link, NavLink, useNavigate } from "react-router";
 import type { SearchResults } from "../types";
 import { signOut, useApi, useDebounced } from "../api";
 import { serverName } from "../format";
+import { t } from "../i18n";
 import { useMe } from "../me";
 import { currentTheme, setTheme } from "../theme";
-import { SearchIcon, ThemeIcon } from "./bits";
+import { LanguageButton, SearchIcon, ThemeIcon } from "./bits";
 
 // A user sees the game data; what the bot knows about people and servers is for admins.
 const SECTIONS = [
-  { to: "/", label: "Огляд" },
-  { to: "/users", label: "Користувачі", adminOnly: true },
-  { to: "/servers", label: "Сервери", adminOnly: true },
-  { to: "/players", label: "Гравці" },
-  { to: "/codes", label: "Коди" },
-  { to: "/redemptions", label: "Активації" },
-  { to: "/reminders", label: "Нагадування", adminOnly: true },
-  { to: "/translations", label: "Переклади", adminOnly: true },
+  { to: "/", label: t("Overview", "Огляд") },
+  { to: "/users", label: t("Users", "Користувачі"), adminOnly: true },
+  { to: "/servers", label: t("Servers", "Сервери"), adminOnly: true },
+  { to: "/players", label: t("Players", "Гравці") },
+  { to: "/codes", label: t("Codes", "Коди") },
+  { to: "/redemptions", label: t("Redemptions", "Активації") },
+  { to: "/reminders", label: t("Reminders", "Нагадування"), adminOnly: true },
+  { to: "/translations", label: t("Translations", "Переклади"), adminOnly: true },
 ];
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -42,7 +43,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <>
       <header className="bar">
-        <Link to="/" className="brand" aria-label="FKA, на головну">
+        <Link to="/" className="brand" aria-label={t("FKA, home", "FKA, на головну")}>
           <span className="brand-mark" aria-hidden="true">
             <i />
             <i />
@@ -50,7 +51,7 @@ export function Shell({ children }: { children: ReactNode }) {
           </span>
           FKA
         </Link>
-        <nav className="nav" aria-label="Розділи">
+        <nav className="nav" aria-label={t("Sections", "Розділи")}>
           {SECTIONS.filter((section) => admin || !section.adminOnly).map((section) => (
             <NavLink key={section.to} to={section.to} end={section.to === "/"}>
               {section.label}
@@ -58,26 +59,27 @@ export function Shell({ children }: { children: ReactNode }) {
           ))}
         </nav>
         <div className="bar-tools">
-          <button type="button" className="search-open" onClick={() => setSearching(true)} aria-label="Пошук">
+          <button type="button" className="search-open" onClick={() => setSearching(true)} aria-label={t("Search", "Пошук")}>
             <SearchIcon />
-            <span>{admin ? "Знайти гравця, користувача, код" : "Знайти гравця або код"}</span>
+            <span>{admin ? t("Find a player, user or code", "Знайти гравця, користувача, код") : t("Find a player or code", "Знайти гравця або код")}</span>
             <kbd>{isMac ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <button
             type="button"
             className="icon-button"
-            aria-label="Змінити тему"
-            title="Світла або темна тема"
+            aria-label={t("Switch theme", "Змінити тему")}
+            title={t("Light or dark theme", "Світла або темна тема")}
             onClick={() => setTheme(currentTheme() === "dark" ? "light" : "dark")}
           >
             <ThemeIcon />
           </button>
-          <span className="who" title={admin ? "Ви адміністратор: можете змінювати дані" : "Ви можете переглядати дані"}>
+          <LanguageButton short />
+          <span className="who" title={admin ? t("You are an admin: you can change data", "Ви адміністратор: можете змінювати дані") : t("You can view data", "Ви можете переглядати дані")}>
             {me.name}
-            {admin && <span className="role">адмін</span>}
+            {admin && <span className="role">{t("admin", "адмін")}</span>}
           </span>
           <button type="button" className="link-button sign-out" onClick={() => void signOut()}>
-            Вийти
+            {t("Sign out", "Вийти")}
           </button>
         </div>
       </header>
@@ -97,25 +99,25 @@ interface Hit {
 function toHits(results: SearchResults): Hit[] {
   return [
     ...results.players.map((player) => ({
-      group: "Гравці",
+      group: t("Players", "Гравці"),
       label: player.name ?? player.playerId,
-      note: [player.playerId, player.kingdom && `королівство ${player.kingdom}`].filter(Boolean).join(", "),
+      note: [player.playerId, player.kingdom && t(`kingdom ${player.kingdom}`, `королівство ${player.kingdom}`)].filter(Boolean).join(", "),
       to: `/players/${encodeURIComponent(player.playerId)}`,
     })),
     ...results.users.map((user) => ({
-      group: "Користувачі",
+      group: t("Users", "Користувачі"),
       label: user.displayName ?? user.username,
       note: `@${user.username}`,
       to: `/users/${user.id}`,
     })),
     ...results.codes.map((code) => ({
-      group: "Коди",
+      group: t("Codes", "Коди"),
       label: code.code,
-      note: "подарунковий код",
+      note: t("gift code", "подарунковий код"),
       to: `/codes/${encodeURIComponent(code.code)}`,
     })),
     ...results.guilds.map((guild) => ({
-      group: "Сервери",
+      group: t("Servers", "Сервери"),
       label: serverName(guild.kingdomId),
       note: guild.id,
       to: `/servers/${guild.id}`,
@@ -142,12 +144,12 @@ function Palette({ admin, onClose }: { admin: boolean; onClose: () => void }) {
 
   return (
     <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label="Пошук">
+      <div className="palette" role="dialog" aria-modal="true" aria-label={t("Search", "Пошук")}>
         <input
           ref={input}
           value={text}
-          placeholder={admin ? "Ім'я гравця, ID, @користувач або код" : "Ім'я гравця, ID або код"}
-          aria-label="Що шукати"
+          placeholder={admin ? t("Player name, ID, @user or code", "Ім'я гравця, ID, @користувач або код") : t("Player name, ID or code", "Ім'я гравця, ID або код")}
+          aria-label={t("What to find", "Що шукати")}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
@@ -166,12 +168,20 @@ function Palette({ admin, onClose }: { admin: boolean; onClose: () => void }) {
         />
         {term.length < 2 ? (
           <p className="palette-hint">
-            Введіть щонайменше два символи. Шукає серед {admin ? "гравців, користувачів, кодів і серверів" : "гравців і кодів"}.
+            {admin
+              ? t(
+                  "Type at least two characters. Searches players, users, codes and servers.",
+                  "Введіть щонайменше два символи. Шукає серед гравців, користувачів, кодів і серверів.",
+                )
+              : t(
+                  "Type at least two characters. Searches players and codes.",
+                  "Введіть щонайменше два символи. Шукає серед гравців і кодів.",
+                )}
           </p>
         ) : results.error ? (
           <p className="palette-hint">{results.error}</p>
         ) : hits.length === 0 ? (
-          <p className="palette-hint">{results.loading ? "Шукаю…" : `Нічого не знайдено за запитом «${term}».`}</p>
+          <p className="palette-hint">{results.loading ? t("Searching…", "Шукаю…") : t(`Nothing found for “${term}”.`, `Нічого не знайдено за запитом «${term}».`)}</p>
         ) : (
           <div className="palette-results" role="listbox">
             {hits.map((hit, position) => (

@@ -1,4 +1,4 @@
-const LOCALE = "uk-UA";
+import { LANG, LOCALE, t } from "./i18n";
 
 const numberFormat = new Intl.NumberFormat(LOCALE);
 const dateTimeFormat = new Intl.DateTimeFormat(LOCALE, {
@@ -17,7 +17,7 @@ const longDayFormat = new Intl.DateTimeFormat(LOCALE, {
   timeZone: "UTC",
 });
 const relativeFormat = new Intl.RelativeTimeFormat(LOCALE, { numeric: "auto" });
-const pluralRules = new Intl.PluralRules(LOCALE);
+const pluralRules = new Intl.PluralRules("uk-UA");
 
 export const num = (value: number): string => numberFormat.format(value);
 
@@ -48,14 +48,14 @@ export function relative(iso: string): string {
   for (const [unit, size] of UNITS) {
     if (Math.abs(seconds) >= size) return relativeFormat.format(Math.round(seconds / size), unit);
   }
-  return "щойно";
+  return t("just now", "щойно");
 }
 
-/** Ukrainian plural: plural(3, "гравець", "гравці", "гравців") → "3 гравці". */
-export function plural(count: number, one: string, few: string, many: string): string {
+/** A count with its noun: plural(3, ["player", "players"], ["гравець", "гравці", "гравців"]) → "3 players" or "3 гравці". */
+export function plural(count: number, en: [string, string], uk: [string, string, string]): string {
+  if (LANG === "en") return `${num(count)} ${count === 1 ? en[0] : en[1]}`;
   const rule = pluralRules.select(count);
-  const word = rule === "one" ? one : rule === "few" ? few : many;
-  return `${num(count)} ${word}`;
+  return `${num(count)} ${rule === "one" ? uk[0] : rule === "few" ? uk[1] : uk[2]}`;
 }
 
 export function percent(part: number, whole: number): string {
@@ -65,21 +65,21 @@ export function percent(part: number, whole: number): string {
 
 /** Explanations of the redemption error codes seen most often. */
 const ERROR_NOTES: Record<string, string> = {
-  ALREADY_REDEEMED: "вже активовано",
-  ALREADY_REDEEMED_BY_API: "вже активовано раніше",
-  SPEND_REQUIREMENT_NOT_MET: "не виконано умову витрат",
-  KINGDOM_MISMATCH: "код не для цього королівства",
-  NETWORK_ERROR: "помилка мережі",
-  TIMEOUT_RETRY: "тайм-аут, буде повтор",
-  VALIDATION_ERROR: "помилка перевірки",
-  "429": "забагато запитів",
+  ALREADY_REDEEMED: t("already redeemed", "вже активовано"),
+  ALREADY_REDEEMED_BY_API: t("redeemed earlier", "вже активовано раніше"),
+  SPEND_REQUIREMENT_NOT_MET: t("spend requirement not met", "не виконано умову витрат"),
+  KINGDOM_MISMATCH: t("code is not for this kingdom", "код не для цього королівства"),
+  NETWORK_ERROR: t("network error", "помилка мережі"),
+  TIMEOUT_RETRY: t("timed out, will retry", "тайм-аут, буде повтор"),
+  VALIDATION_ERROR: t("validation error", "помилка перевірки"),
+  "429": t("too many requests", "забагато запитів"),
 };
 
 export const errorNote = (code: string | null): string | undefined => (code ? ERROR_NOTES[code] : undefined);
 
 /** How the owner recognises a server: by its kingdom, since the database keeps no server names. */
 export function serverName(kingdomId: number | null): string {
-  return kingdomId == null ? "Сервер без королівства" : `Королівство ${kingdomId}`;
+  return kingdomId == null ? t("Server without a kingdom", "Сервер без королівства") : t(`Kingdom ${kingdomId}`, `Королівство ${kingdomId}`);
 }
 
 /** The last days ending today (UTC), oldest first, as YYYY-MM-DD. */
@@ -95,5 +95,5 @@ export function lastDays(count: number): string[] {
 
 /** Slash commands are stored without the slash; context-menu commands ("Translate") have none. */
 export function commandLabel(name: string): string {
-  return /^[a-z]/.test(name) ? `/${name}` : `${name} (меню повідомлення)`;
+  return /^[a-z]/.test(name) ? `/${name}` : `${name} (${t("message menu", "меню повідомлення")})`;
 }

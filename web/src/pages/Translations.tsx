@@ -6,30 +6,31 @@ import { useApi } from "../api";
 import { Empty, Failure, Loading, Tag } from "../components/bits";
 import { type Column, Table } from "../components/Table";
 import { dateTime, plural } from "../format";
+import { t } from "../i18n";
 
 const TYPES: Record<string, string> = {
-  auto: "автопереклад чату",
-  context_menu: "меню повідомлення",
-  manual: "вручну",
-  command: "команда",
-  reaction: "реакція",
+  auto: t("chat auto-translation", "автопереклад чату"),
+  context_menu: t("message menu", "меню повідомлення"),
+  manual: t("manual", "вручну"),
+  command: t("command", "команда"),
+  reaction: t("reaction", "реакція"),
 };
 
 const COLUMNS: Column<TranslationRow>[] = [
-  { key: "when", header: "Коли", kind: "dim", sort: (row) => row.createdAt, render: (row) => dateTime(row.createdAt) },
-  { key: "user", header: "Хто", render: (row) => <Link to={`/users/${row.userId}`}>{row.userName ?? row.userId}</Link> },
+  { key: "when", header: t("When", "Коли"), kind: "dim", sort: (row) => row.createdAt, render: (row) => dateTime(row.createdAt) },
+  { key: "user", header: t("Who", "Хто"), render: (row) => <Link to={`/users/${row.userId}`}>{row.userName ?? row.userId}</Link> },
   {
     key: "languages",
-    header: "Мови",
+    header: t("Languages", "Мови"),
     render: (row) => (
       <Tag>
         {row.sourceLanguage ?? "?"} → {row.targetLanguage}
       </Tag>
     ),
   },
-  { key: "type", header: "Як", kind: "dim", sort: (row) => row.type, render: (row) => TYPES[row.type] ?? row.type },
-  { key: "original", header: "Оригінал", kind: "wrap", render: (row) => row.original },
-  { key: "translated", header: "Переклад", kind: "wrap", render: (row) => row.translated },
+  { key: "type", header: t("How", "Як"), kind: "dim", sort: (row) => row.type, render: (row) => TYPES[row.type] ?? row.type },
+  { key: "original", header: t("Original", "Оригінал"), kind: "wrap", render: (row) => row.original },
+  { key: "translated", header: t("Translation", "Переклад"), kind: "wrap", render: (row) => row.translated },
 ];
 
 export function TranslationsPage() {
@@ -51,30 +52,35 @@ export function TranslationsPage() {
     <main className="page">
       <div className="page-head">
         <div>
-          <h1>Переклади</h1>
-          <p>Журнал перекладів бота: останні 500 записів. Старі записи бот видаляє сам.</p>
+          <h1>{t("Translations", "Переклади")}</h1>
+          <p>
+            {t(
+              "The bot's translation log: the latest 500 entries. The bot removes old entries itself.",
+              "Журнал перекладів бота: останні 500 записів. Старі записи бот видаляє сам.",
+            )}
+          </p>
         </div>
       </div>
       <div className="toolbar">
         <input
           className="field"
           type="search"
-          placeholder="Слово з тексту або ім'я"
-          aria-label="Фільтр перекладів"
+          placeholder={t("A word from the text or a name", "Слово з тексту або ім'я")}
+          aria-label={t("Filter translations", "Фільтр перекладів")}
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
         />
         <span className="spacer" />
-        {data && <span className="count">{plural(rows.length, "переклад", "переклади", "перекладів")}</span>}
+        {data && <span className="count">{plural(rows.length, ["translation", "translations"], ["переклад", "переклади", "перекладів"])}</span>}
       </div>
       {error && !data ? (
         <Failure message={error} retry={reload} />
       ) : !data ? (
         <Loading />
       ) : rows.length === 0 ? (
-        <Empty title="Перекладів не знайдено">{filter ? "Спробуйте інше слово." : "Журнал поки порожній."}</Empty>
+        <Empty title={t("No translations found", "Перекладів не знайдено")}>{filter ? t("Try another word.", "Спробуйте інше слово.") : t("The log is empty so far.", "Журнал поки порожній.")}</Empty>
       ) : (
-        <Table label="Переклади" columns={COLUMNS} rows={rows} rowKey={(row) => row.id} initialSort={{ key: "when", descending: true }} />
+        <Table label={t("Translations", "Переклади")} columns={COLUMNS} rows={rows} rowKey={(row) => row.id} initialSort={{ key: "when", descending: true }} />
       )}
     </main>
   );
