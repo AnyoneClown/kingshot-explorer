@@ -1,28 +1,31 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router";
 
-import type { Me, SearchResults } from "../types";
-import { useApi, useDebounced } from "../api";
+import type { SearchResults } from "../types";
+import { signOut, useApi, useDebounced } from "../api";
 import { serverName } from "../format";
+import { useMe } from "../me";
 import { currentTheme, setTheme } from "../theme";
 import { SearchIcon, ThemeIcon } from "./bits";
 
+// A user sees the game data; what the bot knows about people and servers is for admins.
 const SECTIONS = [
   { to: "/", label: "Огляд" },
-  { to: "/users", label: "Користувачі" },
-  { to: "/servers", label: "Сервери" },
+  { to: "/users", label: "Користувачі", adminOnly: true },
+  { to: "/servers", label: "Сервери", adminOnly: true },
   { to: "/players", label: "Гравці" },
   { to: "/codes", label: "Коди" },
   { to: "/redemptions", label: "Активації" },
-  { to: "/reminders", label: "Нагадування" },
-  { to: "/translations", label: "Переклади" },
+  { to: "/reminders", label: "Нагадування", adminOnly: true },
+  { to: "/translations", label: "Переклади", adminOnly: true },
 ];
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 export function Shell({ children }: { children: ReactNode }) {
   const [searching, setSearching] = useState(false);
-  const me = useApi<Me>("/me");
+  const me = useMe();
+  const admin = me.role === "admin";
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -48,7 +51,7 @@ export function Shell({ children }: { children: ReactNode }) {
           FKA
         </Link>
         <nav className="nav" aria-label="Розділи">
-          {SECTIONS.map((section) => (
+          {SECTIONS.filter((section) => admin || !section.adminOnly).map((section) => (
             <NavLink key={section.to} to={section.to} end={section.to === "/"}>
               {section.label}
             </NavLink>
@@ -57,7 +60,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="bar-tools">
           <button type="button" className="search-open" onClick={() => setSearching(true)} aria-label="Пошук">
             <SearchIcon />
-            <span>Знайти гравця, користувача, код</span>
+            <span>{admin ? "Знайти гравця, користувача, код" : "Знайти гравця або код"}</span>
             <kbd>{isMac ? "⌘K" : "Ctrl K"}</kbd>
           </button>
           <button
@@ -69,15 +72,17 @@ export function Shell({ children }: { children: ReactNode }) {
           >
             <ThemeIcon />
           </button>
-          {me.data && (
-            <span className="who" title={me.data.email}>
-              {me.data.email}
-            </span>
-          )}
+          <span className="who" title={admin ? "Ви адміністратор: можете змінювати дані" : "Ви можете переглядати дані"}>
+            {me.name}
+            {admin && <span className="role">адмін</span>}
+          </span>
+          <button type="button" className="link-button sign-out" onClick={() => void signOut()}>
+            Вийти
+          </button>
         </div>
       </header>
       {children}
-      {searching && <Palette onClose={() => setSearching(false)} />}
+      {searching && <Palette admin={admin} onClose={() => setSearching(false)} />}
     </>
   );
 }
@@ -118,7 +123,7 @@ function toHits(results: SearchResults): Hit[] {
   ];
 }
 
-function Palette({ onClose }: { onClose: () => void }) {
+function Palette({ admin, onClose }: { admin: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const [text, setText] = useState("");
   const [index, setIndex] = useState(0);
@@ -141,7 +146,7 @@ function Palette({ onClose }: { onClose: () => void }) {
         <input
           ref={input}
           value={text}
-          placeholder="Ім'я гравця, ID, @користувач або код"
+          placeholder={admin ? "Ім'я гравця, ID, @користувач або код" : "Ім'я гравця, ID або код"}
           aria-label="Що шукати"
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
@@ -160,7 +165,9 @@ function Palette({ onClose }: { onClose: () => void }) {
           }}
         />
         {term.length < 2 ? (
-          <p className="palette-hint">Введіть щонайменше два символи. Шукає серед гравців, користувачів, кодів і серверів.</p>
+          <p className="palette-hint">
+            Введіть щонайменше два символи. Шукає серед {admin ? "гравців, користувачів, кодів і серверів" : "гравців і кодів"}.
+          </p>
         ) : results.error ? (
           <p className="palette-hint">{results.error}</p>
         ) : hits.length === 0 ? (

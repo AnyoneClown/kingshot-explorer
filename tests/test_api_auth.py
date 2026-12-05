@@ -1,195 +1,315 @@
-"""Who the web API lets in: only a Cloudflare Access token it has verified itself."""
+"""Sign-in with Discord, sessions and roles of the web site."""
 
+import base64
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
-from jwt.algorithms import RSAAlgorithm
 
 from api.app import create_app
-from api.auth import AccessDenied, AccessSettings, AccessVerifier
+from api.auth import ADMIN, USER, AuthSettings, DiscordAuth, SignInFailed
 
-TEAM = "https://kingshot.cloudflareaccess.com"
-AUDIENCE = "aud-tag-of-the-site"
-KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+SITE = "https://kingshot.anyoneclown.com"
+OWNER, MEMBER = 284700000000000001, 284700000000000002
 
 
-def jwks(*keys):
-    return {
-        "keys": [
-            {**RSAAlgorithm.to_jwk(key.public_key(), as_dict=True), "kid": kid, "alg": "RS256", "use": "sig"}
-            for kid, key in keys
-        ]
+def settings(**changes) -> AuthSettings:
+    values = {
+        "client_id": "1234567890",
+        "client_secret": "discord-client-secret",
+        "public_url": SITE,
+        "admin_ids": frozenset({OWNER}),
     }
+    return AuthSettings(**{**values, **changes})
 
 
-def token(*, key=KEY, kid="key-1", algorithm="RS256", **claims):
-    payload = {"iss": TEAM, "aud": [AUDIENCE], "exp": int(time.time()) + 300, "email": "admin@example.com"}
-    payload.update(claims)
-    payload = {name: value for name, value in payload.items() if value is not None}
-    return jwt.encode(payload, key, algorithm=algorithm, headers={"kid": kid})
+class Discord:
+    """Stands in for Discord's three addresses and records what the site sent."""
+
+    def __init__(self, identity=None, token_status=200):
+        self.identity = identity or {"id": str(MEMBER), "username": "member", "global_name": "Member Name"}
+        self.token_status = token_status
+        self.requests = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == "/api/oauth2/token":
+            return httpx.Response(self.token_status, json={"access_token": "discord-access-token", "token_type": "Bearer"})
+        if request.url.path == "/api/users/@me":
+            return httpx.Response(200, json=self.identity)
+        return httpx.Response(200, json={})
+
+    def sent_to(self, path: str) -> httpx.Request:
+        return next(request for request in self.requests if request.url.path == path)
 
 
-class Keys:
-    """Stands in for the team's key address and counts how often it is read."""
-
-    def __init__(self, document=None, error=None):
-        self.document = document or jwks(("key-1", KEY))
-        self.error = error
-        self.urls = []
-
-    async def __call__(self, url):
-        self.urls.append(url)
-        if self.error:
-            raise self.error
-        return self.document
+def auth_with(discord: Discord | None = None, **changes) -> DiscordAuth:
+    return DiscordAuth(settings(**changes), transport=httpx.MockTransport(discord or Discord()))
 
 
-def verifier(keys=None, **settings):
-    values = {"team_domain": TEAM, "audience": AUDIENCE, **settings}
-    return AccessVerifier(AccessSettings(**values), fetch_json=keys or Keys())
+def state_of(address: str) -> str:
+    return parse_qs(urlsplit(address).query)["state"][0]
 
 
-async def refusal(check: AccessVerifier, value, **options) -> str:
-    with pytest.raises(AccessDenied) as refused:
-        await check.authenticate(value, **options)
-    return str(refused.value)
+# --- settings and roles -----------------------------------------------------------------
+
+
+def test_settings_come_from_the_environment_and_admins_are_the_bots_operators():
+    read = AuthSettings.from_env(
+        {
+            "WEB_DISCORD_CLIENT_ID": " 1234567890 ",
+            "WEB_DISCORD_CLIENT_SECRET": "secret",
+            "WEB_PUBLIC_URL": f"{SITE}/",
+            "ADMIN_USER_ID": str(OWNER),
+            "ADMIN_USER_IDS": f"{MEMBER}, , not-a-number",
+        }
+    )
+
+    assert read.configured and read.secure
+    assert read.redirect_uri == f"{SITE}/auth/callback"
+    assert read.admin_ids == {OWNER, MEMBER}
+    assert read.session_days == 30 and read.dev_user_id is None
+    assert not AuthSettings.from_env({"WEB_DISCORD_CLIENT_ID": "1"}).configured
+
+
+def test_a_visitor_is_an_admin_only_while_on_the_operator_list():
+    token = auth_with().issue_session(auth_with().user(OWNER, "Owner"))
+
+    assert auth_with().read_session(token).role == ADMIN
+    # The same session after the owner was taken off the list.
+    assert auth_with(admin_ids=frozenset()).read_session(token).role == USER
+    assert auth_with().user(MEMBER, "Member").role == USER
+
+
+# --- sessions ---------------------------------------------------------------------------
+
+
+def test_a_session_names_its_visitor():
+    auth = auth_with()
+
+    visitor = auth.read_session(auth.issue_session(auth.user(MEMBER, "Member Name")))
+
+    assert (visitor.id, visitor.name, visitor.role) == (MEMBER, "Member Name", USER)
+
+
+def test_a_session_that_does_not_check_out_is_nobody():
+    auth = auth_with()
+    good = auth.issue_session(auth.user(OWNER, "Owner"))
+    _, waiting = auth.begin("/")
+    expired = auth_with(session_days=0).issue_session(auth.user(OWNER, "Owner"))
+    unsigned = jwt.encode({"typ": "session", "sub": str(OWNER), "exp": 9999999999}, None, algorithm="none")
+
+    assert auth.read_session(None) is None
+    assert auth.read_session("garbage") is None
+    assert auth.read_session(good[:-2] + "xx") is None
+    assert auth.read_session(unsigned) is None
+    assert auth.read_session(expired) is None
+    # The cookie that waits for Discord's answer is not a session.
+    assert auth.read_session(waiting) is None
+    # Signed with another site's secret.
+    assert auth_with(client_secret="another-secret").read_session(good) is None
+    # A site without Discord settings signs with an empty key: it accepts nothing.
+    unconfigured = DiscordAuth(AuthSettings(admin_ids=frozenset({OWNER})))
+    assert unconfigured.read_session(unconfigured.issue_session(unconfigured.user(OWNER, "Owner"))) is None
+
+
+# --- the round trip to Discord ----------------------------------------------------------
+
+
+def test_sign_in_sends_the_visitor_to_discord_asking_only_who_they_are():
+    address, _ = auth_with().begin("/players/1001")
+    query = parse_qs(urlsplit(address).query)
+
+    assert address.startswith("https://discord.com/oauth2/authorize?")
+    assert query["client_id"] == ["1234567890"]
+    assert query["scope"] == ["identify"]
+    assert query["response_type"] == ["code"]
+    assert query["redirect_uri"] == [f"{SITE}/auth/callback"]
+    assert len(query["state"][0]) >= 32
+    assert "discord-client-secret" not in address
 
 
 @pytest.mark.asyncio
-async def test_a_valid_token_signs_its_email_in_and_keys_are_read_once():
-    keys = Keys()
-    check = verifier(keys)
+async def test_coming_back_from_discord_signs_the_visitor_in_and_keeps_nothing_of_discords():
+    discord = Discord()
+    auth = auth_with(discord)
+    address, waiting = auth.begin("/players/1001")
 
-    assert await check.authenticate(token()) == "admin@example.com"
-    assert await check.authenticate(token(email="second@example.com")) == "second@example.com"
-    assert keys.urls == [f"{TEAM}/cdn-cgi/access/certs"]
+    visitor, landing = await auth.finish(code="the-code", state=state_of(address), cookie=waiting)
+
+    assert (visitor.id, visitor.name, visitor.role, landing) == (MEMBER, "Member Name", USER, "/players/1001")
+    exchange = discord.sent_to("/api/oauth2/token")
+    assert parse_qs(exchange.content.decode()) == {
+        "grant_type": ["authorization_code"],
+        "code": ["the-code"],
+        "redirect_uri": [f"{SITE}/auth/callback"],
+    }
+    assert exchange.headers["authorization"] == "Basic " + base64.b64encode(b"1234567890:discord-client-secret").decode()
+    assert discord.sent_to("/api/users/@me").headers["authorization"] == "Bearer discord-access-token"
+    assert parse_qs(discord.sent_to("/api/oauth2/token/revoke").content.decode())["token"] == ["discord-access-token"]
 
 
 @pytest.mark.asyncio
-async def test_without_access_settings_everyone_is_refused():
-    check = AccessVerifier(AccessSettings(), fetch_json=Keys())
+async def test_an_operator_comes_back_as_an_admin_and_a_plain_username_is_enough():
+    auth = auth_with(Discord(identity={"id": str(OWNER), "username": "owner", "global_name": None}))
+    address, waiting = auth.begin(None)
 
-    assert "not configured" in await refusal(check, token())
-    assert "not configured" in await refusal(check, None, local=True)
+    visitor, landing = await auth.finish(code="c", state=state_of(address), cookie=waiting)
 
-
-@pytest.mark.asyncio
-async def test_development_sign_in_needs_a_local_request_and_unset_access():
-    local_only = AccessVerifier(AccessSettings(dev_email="dev@localhost"), fetch_json=Keys())
-
-    assert await local_only.authenticate(None, local=True) == "dev@localhost"
-    assert "not configured" in await refusal(local_only, None, local=False)
-    # Once Access is set up, the development address opens nothing.
-    assert "No Cloudflare Access token" in await refusal(verifier(dev_email="dev@localhost"), None, local=True)
+    assert (visitor.name, visitor.role, landing) == ("owner", ADMIN, "/")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "bad_token",
-    [
-        pytest.param(lambda: token(aud=["another-site"]), id="another audience"),
-        pytest.param(lambda: token(iss="https://evil.cloudflareaccess.com"), id="another team"),
-        pytest.param(lambda: token(exp=int(time.time()) - 60), id="expired"),
-        pytest.param(lambda: token(exp=None), id="no expiry"),
-        pytest.param(lambda: token(key=OTHER_KEY), id="signed by another key"),
-        pytest.param(lambda: token(kid="unknown-key"), id="unknown key id"),
-        pytest.param(lambda: token(key="shared-secret-of-thirty-two-bytes!!", algorithm="HS256"), id="HS256"),
-        pytest.param(lambda: jwt.encode({"email": "admin@example.com"}, None, algorithm="none"), id="unsigned"),
-        pytest.param(lambda: "not-a-token", id="garbage"),
-    ],
+    "elsewhere", ["https://evil.example/", "//evil.example", "/\\evil.example", "javascript:alert(1)", "players", ""]
 )
-async def test_a_token_that_does_not_check_out_is_refused(bad_token):
-    assert await refusal(verifier(), bad_token()) == "The Cloudflare Access token is not valid."
+async def test_sign_in_never_lands_on_another_site(elsewhere):
+    auth = auth_with()
+    address, waiting = auth.begin(elsewhere)
+
+    _, landing = await auth.finish(code="c", state=state_of(address), cookie=waiting)
+
+    assert landing == "/"
+
+
+async def failure(auth: DiscordAuth, **given) -> str:
+    with pytest.raises(SignInFailed) as failed:
+        await auth.finish(**given)
+    return str(failed.value)
 
 
 @pytest.mark.asyncio
-async def test_a_token_without_an_email_is_refused():
-    assert "names no email" in await refusal(verifier(), token(email=None))
-
-
-@pytest.mark.asyncio
-async def test_the_allow_list_ignores_case_and_refuses_others():
-    check = verifier(allowed_emails=frozenset({"admin@example.com"}))
-
-    assert await check.authenticate(token(email="Admin@Example.com")) == "Admin@Example.com"
-    assert "not on the admin list" in await refusal(check, token(email="guest@example.com"))
-
-
-def test_settings_come_from_the_environment():
-    settings = AccessSettings.from_env(
-        {
-            "WEB_ACCESS_TEAM_DOMAIN": f" {TEAM}/ ",
-            "WEB_ACCESS_AUD": AUDIENCE,
-            "WEB_ALLOWED_EMAILS": "Admin@Example.com, , second@example.com",
-        }
+async def test_coming_back_wrong_does_not_sign_in():
+    discord = Discord()
+    auth = auth_with(discord)
+    address, waiting = auth.begin("/")
+    state = state_of(address)
+    other_address, _ = auth.begin("/")
+    stale = jwt.encode(
+        {"typ": "signin", "state": state, "next": "/", "exp": int(time.time()) - 1}, auth._key, algorithm="HS256"
     )
 
-    assert settings.configured
-    assert settings.team_domain == TEAM
-    assert settings.allowed_emails == {"admin@example.com", "second@example.com"}
-    assert not AccessSettings.from_env({"WEB_ACCESS_TEAM_DOMAIN": TEAM}).configured
+    assert await failure(auth, code="c", state=state, cookie=None) == "expired"
+    assert await failure(auth, code="c", state=state, cookie=stale) == "expired"
+    assert await failure(auth, code="c", state=state_of(other_address), cookie=waiting) == "mismatch"
+    assert await failure(auth, code="c", state=None, cookie=waiting) == "mismatch"
+    # A session cookie cannot stand in for the cookie that waits for Discord.
+    session = auth.issue_session(auth.user(OWNER, "Owner"))
+    assert await failure(auth, code="c", state=state, cookie=session) == "expired"
+    # "Cancel" on Discord's page sends the visitor back without a code.
+    assert await failure(auth, code=None, state=state, cookie=waiting) == "declined"
+    assert discord.requests == []
 
 
 @pytest.mark.asyncio
-async def test_unreachable_keys_refuse_the_request():
-    keys = Keys(error=httpx.ConnectError("no route"))
+async def test_a_refusal_or_a_strange_answer_from_discord_does_not_sign_in():
+    refused = auth_with(Discord(token_status=400))
+    address, waiting = refused.begin("/")
+    assert await failure(refused, code="used-twice", state=state_of(address), cookie=waiting) == "discord"
 
-    assert await refusal(verifier(keys), token()) == "The Cloudflare Access token is not valid."
-
-
-@pytest.mark.asyncio
-async def test_new_keys_are_fetched_for_an_unknown_key_id_but_not_on_every_request(monkeypatch):
-    clock = [1000.0]
-    monkeypatch.setattr("api.auth.time.monotonic", lambda: clock[0])
-    keys = Keys()
-    check = verifier(keys)
-    await check.authenticate(token())
-
-    # Access rotated its keys: a token signed by the new one is unknown at first.
-    keys.document = jwks(("key-2", OTHER_KEY))
-    rotated = token(key=OTHER_KEY, kid="key-2")
-    await refusal(check, rotated)
-    await refusal(check, rotated)
-    assert len(keys.urls) == 1
-
-    clock[0] += 61
-    assert await check.authenticate(rotated) == "admin@example.com"
-    assert len(keys.urls) == 2
+    nameless = auth_with(Discord(identity={"username": "no id"}))
+    address, waiting = nameless.begin("/")
+    assert await failure(nameless, code="c", state=state_of(address), cookie=waiting) == "discord"
 
 
-# --- the same rules through the HTTP layer ---------------------------------------------
+# --- the same through HTTP --------------------------------------------------------------
 
 
-def client_for(check: AccessVerifier, *, host="localhost", address="127.0.0.1"):
-    app = create_app(db=object(), verifier=check, site_dir=None)
+def client_for(auth: DiscordAuth, *, host="kingshot.anyoneclown.com", address="172.18.0.2", site_dir=None):
+    app = create_app(db=object(), auth=auth, site_dir=site_dir)
     transport = httpx.ASGITransport(app=app, client=(address, 50000))
-    return httpx.AsyncClient(transport=transport, base_url=f"http://{host}")
+    scheme = "http" if host in ("localhost", "127.0.0.1") else "https"
+    return httpx.AsyncClient(transport=transport, base_url=f"{scheme}://{host}")
 
 
 @pytest.mark.asyncio
-async def test_the_api_answers_403_without_a_token_and_names_the_signed_in_email_with_one():
-    async with client_for(verifier(), host="kingshot.anyoneclown.com", address="172.18.0.2") as client:
+async def test_without_a_session_the_api_answers_401_and_the_health_check_stays_open():
+    async with client_for(auth_with()) as client:
         refused = await client.get("/api/me")
-        page = await client.get("/")
-        signed_in = await client.get("/api/me", headers={"Cf-Access-Jwt-Assertion": token()})
+        health = await client.get("/healthz")
+        client.cookies.set("__Host-session", "garbage")
+        forged = await client.get("/api/me")
 
-    assert refused.status_code == 403
-    assert refused.text == "403 Forbidden: No Cloudflare Access token on the request."
+    assert (refused.status_code, refused.json()) == (401, {"error": "Sign in first"})
     assert refused.headers["cache-control"] == "no-store"
-    assert page.status_code == 403
-    assert signed_in.json() == {"email": "admin@example.com"}
+    assert forged.status_code == 401
+    assert (health.status_code, health.text) == (200, "ok")
 
 
 @pytest.mark.asyncio
-async def test_the_health_check_is_open_and_says_nothing_else():
-    async with client_for(verifier(), host="kingshot.anyoneclown.com", address="172.18.0.2") as client:
-        health = await client.get("/healthz")
+async def test_the_whole_sign_in_through_the_site():
+    auth = auth_with(Discord(identity={"id": str(OWNER), "username": "owner", "global_name": "Owner"}))
+    async with client_for(auth) as client:
+        start = await client.get("/auth/login", params={"next": "/reminders"})
+        waiting = start.headers["set-cookie"]
+        back = await client.get("/auth/callback", params={"code": "c", "state": state_of(start.headers["location"])})
+        who = await client.get("/api/me")
+        await client.post("/auth/logout", headers={"Origin": SITE})
+        after = await client.get("/api/me")
 
-    assert (health.status_code, health.text) == (200, "ok")
+    assert start.status_code == 303 and start.headers["location"].startswith("https://discord.com/oauth2/authorize?")
+    assert waiting.startswith("__Host-signin=")
+    for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=600"):
+        assert flag in waiting
+    assert (back.status_code, back.headers["location"]) == (303, "/reminders")
+    session = next(value for value in back.headers.get_list("set-cookie") if value.startswith("__Host-session="))
+    for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", f"Max-Age={30 * 86400}"):
+        assert flag in session
+    assert "Domain" not in session
+    assert who.json() == {"id": str(OWNER), "name": "Owner", "role": "admin"}
+    assert after.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_a_failed_sign_in_lands_on_the_page_with_the_reason_and_no_session():
+    async with client_for(auth_with()) as client:
+        cold = await client.get("/auth/callback", params={"code": "c", "state": "x"})
+        await client.get("/auth/login")
+        back = await client.get("/auth/callback", params={"code": "c", "state": "made-up"})
+        # One answer per attempt: the cookie that waited is gone after the first.
+        again = await client.get("/auth/callback", params={"code": "c", "state": "made-up"})
+        start = await client.get("/auth/login")
+        cancelled = await client.get(
+            "/auth/callback", params={"error": "access_denied", "state": state_of(start.headers["location"])}
+        )
+
+    assert cold.headers["location"] == "/?signin=expired"
+    assert back.headers["location"] == "/?signin=mismatch"
+    assert again.headers["location"] == "/?signin=expired"
+    assert cancelled.headers["location"] == "/?signin=declined"
+    for response in (cold, back, again, cancelled):
+        assert response.status_code == 303
+        assert not any(value.startswith("__Host-session=") for value in response.headers.get_list("set-cookie"))
+
+
+@pytest.mark.asyncio
+async def test_without_discord_settings_nobody_can_sign_in():
+    unconfigured = DiscordAuth(AuthSettings(admin_ids=frozenset({OWNER})))
+    async with client_for(unconfigured) as client:
+        start = await client.get("/auth/login")
+        who = await client.get("/api/me")
+
+    assert (start.status_code, start.headers["location"]) == (303, "/?signin=unavailable")
+    assert who.status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "origin", [None, "https://evil.example", "https://kingshot.anyoneclown.com.evil.example", "null"]
+)
+async def test_a_change_sent_from_another_site_is_refused_before_anything_else(origin):
+    auth = auth_with()
+    async with client_for(auth) as client:
+        client.cookies.set("__Host-session", auth.issue_session(auth.user(OWNER, "Owner")))
+        headers = {"Origin": origin} if origin else {}
+        refused = await client.post("/auth/logout", headers=headers)
+        still_in = await client.get("/api/me")
+
+    assert (refused.status_code, refused.json()) == (403, {"error": "Cross-site request refused"})
+    assert "set-cookie" not in refused.headers
+    assert still_in.status_code == 200
 
 
 @pytest.mark.asyncio
@@ -198,16 +318,26 @@ async def test_the_health_check_is_open_and_says_nothing_else():
     [
         pytest.param("localhost", "127.0.0.1", {}, 200, id="a browser on this machine"),
         pytest.param("127.0.0.1", "::1", {}, 200, id="by address"),
-        pytest.param("kingshot.anyoneclown.com", "127.0.0.1", {}, 403, id="the public name through a local tunnel"),
-        pytest.param("localhost", "192.168.0.50", {}, 403, id="another machine claiming to be localhost"),
-        pytest.param("localhost", "127.0.0.1", {"Cf-Connecting-Ip": "203.0.113.9"}, 403, id="through Cloudflare"),
-        pytest.param("localhost", "127.0.0.1", {"Cf-Ray": "8f2a"}, 403, id="with a Cloudflare ray id"),
+        pytest.param("kingshot.anyoneclown.com", "127.0.0.1", {}, 401, id="the public name through a local tunnel"),
+        pytest.param("localhost", "192.168.0.50", {}, 401, id="another machine claiming to be localhost"),
+        pytest.param("localhost", "127.0.0.1", {"Cf-Connecting-Ip": "203.0.113.9"}, 401, id="through Cloudflare"),
+        pytest.param("localhost", "127.0.0.1", {"Cf-Ray": "8f2a"}, 401, id="with a Cloudflare ray id"),
     ],
 )
-async def test_development_sign_in_only_for_requests_made_on_this_machine(host, address, headers, status):
-    check = AccessVerifier(AccessSettings(dev_email="dev@localhost"), fetch_json=Keys())
+async def test_the_development_user_exists_only_for_requests_made_on_this_machine(host, address, headers, status):
+    dev = DiscordAuth(AuthSettings(admin_ids=frozenset({OWNER}), dev_user_id=OWNER))
 
-    async with client_for(check, host=host, address=address) as client:
+    async with client_for(dev, host=host, address=address) as client:
         response = await client.get("/api/me", headers=headers)
 
     assert response.status_code == status
+    if status == 200:
+        assert response.json() == {"id": str(OWNER), "name": "dev", "role": "admin"}
+
+
+@pytest.mark.asyncio
+async def test_the_development_user_is_off_once_discord_sign_in_is_configured():
+    async with client_for(auth_with(dev_user_id=OWNER), host="localhost", address="127.0.0.1") as client:
+        response = await client.get("/api/me")
+
+    assert response.status_code == 401

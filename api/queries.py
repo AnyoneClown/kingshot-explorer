@@ -4,6 +4,10 @@ The statements are SQLAlchemy expressions that mean the same on CockroachDB (pro
 and SQLite (tests): moments such as "seven days ago" are worked out here rather than with
 database functions, and ids are passed as numbers and returned for the schemas to turn
 into strings.
+
+Reads that a signed-in ``user`` may make take ``private``. It is off unless the caller is
+an admin, and then nothing about Discord accounts or servers is selected: who added a
+player, who asked for a redemption and where, where a code was announced.
 """
 
 from __future__ import annotations
@@ -11,7 +15,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import Date, case, func, or_, select, union
+from sqlalchemy import BigInteger, Date, String, case, func, null, or_, select, union
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
@@ -155,7 +159,7 @@ async def get_user(session, user_id: int) -> UserDetail | None:
     if row is None:
         return None
     players = await session.execute(
-        _player_select()
+        _player_select(private=True)
         .where(RegisteredPlayer.added_by_user_id == user_id)
         .order_by(RegisteredPlayer.created_at.desc())
         .limit(500)
@@ -190,7 +194,9 @@ async def get_user(session, user_id: int) -> UserDetail | None:
 # --- players ---------------------------------------------------------------------------
 
 
-def _player_select():
+def _player_select(*, private: bool = False):
+    added_by_id = RegisteredPlayer.added_by_user_id if private else null().cast(BigInteger)
+    added_by_name = func.coalesce(User.display_name, User.username) if private else null().cast(String)
     return (
         select(
             RegisteredPlayer.id,
@@ -202,8 +208,8 @@ def _player_select():
             RegisteredPlayer.enabled,
             RegisteredPlayer.created_at,
             RegisteredPlayer.updated_at,
-            RegisteredPlayer.added_by_user_id.label("added_by_id"),
-            func.coalesce(User.display_name, User.username).label("added_by_name"),
+            added_by_id.label("added_by_id"),
+            added_by_name.label("added_by_name"),
         )
         .select_from(RegisteredPlayer)
         .outerjoin(User, User.id == RegisteredPlayer.added_by_user_id)
@@ -220,19 +226,27 @@ PLAYER_SORTS = {
 
 
 async def list_players(
-    session, *, q: str = "", kingdom: str = "", state: str = "", sort: str = "created", limit: int = 50, offset: int = 0
+    session,
+    *,
+    q: str = "",
+    kingdom: str = "",
+    state: str = "",
+    sort: str = "created",
+    limit: int = 50,
+    offset: int = 0,
+    private: bool = False,
 ) -> PlayerList:
     conditions = []
     if q:
-        conditions.append(
-            or_(
-                _contains(RegisteredPlayer.player_name, q),
-                _contains(RegisteredPlayer.player_id, q),
-                _contains(RegisteredPlayer.player_uid, q),
-                _contains(User.username, q),
-                _contains(User.display_name, q),
-            )
-        )
+        matches = [
+            _contains(RegisteredPlayer.player_name, q),
+            _contains(RegisteredPlayer.player_id, q),
+            _contains(RegisteredPlayer.player_uid, q),
+        ]
+        if private:
+            # Finding players by who added them would tell a user who that was.
+            matches += [_contains(User.username, q), _contains(User.display_name, q)]
+        conditions.append(or_(*matches))
     if kingdom:
         conditions.append(RegisteredPlayer.kingdom == kingdom)
     if state == "on":
@@ -250,7 +264,11 @@ async def list_players(
     ).scalar_one()
     order = PLAYER_SORTS.get(sort, PLAYER_SORTS["created"])
     rows = await session.execute(
-        _player_select().where(*conditions).order_by(*order, RegisteredPlayer.id).limit(limit).offset(offset)
+        _player_select(private=private)
+        .where(*conditions)
+        .order_by(*order, RegisteredPlayer.id)
+        .limit(limit)
+        .offset(offset)
     )
     players_in_kingdom = func.count().label("players")
     kingdoms = await session.execute(
@@ -262,19 +280,26 @@ async def list_players(
     return PlayerList(rows=_rows(PlayerRow, rows), total=total, kingdoms=_rows(KingdomCount, kingdoms))
 
 
-async def get_player(session, player_id: str) -> PlayerDetail | None:
-    row = (await session.execute(_player_select().where(RegisteredPlayer.player_id == player_id))).first()
-    if row is None:
+async def get_player_row(session, player_id: str, *, private: bool = False) -> PlayerRow | None:
+    row = (
+        await session.execute(_player_select(private=private).where(RegisteredPlayer.player_id == player_id))
+    ).first()
+    return None if row is None else PlayerRow.model_validate(dict(row._mapping))
+
+
+async def get_player(session, player_id: str, *, private: bool = False) -> PlayerDetail | None:
+    player = await get_player_row(session, player_id, private=private)
+    if player is None:
         return None
     ok, failed = await _redemption_counts(session, GiftCodeRedemption.player_id == player_id)
     redemptions = await session.execute(
-        _redemption_select()
+        _redemption_select(private=private)
         .where(GiftCodeRedemption.player_id == player_id)
         .order_by(GiftCodeRedemption.created_at.desc())
         .limit(60)
     )
     return PlayerDetail(
-        player=PlayerRow.model_validate(dict(row._mapping)),
+        player=player,
         ok=ok,
         failed=failed,
         redemptions=_rows(RedemptionRow, redemptions),
@@ -330,7 +355,7 @@ async def list_codes(session) -> list[CodeRow]:
     return _rows(CodeRow, result)
 
 
-async def get_code(session, code: str) -> CodeDetail | None:
+async def get_code(session, code: str, *, private: bool = False) -> CodeDetail | None:
     row = (await session.execute(_code_select().where(GiftCode.code == code))).first()
     if row is None:
         return None
@@ -345,27 +370,35 @@ async def get_code(session, code: str) -> CodeDetail | None:
         .group_by(GiftCodeRedemption.error_code)
         .order_by(occurrences.desc())
     )
-    announcements = await session.execute(
-        select(GiftCodeAnnouncement.channel_id, GiftCodeAnnouncement.message_id, GiftCodeAnnouncement.created_at)
-        .where(GiftCodeAnnouncement.gift_code == code)
-        .order_by(GiftCodeAnnouncement.created_at)
-    )
+    announcements = []
+    if private:
+        announcements = _rows(
+            Announcement,
+            await session.execute(
+                select(
+                    GiftCodeAnnouncement.channel_id, GiftCodeAnnouncement.message_id, GiftCodeAnnouncement.created_at
+                )
+                .where(GiftCodeAnnouncement.gift_code == code)
+                .order_by(GiftCodeAnnouncement.created_at)
+            ),
+        )
     return CodeDetail(
         code=CodeRow.model_validate(dict(row._mapping)),
         errors=_rows(ErrorBreakdown, errors),
-        announcements=_rows(Announcement, announcements),
+        announcements=announcements,
     )
 
 
-def _redemption_select():
+def _redemption_select(*, private: bool = False):
+    hidden = null().cast(BigInteger)
     return (
         select(
             GiftCodeRedemption.id,
             GiftCodeRedemption.gift_code.label("code"),
             GiftCodeRedemption.player_id,
             RegisteredPlayer.player_name,
-            GiftCodeRedemption.user_id,
-            GiftCodeRedemption.guild_id,
+            (GiftCodeRedemption.user_id if private else hidden).label("user_id"),
+            (GiftCodeRedemption.guild_id if private else hidden).label("guild_id"),
             GiftCodeRedemption.success,
             GiftCodeRedemption.error_code,
             GiftCodeRedemption.response_message.label("message"),
@@ -377,7 +410,15 @@ def _redemption_select():
 
 
 async def list_redemptions(
-    session, *, code: str = "", player: str = "", result: str = "", error: str = "", limit: int = 50, offset: int = 0
+    session,
+    *,
+    code: str = "",
+    player: str = "",
+    result: str = "",
+    error: str = "",
+    limit: int = 50,
+    offset: int = 0,
+    private: bool = False,
 ) -> RedemptionList:
     conditions = []
     if code:
@@ -402,7 +443,7 @@ async def list_redemptions(
         )
     ).scalar_one()
     rows = await session.execute(
-        _redemption_select()
+        _redemption_select(private=private)
         .where(*conditions)
         .order_by(GiftCodeRedemption.created_at.desc(), GiftCodeRedemption.id.desc())
         .limit(limit)
@@ -468,6 +509,11 @@ _REMINDER_ORDER = (ScheduledReminder.is_active.desc(), ScheduledReminder.reminde
 
 async def list_reminders(session) -> list[ReminderRow]:
     return _reminders(await session.execute(_reminder_select().order_by(*_REMINDER_ORDER).limit(1000)))
+
+
+async def get_reminder(session, reminder_id: int) -> ReminderRow | None:
+    found = _reminders(await session.execute(_reminder_select().where(ScheduledReminder.id == reminder_id)))
+    return found[0] if found else None
 
 
 def _translation_select():
@@ -618,30 +664,30 @@ async def get_guild(session, guild_id: int) -> GuildDetail | None:
 # --- overview and search ---------------------------------------------------------------
 
 
-async def get_overview(session) -> Overview:
+async def get_overview(session, *, private: bool = False) -> Overview:
     now = _now()
     first_day = now.date() - timedelta(days=29)
-    totals = (
-        await session.execute(
-            select(
-                _count(User).label("users"),
-                _count(User, User.last_seen > now - timedelta(days=7)).label("users_active_7d"),
-                _count(GuildConfiguration).label("guilds"),
-                _count(RegisteredPlayer).label("players"),
-                _count(RegisteredPlayer, RegisteredPlayer.enabled.is_(True)).label("players_enabled"),
-                _count(GiftCode).label("codes"),
-                _count(GiftCode, or_(GiftCode.expires_at.is_(None), GiftCode.expires_at > now)).label("codes_active"),
-                _count(GiftCode, GiftCode.auto_redeem_status == "pending").label("codes_pending"),
-                _count(ScheduledReminder, ScheduledReminder.is_active.is_(True)).label("reminders_active"),
-                _count(
-                    ScheduledReminder,
-                    ScheduledReminder.is_active.is_(True),
-                    ScheduledReminder.last_error.is_not(None),
-                ).label("reminders_failing"),
-                _count(TranslationLog).label("translations"),
-            )
-        )
-    ).one()
+    counts = [
+        _count(RegisteredPlayer).label("players"),
+        _count(RegisteredPlayer, RegisteredPlayer.enabled.is_(True)).label("players_enabled"),
+        _count(GiftCode).label("codes"),
+        _count(GiftCode, or_(GiftCode.expires_at.is_(None), GiftCode.expires_at > now)).label("codes_active"),
+        _count(GiftCode, GiftCode.auto_redeem_status == "pending").label("codes_pending"),
+    ]
+    if private:
+        counts += [
+            _count(User).label("users"),
+            _count(User, User.last_seen > now - timedelta(days=7)).label("users_active_7d"),
+            _count(GuildConfiguration).label("guilds"),
+            _count(ScheduledReminder, ScheduledReminder.is_active.is_(True)).label("reminders_active"),
+            _count(
+                ScheduledReminder,
+                ScheduledReminder.is_active.is_(True),
+                ScheduledReminder.last_error.is_not(None),
+            ).label("reminders_failing"),
+            _count(TranslationLog).label("translations"),
+        ]
+    totals = (await session.execute(select(*counts))).one()
     day = utc_day(GiftCodeRedemption.created_at).label("day")
     by_day = _rows(
         DayCount,
@@ -652,22 +698,33 @@ async def get_overview(session) -> Overview:
             .order_by(day)
         ),
     )
-    uses = func.sum(CommandUsageDaily.uses).label("uses")
-    commands = await session.execute(
-        select(CommandUsageDaily.command_name.label("command"), uses)
-        .where(CommandUsageDaily.usage_date >= first_day)
-        .group_by(CommandUsageDaily.command_name)
-        .order_by(uses.desc())
-        .limit(10)
+    recent_codes = _rows(
+        CodeRow, await session.execute(_code_select().order_by(GiftCode.discovered_at.desc()).limit(6))
     )
-    recent_codes = await session.execute(_code_select().order_by(GiftCode.discovered_at.desc()).limit(6))
-    failing_reminders = await session.execute(
-        _reminder_select()
-        .where(ScheduledReminder.is_active.is_(True), ScheduledReminder.last_error.is_not(None))
-        .order_by(ScheduledReminder.reminder_time)
-        .limit(10)
-    )
-    recent_users = await session.execute(_user_select().order_by(User.last_seen.desc()).limit(6))
+    commands, failing_reminders, recent_users = [], [], []
+    if private:
+        uses = func.sum(CommandUsageDaily.uses).label("uses")
+        commands = _rows(
+            CommandUse,
+            await session.execute(
+                select(CommandUsageDaily.command_name.label("command"), uses)
+                .where(CommandUsageDaily.usage_date >= first_day)
+                .group_by(CommandUsageDaily.command_name)
+                .order_by(uses.desc())
+                .limit(10)
+            ),
+        )
+        failing_reminders = _reminders(
+            await session.execute(
+                _reminder_select()
+                .where(ScheduledReminder.is_active.is_(True), ScheduledReminder.last_error.is_not(None))
+                .order_by(ScheduledReminder.reminder_time)
+                .limit(10)
+            )
+        )
+        recent_users = _rows(
+            UserRow, await session.execute(_user_select().order_by(User.last_seen.desc()).limit(6))
+        )
     return Overview(
         totals=Totals(
             **dict(totals._mapping),
@@ -675,10 +732,10 @@ async def get_overview(session) -> Overview:
             redemptions_ok_30d=sum(entry.ok for entry in by_day),
         ),
         redemptions_by_day=by_day,
-        commands=_rows(CommandUse, commands),
-        recent_codes=_rows(CodeRow, recent_codes),
-        failing_reminders=_reminders(failing_reminders),
-        recent_users=_rows(UserRow, recent_users),
+        commands=commands,
+        recent_codes=recent_codes,
+        failing_reminders=failing_reminders,
+        recent_users=recent_users,
     )
 
 
@@ -687,14 +744,8 @@ def _first(condition):
     return case((condition, 0), else_=1)
 
 
-async def search(session, term: str) -> SearchResults:
+async def search(session, term: str, *, private: bool = False) -> SearchResults:
     number = parse_id(term)
-    user_match = or_(_contains(User.username, term), _contains(User.display_name, term))
-    if number is not None:
-        user_match = or_(user_match, User.id == number)
-    users = await session.execute(
-        select(User.id, User.username, User.display_name).where(user_match).order_by(User.last_seen.desc()).limit(6)
-    )
     name = func.lower(RegisteredPlayer.player_name)
     players = await session.execute(
         select(RegisteredPlayer.player_id, RegisteredPlayer.player_name.label("name"), RegisteredPlayer.kingdom)
@@ -710,8 +761,21 @@ async def search(session, term: str) -> SearchResults:
     codes = await session.execute(
         select(GiftCode.code).where(_contains(GiftCode.code, term)).order_by(GiftCode.discovered_at.desc()).limit(5)
     )
-    guilds = []
-    if number is not None:
+    users, guilds = [], []
+    if private:
+        user_match = or_(_contains(User.username, term), _contains(User.display_name, term))
+        if number is not None:
+            user_match = or_(user_match, User.id == number)
+        users = _rows(
+            SearchUser,
+            await session.execute(
+                select(User.id, User.username, User.display_name)
+                .where(user_match)
+                .order_by(User.last_seen.desc())
+                .limit(6)
+            ),
+        )
+    if private and number is not None:
         guilds = _rows(
             SearchGuild,
             await session.execute(
@@ -721,7 +785,7 @@ async def search(session, term: str) -> SearchResults:
             ),
         )
     return SearchResults(
-        users=_rows(SearchUser, users),
+        users=users,
         players=_rows(SearchPlayer, players),
         codes=_rows(SearchCode, codes),
         guilds=guilds,

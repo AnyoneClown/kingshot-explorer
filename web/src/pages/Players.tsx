@@ -1,13 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { PlayerDetail, PlayerList, PlayerRow } from "../types";
-import { useApi, useDebounced } from "../api";
+import { send, useApi, useDebounced } from "../api";
 import { CopyId, Empty, Failure, Loading, Pager, Tag, When } from "../components/bits";
 import { RedemptionHistory } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { date, num, plural } from "../format";
+import { useIsAdmin } from "../me";
 
 const PAGE = 50;
 
@@ -29,6 +30,7 @@ const COLUMNS: Column<PlayerRow>[] = [
     header: "Коди",
     render: (player) => (player.enabled ? <Tag tone="good">Отримує</Tag> : <Tag tone="quiet">Вимкнено</Tag>),
   },
+  // Only an admin is told who added a player; a user's table has no such column.
   { key: "by", header: "Хто додав", render: (player) => player.addedByName ?? player.addedById },
   { key: "created", header: "Додано", kind: "dim", render: (player) => date(player.createdAt) },
   { key: "updated", header: "Оновлено", kind: "dim", render: (player) => <When iso={player.updatedAt} /> },
@@ -37,6 +39,8 @@ const COLUMNS: Column<PlayerRow>[] = [
 export function PlayersPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const admin = useIsAdmin();
+  const columns = useMemo(() => (admin ? COLUMNS : COLUMNS.filter((column) => column.key !== "by")), [admin]);
   const [params, setParams] = useSearchParams();
   const [text, setText] = useState(params.get("q") ?? "");
   const term = useDebounced(text.trim());
@@ -82,7 +86,7 @@ export function PlayersPage() {
           <input
             className="field"
             type="search"
-            placeholder="Ім'я, ID гравця або хто додав"
+            placeholder={admin ? "Ім'я, ID гравця або хто додав" : "Ім'я або ID гравця"}
             aria-label="Пошук гравців"
             value={text}
             onChange={(event) => setText(event.target.value)}
@@ -119,7 +123,7 @@ export function PlayersPage() {
           <>
             <Table
               label="Гравці"
-              columns={COLUMNS}
+              columns={columns}
               rows={data.rows}
               rowKey={(player) => player.playerId}
               selectedKey={id}
@@ -130,14 +134,15 @@ export function PlayersPage() {
           </>
         )}
       </main>
-      {id && <PlayerDrawer id={id} onClose={() => navigate(back)} />}
+      {id && <PlayerDrawer id={id} onClose={() => navigate(back)} onChanged={reload} />}
     </div>
   );
 }
 
-function PlayerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
+function PlayerDrawer({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
   const { data, error, reload } = useApi<PlayerDetail>(`/players/${encodeURIComponent(id)}`);
   const player = data?.player.playerId === id ? data.player : undefined;
+  const admin = useIsAdmin();
 
   return (
     <Drawer title={player ? (player.name ?? "Без імені") : "Гравець"} subtitle={`ID ${id}`} onClose={onClose}>
@@ -165,11 +170,26 @@ function PlayerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <dt>Замок</dt>
             <dd>{player.castleLevel ?? "невідомо"}</dd>
             <dt>Коди</dt>
-            <dd>{player.enabled ? <Tag tone="good">Отримує</Tag> : <Tag tone="quiet">Вимкнено</Tag>}</dd>
-            <dt>Хто додав</dt>
             <dd>
-              <Link to={`/users/${player.addedById}`}>{player.addedByName ?? player.addedById}</Link>
+              {player.enabled ? <Tag tone="good">Отримує</Tag> : <Tag tone="quiet">Вимкнено</Tag>}
+              {admin && (
+                <CodesSwitch
+                  player={player}
+                  onChanged={() => {
+                    reload();
+                    onChanged();
+                  }}
+                />
+              )}
             </dd>
+            {player.addedById && (
+              <>
+                <dt>Хто додав</dt>
+                <dd>
+                  <Link to={`/users/${player.addedById}`}>{player.addedByName ?? player.addedById}</Link>
+                </dd>
+              </>
+            )}
             <dt>Додано</dt>
             <dd>{date(player.createdAt)}</dd>
             <dt>Активації</dt>
@@ -187,5 +207,34 @@ function PlayerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
         </>
       )}
     </Drawer>
+  );
+}
+
+/** For an admin: whether the bot redeems new codes for this player. It can be switched back. */
+function CodesSwitch({ player, onChanged }: { player: PlayerRow; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  const flip = () => {
+    setBusy(true);
+    setError(undefined);
+    send<PlayerRow>("PATCH", `/players/${encodeURIComponent(player.playerId)}`, { enabled: !player.enabled })
+      .then(onChanged)
+      .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <div className="action">
+      <button type="button" className="button" disabled={busy} onClick={flip}>
+        {busy ? "Зберігаю…" : player.enabled ? "Вимкнути коди" : "Увімкнути коди"}
+      </button>
+      <span className={error ? "action-note bad" : "action-note"} role={error ? "alert" : undefined}>
+        {error ??
+          (player.enabled
+            ? "Бот перестане активувати для гравця нові коди."
+            : "Бот знову активуватиме для гравця нові коди.")}
+      </span>
+    </div>
   );
 }

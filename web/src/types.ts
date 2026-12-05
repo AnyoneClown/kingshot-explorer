@@ -1,8 +1,12 @@
 // Shapes of the API responses. They mirror api/schemas.py: change both together.
 // Discord and row ids are strings: they do not fit a JavaScript number.
 
+export type Role = "admin" | "user";
+
 export interface Me {
-  email: string;
+  id: string;
+  name: string;
+  role: Role;
 }
 
 export interface DayCount {
@@ -45,19 +49,20 @@ export interface ReminderRow {
 
 export interface Overview {
   totals: {
-    users: number;
-    usersActive7d: number;
-    guilds: number;
     players: number;
     playersEnabled: number;
     codes: number;
     codesActive: number;
     codesPending: number;
-    remindersActive: number;
-    remindersFailing: number;
-    translations: number;
     redemptions30d: number;
     redemptionsOk30d: number;
+    // Only an admin is told about the bot's users, servers and reminders.
+    users: number | null;
+    usersActive7d: number | null;
+    guilds: number | null;
+    remindersActive: number | null;
+    remindersFailing: number | null;
+    translations: number | null;
   };
   redemptionsByDay: DayCount[];
   commands: CommandUse[];
@@ -88,7 +93,8 @@ export interface PlayerRow {
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
-  addedById: string;
+  // Who added the player: only an admin is told.
+  addedById: string | null;
   addedByName: string | null;
 }
 
@@ -157,7 +163,7 @@ export interface RedemptionRow {
   code: string;
   playerId: string;
   playerName: string | null;
-  userId: string;
+  userId: string | null; // only for an admin
   guildId: string | null;
   success: boolean;
   errorCode: string | null;

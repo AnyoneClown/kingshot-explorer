@@ -1,6 +1,7 @@
 # Web site and its API
 
-A web console over the bot's data, to be served at `https://kingshot.anyoneclown.com`. It is the
+A web site over the bot's data at `https://kingshot.anyoneclown.com`. Visitors sign in with
+Discord; most of them may only look, the bot's operators may also change a few things. It is the
 first step of splitting the repository into one backend with several clients:
 
 - `api/` — the backend's HTTP side: a FastAPI application over the same `db/` models (and,
@@ -14,18 +15,26 @@ into the image and served by the API, so one container holds the whole web side.
 
 ## What it shows
 
-| Section | Source tables | Notes |
-|---|---|---|
-| Overview | all | Totals, redemptions per day for 30 days, commands used, newest codes, failing reminders |
-| Users | `users` + counts | Everyone who used the bot; detail: added players, last translations, servers seen |
-| Servers | `guild_configurations`, `command_usage_daily` | Settings of each server and its command usage |
-| Players | `registered_players` | Search, kingdom and state filters, paging; detail: redemption history |
-| Codes | `gift_codes`, `gift_code_redemptions`, `gift_code_announcements` | Result per code, failures by error code |
-| Redemptions | `gift_code_redemptions` | The full log with filters by code, player, result and error code |
-| Reminders | `scheduled_reminders` | Schedule, state and last error |
-| Translations | `translation_logs` | The newest 500 entries with the original and translated text |
+Every visitor signs in with Discord and gets one of two roles (see "Sign-in and roles").
 
-`Cmd/Ctrl+K` (or `/`) opens one search over players, users, codes and servers.
+| Section | A `user` sees | An `admin` also gets |
+|---|---|---|
+| Overview | Players and codes totals, redemptions per day for 30 days, newest codes | Users, servers and reminders totals, commands used, failing reminders, who was in the bot recently |
+| Players (`registered_players`) | Search by name or id, kingdom and state filters, paging; detail: redemption history | Who added the player, search by that person; **switch code redemption for the player on or off** |
+| Codes (`gift_codes`, `gift_code_redemptions`) | Result per code, failures by error code | Channels where the bot announced the code |
+| Redemptions (`gift_code_redemptions`) | The full log with filters by code, player, result and error code | The same |
+| Users (`users`) | Nothing | Everyone who used the bot; detail: added players, last translations, servers seen |
+| Servers (`guild_configurations`, `command_usage_daily`) | Nothing | Settings of each server and its command usage |
+| Reminders (`scheduled_reminders`) | Nothing | Schedule, state and last error; **cancel a reminder** |
+| Translations (`translation_logs`) | Nothing | The newest 500 entries with the original and translated text |
+
+`Cmd/Ctrl+K` (or `/`) opens one search: over players and codes for a user, and also over
+users and servers for an admin.
+
+The rule behind the split: a user sees game data (player names, kingdoms, codes, what the
+game answered), which the bot already shows to any member in Discord. Everything about
+Discord accounts and servers (names, ids, who added what, settings, reminders, message
+text) is for admins.
 
 The UI is in Ukrainian. The database stores no server names, so a server is shown as the
 kingdom chosen in `/settings` plus its Discord id; two servers of one kingdom differ only by id.
@@ -34,12 +43,13 @@ kingdom chosen in `/settings` plus its Discord id; two servers of one kingdom di
 
 | File | Role |
 |---|---|
-| `api/app.py` | The application: sign-in gate, routes under `/api`, the built site, security headers |
-| `api/auth.py` | Verifies the Cloudflare Access token |
-| `api/queries.py` | Every database read (SELECT only), as SQLAlchemy expressions |
+| `api/app.py` | The application: sessions and roles, routes under `/api` and `/auth`, the built site, security headers |
+| `api/auth.py` | Sign-in with Discord, the session cookie, who is an admin |
+| `api/queries.py` | Every database read, as SQLAlchemy expressions; `private=True` adds what only an admin is told |
+| `api/actions.py` | What an admin can change, through the bot's own repositories and services |
 | `api/schemas.py` | Response shapes (Pydantic); camelCase on the wire |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
-| `web/src/` | Pages, components, styles |
+| `web/src/` | Pages, components, styles; `components/SignIn.tsx` is the page before sign-in |
 
 Decisions worth knowing:
 
@@ -51,58 +61,100 @@ Decisions worth knowing:
 - **One session per read**, opened inside the route (`_read`), not as a FastAPI dependency:
   a 404 raised while a dependency session is open would be logged as a database error.
 - **No cache yet.** Each request reads the database; a page costs 3–6 queries of 30–100 ms.
+- **A user's answer is built without the private columns**, not filtered afterwards: the
+  queries select `NULL` in their place (`private=False` is the default), so a new route
+  cannot leak them by forgetting a filter. The page hides what the server would refuse, but
+  the server decides.
+- **Admin actions call the bot's code** (`RegisteredPlayerRepository.set_enabled_many`,
+  `EventSchedulerService.cancel_event`), so "switched off" and "cancelled" mean the same on
+  the site and in Discord. The bot reads players and reminders from the database on every
+  pass, so a change needs no restart.
+
+## Sign-in and roles
+
+1. The page before sign-in links to `/auth/login`. The API sends the visitor to Discord
+   (OAuth2 authorization-code flow, scope `identify`) and sets a short-lived cookie that
+   remembers the random `state` and the page to return to.
+2. Discord sends the visitor back to `/auth/callback`. The API checks `state` against the
+   cookie, exchanges the code for a token, asks Discord who this is (id and name), revokes
+   the token and keeps nothing else from Discord.
+3. The API sets its own session cookie: a signed token (HS256) with the Discord id and name,
+   valid for `WEB_SESSION_DAYS` (30 by default). `POST /auth/logout` removes it.
+
+The role is not stored in the session. On every request a signed-in visitor is an `admin`
+when their Discord id is in the bot's `ADMIN_USER_ID` / `ADMIN_USER_IDS`, and a `user`
+otherwise, so changing that list takes effect after a restart of the `web` service without
+anyone signing in again. Any Discord account can sign in and becomes a `user`.
+
+When sign-in fails, the visitor returns to `/?signin=<code>` and the page explains it:
+`unavailable` (not configured), `expired` (took over ten minutes), `mismatch` (the answer
+came to another browser), `declined`, `discord` (Discord did not confirm).
 
 ## Security
 
-- Sign-in is Cloudflare Access in front of the site. The API does not trust that alone: on
-  every request (pages and files included) it verifies the `Cf-Access-Jwt-Assertion` token
-  itself: RS256 signature against the team's keys, issuer, audience, expiry. Only
-  `/healthz` is open, and it says nothing but `ok`.
-- With `WEB_ACCESS_TEAM_DOMAIN` or `WEB_ACCESS_AUD` unset the API answers 403 to everything,
-  so a container started before Access is configured exposes nothing.
-- `WEB_ALLOWED_EMAILS` is an optional second list checked after the token.
-- The API only reads: every statement is a SELECT and any method but GET answers 405.
-  The process signs in to the database with the bot's own login, which can write; a
-  `SELECT`-only SQL user for the site is still open.
+- Without a valid session every `/api` address answers 401; an admin-only address answers
+  403 to a user. Only `/healthz` (says `ok`), the sign-in addresses and the built page
+  (which holds no data) are open.
+- With `WEB_DISCORD_CLIENT_ID`, `WEB_DISCORD_CLIENT_SECRET` or `WEB_PUBLIC_URL` unset nobody
+  can sign in and no session is accepted, so a container started before sign-in is
+  configured exposes nothing.
+- Sessions are signed with a key derived from the client secret, so the site keeps one
+  secret. Replacing the client secret in Discord and on the server signs everyone out; a
+  single session cannot be revoked before it expires.
+- Cookies are `HttpOnly`, `Secure`, `SameSite=Lax` and carry the `__Host-` prefix. A request
+  that changes something (any method but GET/HEAD/OPTIONS) must also carry an `Origin`
+  equal to the site's own address, or it is refused with 403: another site cannot make an
+  admin's browser act.
+- After sign-in the visitor lands only on a path of this site (`_local_path`), never on an
+  address taken from the link.
+- The process signs in to the database with the bot's own login. Reads are SELECTs in
+  `api/queries.py`; the only writes are the two actions in `api/actions.py`, each logged
+  with the admin's id and name.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY` and
-  `no-store` (hashed files under `/assets/` are cached privately). Fonts are bundled, with
-  no third-party requests; Vite must not inline them as `data:` URLs
-  (`assetsInlineLimit: 0`), or the policy blocks them.
+  `no-store` (hashed files under `/assets/` may be cached). Fonts are bundled, with no
+  third-party requests, so Discord avatars are not shown; Vite must not inline fonts as
+  `data:` URLs (`assetsInlineLimit: 0`), or the policy blocks them.
 - In `compose.yaml` the port is published on `127.0.0.1` only: the tunnel connects on the
   machine itself, nothing on the network can.
-- The translation log contains message text written by members, and the lists contain
-  Discord names and ids. Access to the site is access to all of that; none of it may move
-  to a page that is open without sign-in.
+- The translation log contains message text written by members, and the admin lists contain
+  Discord names and ids. None of that may move to a route a `user` can read or to a page
+  that is open without sign-in.
 
 ### Settings
 
 | Variable | Meaning |
 |---|---|
 | `COCKROACHDB_URL` | The bot's database (same variable as the bot) |
-| `WEB_ACCESS_TEAM_DOMAIN` | `https://<team>.cloudflareaccess.com` |
-| `WEB_ACCESS_AUD` | The Access application's audience tag |
-| `WEB_ALLOWED_EMAILS` | Optional, comma-separated |
-| `WEB_DEV_AUTH_EMAIL` | Development only, see below |
-
-The first three identifiers are not secrets.
+| `WEB_DISCORD_CLIENT_ID` | Client ID of the Discord application (Developer Portal → OAuth2); the bot's own application works |
+| `WEB_DISCORD_CLIENT_SECRET` | Its Client Secret. A secret: it also signs the sessions |
+| `WEB_PUBLIC_URL` | The site's address, `https://kingshot.anyoneclown.com`. The application's OAuth2 redirects must list `<address>/auth/callback` |
+| `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot's operators (same variables as the bot): they are the site's admins |
+| `WEB_SESSION_DAYS` | Optional, 30 by default |
+| `WEB_DEV_USER_ID` | Development only, see below |
 
 ## Run locally
 
 Two processes: the API on port 8100 and, while working on the page, Vite on 5173, which
-proxies `/api` to it.
+proxies `/api` and `/auth` to it.
 
 ```bash
-WEB_DEV_AUTH_EMAIL=dev@localhost uv run uvicorn api.app:create_app --factory --port 8100
+WEB_DEV_USER_ID=1 ADMIN_USER_IDS=1 uv run uvicorn api.app:create_app --factory --port 8100
 ```
 
 ```bash
 npm install --prefix web && npm run dev --prefix web
 ```
 
-The API reads `COCKROACHDB_URL` from `.env`. `WEB_DEV_AUTH_EMAIL` signs that address in
-without Access, and only when all of these hold: the Access settings are unset, the request
-comes from this machine's own address, it is addressed to `localhost`, and it carries no
-Cloudflare headers. Never set it on the server.
+The API reads `COCKROACHDB_URL` from `.env`. `WEB_DEV_USER_ID` signs that Discord id in
+without Discord, and only when all of these hold: Discord sign-in is not configured, the
+request comes from this machine's own address, it is addressed to `localhost`, and it
+carries no Cloudflare headers. Never set it on the server. With the command above the
+development user is an admin; leave `ADMIN_USER_IDS=1` out to see the site as a user. As an
+admin on the production database, the action buttons change real data.
+
+To try the real sign-in locally, set the three `WEB_DISCORD_*` / `WEB_PUBLIC_URL` settings
+with `WEB_PUBLIC_URL=http://localhost:8100` and add `http://localhost:8100/auth/callback`
+to the application's redirects.
 
 After `npm run build --prefix web` the API serves the built site itself at
 `http://localhost:8100`, as it does in the container.
@@ -115,23 +167,41 @@ After `npm run build --prefix web` the API serves the built site itself at
 
 ## Deploy
 
-The `web` service in `compose.yaml` runs the API from the bot's image. What is still to be
-set up on the server, once:
+The `web` service in `compose.yaml` runs the API from the bot's image on the Raspberry Pi.
+To update only the site, without restarting the bot:
 
-1. A Cloudflare tunnel from the Raspberry Pi that sends `kingshot.anyoneclown.com` to
-   `http://127.0.0.1:8100`.
-2. A Cloudflare Access application for `kingshot.anyoneclown.com` with a policy that allows the
-   owner's email; its team domain and audience tag go into `.env.local` as
-   `WEB_ACCESS_TEAM_DOMAIN` and `WEB_ACCESS_AUD`.
+```bash
+git pull --ff-only && docker compose up -d --build web
+```
+
+How a request gets there:
+
+1. `kingshot.anyoneclown.com` is a proxied DNS name that points at the Cloudflare Tunnel
+   `raspberry-pi`.
+2. `cloudflared` on the Pi (its own compose project in `~/cloudflared`, not part of this
+   repository) holds an outbound connection to Cloudflare and passes requests for that
+   hostname to `http://localhost:8100`. The hostname-to-port rule lives in the tunnel's
+   configuration in Cloudflare.
+3. The `web` container publishes 8100 on `127.0.0.1` only.
+
+Sign-in settings on the Pi: `WEB_DISCORD_CLIENT_ID` and `WEB_PUBLIC_URL` go into
+`.env.local` next to the bot's settings. The `web` service also reads an optional `.env`
+(values in `.env.local` win), so the client secret can be set there without it passing
+through anyone's hands. Until all three are set the site shows the sign-in page and answers
+"sign-in is not configured".
 
 A schema change in `db/models.py` that renames or drops a column the site reads fails
 `tests/test_api.py`; fix `api/queries.py`, `api/schemas.py` and `web/src/types.ts` together.
 
 ## Known limitations
 
-- Read-only: no actions on players, codes, reminders or settings.
-- Everything is behind sign-in; there is no public part.
-- No server, channel or role names (not stored); ids only.
+- Two admin actions only: switching code redemption for a player and cancelling a
+  reminder. No adding or removing players, re-running a code, or editing server settings.
+- Roles are global: an admin is a bot operator. There is no per-server manager role on the
+  site, and a user is not limited to their own alliance's players.
+- Nothing is open without sign-in.
+- A session cannot be revoked on its own; see "Security".
+- No server, channel or role names (not stored); ids only. No avatars.
 - Charts and "30 days" windows use UTC days.
 - Offset paging on the redemptions log; fine at the current size (tens of thousands of rows).
 - Background work (gift-code polling, reminders, the calendar, update news) still runs
@@ -146,16 +216,30 @@ Python code and runs next to it on the Raspberry Pi. It was deployed at
 that address) and the Hyperdrive configuration `fka-admin-db` in the Cloudflare account
 belong to that version and are to be deleted once the site runs from the Pi.
 
+Sign-in was first built on Cloudflare Access (a login page Cloudflare puts in front of a
+site). It was replaced by sign-in with Discord before Access was ever switched on: the
+site's visitors are the bot's Discord users, roles follow the bot's own operator list, and
+the Cloudflare account needed no extra product.
+
 ## Verification performed (2026-12-05)
 
-- Every route compared answer by answer with the Worker version on the production
+- Every read route compared answer by answer with the Worker version on the production
   database (36 addresses: lists, details, filters, paging, search, 404s): identical apart
-  from a 20-digit id, which is now a 404 instead of a failed query.
-- `tests/test_api.py` (queries, filters, paging, headers, the built site, path traversal)
-  and `tests/test_api_auth.py` (valid token; wrong audience, team, key, algorithm; expired;
-  no email; unlisted email; key rotation; unconfigured; the development sign-in rules).
-- The built site served by the API in the browser under its Content-Security-Policy:
-  overview, lists, detail drawers, filters, no console errors.
-- The container from `docker compose build web`: `/healthz` answers, every other address
-  answers 403 from outside, data and site are served inside, the process runs unprivileged.
-- Not verified: the tunnel and the real Access sign-in (neither exists yet).
+  from a 20-digit id, which is now a 404 instead of a failed query. Done before roles were
+  added; an admin's answers have not changed shape since.
+- `tests/test_api.py`: queries, filters, paging, headers, the built site, path traversal;
+  what a user is refused (401 without a session, 403 on admin routes); that a user's
+  answers contain no Discord ids, names or channels; both admin actions; refusal of a
+  change from another site or by a user.
+- `tests/test_api_auth.py`: settings; roles following the operator list; valid, expired,
+  tampered, unsigned and wrong-kind sessions; the round trip against a stand-in for Discord;
+  each failure reason; open-redirect attempts; cookie flags; the development sign-in rules.
+- In the browser, the built site served by the API over the tests' sample database: as a
+  user (four sections, no owner column, no action buttons, admin pages say "admins only"),
+  as an admin (all sections; switching a player's codes off; cancelling a reminder with its
+  confirmation), and signed out (the sign-in page, a failure reason, the return address).
+  No console errors.
+- On the Raspberry Pi through the tunnel (the version before Discord sign-in):
+  `https://kingshot.anyoneclown.com/healthz` answers `ok`.
+- Not verified: the real round trip through Discord (it needs the application's client
+  secret and the redirect address registered in the Developer Portal).

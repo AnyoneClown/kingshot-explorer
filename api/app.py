@@ -1,4 +1,4 @@
-"""The web site's backend: a read-only JSON API and the built site itself.
+"""The web site's backend: sign-in, a JSON API and the built site itself.
 
 Run it with ``uvicorn api.app:create_app --factory --port 8100``.
 """
@@ -9,15 +9,17 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api import queries
-from api.auth import AccessDenied, AccessSettings, AccessVerifier
+from api import actions, queries
+from api.auth import AuthSettings, DiscordAuth, SignInFailed, SiteUser
 from api.schemas import (
     CodeDetail,
     CodeRow,
@@ -27,6 +29,7 @@ from api.schemas import (
     Overview,
     PlayerDetail,
     PlayerList,
+    PlayerRow,
     RedemptionList,
     ReminderRow,
     SearchResults,
@@ -63,6 +66,7 @@ LOCAL_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 LOCAL_ADDRESSES = frozenset({"127.0.0.1", "::1"})
 # Open to anyone: says only that the process is up, for the container's health check.
 HEALTH_PATH = "/healthz"
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def _made_on_this_machine(request: Request) -> bool:
@@ -72,59 +76,69 @@ def _made_on_this_machine(request: Request) -> bool:
     return not through_cloudflare and client in LOCAL_ADDRESSES and request.url.hostname in LOCAL_NAMES
 
 
+def _from_this_site(request: Request) -> bool:
+    """True when the page that sent the request is this site itself (browsers state it in Origin)."""
+    origin = request.headers.get("origin")
+    return bool(origin) and urlsplit(origin).netloc == request.headers.get("host")
+
+
+# --- who is asking ----------------------------------------------------------------------
+
+
+def signed_in(request: Request) -> SiteUser:
+    user = getattr(request.state, "user", None)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in first")
+    return user
+
+
+def admin_only(request: Request) -> SiteUser:
+    user = signed_in(request)
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admins only")
+    return user
+
+
 async def _read(request: Request, load):
     """Run one read against the database; what it does not find is a 404."""
     async with request.app.state.db.session() as session:
         value = await load(session)
+    return _found(value)
+
+
+def _found(value):
     if value is None:
         raise HTTPException(status_code=404, detail="Not found")
     return value
 
 
 def _id(value: str) -> int:
-    number = queries.parse_id(value)
-    if number is None:
-        raise HTTPException(status_code=404, detail="Not found")
-    return number
+    return _found(queries.parse_id(value))
 
 
 def _page_size(limit: int) -> int:
     return min(max(limit, 1), 200)
 
 
-router = APIRouter(prefix="/api")
+def _private(request: Request) -> bool:
+    return signed_in(request).is_admin
+
+
+# --- for every signed-in visitor: game data only ----------------------------------------
+
+router = APIRouter(prefix="/api", dependencies=[Depends(signed_in)])
 
 
 @router.get("/me", response_model=Me)
 async def me(request: Request):
-    return Me(email=request.state.email)
+    user = signed_in(request)
+    return Me(id=user.id, name=user.name, role=user.role)
 
 
 @router.get("/overview", response_model=Overview)
 async def overview(request: Request):
-    return await _read(request, queries.get_overview)
-
-
-@router.get("/users", response_model=list[UserRow])
-async def users(request: Request):
-    return await _read(request, queries.list_users)
-
-
-@router.get("/users/{user_id}", response_model=UserDetail)
-async def user(user_id: str, request: Request):
-    number = _id(user_id)
-    return await _read(request, lambda session: queries.get_user(session, number))
-
-
-@router.get("/servers", response_model=list[GuildRow])
-async def servers(request: Request):
-    return await _read(request, queries.list_guilds)
-
-
-@router.get("/servers/{guild_id}", response_model=GuildDetail)
-async def server(guild_id: str, request: Request):
-    number = _id(guild_id)
-    return await _read(request, lambda session: queries.get_guild(session, number))
+    private = _private(request)
+    return await _read(request, lambda session: queries.get_overview(session, private=private))
 
 
 @router.get("/players", response_model=PlayerList)
@@ -137,6 +151,7 @@ async def players(
     limit: int = 50,
     offset: int = 0,
 ):
+    private = _private(request)
     return await _read(
         request,
         lambda session: queries.list_players(
@@ -147,13 +162,15 @@ async def players(
             sort=sort,
             limit=_page_size(limit),
             offset=max(offset, 0),
+            private=private,
         ),
     )
 
 
 @router.get("/players/{player_id}", response_model=PlayerDetail)
 async def player(player_id: str, request: Request):
-    return await _read(request, lambda session: queries.get_player(session, player_id))
+    private = _private(request)
+    return await _read(request, lambda session: queries.get_player(session, player_id, private=private))
 
 
 @router.get("/codes", response_model=list[CodeRow])
@@ -163,7 +180,8 @@ async def codes(request: Request):
 
 @router.get("/codes/{code}", response_model=CodeDetail)
 async def code_detail(code: str, request: Request):
-    return await _read(request, lambda session: queries.get_code(session, code))
+    private = _private(request)
+    return await _read(request, lambda session: queries.get_code(session, code, private=private))
 
 
 @router.get("/redemptions", response_model=RedemptionList)
@@ -176,6 +194,7 @@ async def redemptions(
     limit: int = 50,
     offset: int = 0,
 ):
+    private = _private(request)
     return await _read(
         request,
         lambda session: queries.list_redemptions(
@@ -186,18 +205,9 @@ async def redemptions(
             error=error[:100],
             limit=_page_size(limit),
             offset=max(offset, 0),
+            private=private,
         ),
     )
-
-
-@router.get("/reminders", response_model=list[ReminderRow])
-async def reminders(request: Request):
-    return await _read(request, queries.list_reminders)
-
-
-@router.get("/translations", response_model=list[TranslationRow])
-async def translations(request: Request):
-    return await _read(request, queries.list_translations)
 
 
 @router.get("/search", response_model=SearchResults)
@@ -205,12 +215,68 @@ async def search(request: Request, q: str = ""):
     term = q.strip()[:80]
     if len(term) < 2:
         return SearchResults(users=[], players=[], codes=[], guilds=[])
-    return await _read(request, lambda session: queries.search(session, term))
+    private = _private(request)
+    return await _read(request, lambda session: queries.search(session, term, private=private))
 
 
-@router.api_route("/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+# --- for admins: Discord accounts, servers, message text, and changes -------------------
+
+admin_router = APIRouter(prefix="/api", dependencies=[Depends(admin_only)])
+
+
+@admin_router.get("/users", response_model=list[UserRow])
+async def users(request: Request):
+    return await _read(request, queries.list_users)
+
+
+@admin_router.get("/users/{user_id}", response_model=UserDetail)
+async def user(user_id: str, request: Request):
+    number = _id(user_id)
+    return await _read(request, lambda session: queries.get_user(session, number))
+
+
+@admin_router.get("/servers", response_model=list[GuildRow])
+async def servers(request: Request):
+    return await _read(request, queries.list_guilds)
+
+
+@admin_router.get("/servers/{guild_id}", response_model=GuildDetail)
+async def server(guild_id: str, request: Request):
+    number = _id(guild_id)
+    return await _read(request, lambda session: queries.get_guild(session, number))
+
+
+@admin_router.get("/reminders", response_model=list[ReminderRow])
+async def reminders(request: Request):
+    return await _read(request, queries.list_reminders)
+
+
+@admin_router.get("/translations", response_model=list[TranslationRow])
+async def translations(request: Request):
+    return await _read(request, queries.list_translations)
+
+
+class PlayerChange(BaseModel):
+    enabled: bool
+
+
+@admin_router.patch("/players/{player_id}", response_model=PlayerRow)
+async def change_player(player_id: str, change: PlayerChange, request: Request):
+    return _found(
+        await actions.set_player_enabled(request.app.state.db, admin_only(request), player_id, change.enabled)
+    )
+
+
+@admin_router.post("/reminders/{reminder_id}/cancel", response_model=ReminderRow)
+async def cancel_reminder(reminder_id: str, request: Request):
+    return _found(await actions.cancel_reminder(request.app.state.db, admin_only(request), _id(reminder_id)))
+
+
+fallback = APIRouter(prefix="/api")
+
+
+@fallback.api_route("/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
 async def unknown(rest: str, request: Request):
-    # The site only reads.
     if request.method != "GET":
         raise HTTPException(status_code=405, detail="Method not allowed")
     raise HTTPException(status_code=404, detail="Not found")
@@ -219,13 +285,13 @@ async def unknown(rest: str, request: Request):
 def create_app(
     *,
     db=None,
-    verifier: AccessVerifier | None = None,
+    auth: DiscordAuth | None = None,
     site_dir: Path | None = DEFAULT_SITE_DIR,
 ) -> FastAPI:
     """Build the application.
 
-    ``db`` and ``verifier`` are given by tests; left out, they come from the environment
-    (``COCKROACHDB_URL`` and the ``WEB_*`` settings in docs/web.md).
+    ``db`` and ``auth`` are given by tests; left out, they come from the environment
+    (``COCKROACHDB_URL`` and the settings in docs/web.md).
     """
     load_dotenv()
     # Does nothing when logging is already set up (the bot's process, tests).
@@ -249,32 +315,37 @@ def create_app(
 
     app = FastAPI(title="KingShot site", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db = db
-    access = verifier or AccessVerifier(AccessSettings.from_env(dict(os.environ)))
-    if not access.settings.configured:
+    auth = auth or DiscordAuth(AuthSettings.from_env(dict(os.environ)))
+    settings = auth.settings
+    if not settings.configured:
         logger.warning(
-            "Cloudflare Access is not configured: every request is refused%s.",
-            " except the development sign-in on this machine" if access.settings.dev_email else "",
+            "Discord sign-in is not configured: nobody can sign in%s.",
+            " except the development user on this machine" if settings.dev_user_id is not None else "",
+        )
+    elif not settings.admin_ids:
+        logger.warning("ADMIN_USER_IDS is empty: nobody is an admin of the site.")
+
+    def cookie(response: Response, name: str, value: str, max_age: int) -> None:
+        response.set_cookie(
+            name, value, max_age=max_age, path="/", httponly=True, secure=settings.secure, samesite="lax"
         )
 
-    # Nothing but the health check is served to a request that has not passed Cloudflare Access.
     @app.middleware("http")
     async def gate(request: Request, call_next):
         path = request.url.path
-        if path == HEALTH_PATH:
-            return await call_next(request)
-        try:
-            request.state.email = await access.authenticate(
-                request.headers.get("cf-access-jwt-assertion"), local=_made_on_this_machine(request)
-            )
-        except AccessDenied as denied:
-            logger.warning("Request refused: %s (%s)", denied, path)
-            return PlainTextResponse(f"403 Forbidden: {denied}", 403, headers={"Cache-Control": "no-store"})
+        # A change may only come from the site's own pages, never from a form on another site.
+        if request.method not in SAFE_METHODS and not _from_this_site(request):
+            return JSONResponse({"error": "Cross-site request refused"}, 403, headers={"Cache-Control": "no-store"})
+
+        request.state.user = auth.read_session(request.cookies.get(auth.session_cookie))
+        if request.state.user is None and _made_on_this_machine(request):
+            request.state.user = auth.dev_user()
 
         response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
         if path.startswith("/assets/") and response.status_code == 200:
             # File names carry a hash of their content.
-            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         else:
             response.headers["Cache-Control"] = "no-store"
         return response
@@ -292,7 +363,47 @@ def create_app(
     async def health():
         return PlainTextResponse("ok")
 
+    # --- sign-in -------------------------------------------------------------------------
+
+    def back_to_site(address: str) -> RedirectResponse:
+        response = RedirectResponse(address, status_code=303)
+        response.delete_cookie(auth.sign_in_cookie, path="/", httponly=True, secure=settings.secure, samesite="lax")
+        return response
+
+    @app.get("/auth/login", include_in_schema=False)
+    async def login(request: Request, next: str | None = None):
+        if not settings.configured:
+            return back_to_site("/?signin=unavailable")
+        address, waiting = auth.begin(next)
+        response = RedirectResponse(address, status_code=303)
+        cookie(response, auth.sign_in_cookie, waiting, max_age=600)
+        return response
+
+    @app.get("/auth/callback", include_in_schema=False)
+    async def callback(request: Request, code: str | None = None, state: str | None = None):
+        try:
+            user, landing = await auth.finish(
+                code=code, state=state, cookie=request.cookies.get(auth.sign_in_cookie)
+            )
+        except SignInFailed as failure:
+            # The page explains the code in words (web/src/components/SignIn.tsx).
+            return back_to_site(f"/?signin={failure}")
+        logger.info("Signed in: %s (%s) as %s", user.id, user.name, user.role)
+        response = back_to_site(landing)
+        cookie(response, auth.session_cookie, auth.issue_session(user), max_age=settings.session_days * 86400)
+        return response
+
+    @app.post("/auth/logout", include_in_schema=False)
+    async def logout():
+        response = Response(status_code=204)
+        response.delete_cookie(auth.session_cookie, path="/", httponly=True, secure=settings.secure, samesite="lax")
+        return response
+
     app.include_router(router)
+    app.include_router(admin_router)
+    app.include_router(fallback)
+
+    # --- the built site: open to anyone, it holds no data ------------------------------
 
     index = site_dir / "index.html" if site_dir else None
     if index is not None and index.is_file():

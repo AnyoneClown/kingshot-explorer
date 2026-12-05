@@ -50,6 +50,54 @@ export function Ratio({ ok, failed }: { ok: number; failed: number }) {
   );
 }
 
+/** A change that cannot be taken back: the first press asks, the second one does it. */
+export function ConfirmButton({
+  label,
+  question,
+  confirmLabel,
+  onConfirm,
+}: {
+  label: string;
+  question: string;
+  confirmLabel: string;
+  onConfirm: () => Promise<unknown>;
+}) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  if (!asking) {
+    return (
+      <button type="button" className="button" onClick={() => setAsking(true)}>
+        {label}
+      </button>
+    );
+  }
+  return (
+    <span className="confirm" role="group" aria-label={question}>
+      <span>{error ?? question}</span>
+      <button
+        type="button"
+        className="button danger"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          setError(undefined);
+          onConfirm()
+            .then(() => setAsking(false))
+            .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)))
+            .finally(() => setBusy(false));
+        }}
+      >
+        {busy ? "Зберігаю…" : confirmLabel}
+      </button>
+      <button type="button" className="button" disabled={busy} onClick={() => setAsking(false)}>
+        Ні, залишити
+      </button>
+    </span>
+  );
+}
+
 export function Loading({ lines = 6 }: { lines?: number }) {
   return (
     <div className="skeleton" role="status" aria-label="Завантаження">

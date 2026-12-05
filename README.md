@@ -253,8 +253,9 @@ Docker uses one Compose file with three services:
   gracefully on `docker stop` (SIGTERM, 30 s grace period): background jobs stop,
   gift-code progress is saved and connections close.
 - `web` runs the web site and its API from the same image on `127.0.0.1:8100`
-  ([docs/web.md](docs/web.md)). Until Cloudflare Access is configured in `.env.local` it
-  answers 403 to every request.
+  ([docs/web.md](docs/web.md)). Visitors sign in with Discord: bot operators are its
+  admins, everyone else may only look. Until the `WEB_DISCORD_*` settings and
+  `WEB_PUBLIC_URL` are set, nobody can sign in.
 
 Container logs are rotated by Docker (`json-file`, 10 MB × 3 files per container) and
 start empty whenever the container is recreated. The bot also writes a rotating file

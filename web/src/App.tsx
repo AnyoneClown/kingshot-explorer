@@ -1,7 +1,12 @@
+import { type ReactNode, useSyncExternalStore } from "react";
 import { Route, Routes } from "react-router";
 
-import { Empty } from "./components/bits";
+import type { Me } from "./types";
+import { session, useApi } from "./api";
+import { Empty, Failure, Loading } from "./components/bits";
 import { Shell } from "./components/Shell";
+import { SignIn } from "./components/SignIn";
+import { MeContext } from "./me";
 import { CodesPage } from "./pages/Codes";
 import { OverviewPage } from "./pages/Overview";
 import { PlayersPage } from "./pages/Players";
@@ -12,26 +17,50 @@ import { TranslationsPage } from "./pages/Translations";
 import { UsersPage } from "./pages/Users";
 
 export function App() {
+  const signedOut = useSyncExternalStore(session.subscribe, session.ended);
+  const me = useApi<Me>("/me");
+
+  if (signedOut) return <SignIn />;
+  if (!me.data) {
+    return <main className="page">{me.error ? <Failure message={me.error} retry={me.reload} /> : <Loading />}</main>;
+  }
+
+  const admin = me.data.role === "admin";
+  // The server refuses these to a user anyway; the page says so instead of showing an error.
+  const adminOnly = (page: ReactNode) => (admin ? page : <AdminsOnly />);
+
   return (
-    <Shell>
-      <Routes>
-        <Route path="/" element={<OverviewPage />} />
-        <Route path="/users/:id?" element={<UsersPage />} />
-        <Route path="/servers/:id?" element={<ServersPage />} />
-        <Route path="/players/:id?" element={<PlayersPage />} />
-        <Route path="/codes/:id?" element={<CodesPage />} />
-        <Route path="/redemptions" element={<RedemptionsPage />} />
-        <Route path="/reminders" element={<RemindersPage />} />
-        <Route path="/translations" element={<TranslationsPage />} />
-        <Route
-          path="*"
-          element={
-            <main className="page">
-              <Empty title="Такої сторінки немає">Оберіть розділ у верхньому меню.</Empty>
-            </main>
-          }
-        />
-      </Routes>
-    </Shell>
+    <MeContext.Provider value={me.data}>
+      <Shell>
+        <Routes>
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/players/:id?" element={<PlayersPage />} />
+          <Route path="/codes/:id?" element={<CodesPage />} />
+          <Route path="/redemptions" element={<RedemptionsPage />} />
+          <Route path="/users/:id?" element={adminOnly(<UsersPage />)} />
+          <Route path="/servers/:id?" element={adminOnly(<ServersPage />)} />
+          <Route path="/reminders" element={adminOnly(<RemindersPage />)} />
+          <Route path="/translations" element={adminOnly(<TranslationsPage />)} />
+          <Route
+            path="*"
+            element={
+              <main className="page">
+                <Empty title="Такої сторінки немає">Оберіть розділ у верхньому меню.</Empty>
+              </main>
+            }
+          />
+        </Routes>
+      </Shell>
+    </MeContext.Provider>
+  );
+}
+
+function AdminsOnly() {
+  return (
+    <main className="page">
+      <Empty title="Цей розділ бачать лише адміністратори">
+        Вам відкриті огляд, гравці, коди та активації: вони у верхньому меню.
+      </Empty>
+    </main>
   );
 }

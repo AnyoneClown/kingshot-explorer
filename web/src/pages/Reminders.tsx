@@ -1,8 +1,9 @@
+import { useMemo } from "react";
 import { Link } from "react-router";
 
 import type { ReminderRow } from "../types";
-import { useApi } from "../api";
-import { Empty, Failure, Loading, Tag, When } from "../components/bits";
+import { send, useApi } from "../api";
+import { ConfirmButton, Empty, Failure, Loading, Tag, When } from "../components/bits";
 import { ReminderState, ServerLink, reminderSchedule } from "../components/domain";
 import { type Column, Table } from "../components/Table";
 import { plural } from "../format";
@@ -52,6 +53,25 @@ const COLUMNS: Column<ReminderRow>[] = [
 
 export function RemindersPage() {
   const { data, error, reload } = useApi<ReminderRow[]>("/reminders");
+  const columns = useMemo<Column<ReminderRow>[]>(
+    () => [
+      ...COLUMNS,
+      {
+        key: "action",
+        header: "Дія",
+        render: (reminder) =>
+          reminder.isActive ? (
+            <ConfirmButton
+              label="Скасувати"
+              question="Бот більше не надсилатиме це нагадування. Повернути його з сайту не можна."
+              confirmLabel="Так, скасувати"
+              onConfirm={() => send<ReminderRow>("POST", `/reminders/${reminder.id}/cancel`).then(reload)}
+            />
+          ) : null,
+      },
+    ],
+    [reload],
+  );
 
   return (
     <main className="page">
@@ -69,7 +89,7 @@ export function RemindersPage() {
       ) : data.length === 0 ? (
         <Empty title="Нагадувань немає">Менеджери серверів створюють їх командою /reminders у Discord.</Empty>
       ) : (
-        <Table label="Нагадування" columns={COLUMNS} rows={data} rowKey={(reminder) => reminder.id} />
+        <Table label="Нагадування" columns={columns} rows={data} rowKey={(reminder) => reminder.id} />
       )}
     </main>
   );

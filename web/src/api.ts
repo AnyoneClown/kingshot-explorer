@@ -10,20 +10,75 @@ export interface ApiState<T> {
 
 const cache = new Map<string, unknown>();
 
-async function request<T>(path: string, signal: AbortSignal): Promise<T> {
+// --- the session ------------------------------------------------------------------------
+// The server answers 401 when nobody is signed in or the session has run out. The app
+// listens here and shows the sign-in page instead of a row of failed requests.
+
+let ended = false;
+const listeners = new Set<() => void>();
+
+export const session = {
+  subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  },
+  ended: (): boolean => ended,
+  end(): void {
+    if (ended) return;
+    ended = true;
+    cache.clear();
+    for (const listener of listeners) listener();
+  },
+};
+
+const NO_CONNECTION = "Немає зв'язку з сервером. Перевірте інтернет і спробуйте ще раз.";
+const SIGNED_OUT = "Сесія закінчилась. Увійдіть знову.";
+
+async function call(path: string, init: RequestInit): Promise<Response> {
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, { signal, headers: { Accept: "application/json" } });
+    response = await fetch(path, init);
   } catch (error) {
-    if (signal.aborted) throw error;
-    // An expired Access session answers with a redirect to the sign-in page, which fetch
-    // cannot follow across origins.
-    throw new Error("Немає зв'язку з сервером. Якщо сесія закінчилась, оновіть сторінку, щоб увійти знову.");
+    if (init.signal?.aborted) throw error;
+    throw new Error(NO_CONNECTION);
   }
+  if (response.status === 401) {
+    session.end();
+    throw new Error(SIGNED_OUT);
+  }
+  return response;
+}
+
+async function request<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await call(`/api${path}`, { signal, headers: { Accept: "application/json" } });
   if (response.status === 404) throw new Error("Такого запису немає.");
-  if (response.status === 403) throw new Error("Доступ закрито. Оновіть сторінку, щоб увійти знову.");
+  if (response.status === 403) throw new Error("Цей розділ бачать лише адміністратори.");
   if (!response.ok) throw new Error("База даних не відповіла. Спробуйте ще раз за хвилину.");
   return (await response.json()) as T;
+}
+
+/** Makes a change through `/api{path}` and returns the changed record. Admins only. */
+export async function send<T>(method: "PATCH" | "POST", path: string, body?: unknown): Promise<T> {
+  const response = await call(`/api${path}`, {
+    method,
+    headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (response.status === 404) throw new Error("Такого запису вже немає.");
+  if (response.status === 403) throw new Error("Це може робити лише адміністратор.");
+  if (!response.ok) throw new Error("Не вдалося зберегти. Спробуйте ще раз за хвилину.");
+  // Every list and detail may show what just changed.
+  cache.clear();
+  return (await response.json()) as T;
+}
+
+/** Ends the session on the server, then opens the sign-in page. */
+export async function signOut(): Promise<void> {
+  try {
+    await fetch("/auth/logout", { method: "POST" });
+  } finally {
+    window.location.assign("/");
+  }
 }
 
 /** Loads `/api{path}`; a null path loads nothing. Shows the cached answer while refreshing. */
