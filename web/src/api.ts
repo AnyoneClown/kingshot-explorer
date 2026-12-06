@@ -81,6 +81,11 @@ export async function send<T>(method: "PATCH" | "POST", path: string, body?: unk
   return (await response.json()) as T;
 }
 
+/** Tells the server what the page is showing, without waiting for or showing the answer. Changes nothing on the page. */
+export function notify(path: string): void {
+  call(`/api${path}`, { method: "POST", headers: { Accept: "application/json" } }).catch(() => undefined);
+}
+
 /** Ends the session on the server, then opens the sign-in page. */
 export async function signOut(): Promise<void> {
   try {

@@ -56,6 +56,7 @@ class PlayerInfoHandler:
         interaction_tracking_service: InteractionTrackingService | None = None,
         kingshot_data_service: KingshotDataService | None = None,
         guild_configuration_service=None,
+        player_avatar_service=None,
     ):
         """
         Initialize player info handler.
@@ -71,6 +72,8 @@ class PlayerInfoHandler:
         self._interaction_tracking_service = interaction_tracking_service or InteractionTrackingService()
         self._kingshot_data_service = kingshot_data_service
         self._guild_configuration_service = guild_configuration_service
+        # Downloads the photo of a listed player at once, for the web site.
+        self._player_avatar_service = player_avatar_service
         self._render_semaphore = asyncio.Semaphore(self.RENDER_CONCURRENCY)
         logger.info("PlayerInfoHandler initialized")
 
@@ -199,19 +202,24 @@ class PlayerInfoHandler:
                     else None
                 )
 
-                await self._interaction_tracking_service.track_player_lookup(
+                photo = uploaded_photo(player_data.get("_profile"))
+                listed = await self._interaction_tracking_service.track_player_lookup(
                     user_id=interaction.user.id,
                     player_id=resolved_player_id,
                     player_uid=self._extract_player_uid(player_data, ks_data),
                     player_name=player_name,
                     kingdom=resolved_kingdom,
                     castle_level=resolved_castle_level,
-                    avatar_url=uploaded_photo(player_data.get("_profile")),
+                    avatar_url=photo,
                     success=True,
                     username=interaction.user.name,
                     discriminator=interaction.user.discriminator,
                     display_name=interaction.user.display_name,
                 )
+
+                # Only a listed player has a photo on the site.
+                if listed is not None and self._player_avatar_service is not None:
+                    await self._player_avatar_service.save_photo(resolved_player_id, photo)
 
                 # Update legacy non-canonical records only if they already exist.
                 if resolved_player_id != str(player_id):

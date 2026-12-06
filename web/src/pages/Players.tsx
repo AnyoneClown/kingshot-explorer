@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { PlayerDetail, PlayerList, PlayerRow } from "../types";
-import { send, useApi, useDebounced } from "../api";
+import { notify, send, useApi, useDebounced } from "../api";
 import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When } from "../components/bits";
 import { RedemptionHistory } from "../components/domain";
 import { Drawer } from "../components/Drawer";
@@ -149,6 +149,11 @@ function PlayerDrawer({ id, onClose, onChanged }: { id: string; onClose: () => v
   const { data, error, reload } = useApi<PlayerDetail>(`/players/${encodeURIComponent(id)}`);
   const player = data?.player.playerId === id ? data.player : undefined;
   const admin = useIsAdmin();
+
+  // The bot checks the player's in-game photo within minutes (at most once a day per player).
+  useEffect(() => {
+    notify(`/players/${encodeURIComponent(id)}/photo-check`);
+  }, [id]);
 
   return (
     <Drawer

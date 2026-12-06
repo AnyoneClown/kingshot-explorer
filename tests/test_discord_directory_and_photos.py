@@ -317,3 +317,42 @@ async def test_the_photo_job_brings_the_folder_up_to_date(tmp_path):
 
     assert files(tmp_path) == [f"players/1/{photo_version(PHOTO)}.png"]
     assert cdn.asked == [PHOTO]
+
+
+@pytest.mark.asyncio
+async def test_players_opened_on_the_site_are_checked_and_downloaded_first(tmp_path):
+    db = SqliteDb()
+    now = datetime.now(timezone.utc)
+    async with db.session() as session:
+        session.add(User(id=1, username="anna"))
+        session.add_all(
+            [
+                RegisteredPlayer(player_id="1", added_by_user_id=1, avatar_wanted_at=now, updated_at=LONG_AGO),
+                # Never checked, but nobody opened it: left for the regular run.
+                RegisteredPlayer(player_id="2", added_by_user_id=1),
+            ]
+        )
+    api = FakeDataApi({"fid:1": {"success": True, "status_code": 200, "data": {"avatar_url": PHOTO}}})
+    cdn = FakeCdn()
+
+    assert await PlayerAvatarService(db, api, store(tmp_path, cdn), pause_seconds=0).refresh_wanted() == 1
+
+    assert api.asked == ["fid:1"]
+    assert files(tmp_path) == [f"players/1/{photo_version(PHOTO)}.png"]
+    players = {row.player_id: row for row in await rows(db, RegisteredPlayer)}
+    assert players["1"].avatar_wanted_at is None and players["1"].avatar_url == PHOTO
+    assert players["1"].updated_at.replace(tzinfo=timezone.utc) == LONG_AGO
+    assert players["2"].avatar_checked_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_photo_from_player_is_saved_at_once(tmp_path):
+    cdn = FakeCdn()
+    service = PlayerAvatarService(SqliteDb(), None, store(tmp_path, cdn), pause_seconds=0)
+
+    await service.save_photo("5", PHOTO)
+    assert files(tmp_path) == [f"players/5/{photo_version(PHOTO)}.png"]
+    await service.save_photo("5", None)  # not looked at: nothing changes
+    assert len(files(tmp_path)) == 1
+    await service.save_photo("5", "")  # no photo any more
+    assert files(tmp_path) == []

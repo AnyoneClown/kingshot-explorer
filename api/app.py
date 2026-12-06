@@ -246,6 +246,17 @@ async def player_photo(player_id: str, request: Request, v: str = ""):
     return _picture(request, PLAYERS, player_id, v)
 
 
+class PhotoCheck(BaseModel):
+    queued: bool
+
+
+@router.post("/players/{player_id}/photo-check", response_model=PhotoCheck)
+async def player_photo_check(player_id: str, request: Request):
+    """The page opened this player: the bot checks the in-game photo soon (at most once a day)."""
+    queued = _found(await actions.want_player_photo(request.app.state.db, player_id[:255]))
+    return PhotoCheck(queued=queued)
+
+
 @router.get("/codes", response_model=list[CodeRow])
 async def codes(request: Request):
     return await _read(request, queries.list_codes)
