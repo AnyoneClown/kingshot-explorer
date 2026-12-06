@@ -1,9 +1,13 @@
-"""Read-only tools the chat model may call, scoped to the Discord server it is talking in.
+"""Tools the chat model may call, scoped to the Discord server it is talking in.
 
 Each tool is a thin adapter over an existing service. Adapters never raise: every
 failure becomes a short JSON error the model can explain. Tool results are untrusted
 data (they contain player names, reminder text and knowledge-base content written by
 other people), and the chat system prompt says so.
+
+The tools here only read. Tools that post something in the channel (a player card, a
+reminder preview) live in ``handlers/chat_actions.py``: they put a ``ChatPost`` in the
+request's ``ChatOutbox`` and the chat handler sends it with the reply.
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
@@ -23,13 +27,65 @@ logger = logging.getLogger(__name__)
 ToolHandler = Callable[["ToolContext", dict], Awaitable[Any]]
 
 
+@dataclass
+class ChatPost:
+    """A message a tool wants posted with the chat reply: a card, a preview with buttons.
+
+    ``embeds``, ``files`` and ``view`` are Discord objects; this module does not need to
+    know them. ``on_sent`` receives the posted message (a view keeps it to expire itself).
+    """
+
+    embeds: list = field(default_factory=list)
+    files: list = field(default_factory=list)
+    view: Any = None
+    on_sent: Optional[Callable[[Any], None]] = None
+
+
+class ChatOutbox:
+    """What the tools of one chat reply want posted, in order, at most ``max_posts``.
+
+    A post is keyed by what it shows: when the fallback model answers after the first
+    one failed and calls the same tool again, the card is not posted twice.
+    """
+
+    def __init__(self, max_posts: int = 3):
+        self._posts: dict[str, ChatPost] = {}
+        self._max_posts = max(0, max_posts)
+
+    def has(self, key: str) -> bool:
+        return key in self._posts
+
+    def room_left(self) -> bool:
+        return len(self._posts) < self._max_posts
+
+    def add(self, key: str, post: ChatPost) -> None:
+        if key in self._posts:
+            return
+        if not self.room_left():
+            raise ToolError("No more cards can be posted with this reply.")
+        self._posts[key] = post
+
+    @property
+    def posts(self) -> list[ChatPost]:
+        return list(self._posts.values())
+
+    def __len__(self) -> int:
+        return len(self._posts)
+
+
 @dataclass(frozen=True)
 class ToolContext:
-    """Where the conversation happens. Tools may only read data for this guild/channel."""
+    """Where the conversation happens. Tools may only read data for this guild/channel.
+
+    ``message`` is the Discord message being answered and ``outbox`` collects what tools
+    post with the reply; without them the posting tools refuse.
+    """
 
     guild_id: int
     channel_id: Optional[int] = None
     user_id: Optional[int] = None
+    message: Any = field(default=None, compare=False, repr=False)
+    outbox: Optional[ChatOutbox] = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -38,6 +94,8 @@ class ChatTool:
     description: str
     parameters: dict
     handler: ToolHandler
+    # Overrides the registry's limit for a tool that draws a picture or waits on slow lookups.
+    timeout_seconds: Optional[float] = None
 
     def definition(self) -> dict:
         return {
@@ -107,7 +165,8 @@ class ChatToolRegistry:
             return self._encode({"ok": False, "error": str(exc)})
 
         try:
-            data = await asyncio.wait_for(tool.handler(context, parsed), timeout=self._timeout_seconds)
+            timeout = tool.timeout_seconds or self._timeout_seconds
+            data = await asyncio.wait_for(tool.handler(context, parsed), timeout=timeout)
             payload = {"ok": True, "data": data}
         except ToolError as exc:
             payload = {"ok": False, "error": str(exc)}

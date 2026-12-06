@@ -11,9 +11,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from handlers.chat_actions import send_chat_posts
 from handlers.ui import EmbedColors, build_status_embed
 from services.chat_images import ChatImageLoader, MediaRef
-from services.chat_tools import ToolContext
+from services.chat_tools import ChatOutbox, ToolContext
 from services.chatbot_service import IChatbotService
 from services.guild_configuration_service import GuildConfigurationService
 from services.interaction_tracking_service import InteractionTrackingService
@@ -692,9 +693,17 @@ class TranslationHandler:
             history = await self._collect_conversation_context(message)
             reply_context = await self._collect_reply_context(message)
             latest = self._with_media({}, message)
+            # Cards the tools want posted with the reply (a /player card, a reminder preview).
+            outbox = ChatOutbox() if direct_trigger and guild_id else None
             tool_context = (
-                ToolContext(guild_id=guild_id, channel_id=message.channel.id, user_id=message.author.id)
-                if direct_trigger and guild_id
+                ToolContext(
+                    guild_id=guild_id,
+                    channel_id=message.channel.id,
+                    user_id=message.author.id,
+                    message=message,
+                    outbox=outbox,
+                )
+                if outbox is not None
                 else None
             )
             typing = message.channel.typing() if direct_trigger else contextlib.nullcontext()
@@ -728,7 +737,11 @@ class TranslationHandler:
             if not direct_trigger and not reply_candidate:
                 # Only a reaction was on offer for this message.
                 reply_text = ""
-            if not reply_text:
+            posts = outbox.posts if outbox is not None else []
+            if posts and getattr(reply_text, "is_fallback", False):
+                # The card answers the request; "I couldn't generate a reply" next to it would not.
+                reply_text = ""
+            if not reply_text and not posts:
                 if not reaction:
                     logger.info(
                         "Contextual chat produced no reply for message %s in channel %s (direct_trigger=%s)",
@@ -738,14 +751,14 @@ class TranslationHandler:
                     )
                 return
 
-            await self._send_reply(
-                message.reply,
-                content=truncate_cleanly(
-                    str(reply_text),
-                    self._config.max_chat_response_chars if self._config else 500,
-                ),
-                mention_author=False,
-            )
+            text = truncate_cleanly(
+                str(reply_text),
+                self._config.max_chat_response_chars if self._config else 500,
+            ) if reply_text else None
+            if posts:
+                await send_chat_posts(message, text, posts, allowed_mentions=NO_MENTIONS)
+            else:
+                await self._send_reply(message.reply, content=text, mention_author=False)
 
             self._last_chat_reply_at[message.channel.id] = time.monotonic()
         except Exception as e:

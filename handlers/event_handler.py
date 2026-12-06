@@ -733,16 +733,7 @@ class EventHandler:
         Reminder times are entered in it; the form and the preview name it, so a
         fallback to UTC is visible before anything is saved.
         """
-        guild_id = getattr(interaction, "guild_id", None)
-        service = self._guild_configuration_service
-        if guild_id is None or service is None:
-            return DEFAULT_TIME_ZONE
-        try:
-            settings = await service.get_settings(guild_id)
-        except Exception:
-            logger.warning("Could not load the timezone of guild %s; using UTC", guild_id, exc_info=True)
-            return DEFAULT_TIME_ZONE
-        return canonical_time_zone(getattr(settings, "time_zone", None)) or DEFAULT_TIME_ZONE
+        return await self.server_time_zone(getattr(interaction, "guild_id", None))
 
     async def open_reminder_form(self, interaction: discord.Interaction, *, panel: EventListView | None = None):
         """Open the empty "Create reminder" form (managers only)."""
@@ -779,20 +770,64 @@ class EventHandler:
         if not await self._can_manage(interaction):
             return
         try:
-            message, reminder_time = check_reminder(
-                message, repeat_every_days, date=date, time=time, time_zone=time_zone, keep_time=keep_time
+            draft, embed = self.build_preview(
+                permissions=getattr(interaction, "permissions", None),
+                guild=getattr(interaction, "guild", None),
+                channel=getattr(interaction, "channel", None),
+                date=date,
+                time=time,
+                message=message,
+                repeat_every_days=repeat_every_days,
+                time_zone=time_zone,
+                event=event,
+                keep_time=keep_time,
             )
         except ValueError as error:
             await self._send_error(interaction, str(error))
             return
-        problem, role_names, dropped = self._author_targets(interaction, event.role_names if event else ["everyone"])
+        view = EventPreview(self, interaction.user.id, interaction.channel_id, draft, embed, panel=panel)
+        await interaction.response.send_message(
+            embed=embed,
+            view=view,
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        view.message = await interaction.original_response()
+
+    def build_preview(
+        self,
+        *,
+        permissions,
+        guild,
+        channel,
+        date: str,
+        time: str,
+        message: str,
+        repeat_every_days: int | None,
+        time_zone: str = DEFAULT_TIME_ZONE,
+        event: ScheduledEvent | None = None,
+        keep_time: datetime | None = None,
+        now: datetime | None = None,
+    ) -> tuple[ScheduledEvent, discord.Embed]:
+        """(the reminder as it would be saved, its preview), or ``ValueError`` with the reason.
+
+        ``permissions`` are the author's in ``channel``, where the reminder is posted.
+        The caller checks that the author may manage reminders.
+        """
+        message, reminder_time = check_reminder(
+            message, repeat_every_days, date=date, time=time, time_zone=time_zone, keep_time=keep_time, now=now
+        )
+        in_thread = isinstance(channel, discord.Thread)
+        problem, role_names, dropped = author_targets(
+            permissions, guild, event.role_names if event else ["everyone"], in_thread=in_thread
+        )
         if problem:
-            await self._send_error(interaction, problem)
-            return
-        blocked, permission_warning = self._channel_permission_problems(interaction, role_names)
+            raise ValueError(problem)
+        blocked, permission_warning = bot_permission_problems(
+            channel, getattr(guild, "me", None), role_names, in_thread=in_thread
+        )
         if blocked:
-            await self._send_error(interaction, blocked)
-            return
+            raise ValueError(blocked)
         warnings = [permission_warning] if permission_warning else []
         if dropped and event is None:
             warnings.append(
@@ -847,14 +882,27 @@ class EventHandler:
                 "Nothing is saved until you press Save reminder."
             )
         )
-        view = EventPreview(self, interaction.user.id, interaction.channel_id, draft, embed, panel=panel)
-        await interaction.response.send_message(
-            embed=embed,
-            view=view,
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        view.message = await interaction.original_response()
+        return draft, embed
+
+    async def server_time_zone(self, guild_id: int | None) -> str:
+        """The server's timezone from ``/settings`` (UTC when unset or unavailable)."""
+        service = self._guild_configuration_service
+        if guild_id is None or service is None:
+            return DEFAULT_TIME_ZONE
+        try:
+            settings = await service.get_settings(guild_id)
+        except Exception:
+            logger.warning("Could not load the timezone of guild %s; using UTC", guild_id, exc_info=True)
+            return DEFAULT_TIME_ZONE
+        return canonical_time_zone(getattr(settings, "time_zone", None)) or DEFAULT_TIME_ZONE
+
+    async def can_manage_member(self, member, guild_id: int | None) -> bool:
+        """Whether ``member`` may create reminders in ``guild_id`` (a server manager)."""
+        return await self._access.is_guild_manager(member, guild_id)
+
+    def preview_view(self, author_id: int, channel_id: int, draft: ScheduledEvent, embed: discord.Embed) -> "EventPreview":
+        """Save and Discard buttons for a preview, usable only by ``author_id``."""
+        return EventPreview(self, author_id, channel_id, draft, embed)
 
     def _author_targets(self, interaction, role_names) -> tuple[str | None, list[str], list[str]]:
         """(blocking problem, targets the author may ping, targets dropped) for whoever

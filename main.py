@@ -34,6 +34,7 @@ from handlers import (
     TranslationHandler,
     UpdateNewsHandler,
 )
+from handlers.chat_actions import register_chat_actions
 from handlers.permissions import AccessPolicy, build_denied_embed
 from handlers.setup_prompts import bot_can_post
 from handlers.site_jobs import SiteJobs
@@ -408,6 +409,15 @@ class TranslatorBot:
             self.bot,
             guild_configuration_service=self.guild_configuration_service,
             access_policy=self.access_policy,
+        )
+        # Chat tools that post what a command would: a /player card, a reminder preview,
+        # the calendar (handlers/chat_actions.py). The chat services hold the same registry.
+        register_chat_actions(
+            self.chat_tool_registry,
+            player_info_handler=self.player_info_handler,
+            event_handler=self.event_handler,
+            calendar_handler=self.calendar_handler,
+            guild_configuration_service=self.guild_configuration_service,
         )
         self.guild_config_handler = GuildConfigHandler(
             self.bot,
