@@ -41,3 +41,25 @@ text = """
 - **A site for your server.** Sign in with Discord at https://kingshot.anyoneclown.com to see the game accounts added in this server and what each gift code did for them. You can add, pause or remove your own accounts there.
 - **For managers.** On the site you can also manage every account of the server, import an alliance, re-run a code, and change reminders and the bot's settings: the same things as `/giftadmin`, `/reminders` and `/settings`.
 - **Each server keeps its own list.** `/giftadmin roster` and the gift-code summaries now show only the accounts added in this server, not everyone in the kingdom. Codes are still redeemed for every account, as before."""
+
+[[update]]
+id = "2026-12-whats-new-players"
+title = "What's new for players (27 Nov – 6 Dec)"
+text = """
+- **A web site:** https://kingshot.anyoneclown.com. Sign in with Discord. English and Ukrainian.
+- **Your server on the site.** See the game accounts added in your server and what each gift code did for them. Add, pause or remove your own accounts yourself.
+- **A winter look for the site.** Night and day themes, snow, a keep on the hills.
+- **In-game photos.** The site shows the photo a player uploaded in the game; it refreshes when someone opens the player on the site or runs `/player`.
+- `/scout` now shows Arena lineups and takes a `top` option from 1 to 10.
+- **The bot sees pictures in chat and reacts with emoji.** Claude answers translations and questions first; NVIDIA is the fallback.
+- **Generation 9 heroes** on the picture cards."""
+
+[[update]]
+id = "2026-12-whats-new-managers"
+title = "What's new for server managers (27 Nov – 6 Dec)"
+text = """
+- **Manage from the site.** Every account of your server, alliance import, re-running a code, reminders and settings: the same things as `/giftadmin`, `/reminders` and `/settings`.
+- **Your server's own roster.** `/giftadmin roster` and the gift-code summaries no longer show accounts of other servers in the kingdom. Codes are still redeemed for every account.
+- **500 accounts per server.**
+- **Re-run a known code once an hour**, now counted per server, and the hour survives a bot restart.
+- **Reminders.** `@everyone` is pinged only when the author may ping it, and a reminder can be scheduled only in a channel the author can post in."""
