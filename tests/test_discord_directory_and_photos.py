@@ -1,0 +1,319 @@
+"""The bot saves server and channel names, avatars and in-game photos for the web site."""
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from db.models import DiscordChannel, DiscordGuild, RegisteredPlayer, User
+from repositories.discord_repositories import RegisteredPlayerRepository
+from services.discord_directory_service import DiscordDirectoryService
+from services.picture_store import (
+    PLAYERS,
+    SERVERS,
+    USERS,
+    PictureStore,
+    photo_version,
+    player_picture,
+    user_picture,
+)
+from services.player_avatar_service import PlayerAvatarService
+from services.player_info_service import uploaded_photo
+from tests.sqlite_helpers import SqliteDb
+
+LONG_AGO = datetime(2026, 1, 1, tzinfo=timezone.utc)
+HASH = "0123456789abcdef0123456789abcdef"
+PHOTO = "https://got-global-avatar.akamaized.net/avatar/2026/03/25/1qAkl0_1774421068.png"
+
+
+def asset(key):
+    return SimpleNamespace(key=key) if key else None
+
+
+def guild(guild_id, name, channels=(), icon=None):
+    server = SimpleNamespace(id=guild_id, name=name, icon=asset(icon), member_count=10, channels=[])
+    for channel_id, channel_name, kind, position in channels:
+        server.channels.append(
+            SimpleNamespace(
+                id=channel_id, name=channel_name, type=SimpleNamespace(name=kind), position=position,
+                category_id=None, guild=server,
+            )
+        )
+    return server
+
+
+def database() -> SqliteDb:
+    db = SqliteDb()
+    DiscordGuild.__table__.create(db.engine)
+    DiscordChannel.__table__.create(db.engine)
+    return db
+
+
+async def rows(db, model):
+    async with db.session() as session:
+        return list((await session.execute(select(model))).scalars())
+
+
+@pytest.mark.asyncio
+async def test_a_full_pass_saves_servers_channels_and_forgets_what_is_gone():
+    db = database()
+    service = DiscordDirectoryService(db)
+    first = guild(1, "Alpha", [(10, "general", "text", 0), (11, "codes", "text", 1)], icon=HASH)
+    second = guild(2, "Beta", [(20, "chat", "text", 0)])
+    await service.sync_all([first, second], lambda _id: None)
+
+    renamed = guild(1, "Alpha Renamed", [(10, "general", "text", 0), (12, "news", "news", 2)], icon=HASH)
+    await service.sync_all([renamed], lambda _id: None)
+
+    guilds = {row.guild_id: row for row in await rows(db, DiscordGuild)}
+    assert (guilds[1].name, guilds[1].icon_hash, guilds[1].bot_present) == ("Alpha Renamed", HASH, True)
+    # The bot left Beta: its name stays for old logs, its channels go.
+    assert (guilds[2].name, guilds[2].bot_present) == ("Beta", False)
+    assert sorted((row.channel_id, row.name, row.kind) for row in await rows(db, DiscordChannel)) == [
+        (10, "general", "text"),
+        (12, "news", "news"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_channel_events_keep_the_list_current():
+    db = database()
+    service = DiscordDirectoryService(db)
+    server = guild(1, "Alpha", [(10, "general", "text", 0)])
+    await service.sync_guild(server)
+
+    server.channels[0].name = "lobby"
+    await service.save_channel(server.channels[0])
+    await service.save_channel(SimpleNamespace(id=99, name="dm", guild=None))
+    await service.drop_channel(10)
+    assert await rows(db, DiscordChannel) == []
+
+    await service.sync_guild(server)
+    await service.mark_left(1)
+    assert await rows(db, DiscordChannel) == []
+    assert (await rows(db, DiscordGuild))[0].bot_present is False
+
+
+@pytest.mark.asyncio
+async def test_avatars_are_saved_for_known_users_without_touching_last_seen():
+    db = database()
+    async with db.session() as session:
+        session.add_all(
+            [
+                User(id=1, username="anna", joined_at=LONG_AGO, last_seen=LONG_AGO),
+                User(id=2, username="borys", joined_at=LONG_AGO, last_seen=LONG_AGO, avatar_hash=HASH),
+                User(id=3, username="gone", joined_at=LONG_AGO, last_seen=LONG_AGO, avatar_hash=HASH),
+            ]
+        )
+    seen = {1: SimpleNamespace(id=1, avatar=asset(HASH)), 2: SimpleNamespace(id=2, avatar=None)}
+    service = DiscordDirectoryService(db)
+
+    assert await service.sync_avatars(seen.get) == 2
+    await service.save_avatar(SimpleNamespace(id=404, avatar=asset(HASH)))  # not a user of the bot: ignored
+
+    users = {row.id: row for row in await rows(db, User)}
+    assert [users[key].avatar_hash for key in (1, 2, 3)] == [HASH, None, HASH]
+    assert {users[key].last_seen.replace(tzinfo=timezone.utc) for key in users} == {LONG_AGO}
+    assert sorted(users) == [1, 2, 3]
+
+
+def test_uploaded_photo_tells_none_from_not_looked():
+    assert uploaded_photo({"avatar_url": PHOTO}) == PHOTO
+    assert uploaded_photo({"avatar_url": None, "image": 1035}) == ""
+    assert uploaded_photo({"avatar_url": "javascript:alert(1)"}) == ""
+    assert uploaded_photo(None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_profile_refresh_stores_the_photo_only_when_it_was_looked_at():
+    db = SqliteDb()
+    async with db.session() as session:
+        session.add(User(id=1, username="anna"))
+        repository = RegisteredPlayerRepository(session)
+        await repository.add_or_update_many(
+            [{"player_id": "1", "added_by_user_id": 1, "avatar_url": PHOTO}, {"player_id": "2", "added_by_user_id": 1}]
+        )
+        await repository.sync_metadata_many([{"player_id": "1", "player_name": "Renamed"}])
+    players = {row.player_id: row for row in await rows(db, RegisteredPlayer)}
+    assert players["1"].avatar_url == PHOTO and players["1"].avatar_checked_at is not None
+    assert players["2"].avatar_url is None and players["2"].avatar_checked_at is None
+
+    async with db.session() as session:
+        await RegisteredPlayerRepository(session).upsert_profile(player_id="1", avatar_url="")
+    assert {row.player_id: row.avatar_url for row in await rows(db, RegisteredPlayer)}["1"] is None
+
+
+class FakeDataApi:
+    def __init__(self, answers):
+        self.answers = answers
+        self.asked = []
+
+    async def _answer(self, key):
+        self.asked.append(key)
+        return self.answers[key]
+
+    async def get_player(self, uid):
+        return await self._answer(f"uid:{uid}")
+
+    async def get_player_by_fid(self, fid):
+        return await self._answer(f"fid:{fid}")
+
+
+@pytest.mark.asyncio
+async def test_the_photo_job_checks_unchecked_players_and_stops_when_the_service_struggles():
+    db = SqliteDb()
+    recent = datetime.now(timezone.utc) - timedelta(days=1)
+    async with db.session() as session:
+        session.add(User(id=1, username="anna"))
+        session.add_all(
+            [
+                RegisteredPlayer(player_id="1", player_uid="u1", added_by_user_id=1, updated_at=LONG_AGO),
+                RegisteredPlayer(player_id="2", added_by_user_id=1, avatar_url=PHOTO, updated_at=LONG_AGO),
+                RegisteredPlayer(player_id="3", added_by_user_id=1, updated_at=LONG_AGO),
+                RegisteredPlayer(player_id="4", added_by_user_id=1, updated_at=LONG_AGO),
+                RegisteredPlayer(player_id="5", added_by_user_id=1, avatar_checked_at=recent),
+            ]
+        )
+    api = FakeDataApi(
+        {
+            "uid:u1": {"success": True, "status_code": 200, "data": {"avatar_url": PHOTO}},
+            "fid:2": {"success": True, "status_code": 200, "data": {"avatar_url": None}},
+            "fid:3": {"success": True, "status_code": 200, "data": {"error": "fid not found"}},
+            "fid:4": {"success": False, "status_code": 503},
+        }
+    )
+
+    assert await PlayerAvatarService(db, api, pause_seconds=0).refresh_batch() == 3
+
+    assert api.asked == ["uid:u1", "fid:2", "fid:3", "fid:4"]
+    players = {row.player_id: row for row in await rows(db, RegisteredPlayer)}
+    assert [players[key].avatar_url for key in "1234"] == [PHOTO, None, None, None]
+    assert [players[key].avatar_checked_at is not None for key in "1234"] == [True, True, True, False]
+    # A photo is not a change of the profile.
+    assert {players[key].updated_at.replace(tzinfo=timezone.utc) for key in "1234"} == {LONG_AGO}
+
+
+@pytest.mark.asyncio
+async def test_the_photo_job_does_nothing_without_the_data_api():
+    assert await PlayerAvatarService(SqliteDb(), None).refresh_batch() == 0
+
+
+# --- the picture folder ------------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n picture"
+OTHER_HASH = "fedcba9876543210fedcba9876543210"
+
+
+class FakeCdn:
+    def __init__(self, broken=()):
+        self.asked = []
+        self.broken = set(broken)
+
+    def __call__(self, request):
+        url = str(request.url)
+        self.asked.append(url)
+        if any(part in url for part in self.broken):
+            return httpx.Response(404)
+        if "text" in url:
+            return httpx.Response(200, content=b"<html>", headers={"content-type": "text/html"})
+        return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
+
+
+def store(tmp_path, cdn):
+    return PictureStore(tmp_path, transport=httpx.MockTransport(cdn), pause_seconds=0)
+
+
+def files(root):
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
+
+
+@pytest.mark.asyncio
+async def test_the_folder_keeps_the_current_version_only(tmp_path):
+
+    cdn = FakeCdn()
+    pictures = store(tmp_path, cdn)
+
+    assert await pictures.mirror(USERS, {1: user_picture(1, HASH), 2: user_picture(2, HASH)}, complete=True) == 2
+    # Nothing new: nothing is downloaded again.
+    assert await pictures.mirror(USERS, {1: user_picture(1, HASH), 2: user_picture(2, HASH)}, complete=True) == 0
+    assert len(cdn.asked) == 2
+
+    # User 1 changed the picture, user 2 went back to Discord's default, user 3 is not known.
+    (tmp_path / "users" / "3").mkdir()
+    await pictures.mirror(USERS, {1: user_picture(1, OTHER_HASH), 2: user_picture(2, None)}, complete=True)
+
+    assert files(tmp_path) == [f"users/1/{OTHER_HASH}.png"]
+    assert (tmp_path / "users" / "1" / f"{OTHER_HASH}.png").read_bytes() == PNG
+    assert pictures.find(USERS, 1, OTHER_HASH)[1] == "image/png"
+    assert pictures.find(USERS, 1, HASH) is None
+
+
+@pytest.mark.asyncio
+async def test_a_picture_that_will_not_download_is_left_for_a_day(tmp_path):
+
+    cdn = FakeCdn(broken={"gone"})
+    pictures = store(tmp_path, cdn)
+    wanted = {
+        "1": player_picture("https://got-global-avatar.akamaized.net/avatar/gone.png"),
+        "2": player_picture("https://got-global-avatar.akamaized.net/avatar/text.png"),
+    }
+
+    assert await pictures.mirror(PLAYERS, wanted, complete=True) == 0
+    assert await pictures.mirror(PLAYERS, wanted, complete=True) == 0
+    assert len(cdn.asked) == 2 and files(tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_only_safe_names_and_known_hosts_reach_the_disk(tmp_path):
+
+    cdn = FakeCdn()
+    pictures = store(tmp_path, cdn)
+    await pictures.mirror(USERS, {"../x": ("a" * 32, "https://cdn.discordapp.com/x"), 5: user_picture(5, "../../etc")}, complete=False)
+    await pictures.mirror(PLAYERS, {"7": player_picture("https://evil.example/a.png")}, complete=False)
+
+    assert cdn.asked == [] and files(tmp_path) == []
+    assert pictures.find(USERS, "..", "x") is None
+
+
+@pytest.mark.asyncio
+async def test_the_bot_downloads_avatars_and_icons_with_the_names(tmp_path):
+
+    db = database()
+    async with db.session() as session:
+        session.add(User(id=1, username="anna", joined_at=LONG_AGO, last_seen=LONG_AGO))
+    cdn = FakeCdn()
+    service = DiscordDirectoryService(db, store(tmp_path, cdn))
+
+    await service.sync_all([guild(10, "Alpha", icon=HASH)], {1: SimpleNamespace(id=1, avatar=asset(HASH))}.get)
+    assert files(tmp_path) == [f"servers/10/{HASH}.png", f"users/1/{HASH}.png"]
+
+    await service.save_avatar(SimpleNamespace(id=1, avatar=asset(OTHER_HASH)))
+    await service.save_avatar(SimpleNamespace(id=404, avatar=asset(OTHER_HASH)))  # not a user of the bot
+    await service.save_guild(guild(10, "Alpha", icon=None))
+    assert files(tmp_path) == [f"users/1/{OTHER_HASH}.png"]
+    assert all("/404/" not in url for url in cdn.asked)
+    assert service._pictures.find(SERVERS, 10, HASH) is None and service._pictures.find(USERS, 1, OTHER_HASH)
+
+
+@pytest.mark.asyncio
+async def test_the_photo_job_brings_the_folder_up_to_date(tmp_path):
+
+    db = SqliteDb()
+    async with db.session() as session:
+        session.add(User(id=1, username="anna"))
+        session.add_all(
+            [
+                RegisteredPlayer(player_id="1", added_by_user_id=1, avatar_url=PHOTO, avatar_checked_at=datetime.now(timezone.utc)),
+                RegisteredPlayer(player_id="2", added_by_user_id=1, avatar_checked_at=datetime.now(timezone.utc)),
+            ]
+        )
+    (tmp_path / "players" / "2").mkdir(parents=True)
+    (tmp_path / "players" / "2" / "old.png").write_bytes(PNG)
+    cdn = FakeCdn()
+
+    await PlayerAvatarService(db, FakeDataApi({}), store(tmp_path, cdn), pause_seconds=0).run()
+
+    assert files(tmp_path) == [f"players/1/{photo_version(PHOTO)}.png"]
+    assert cdn.asked == [PHOTO]

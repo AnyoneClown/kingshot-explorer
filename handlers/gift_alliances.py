@@ -20,6 +20,7 @@ from handlers.ui import EmbedColors
 from services.mightpulse_service import (
     MightPulseUnavailableError,
 )
+from services.player_info_service import uploaded_photo
 from services.player_registry_service import RegistrationOutcome
 from handlers.gift_common import (
     ALLIANCE_LOADING_VALUE,
@@ -925,6 +926,7 @@ class GiftAlliancesMixin:
             name = row_name(member)
             castle_level = row_castle_level(member)
             kingdom = str(kid)
+            avatar_url = None
 
             if not fid and uid:
                 known = known_by_uid.get(uid)
@@ -950,6 +952,7 @@ class GiftAlliancesMixin:
                         name = name or row_name(profile)
                         castle_level = castle_level or row_castle_level(profile)
                         kingdom = row_kingdom(profile) or kingdom
+                        avatar_url = uploaded_photo(profile)
                         if fid:
                             roster.from_lookup += 1
 
@@ -960,15 +963,16 @@ class GiftAlliancesMixin:
                 continue
             seen_fids.add(fid)
             roster.names[fid] = name
-            roster.profiles.append(
-                {
-                    "player_id": fid,
-                    "player_uid": uid,
-                    "player_name": name,
-                    "kingdom": kingdom,
-                    "castle_level": castle_level,
-                }
-            )
+            profile_row = {
+                "player_id": fid,
+                "player_uid": uid,
+                "player_name": name,
+                "kingdom": kingdom,
+                "castle_level": castle_level,
+            }
+            if avatar_url is not None:
+                profile_row["avatar_url"] = avatar_url  # the profile was looked up: its photo is current
+            roster.profiles.append(profile_row)
         return roster
 
     async def _look_up_profiles(self, uids: Sequence[str]) -> dict[str, Dict[str, Any]]:

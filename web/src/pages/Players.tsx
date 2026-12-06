@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { PlayerDetail, PlayerList, PlayerRow } from "../types";
 import { send, useApi, useDebounced } from "../api";
-import { CopyId, Empty, Failure, Loading, Pager, Tag, When } from "../components/bits";
+import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When } from "../components/bits";
 import { RedemptionHistory } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
@@ -18,10 +18,10 @@ const COLUMNS: Column<PlayerRow>[] = [
     key: "name",
     header: t("Player", "Гравець"),
     render: (player) => (
-      <>
+      <Named picture={<Avatar src={player.avatar} name={player.name ?? player.playerId} square />}>
         <span className="primary">{player.name ?? t("No name", "Без імені")}</span>
         <span className="sub">ID {player.playerId}</span>
-      </>
+      </Named>
     ),
   },
   { key: "kingdom", header: t("Kingdom", "Королівство"), render: (player) => player.kingdom ?? <span className="dim">{t("unknown", "невідоме")}</span> },
@@ -151,7 +151,12 @@ function PlayerDrawer({ id, onClose, onChanged }: { id: string; onClose: () => v
   const admin = useIsAdmin();
 
   return (
-    <Drawer title={player ? (player.name ?? t("No name", "Без імені")) : t("Player", "Гравець")} subtitle={`ID ${id}`} onClose={onClose}>
+    <Drawer
+      title={player ? (player.name ?? t("No name", "Без імені")) : t("Player", "Гравець")}
+      picture={player && <Avatar src={player.avatar} name={player.name ?? player.playerId} size={44} square />}
+      subtitle={`ID ${id}`}
+      onClose={onClose}
+    >
       {error && !player ? (
         <Failure message={error} retry={reload} />
       ) : !player || !data ? (

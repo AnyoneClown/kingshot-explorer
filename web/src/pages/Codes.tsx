@@ -4,10 +4,10 @@ import { Link, useNavigate, useParams } from "react-router";
 import type { CodeDetail, CodeRow } from "../types";
 import { useApi } from "../api";
 import { CopyId, Empty, Failure, Loading, Ratio, When } from "../components/bits";
-import { CodeStatus, isExpired } from "../components/domain";
+import { CodeStatus, ServerLink, isExpired } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
-import { dateTime, errorNote, num, percent, plural } from "../format";
+import { channelLabel, dateTime, errorNote, num, percent, plural } from "../format";
 import { t } from "../i18n";
 import { useIsAdmin } from "../me";
 
@@ -179,7 +179,19 @@ function CodeDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                     <li key={entry.channelId}>
                       <div className="line">
                         <span>
-                          {t("channel", "канал")} <CopyId value={entry.channelId} />
+                          {entry.channelName ? (
+                            <span title={`ID ${entry.channelId}`}>{channelLabel(entry.channelName)}</span>
+                          ) : (
+                            <>
+                              {t("channel", "канал")} <CopyId value={entry.channelId} />
+                            </>
+                          )}
+                          {entry.guildId && (
+                            <>
+                              {" · "}
+                              <ServerLink id={entry.guildId} />
+                            </>
+                          )}
                         </span>
                         <span className="right">
                           <When iso={entry.createdAt} />

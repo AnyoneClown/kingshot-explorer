@@ -3,7 +3,7 @@ import { Link } from "react-router";
 
 import type { CodeRow, GuildRow, RedemptionRow, ReminderRow } from "../types";
 import { useApi } from "../api";
-import { dateTime, errorNote, plural, serverName } from "../format";
+import { dateTime, errorNote, plural, serverTitle } from "../format";
 import { t } from "../i18n";
 import { Tag, When } from "./bits";
 
@@ -68,13 +68,13 @@ export function RedemptionHistory({ rows, by }: { rows: RedemptionRow[]; by: "co
   );
 }
 
-/** A server by the name the owner knows it by; the id shows on hover. */
+/** A server by its Discord name (or kingdom when unnamed); the id shows on hover. */
 export function ServerLink({ id }: { id: string }) {
   const servers = useApi<GuildRow[]>("/servers");
   const server = servers.data?.find((candidate) => candidate.id === id);
   return (
     <Link to={`/servers/${id}`} title={`ID ${id}`}>
-      {server ? serverName(server.kingdomId) : id}
+      {server ? serverTitle(server) : id}
     </Link>
   );
 }

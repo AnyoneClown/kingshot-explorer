@@ -13,6 +13,27 @@ export function When({ iso }: { iso: string | null }) {
   return <time dateTime={iso} title={dateTime(iso)}>{relative(iso)}</time>;
 }
 
+/** A picture served by the site, or the first letter of the name when there is none. */
+export function Avatar({ src, name, size = 32, square = false }: { src: string | null; name: string; size?: number; square?: boolean }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const letter = Array.from(name.trim())[0]?.toUpperCase() ?? "?";
+  return (
+    <span className={square ? "avatar square" : "avatar"} style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
+      {src && failed !== src ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} /> : letter}
+    </span>
+  );
+}
+
+/** A name with its picture before it, for a table cell or a list. */
+export function Named({ picture, children }: { picture: ReactNode; children: ReactNode }) {
+  return (
+    <span className="named">
+      {picture}
+      <span className="named-text">{children}</span>
+    </span>
+  );
+}
+
 /** An id that copies itself when clicked. */
 export function CopyId({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);

@@ -30,6 +30,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Iterable, Optional, Sequence
 
+from services.player_info_service import uploaded_photo
+
 logger = logging.getLogger(__name__)
 
 STATUS_SUCCESS = "success"
@@ -585,6 +587,7 @@ class GiftRedemptionService:
                         "name": data.get("name") or getattr(player, "player_name", None),
                         "kingdom": str(kingdom),
                         "level": data.get("stove_lv") or data.get("lv"),
+                        "avatarUrl": uploaded_photo(data),
                     }, None
                 lookup_error = "Jeab returned no kingdom for this player."
             else:
@@ -643,6 +646,7 @@ class GiftRedemptionService:
                 "player_name": resolved_name,
                 "kingdom": resolved_kingdom,
                 "castle_level": resolved_level,
+                "avatar_url": player_profile.get("avatarUrl"),
                 # No owner: redemption only refreshes existing profiles. A profile
                 # removed while the run was going must not be recreated.
             }

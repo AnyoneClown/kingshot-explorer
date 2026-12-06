@@ -3,7 +3,7 @@ import { Link, NavLink, useNavigate } from "react-router";
 
 import type { SearchResults } from "../types";
 import { signOut, useApi, useDebounced } from "../api";
-import { serverName } from "../format";
+import { serverTitle } from "../format";
 import { t } from "../i18n";
 import { useMe } from "../me";
 import { currentTheme, setTheme } from "../theme";
@@ -118,7 +118,7 @@ function toHits(results: SearchResults): Hit[] {
     })),
     ...results.guilds.map((guild) => ({
       group: t("Servers", "Сервери"),
-      label: serverName(guild.kingdomId),
+      label: serverTitle(guild),
       note: guild.id,
       to: `/servers/${guild.id}`,
     })),

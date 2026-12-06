@@ -51,6 +51,9 @@ from services.llm_client import (
     ProviderHealth,
 )
 from services.usage_stats_service import UsageStatsService
+from services.discord_directory_service import DiscordDirectoryService
+from services.picture_store import PictureStore
+from services.player_avatar_service import PlayerAvatarService
 from services import (
     EventSchedulerService,
     GiftCodeService,
@@ -422,6 +425,15 @@ class TranslatorBot:
         self.bot.add_cleanup("event scheduler", self._stop_event_scheduler)
         self.bot.add_cleanup("maintenance", self._stop_maintenance)
         self._maintenance_loop = tasks.loop(hours=24)(self._run_maintenance)
+        # Names and pictures for the web site (docs/web.md).
+        # Pictures go to PICTURES_DIR, which the web service reads (compose.yaml).
+        self.picture_store = PictureStore()
+        self.discord_directory_service = DiscordDirectoryService(self.db_manager, self.picture_store)
+        self.player_avatar_service = PlayerAvatarService(
+            self.db_manager, self.kingshot_data_service, self.picture_store
+        )
+        self._directory_loop = tasks.loop(hours=6)(self._sync_directory)
+        self._player_avatar_loop = tasks.loop(minutes=30)(self.player_avatar_service.run)
         self._usage_flush_loop = tasks.loop(minutes=5)(self.usage_stats_service.flush)
         logger.info("All handlers initialized")
 
@@ -480,6 +492,10 @@ class TranslatorBot:
             self.update_news_handler.start()
             if not self._maintenance_loop.is_running():
                 self._maintenance_loop.start()
+            if not self._directory_loop.is_running():
+                self._directory_loop.start()
+            if not self._player_avatar_loop.is_running():
+                self._player_avatar_loop.start()
             if not self._usage_flush_loop.is_running():
                 self._usage_flush_loop.start()
 
@@ -516,11 +532,45 @@ class TranslatorBot:
             # A new server reads the welcome message, not the news of before it joined.
             await self.update_news_handler.mark_seen(guild.id)
             await self._send_welcome(guild)
+            await self._directory("save server", self.discord_directory_service.sync_guild, guild)
 
         @self.bot.event
         async def on_guild_remove(guild):
             """Log when bot leaves a guild."""
             logger.info(f"Bot removed from guild: {guild.name} (ID: {guild.id})")
+            await self._directory("forget server", self.discord_directory_service.mark_left, guild.id)
+
+        @self.bot.event
+        async def on_guild_update(before, after):
+            if (before.name, before.icon) != (after.name, after.icon):
+                await self._directory("rename server", self.discord_directory_service.save_guild, after)
+
+        @self.bot.event
+        async def on_guild_channel_create(channel):
+            await self._directory("save channel", self.discord_directory_service.save_channel, channel)
+
+        @self.bot.event
+        async def on_guild_channel_update(before, after):
+            await self._directory("save channel", self.discord_directory_service.save_channel, after)
+
+        @self.bot.event
+        async def on_guild_channel_delete(channel):
+            await self._directory("drop channel", self.discord_directory_service.drop_channel, channel.id)
+
+        @self.bot.event
+        async def on_user_update(before, after):
+            if before.avatar != after.avatar:
+                await self._directory("save avatar", self.discord_directory_service.save_avatar, after)
+
+    async def _directory(self, what: str, action, *args) -> None:
+        """Names and avatars are for the web site: a failure is logged, never raised into an event."""
+        try:
+            await action(*args)
+        except Exception:
+            logger.warning("Could not %s for the web site", what, exc_info=True)
+
+    async def _sync_directory(self) -> None:
+        await self._directory("save names and avatars", self.discord_directory_service.sync_all, list(self.bot.guilds), self.bot.get_user)
 
     async def _stop_event_scheduler(self) -> None:
         await self.event_handler.shutdown_scheduler()
@@ -529,8 +579,9 @@ class TranslatorBot:
         self.calendar_handler.stop_daily_task()
 
     async def _stop_maintenance(self) -> None:
-        if self._maintenance_loop.is_running():
-            self._maintenance_loop.cancel()
+        for loop in (self._maintenance_loop, self._directory_loop, self._player_avatar_loop):
+            if loop.is_running():
+                loop.cancel()
         if self._usage_flush_loop.is_running():
             self._usage_flush_loop.cancel()
 

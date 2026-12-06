@@ -7,10 +7,13 @@ fit a JavaScript number. ``web/src/types.ts`` mirrors this file.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Annotated
+from typing import Annotated, Any
+from urllib.parse import quote
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
+
+from services.picture_store import photo_version, player_photo_url
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -23,6 +26,34 @@ Timestamp = Annotated[datetime, AfterValidator(_as_utc)]
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, coerce_numbers_to_str=True)
+
+
+# Pictures are served by this site from the folder the bot fills (api/images.py), never
+# linked from Discord or the game: a row carries the site's own address of its picture, or
+# null. ``v`` names the file and changes with the picture, so the browser may keep it.
+
+
+def user_avatar(user_id: Any, avatar_hash: str | None) -> str | None:
+    return f"/api/users/{user_id}/avatar?v={quote(avatar_hash)}" if avatar_hash else None
+
+
+def server_icon(guild_id: Any, icon_hash: str | None) -> str | None:
+    return f"/api/servers/{guild_id}/icon?v={quote(icon_hash)}" if icon_hash else None
+
+
+def player_photo(player_id: Any, avatar_url: str | None) -> str | None:
+    url = player_photo_url(avatar_url)
+    if not url:
+        return None  # the bot does not download it
+    version = photo_version(url)
+    return f"/api/players/{quote(str(player_id), safe='')}/photo?v={version}"
+
+
+def _picture_from(data: Any, source: str, make, key: str) -> Any:
+    if isinstance(data, dict) and source in data:
+        data = dict(data)
+        data["avatar"] = make(data.get(key), data.pop(source))
+    return data
 
 
 class Me(ApiModel):
@@ -57,6 +88,7 @@ class ReminderRow(ApiModel):
     id: str
     guild_id: str | None
     channel_id: str
+    channel_name: str | None = None
     reminder_time: Timestamp
     roles: list[str]
     message: str
@@ -73,12 +105,18 @@ class UserRow(ApiModel):
     id: str
     username: str
     display_name: str | None
+    avatar: str | None = None
     joined_at: Timestamp
     last_seen: Timestamp
     is_active: bool
     players: int
     translations: int
     redemptions: int
+
+    @model_validator(mode="before")
+    @classmethod
+    def _avatar(cls, data: Any) -> Any:
+        return _picture_from(data, "avatar_hash", user_avatar, "id")
 
 
 class PlayerRow(ApiModel):
@@ -94,6 +132,13 @@ class PlayerRow(ApiModel):
     # Who added the player: for admins only.
     added_by_id: str | None
     added_by_name: str | None
+    # The photo uploaded in the game; null for the game's own portraits.
+    avatar: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _avatar(cls, data: Any) -> Any:
+        return _picture_from(data, "avatar_url", player_photo, "player_id")
 
 
 class TranslationRow(ApiModel):
@@ -102,6 +147,7 @@ class TranslationRow(ApiModel):
     user_name: str | None
     guild_id: str | None
     channel_id: str | None
+    channel_name: str | None = None
     source_language: str | None
     target_language: str
     original: str
@@ -161,6 +207,12 @@ class UserDetail(ApiModel):
 
 class GuildRow(ApiModel):
     id: str
+    # As Discord names the server; null when the bot has not saved it yet.
+    name: str | None = None
+    icon: str | None = None
+    # False once the bot was removed; null when unknown.
+    bot_present: bool | None = None
+    member_count: int | None = None
     configured: bool
     kingdom_id: int | None
     time_zone: str | None
@@ -187,8 +239,17 @@ class DayUses(ApiModel):
     uses: int
 
 
+class ChannelRow(ApiModel):
+    id: str
+    name: str
+    kind: str
+    category_id: str | None
+    position: int
+
+
 class GuildDetail(ApiModel):
     guild: GuildRow
+    channels: list[ChannelRow] = []
     commands: list[CommandUse]
     usage_by_day: list[DayUses]
     reminders: list[ReminderRow]
@@ -221,6 +282,8 @@ class ErrorBreakdown(ApiModel):
 
 class Announcement(ApiModel):
     channel_id: str
+    channel_name: str | None = None
+    guild_id: str | None = None
     message_id: str
     created_at: Timestamp
 
@@ -246,6 +309,12 @@ class SearchUser(ApiModel):
     id: str
     username: str
     display_name: str | None
+    avatar: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _avatar(cls, data: Any) -> Any:
+        return _picture_from(data, "avatar_hash", user_avatar, "id")
 
 
 class SearchPlayer(ApiModel):
@@ -261,6 +330,7 @@ class SearchCode(ApiModel):
 class SearchGuild(ApiModel):
     id: str
     kingdom_id: int | None
+    name: str | None = None
 
 
 class SearchResults(ApiModel):

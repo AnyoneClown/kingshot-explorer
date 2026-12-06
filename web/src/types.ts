@@ -35,6 +35,7 @@ export interface ReminderRow {
   id: string;
   guildId: string | null;
   channelId: string;
+  channelName: string | null;
   reminderTime: string;
   roles: string[];
   message: string;
@@ -75,6 +76,7 @@ export interface UserRow {
   id: string;
   username: string;
   displayName: string | null;
+  avatar: string | null; // the site's own address of the Discord avatar
   joinedAt: string;
   lastSeen: string;
   isActive: boolean;
@@ -96,6 +98,7 @@ export interface PlayerRow {
   // Who added the player: only an admin is told.
   addedById: string | null;
   addedByName: string | null;
+  avatar: string | null; // the photo uploaded in the game, served by the site
 }
 
 export interface TranslationRow {
@@ -104,6 +107,7 @@ export interface TranslationRow {
   userName: string | null;
   guildId: string | null;
   channelId: string | null;
+  channelName: string | null;
   sourceLanguage: string | null;
   targetLanguage: string;
   original: string;
@@ -123,6 +127,10 @@ export interface UserDetail {
 
 export interface GuildRow {
   id: string;
+  name: string | null; // as Discord names it; null until the bot has saved it
+  icon: string | null;
+  botPresent: boolean | null; // false once the bot was removed
+  memberCount: number | null;
   configured: boolean;
   kingdomId: number | null;
   timeZone: string | null;
@@ -144,8 +152,17 @@ export interface GuildRow {
   reminders: number;
 }
 
+export interface ChannelRow {
+  id: string;
+  name: string;
+  kind: string; // text, voice, category, news, stage_voice, forum, media
+  categoryId: string | null;
+  position: number;
+}
+
 export interface GuildDetail {
   guild: GuildRow;
+  channels: ChannelRow[];
   commands: CommandUse[];
   usageByDay: { day: string; uses: number }[];
   reminders: ReminderRow[];
@@ -187,7 +204,7 @@ export interface ErrorBreakdown {
 export interface CodeDetail {
   code: CodeRow;
   errors: ErrorBreakdown[];
-  announcements: { channelId: string; messageId: string; createdAt: string }[];
+  announcements: { channelId: string; channelName: string | null; guildId: string | null; messageId: string; createdAt: string }[];
 }
 
 export interface RedemptionList {
@@ -197,8 +214,8 @@ export interface RedemptionList {
 }
 
 export interface SearchResults {
-  users: { id: string; username: string; displayName: string | null }[];
+  users: { id: string; username: string; displayName: string | null; avatar: string | null }[];
   players: { playerId: string; name: string | null; kingdom: string | null }[];
   codes: { code: string }[];
-  guilds: { id: string; kingdomId: number | null }[];
+  guilds: { id: string; kingdomId: number | null; name: string | null }[];
 }

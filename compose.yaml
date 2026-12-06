@@ -51,6 +51,9 @@ services:
       # The file log survives rebuilds and redeploys (rotated, about 60 MB at most); `docker logs`
       # starts empty whenever the container is recreated.
       - bot-logs:/app/logs
+      # Avatars, server icons and players' photos for the web site (docs/web.md): the bot
+      # downloads them, the web service only reads them.
+      - pictures:/app/pictures
 
   # The web site and its API (docs/web.md). It answers only requests that carry a valid
   # Cloudflare Access token, and its port is open to this machine alone: the Cloudflare
@@ -89,6 +92,8 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+    volumes:
+      - pictures:/app/pictures:ro
     dns:
       - 8.8.8.8
       - 1.1.1.1
@@ -101,3 +106,4 @@ services:
 
 volumes:
   bot-logs:
+  pictures:
