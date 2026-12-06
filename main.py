@@ -357,12 +357,19 @@ class TranslatorBot:
             access_policy=self.access_policy,
             guild_configuration_service=self.guild_configuration_service,
         )
+        # Pictures go to PICTURES_DIR, which the web service reads (compose.yaml).
+        self.picture_store = PictureStore()
+        self.discord_directory_service = DiscordDirectoryService(self.db_manager, self.picture_store)
+        self.player_avatar_service = PlayerAvatarService(
+            self.db_manager, self.kingshot_data_service, self.picture_store
+        )
         self.player_info_handler = PlayerInfoHandler(
             self.player_info_service,
             self.bot,
             interaction_tracking_service=self.interaction_tracking_service,
             kingshot_data_service=self.kingshot_data_service,
             guild_configuration_service=self.guild_configuration_service,
+            player_avatar_service=self.player_avatar_service,
         )
         self.kvk_handler = KVKHandler(
             self.kvk_service,
@@ -430,14 +437,10 @@ class TranslatorBot:
         self.bot.add_cleanup("maintenance", self._stop_maintenance)
         self._maintenance_loop = tasks.loop(hours=24)(self._run_maintenance)
         # Names and pictures for the web site (docs/web.md).
-        # Pictures go to PICTURES_DIR, which the web service reads (compose.yaml).
-        self.picture_store = PictureStore()
-        self.discord_directory_service = DiscordDirectoryService(self.db_manager, self.picture_store)
-        self.player_avatar_service = PlayerAvatarService(
-            self.db_manager, self.kingshot_data_service, self.picture_store
-        )
         self._directory_loop = tasks.loop(hours=6)(self._sync_directory)
         self._player_avatar_loop = tasks.loop(minutes=30)(self.player_avatar_service.run)
+        # Players opened on the web site.
+        self._wanted_photo_loop = tasks.loop(minutes=5)(self.player_avatar_service.run_wanted)
         self._usage_flush_loop = tasks.loop(minutes=5)(self.usage_stats_service.flush)
         logger.info("All handlers initialized")
 
@@ -500,6 +503,8 @@ class TranslatorBot:
                 self._directory_loop.start()
             if not self._player_avatar_loop.is_running():
                 self._player_avatar_loop.start()
+            if not self._wanted_photo_loop.is_running():
+                self._wanted_photo_loop.start()
             if not self._usage_flush_loop.is_running():
                 self._usage_flush_loop.start()
 
@@ -583,7 +588,7 @@ class TranslatorBot:
         self.calendar_handler.stop_daily_task()
 
     async def _stop_maintenance(self) -> None:
-        for loop in (self._maintenance_loop, self._directory_loop, self._player_avatar_loop):
+        for loop in (self._maintenance_loop, self._directory_loop, self._player_avatar_loop, self._wanted_photo_loop):
             if loop.is_running():
                 loop.cancel()
         if self._usage_flush_loop.is_running():

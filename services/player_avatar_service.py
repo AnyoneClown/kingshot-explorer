@@ -6,6 +6,10 @@ Data API about a few players never checked or checked more than a week ago, one 
 time, and stops at the first sign the service is struggling. Then it makes the picture
 folder hold the current photo of every player and nothing else
 (``services/picture_store.py``), so a photo saved anywhere reaches the site within a run.
+
+Two ways are faster: ``/player`` hands the photo of the profile it just fetched to
+``save_photo``, and a player opened on the web site (``avatar_wanted_at``) is checked by
+``refresh_wanted`` within five minutes. A checked photo is downloaded at once.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from services.transactions import run_db_operation
 logger = logging.getLogger(__name__)
 
 BATCH = 40
+WANTED_BATCH = 20
 STALE_AFTER = timedelta(days=7)
 PAUSE_SECONDS = 1.5
 
@@ -53,12 +58,34 @@ class PlayerAvatarService:
         self._pause = pause_seconds
 
     async def run(self) -> None:
-        """One run of the job: check a batch of photos, then bring the folder up to date."""
+        """One run of the job: check a batch of photos, then bring the folder up to date.
+
+        Never raises: an error would stop the loop that runs it.
+        """
         try:
             await self.refresh_batch()
         except Exception:
             logger.exception("Photo check failed")
-        await self.sync_pictures()
+        try:
+            await self.sync_pictures()
+        except Exception:
+            logger.exception("Could not update the player photos")
+
+    async def run_wanted(self) -> None:
+        """The five-minute run for players opened on the site. Never raises."""
+        try:
+            await self.refresh_wanted()
+        except Exception:
+            logger.exception("Check of wanted photos failed")
+
+    async def save_photo(self, player_id: str, avatar_url: str | None) -> None:
+        """Download a photo just read from a profile; ``""`` removes the player's photo."""
+        if self._pictures is None or avatar_url is None:
+            return
+        try:
+            await self._pictures.save(PLAYERS, player_id, player_picture(avatar_url))
+        except Exception:
+            logger.exception("Could not save the photo of player %s", player_id)
 
     async def sync_pictures(self) -> int:
         if self._pictures is None:
@@ -87,9 +114,20 @@ class PlayerAvatarService:
             )
             return [(row.id, row.player_id, row.player_uid) for row in rows]
 
+    async def _wanted(self) -> list[tuple[int, str, str | None]]:
+        async with self._db.session() as session:
+            rows = await session.execute(
+                select(RegisteredPlayer.id, RegisteredPlayer.player_id, RegisteredPlayer.player_uid)
+                .where(RegisteredPlayer.avatar_wanted_at.is_not(None))
+                .order_by(RegisteredPlayer.avatar_wanted_at, RegisteredPlayer.id)
+                .limit(WANTED_BATCH)
+            )
+            return [(row.id, row.player_id, row.player_uid) for row in rows]
+
     async def _store(self, row_id: int, photo: str | None) -> None:
         values = {
             "avatar_checked_at": datetime.now(timezone.utc),
+            "avatar_wanted_at": None,
             # A photo is not a change of the player's profile on the site.
             "updated_at": RegisteredPlayer.updated_at,
         }
@@ -102,11 +140,20 @@ class PlayerAvatarService:
         await run_db_operation(self._db, operation)
 
     async def refresh_batch(self) -> int:
-        """Check one batch of players; return how many were checked."""
+        """Check one batch of players due for a look; return how many were checked."""
         if self._data is None:
             return 0
+        return await self._check(await self._due())
+
+    async def refresh_wanted(self) -> int:
+        """Check the players someone opened on the site; return how many were checked."""
+        if self._data is None:
+            return 0
+        return await self._check(await self._wanted())
+
+    async def _check(self, due: list[tuple[int, str, str | None]]) -> int:
         checked = 0
-        for index, (row_id, player_id, player_uid) in enumerate(await self._due()):
+        for index, (row_id, player_id, player_uid) in enumerate(due):
             if index:
                 await asyncio.sleep(self._pause)
             try:
@@ -121,7 +168,9 @@ class PlayerAvatarService:
             data = result.get("data") if isinstance(result, dict) else None
             if isinstance(result, dict) and result.get("success") and isinstance(data, dict):
                 # A profile with an error ("not found") is checked, with nothing to store.
-                await self._store(row_id, None if data.get("error") else uploaded_photo(data))
+                photo = None if data.get("error") else uploaded_photo(data)
+                await self._store(row_id, photo)
+                await self.save_photo(player_id, photo)
             elif _outage(result):
                 logger.warning("Photo check stopped: the KingShot Data API answered %s", result.get("status_code"))
                 break

@@ -1,9 +1,11 @@
 """Server and channel names, and pictures served from the folder the bot fills."""
 
+from datetime import datetime, timedelta, timezone
+
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from api import images
 from api.app import create_app
@@ -15,6 +17,7 @@ from tests.test_api import (
     AUTH,
     BORYS,
     FKA_SERVER,
+    FROM_SITE,
     SITE,
     database,
     get,
@@ -207,3 +210,50 @@ async def test_no_file_is_a_404_that_is_not_cached(api, path):
 async def test_discord_pictures_are_for_admins(as_user):
     for path in (f"/api/users/{ANNA}/avatar?v={ANNA_AVATAR}", f"/api/servers/{FKA_SERVER}/icon?v={FKA_ICON}"):
         assert (await as_user.get(path)).status_code == 403
+
+
+async def wanted(db, player_id):
+    async with db.session() as session:
+        row = (
+            await session.execute(
+                select(RegisteredPlayer.avatar_wanted_at, RegisteredPlayer.updated_at).where(
+                    RegisteredPlayer.player_id == player_id
+                )
+            )
+        ).one()
+    return row
+
+
+@pytest.mark.asyncio
+async def test_opening_a_player_queues_a_photo_check_at_most_once_a_day(as_user, db):
+    before = await wanted(db, "1001")
+    first = await as_user.post("/api/players/1001/photo-check", headers=FROM_SITE)
+    again = await as_user.post("/api/players/1001/photo-check", headers=FROM_SITE)
+
+    assert (first.status_code, first.json()) == (200, {"queued": True})
+    assert again.json() == {"queued": True}
+    after = await wanted(db, "1001")
+    assert after.avatar_wanted_at is not None
+    assert after.updated_at == before.updated_at  # not a change of the profile
+
+    # Checked an hour ago: not asked again today.
+    async with db.session() as session:
+        await session.execute(
+            update(RegisteredPlayer)
+            .where(RegisteredPlayer.player_id == "1002")
+            .values(avatar_checked_at=datetime.now(timezone.utc) - timedelta(hours=1))
+        )
+    recent = await as_user.post("/api/players/1002/photo-check", headers=FROM_SITE)
+    assert recent.json() == {"queued": False}
+    assert (await wanted(db, "1002")).avatar_wanted_at is None
+
+    assert (await as_user.post("/api/players/nobody/photo-check", headers=FROM_SITE)).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_photo_check_needs_sign_in_and_the_site_itself(db, folder, as_user):
+    assert (await as_user.post("/api/players/1001/photo-check")).status_code == 403  # no Origin: another site
+    app = create_app(db=db, auth=AUTH, site_dir=None, pictures=images.PictureFiles(folder))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=SITE) as signed_out:
+        assert (await signed_out.post("/api/players/1001/photo-check", headers=FROM_SITE)).status_code == 401
+    assert (await wanted(db, "1001")).avatar_wanted_at is None

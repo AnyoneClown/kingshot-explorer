@@ -58,7 +58,7 @@ them from there at the site's own address.
 | Server name, icon hash, member count, whether the bot is still there | `discord_guilds` | The bot (`services/discord_directory_service.py`): a full pass when it is ready and every 6 hours, plus `on_guild_join`/`remove`/`update` |
 | Channels (no threads): name, kind, category, position | `discord_channels` | The same pass, plus `on_guild_channel_create`/`update`/`delete` |
 | A user's avatar hash | `users.avatar_hash` | The same pass for users in `users` the bot can see, plus `on_user_update` |
-| A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every 30 minutes 40 players never checked or checked over 7 days ago, one request each, 1.5 s apart, stopping at the first 429/5xx |
+| A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at`, `avatar_wanted_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every 5 minutes up to 20 players opened on the site (see "Fresh photos on demand"), and every 30 minutes 40 players never checked or checked over 7 days ago; one request each, 1.5 s apart, stopping at the first 429/5xx |
 
 - A server the bot leaves keeps its row (`bot_present` false) so old logs keep a name; its
   channels are dropped. Servers are listed when the bot is in them, even before any setting
@@ -84,9 +84,10 @@ pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
   (default `pictures`, relative to the working directory).
 - **When the bot downloads.** Avatars and icons: with each full pass (every 6 hours, which
   also fetches whatever is missing) and right after an avatar, icon or server change.
-  Players' photos: every 30-minute run of the photo job, which first checks a batch with
-  the Data API and then makes the folder match `registered_players.avatar_url`, so a photo
-  saved by `/player` or an import appears within half an hour. Downloads go one at a time,
+  Players' photos: at once after `/player` for a player on the list, after each check of
+  a player with the Data API (the 5-minute queue and the 30-minute batch), and in every
+  30-minute run, which makes the folder match `registered_players.avatar_url`, so a photo
+  saved by an import appears within half an hour. Downloads go one at a time,
   0.2 s apart; a picture that does not download (404, not an image, over 2 MB) is tried
   again a day later.
 - **A new version replaces the old file**; a user back to Discord's default avatar, a
@@ -108,9 +109,27 @@ pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
 Discord avatars and server icons are for admins, like names; a player's photo is game data,
 open to every signed-in visitor.
 
+### Fresh photos on demand
+
+A player changes their photo in the game whenever they like, and the weekly check would
+show the old one for days. So a player someone looks at is checked sooner:
+
+- **`/player`** fetches the profile anyway: the bot stores its photo and, for a player on
+  the list, downloads it at once.
+- **Opening a player on the site** sends `POST /api/players/{id}/photo-check` to the API,
+  nowhere else (the page still makes no request outside the site). The API only sets
+  `registered_players.avatar_wanted_at`, and only when the player was not checked in the
+  last day and is not queued already; it answers `{"queued": true|false}` and 404 for a
+  player not on the list. The bot's 5-minute job checks up to 20 queued players with the
+  Data API, oldest request first, stores the photo, downloads it and clears the flag. The
+  next time the drawer opens it shows the new photo.
+- Any signed-in visitor may ask, not only admins: it changes no data anyone sees, and the
+  one-day rule keeps it to one Data API request per player a day however often the page is
+  opened. Like the admin actions, it needs the site's own `Origin`.
+
 Names and pictures appear only after the bot runs with migration `20261206120000`
-applied: deploying only the `web` service shows the old ids (and its new queries fail until
-the migration runs). The first full pass downloads every avatar and icon; photos of
+applied (the photo queue needs `20261206150000`): deploying only the `web` service shows
+the old ids (and its new queries fail until the migration runs). The first full pass downloads every avatar and icon; photos of
 existing players fill in over hours (about 1,900 players a day are checked with the Data
 API).
 
@@ -197,8 +216,9 @@ the check).
 - After sign-in the visitor lands only on a path of this site (`_local_path`), never on an
   address taken from the link.
 - The process signs in to the database with the bot's own login. Reads are SELECTs in
-  `api/queries.py`; the only writes are the two actions in `api/actions.py`, each logged
-  with the admin's id and name.
+  `api/queries.py`; the only writes are in `api/actions.py`: the two admin actions, each
+  logged with the admin's id and name, and the photo-check request any visitor may make
+  (it only sets `registered_players.avatar_wanted_at`, see "Fresh photos on demand").
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY` and
   `no-store` (hashed files under `/assets/` and pictures may be cached). Fonts are bundled
   and pictures go through the API (see "Names and pictures"), so the page makes no

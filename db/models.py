@@ -123,6 +123,8 @@ class RegisteredPlayer(Base):
     # the game's own portraits. ``avatar_checked_at`` is when the bot last asked.
     avatar_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
     avatar_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Someone opened the player on the web site: the bot checks the photo within minutes.
+    avatar_wanted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(default=True, nullable=False, index=True)
     added_by_user_id: Mapped[int] = mapped_column(
         BigInteger,
