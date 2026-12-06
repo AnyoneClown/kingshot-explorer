@@ -3,10 +3,13 @@
 import asyncio
 import logging
 import random
+import ssl
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Awaitable, Callable, TypeVar
 
+import certifi
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -23,6 +26,30 @@ _TRANSACTION_ISOLATION_LEVELS = {"SERIALIZABLE", "REPEATABLE READ", "READ COMMIT
 # dead TCP connection.
 DB_CONNECT_TIMEOUT_SECONDS = 15
 DB_COMMAND_TIMEOUT_SECONDS = 60
+# Connections are replaced after five minutes, before a cloud load balancer drops an idle
+# one (AWS closes idle TCP flows after 350 s): the pool hands out no dead connections without
+# a test query on every checkout.
+DB_POOL_RECYCLE_SECONDS = 300
+LOCAL_DATABASE_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def tls_context(database_url: str) -> ssl.SSLContext | None:
+    """The TLS settings for asyncpg: verify the server's certificate and name.
+
+    Without them asyncpg encrypts but accepts any certificate, so whoever sits on the path
+    could read the bot's password and data. CockroachDB Cloud's certificates are signed by
+    a public authority (Let's Encrypt), found in certifi's list. A database on this machine
+    gets None (plain connection), and so does a URL that sets ``ssl`` or ``sslmode`` itself.
+    """
+    if not verifies_tls(database_url):
+        return None
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+def verifies_tls(database_url: str) -> bool:
+    """True when connections to this database must verify its certificate (see ``tls_context``)."""
+    url = make_url(database_url)
+    return bool(url.host) and url.host not in LOCAL_DATABASE_HOSTS and not {"ssl", "sslmode"} & set(url.query)
 
 
 def is_retryable_db_error(error: BaseException) -> bool:
@@ -55,21 +82,30 @@ class DatabaseManager:
         # asyncpg waits up to 60 s to connect and has no statement timeout, so a connection
         # left half-open by a Wi-Fi or CockroachDB Cloud blip could stall a query (and the
         # scheduler or gift-code loop awaiting it) until the kernel gives up, ~15 minutes.
-        connect_args = (
-            {"timeout": DB_CONNECT_TIMEOUT_SECONDS, "command_timeout": DB_COMMAND_TIMEOUT_SECONDS}
-            if "+asyncpg" in database_url.split("://", 1)[0]
-            else {}
-        )
+        connect_args = {}
+        if "+asyncpg" in database_url.split("://", 1)[0]:
+            connect_args = {"timeout": DB_CONNECT_TIMEOUT_SECONDS, "command_timeout": DB_COMMAND_TIMEOUT_SECONDS}
+            context = tls_context(database_url)
+            if context is not None:
+                connect_args["ssl"] = context
 
-        # Create async engine for CockroachDB with asyncpg
-        self.engine = create_async_engine(
-            database_url,
-            echo=False,  # Set to True for SQL query logging
-            pool_size=5,
-            max_overflow=10,
-            pool_pre_ping=True,  # Verify connections before using
-            pool_recycle=3600,  # Recycle connections after 1 hour
-            connect_args=connect_args,
+        options = {
+            "echo": False,  # Set to True for SQL query logging
+            # No "SELECT 1" before every checkout (a round trip to the cloud each time): the
+            # pool recycles connections before they can go stale, and run_in_transaction
+            # retries a transaction whose connection turned out to be dead.
+            "pool_pre_ping": False,
+            "pool_recycle": DB_POOL_RECYCLE_SECONDS,
+            # Errors and logs never carry the values of a query (player ids, message text).
+            "hide_parameters": True,
+            "connect_args": connect_args,
+        }
+        self.engine = create_async_engine(database_url, pool_size=5, max_overflow=10, **options)
+        # Reads only: every statement runs on its own (autocommit), one round trip instead of
+        # BEGIN, the query and COMMIT. A separate pool, since the cockroachdb dialect cannot
+        # reset a shared connection's isolation level when it goes back to the pool.
+        self.read_engine = create_async_engine(
+            database_url, isolation_level="AUTOCOMMIT", pool_size=3, max_overflow=5, **options
         )
 
         # Create session factory
@@ -78,6 +114,12 @@ class DatabaseManager:
             class_=AsyncSession,
             expire_on_commit=False,
             autocommit=False,
+            autoflush=False,
+        )
+        self.read_session_maker = async_sessionmaker(
+            self.read_engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
             autoflush=False,
         )
 
@@ -101,6 +143,13 @@ class DatabaseManager:
                 raise
             finally:
                 await session.close()
+
+    @asynccontextmanager
+    async def read_session(self) -> AsyncGenerator[AsyncSession, None]:
+        """A session for reads: each statement is its own transaction, so a read costs one
+        round trip. Several reads in it are not one snapshot. Never write in it."""
+        async with self.read_session_maker() as session:
+            yield session
 
     async def run_in_transaction(
         self,
@@ -126,6 +175,10 @@ class DatabaseManager:
         The level is set with ``SET TRANSACTION`` as the first statement rather than
         through ``execution_options``: the cockroachdb dialect rejects SQLAlchemy's
         reset to READ COMMITTED when the connection goes back to the pool.
+
+        A connection found dead before the commit (the pool tests none on checkout) is
+        retried on a new one: nothing of that transaction was saved. One lost during the
+        commit is not retried, since the commit may have gone through.
         """
         isolation_statement = None
         if isolation_level is not None:
@@ -135,17 +188,21 @@ class DatabaseManager:
             isolation_statement = text(f"SET TRANSACTION ISOLATION LEVEL {level}")
         last_error: BaseException | None = None
         for attempt in range(1, attempts + 1):
+            committing = False
             try:
                 async with self.session() as session:
                     if isolation_statement is not None:
                         await session.execute(isolation_statement)
-                    return await operation(session)
+                    result = await operation(session)
+                    committing = True
+                return result
             except IntegrityError as error:
                 if not retry_on_integrity_error or attempt == attempts:
                     raise
                 last_error = error
             except DBAPIError as error:
-                if not is_retryable_db_error(error) or attempt == attempts:
+                dead_connection = error.connection_invalidated and not committing
+                if not (is_retryable_db_error(error) or dead_connection) or attempt == attempts:
                     raise
                 last_error = error
             delay = min(2.0, 0.05 * (2 ** (attempt - 1))) * (0.5 + random.random())
@@ -162,6 +219,7 @@ class DatabaseManager:
         """Close the database connection pool."""
         logger.info("Closing database connection pool...")
         await self.engine.dispose()
+        await self.read_engine.dispose()
         logger.info("Database connection pool closed")
 
 

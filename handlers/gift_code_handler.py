@@ -127,6 +127,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._rerun_guilds: dict[str, set[int]] = {}
         # ... and its first pass also retries players whose earlier failure looked final.
         self._retry_failed: set[str] = set()
+        # When a manager last ran a finished code again (monotonic seconds, by job key).
+        self._last_manager_rerun: dict[str, float] = {}
         # Summaries already posted for a code that is still retrying, by channel ID, so
         # later passes edit them instead of posting a second summary.
         self._auto_announcements: dict[str, dict[int, Any]] = {}

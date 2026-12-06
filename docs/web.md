@@ -161,17 +161,23 @@ Decisions worth knowing:
 2. Discord sends the visitor back to `/auth/callback`. The API checks `state` against the
    cookie, exchanges the code for a token, asks Discord who this is (id and name), revokes
    the token and keeps nothing else from Discord.
-3. The API sets its own session cookie: a signed token (HS256) with the Discord id and name,
+3. Unless the visitor is an operator, the API checks that the bot knows them: a row in
+   `users`, which the bot writes when someone uses a command or the translator. An account
+   the bot has never met is sent back with `unknown`.
+4. The API sets its own session cookie: a signed token (HS256) with the Discord id and name,
    valid for `WEB_SESSION_DAYS` (30 by default). `POST /auth/logout` removes it.
 
 The role is not stored in the session. On every request a signed-in visitor is an `admin`
 when their Discord id is in the bot's `ADMIN_USER_ID` / `ADMIN_USER_IDS`, and a `user`
 otherwise, so changing that list takes effect after a restart of the `web` service without
-anyone signing in again. Any Discord account can sign in and becomes a `user`.
+anyone signing in again. Accounts in the bot's `BANNED_PLAYERS` cannot sign in, and a
+session they already hold stops working the same way.
 
 When sign-in fails, the visitor returns to `/?signin=<code>` and the page explains it:
 `unavailable` (not configured), `expired` (took over ten minutes), `mismatch` (the answer
-came to another browser), `declined`, `discord` (Discord did not confirm).
+came to another browser), `declined`, `discord` (Discord did not confirm), `unknown` (the
+bot has never met this account), `refused` (banned), `busy` (the database did not answer
+the check).
 
 ## Security
 
@@ -198,8 +204,18 @@ came to another browser), `declined`, `discord` (Discord did not confirm).
   and pictures go through the API (see "Names and pictures"), so the page makes no
   third-party requests; Vite must not inline fonts as `data:` URLs (`assetsInlineLimit: 0`),
   or the policy blocks them.
+- Each visitor (a signed-in account, or else the address Cloudflare names in
+  `CF-Connecting-IP`) may make 60 requests at once and 2 a second after that to `/api` and
+  `/auth` (`RateLimiter` in `api/app.py`, in memory). More answer 429 with `Retry-After`.
+  Pictures are not counted: a page asks for dozens and the browser caches them. Lists go
+  no deeper than `offset` 10,000; past that, a filter narrows them.
+- Over HTTPS every response carries `Strict-Transport-Security: max-age=31536000`.
 - In `compose.yaml` the port is published on `127.0.0.1` only: the tunnel connects on the
-  machine itself, nothing on the network can.
+  machine itself, nothing on the network can. The container gets only `.env.web` (the
+  database URL and the site's settings, never the bot's token or API keys), runs with a
+  read-only file system, no Linux capabilities and `no-new-privileges`.
+- Reads go through `DatabaseManager.read_session`: a separate pool in autocommit, so a
+  read is one round trip to the database, tried once more if its connection was dead.
 - The translation log contains message text written by members, and the admin lists contain
   Discord names and ids. None of that may move to a route a `user` can read or to a page
   that is open without sign-in.
@@ -213,6 +229,7 @@ came to another browser), `declined`, `discord` (Discord did not confirm).
 | `WEB_DISCORD_CLIENT_SECRET` | Its Client Secret. A secret: it also signs the sessions |
 | `WEB_PUBLIC_URL` | The site's address, `https://kingshot.anyoneclown.com`. The application's OAuth2 redirects must list `<address>/auth/callback` |
 | `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot's operators (same variables as the bot): they are the site's admins |
+| `BANNED_PLAYERS` | Optional, the bot's banned Discord accounts: they cannot sign in |
 | `WEB_SESSION_DAYS` | Optional, 30 by default |
 | `WEB_DEV_USER_ID` | Development only, see below |
 | `PICTURES_DIR` | Optional: the picture folder, `pictures` by default (`/app/pictures` in the container, the `pictures` volume) |
@@ -269,10 +286,17 @@ How a request gets there:
    configuration in Cloudflare.
 3. The `web` container publishes 8100 on `127.0.0.1` only.
 
-Sign-in settings on the Pi: `WEB_DISCORD_CLIENT_ID` and `WEB_PUBLIC_URL` go into
-`.env.local` next to the bot's settings. The `web` service also reads an optional `.env`
-(values in `.env.local` win), so the client secret can be set there without it passing
-through anyone's hands. Until all three are set the site shows the sign-in page and answers
+Settings on the Pi: the `web` service reads `.env.web` alone (`.env.web.example` lists what
+goes there), so the bot's token and API keys never reach the site's container. Compose
+refuses to start the service without the file. Made once from the bot's files, the client
+secret never passes through anyone's hands:
+
+```bash
+grep -hE '^(COCKROACHDB_URL|WEB_[A-Z_]+|ADMIN_USER_IDS?|BANNED_PLAYERS|LOG_LEVEL)=' .env .env.local > .env.web
+```
+
+A change to the database URL, the operators or the banned list then goes into both files.
+Until the three sign-in settings are set the site shows the sign-in page and answers
 "sign-in is not configured".
 
 A schema change in `db/models.py` that renames or drops a column the site reads fails
@@ -284,6 +308,9 @@ A schema change in `db/models.py` that renames or drops a column the site reads 
   reminder. No adding or removing players, re-running a code, or editing server settings.
 - Roles are global: an admin is a bot operator. There is no per-server manager role on the
   site, and a user is not limited to their own alliance's players.
+- "Known to the bot" means a row in `users`: anyone who once used a command in any server
+  the bot is in. It is not a check of the server they are in now.
+- The rate limit lives in the process: a restart forgets it.
 - Nothing is open without sign-in.
 - A session cannot be revoked on its own; see "Security".
 - Role names are not stored: the manager role is shown by id.

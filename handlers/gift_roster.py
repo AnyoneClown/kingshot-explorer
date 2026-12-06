@@ -1,5 +1,9 @@
-"""Gift codes: the shared list of accounts. Adding accounts by Governor ID, the kingdom
+"""Gift codes: the shared list of accounts. Adding accounts by Governor ID, the server
 roster for managers (``/giftadmin roster``), removing, pausing and roster health.
+
+An account belongs to the server it was added from (``added_in_guild_id``): that
+server's managers manage it and it counts toward the server's limit. The roster also
+lists, read-only, the accounts of the server's kingdom added in other servers.
 
 Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 """
@@ -60,7 +64,7 @@ class PlayerSearchModal(discord.ui.Modal, title="Find a player"):
 
 
 class PlayerListPaginationView(OwnedView):
-    """Search, filter and manage a kingdom's gift-code roster in one message (managers)."""
+    """Search, filter and manage a server's gift-code roster in one message (managers)."""
 
     PAGE_SIZE = 10
 
@@ -71,12 +75,21 @@ class PlayerListPaginationView(OwnedView):
         author_id: int,
         *,
         kingdom: str | None = None,
+        guild_id: int | None = None,
+        is_operator: bool = False,
+        server_count: int | None = None,
+        server_limit: int | None = None,
     ):
         super().__init__(author_id)
         self.handler = handler
         self.roster = list(players)
-        # The kingdom whose accounts are listed, whoever added them.
+        # The kingdom whose accounts are listed too, wherever they were added.
         self.kingdom = kingdom
+        # The server whose own accounts are listed (None: an operator's kingdom view).
+        self.guild_id = guild_id
+        self.is_operator = is_operator
+        self.server_count = server_count
+        self.server_limit = server_limit
         self.query = ""
         self.status = "all"
         self.current_page = 0
@@ -120,9 +133,17 @@ class PlayerListPaginationView(OwnedView):
             option.default = option.value == self.status
         self._refresh_actions()
 
+    def manageable(self, entry: Any) -> bool:
+        """Whether this manager may switch or remove ``entry`` (re-checked on every click)."""
+        return (
+            self.is_operator
+            or getattr(entry, "added_by_user_id", None) == self.author_id
+            or (self.guild_id is not None and getattr(entry, "added_in_guild_id", None) == self.guild_id)
+        )
+
     def _refresh_actions(self) -> None:
         entry = self.selected_player
-        self.remove_button.disabled = entry is None
+        self.remove_button.disabled = entry is None or not self.manageable(entry)
         if entry is None:
             self.toggle_button.label = "Enable / Disable"
             self.toggle_button.style = discord.ButtonStyle.secondary
@@ -130,17 +151,29 @@ class PlayerListPaginationView(OwnedView):
         else:
             self.toggle_button.label = "Disable" if entry.enabled else "Enable"
             self.toggle_button.style = discord.ButtonStyle.secondary if entry.enabled else discord.ButtonStyle.success
-            self.toggle_button.disabled = False
+            self.toggle_button.disabled = not self.manageable(entry)
 
     def build_embed(self) -> discord.Embed:
         source = self.players
         enabled = sum(bool(player.enabled) for player in source)
-        lines = self.handler._build_player_lines(self.page_entries())
-        title = f"📋 Kingdom {self.kingdom} Gift-Code Roster" if self.kingdom else "📋 Gift-Code Roster"
+        lines = self.handler._build_player_lines(self.page_entries(), show_owner=self.manageable)
+        if self.guild_id is None:
+            title = f"📋 Kingdom {self.kingdom} Gift-Code Roster"
+            scope = "Every account of this kingdom on the gift-code list, wherever it was added."
+        else:
+            title = "📋 Server Gift-Code Roster"
+            scope = "The accounts added in this server"
+            if self.kingdom:
+                scope += f", plus the accounts of kingdom {self.kingdom} added elsewhere (marked, read-only)"
+            scope += "."
+            if self.server_limit is not None and self.server_count is not None:
+                scope += (
+                    f"\nThis server: **{self.server_count}/{self.server_limit}** accounts added by members. "
+                    "Accounts over the limit are not redeemed."
+                )
         description = (
             f"**{len(self.filtered_players)} matches** · {len(source)} total · "
-            f"{enabled} enabled · {len(source) - enabled} disabled\n"
-            "Every account of this kingdom on the gift-code list, whoever added it."
+            f"{enabled} enabled · {len(source) - enabled} disabled\n{scope}"
         )
         description += f"\nFilter: **{self.status.title()}**"
         if self.query:
@@ -288,6 +321,18 @@ class GiftRosterMixin:
     def _limit_hint(max_owned: Optional[int]) -> str:
         return f"You can add up to {max_owned} players yourself. Ask a server manager to add more."
 
+    def _server_limit_hint(self) -> str:
+        limit = getattr(self._player_registry_service, "server_limit", None)
+        return (
+            f"A server can hold {limit} accounts added by its members. "
+            "A manager can remove accounts in `/giftadmin roster` to make room."
+        )
+
+    async def _server_room(self, user_id: int, guild_id: Optional[int]) -> Optional[int]:
+        """Room left under the server's limit for what ``user_id`` adds (None: no limit)."""
+        room = getattr(self._player_registry_service, "server_room", None)
+        return await room(user_id, guild_id) if callable(room) else None
+
     async def _server_kingdom(self, guild_id: Optional[int]) -> Optional[str]:
         """The kingdom chosen in the server's settings, as profiles store it."""
         if guild_id is None or self._guild_configuration_service is None:
@@ -296,19 +341,20 @@ class GiftRosterMixin:
         return kingdom_key(getattr(settings, "kingdom_id", None))
 
     async def _may_manage_entry(self, interaction: discord.Interaction, entry: Any) -> bool:
-        """Who may remove or switch an account: its owner, its kingdom's managers, operators.
+        """Who may remove or switch an account: its owner, the managers of the server it
+        was added from, operators.
 
-        A server manages the roster it sees: the accounts of the kingdom chosen in its
-        settings. Managers of other servers cannot touch them.
+        Not the managers of every server set to the account's kingdom: anyone can type
+        any kingdom in ``/settings``.
         """
         if getattr(entry, "added_by_user_id", None) == interaction.user.id:
             return True
         if self._access.is_super_admin(interaction.user.id):
             return True
-        if not await self._access.can_manage(interaction):
+        guild_id = interaction_guild_id(interaction)
+        if guild_id is None or getattr(entry, "added_in_guild_id", None) != guild_id:
             return False
-        kingdom = await self._server_kingdom(interaction_guild_id(interaction))
-        return kingdom is not None and kingdom_key(getattr(entry, "kingdom", None)) == kingdom
+        return await self._access.can_manage(interaction)
 
     async def _handle_add_player_slash(self, interaction: discord.Interaction, player_ids: str):
         """Add Governor IDs to the shared gift-code list, within the member's own limit."""
@@ -353,14 +399,18 @@ class GiftRosterMixin:
                 display_name=interaction.user.display_name,
             )
 
-            # Skip lookups for players already listed and for players over the member's
-            # limit; the registration transaction below re-checks both.
+            # Skip lookups for players already listed and for players over the member's or
+            # the server's limit; the registration transaction below re-checks all three.
             existing = await self._player_registry_service.get_entries(candidates)
             owned = await self._player_registry_service.count_owned(interaction.user.id) if max_owned is not None else 0
             capacity = len(candidates) if max_owned is None else max(0, max_owned - owned)
+            server_room = await self._server_room(interaction.user.id, guild_id)
             already_ids = [pid for pid in candidates if pid in existing]
             new_ids = [pid for pid in candidates if pid not in existing]
             to_lookup, over_limit = new_ids[:capacity], new_ids[capacity:]
+            over_server_limit: list[str] = []
+            if server_room is not None:
+                to_lookup, over_server_limit = to_lookup[:server_room], to_lookup[server_room:]
 
             profiles: list[Dict[str, Any]] = []
             not_found: list[str] = []
@@ -382,6 +432,7 @@ class GiftRosterMixin:
                 outcome = await self._player_registry_service.register_players(
                     profiles,
                     added_by_user_id=interaction.user.id,
+                    added_in_guild_id=guild_id,
                     max_owned=max_owned,
                 )
             names = {profile["player_id"]: profile.get("player_name") for profile in profiles}
@@ -396,6 +447,8 @@ class GiftRosterMixin:
                 already_ids=already_ids + outcome.already_registered,
                 over_limit=over_limit + outcome.over_limit,
                 limit_hint=self._limit_hint(max_owned),
+                over_server_limit=over_server_limit + outcome.over_server_limit,
+                server_limit_hint=self._server_limit_hint(),
                 not_found=not_found,
                 unchecked=unchecked,
                 invalid_ids=invalid_ids,
@@ -440,8 +493,10 @@ class GiftRosterMixin:
         max_owned: Optional[int],
         kingdoms: Sequence[str] = (),
         catching_up: bool = False,
+        over_server_limit: Sequence[str] = (),
+        server_limit_hint: str = "",
     ) -> discord.Embed:
-        problems = bool(over_limit or not_found or unchecked or invalid_ids or ignored_ids)
+        problems = bool(over_limit or over_server_limit or not_found or unchecked or invalid_ids or ignored_ids)
         if outcome.added:
             title = f"✅ Added {len(outcome.added)} Player(s)"
             color = EmbedColors.WARNING if problems else EmbedColors.SUCCESS
@@ -455,9 +510,11 @@ class GiftRosterMixin:
                 "\nThe codes active right now are being redeemed for them too: "
                 "check **My accounts** in a few minutes."
             )
+        if outcome.added:
+            description += "\nThis server's managers can manage them in `/giftadmin roster`."
         if kingdoms:
             listed = ", ".join(f"`{kingdom[:10]}`" for kingdom in kingdoms[:5])
-            description += f"\nManagers of servers set to kingdom {listed} see them in their roster."
+            description += f"\nServers set to kingdom {listed} see them in their roster, read-only."
         if owned_after is not None and max_owned is not None:
             description += f"\nYou have added {owned_after}/{max_owned} players."
         embed = discord.Embed(title=title, description=description.strip(), color=color)
@@ -477,6 +534,7 @@ class GiftRosterMixin:
         add_list("Added", outcome.added, labels=True)
         add_list("Already on the list", list(dict.fromkeys(already_ids)))
         add_list("Not added — limit reached", over_limit, limit_hint)
+        add_list("Not added — server limit reached", list(over_server_limit), server_limit_hint)
         add_list("Not found", not_found, "Check these Governor IDs in game and try again.")
         add_list(
             "Not checked",
@@ -491,11 +549,11 @@ class GiftRosterMixin:
 
     REMOVE_DENIED = (
         "You can only remove players you added. Managers of a server can also remove the players "
-        "of that server's kingdom (set in `/settings`)."
+        "added in that server."
     )
     TOGGLE_DENIED = (
         "You can only pause or resume players you added. Managers of a server can also "
-        "switch the players of that server's kingdom (set in `/settings`)."
+        "switch the players added in that server."
     )
 
     async def _request_remove(self, interaction: discord.Interaction, entry: Any, *, on_removed=None) -> None:
@@ -556,7 +614,8 @@ class GiftRosterMixin:
     # ------------------------------------------------------ /giftadmin roster
 
     async def _handle_list_players_slash(self, interaction: discord.Interaction, kingdom: Optional[int] = None):
-        """Managers: the accounts of this server's kingdom (operators: of any kingdom)."""
+        """Managers: the accounts added in this server and those of its kingdom
+        (operators: of any kingdom)."""
         guild_id = interaction_guild_id(interaction)
         if guild_id is None:
             await send_denied(
@@ -575,30 +634,24 @@ class GiftRosterMixin:
         await interaction.response.defer(thinking=True, ephemeral=True)
 
         try:
+            # An operator's ``kingdom`` opens that kingdom's accounts wherever they were added.
+            roster_guild = None if kingdom is not None else guild_id
             roster_kingdom = kingdom_key(kingdom) or await self._server_kingdom(guild_id)
-            if roster_kingdom is None:
-                await interaction.followup.send(
-                    embed=self._build_status_embed(
-                        title="📋 Which Kingdom?",
-                        description=(
-                            "The roster lists every account of this server's kingdom on the gift-code list, "
-                            "and this server has no kingdom yet. Set it in `/settings`.\n"
-                            "Your own accounts are under **My accounts** in `/gift`."
-                        ),
-                        color=EmbedColors.INFO,
-                    ),
-                    ephemeral=True,
-                )
-                return
-
-            roster = await self._player_registry_service.list_kingdom_roster(roster_kingdom)
+            roster = await self._player_registry_service.list_server_roster(roster_kingdom, roster_guild)
             if not roster:
+                where = f"of kingdom `{roster_kingdom}`" if roster_guild is None else "added in this server"
+                if roster_guild is not None and roster_kingdom:
+                    where += f" or of kingdom `{roster_kingdom}`"
+                hint = "" if roster_kingdom else (
+                    "\nSet this server's kingdom in `/settings` to also see the accounts of that kingdom "
+                    "added in other servers."
+                )
                 await interaction.followup.send(
                     embed=self._build_status_embed(
                         title="📋 No Players Yet",
                         description=(
-                            f"No account of kingdom `{roster_kingdom}` is on the gift-code list. Add Governor IDs "
-                            "with **Add my ID** in `/gift` or import an alliance with `/giftadmin import`."
+                            f"No account {where} is on the gift-code list. Add Governor IDs "
+                            "with **Add my ID** in `/gift` or import an alliance with `/giftadmin import`." + hint
                         ),
                         color=EmbedColors.INFO,
                     ),
@@ -606,12 +659,27 @@ class GiftRosterMixin:
                 )
                 return
 
-            ordered_players = sorted(roster, key=lambda player: not player.enabled)
+            server_count = None
+            server_limit = getattr(self._player_registry_service, "server_limit", None)
+            if roster_guild is not None and server_limit is not None:
+                server_count = await self._player_registry_service.count_server_accounts(roster_guild)
+            # This server's accounts first, then the read-only ones; enabled before disabled.
+            ordered_players = sorted(
+                roster,
+                key=lambda player: (
+                    roster_guild is not None and getattr(player, "added_in_guild_id", None) != roster_guild,
+                    not player.enabled,
+                ),
+            )
             view = PlayerListPaginationView(
                 self,
                 ordered_players,
                 interaction.user.id,
                 kingdom=roster_kingdom,
+                guild_id=roster_guild,
+                is_operator=is_operator,
+                server_count=server_count,
+                server_limit=server_limit,
             )
             view.message = await interaction.followup.send(embed=view.build_embed(), view=view, ephemeral=True, wait=True)
 
@@ -662,7 +730,9 @@ class GiftRosterMixin:
             return
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
-            roster = await self._player_registry_service.list_kingdom_roster(view.kingdom)
+            roster = await self._player_registry_service.list_server_roster(view.kingdom, view.guild_id)
+            # The report offers to disable players: only those this manager may switch.
+            roster = [player for player in roster if view.manageable(player)]
             report = await self._redemption.build_roster_health(roster, code_limit=self.ROSTER_HEALTH_CODES)
         except Exception:
             logger.exception("Could not build the roster health report for kingdom %s", view.kingdom)
@@ -725,8 +795,7 @@ class GiftRosterMixin:
             return
         # Acknowledge before the database reads and the write (Discord's 3-second deadline).
         await interaction.response.defer()
-        # The report was built for the kingdom this server had then: disable only the
-        # accounts this manager may still manage.
+        # Disable only the accounts this manager may still manage.
         entries = await self._player_registry_service.get_entries([str(player.player_id) for player in view.failing])
         allowed = [
             player_id for player_id, entry in entries.items() if await self._may_manage_entry(interaction, entry)

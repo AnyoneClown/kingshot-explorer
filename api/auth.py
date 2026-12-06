@@ -6,7 +6,8 @@ holds on to nothing from Discord.
 
 Roles are not stored in the session: a signed-in visitor is an ``admin`` when their id is
 among the bot's ``ADMIN_USER_IDS`` and a ``user`` otherwise, decided on every request, so a
-change of that list takes effect at once.
+change of that list takes effect at once. Accounts the bot bans (``BANNED_PLAYERS``) cannot
+sign in, and a session they already hold stops working.
 """
 
 from __future__ import annotations
@@ -65,6 +66,8 @@ class AuthSettings:
     # The site's own address, e.g. https://kingshot.anyoneclown.com: Discord sends visitors back to it.
     public_url: str = ""
     admin_ids: frozenset[int] = frozenset()
+    # The bot's BANNED_PLAYERS: Discord accounts the bot ignores are kept off the site too.
+    banned_ids: frozenset[int] = frozenset()
     session_days: int = 30
     # Local development only: requests made on this machine are signed in as this Discord id
     # while Discord sign-in is not configured.
@@ -80,6 +83,7 @@ class AuthSettings:
             public_url=env.get("WEB_PUBLIC_URL", "").strip().rstrip("/"),
             # The bot's own list of operators.
             admin_ids=_ids(env.get("ADMIN_USER_ID", ""), env.get("ADMIN_USER_IDS", "")),
+            banned_ids=_ids(env.get("BANNED_PLAYERS", "")),
             session_days=int(days) if days.isdigit() and int(days) > 0 else 30,
             dev_user_id=int(dev_user) if dev_user.isdigit() else None,
         )
@@ -150,6 +154,8 @@ class DiscordAuth:
         claims = self._read(token, "session")
         if claims is None or not str(claims.get("sub", "")).isdigit():
             return None
+        if int(claims["sub"]) in self.settings.banned_ids:
+            return None
         return self.user(int(claims["sub"]), str(claims.get("name") or claims["sub"]))
 
     def _sign(self, claims: dict) -> str:
@@ -206,6 +212,8 @@ class DiscordAuth:
         user_id = str(identity.get("id", ""))
         if not user_id.isdigit():
             raise SignInFailed("discord")
+        if int(user_id) in self.settings.banned_ids:
+            raise SignInFailed("refused")
         name = str(identity.get("global_name") or identity.get("username") or user_id)[:64]
         return self.user(int(user_id), name), _local_path(waiting.get("next"))
 

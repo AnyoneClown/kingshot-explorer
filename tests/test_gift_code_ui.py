@@ -34,17 +34,20 @@ def interaction(user_id=123):
     )
 
 
+GUILD = 1001
+
+
 def player(index):
     return SimpleNamespace(
         player_id=str(index), player_name=f"Player {index}", enabled=index % 2 == 0,
-        kingdom="830", castle_level=None,
+        kingdom="830", castle_level=None, added_by_user_id=7, added_in_guild_id=GUILD,
     )
 
 
 @pytest.mark.asyncio
 async def test_roster_pages_filters_and_searches():
     handler = make_handler()
-    view = PlayerListPaginationView(handler, [player(i) for i in range(24)], 123)
+    view = PlayerListPaginationView(handler, [player(i) for i in range(24)], 123, guild_id=GUILD)
     action = interaction()
     assert view.page_count == 3
     assert "Castle: Unavailable" in view.build_embed().description

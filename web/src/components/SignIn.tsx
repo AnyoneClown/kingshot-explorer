@@ -20,6 +20,15 @@ const REASONS: Record<string, string> = {
     "Discord didn't confirm the sign-in. Try again in a minute.",
     "Discord не підтвердив вхід. Спробуйте ще раз за хвилину.",
   ),
+  unknown: t(
+    "The site is for people who use the bot. Use any of its commands in your Discord server, then sign in again.",
+    "Сайт для тих, хто користується ботом. Скористайтеся будь-якою його командою у своєму Discord-сервері й увійдіть ще раз.",
+  ),
+  refused: t("This Discord account can't use the site.", "Цей Discord-акаунт не може користуватися сайтом."),
+  busy: t(
+    "The site couldn't check your account right now. Try again in a minute.",
+    "Сайт зараз не зміг перевірити ваш акаунт. Спробуйте ще раз за хвилину.",
+  ),
 };
 
 /** Where to land after sign-in: the page the visitor was on, without the failure code. */

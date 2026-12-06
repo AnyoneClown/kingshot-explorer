@@ -65,6 +65,9 @@ class SqliteDb:
         with Session(self.engine, expire_on_commit=False, autoflush=False) as sync_session, sync_session.begin():
             yield AsyncSessionAdapter(sync_session)
 
+    # Reads of the real manager run in autocommit; here they are ordinary sessions.
+    read_session = session
+
     async def run_in_transaction(self, operation, *, attempts=4, retry_on_integrity_error=False, isolation_level=None):
         self.transactions.append(retry_on_integrity_error)
         self.isolation_levels.append(isolation_level)

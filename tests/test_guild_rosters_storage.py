@@ -258,8 +258,15 @@ async def test_existing_disabled_account_is_reenabled_only_on_request(db):
     assert outcome.already_registered == ["200"] and outcome.reenabled == []
     assert (await registry.get_entry("200")).enabled is False
 
+    # Someone else's account stays off: only its owner, its server's managers and the
+    # operators switch it back on.
     outcome = await registry.register_players(
         [profile("200"), profile("201")], added_by_user_id=1, enable_existing=True
+    )
+    assert outcome.reenabled == [] and (await registry.get_entry("200")).enabled is False
+
+    outcome = await registry.register_players(
+        [profile("200"), profile("201")], added_by_user_id=2, enable_existing=True
     )
     # Only the account that was off is reported; the one already on is just refreshed.
     assert outcome.already_registered == ["200", "201"] and outcome.reenabled == ["200"]

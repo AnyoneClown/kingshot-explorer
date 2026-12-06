@@ -109,8 +109,10 @@ class IEventSchedulerService(ABC):
         event_time: datetime,
         message: str,
         repeat_every_days: Optional[int] = None,
+        *,
+        role_names: Optional[List[str]] = None,
     ) -> bool:
-        """Update an active reminder without changing its ID or mention targets."""
+        """Update an active reminder without changing its ID; its targets change only when given."""
         pass
 
 
@@ -401,11 +403,20 @@ class EventSchedulerService(IEventSchedulerService):
         event_time: datetime,
         message: str,
         repeat_every_days: Optional[int] = None,
+        *,
+        role_names: Optional[List[str]] = None,
     ) -> bool:
-        """Update a channel's active reminder, preserving identity and mention targets."""
+        """Update a channel's active reminder, preserving its identity.
+
+        Its mention targets stay unless ``role_names`` is given: an editor who may not
+        ping them saves the reminder with fewer targets.
+        """
         event_time = self._ensure_utc(event_time)
         if not self._valid_schedule(event_time, message, repeat_every_days):
             return False
+        changes = {"reminder_time": event_time, "message": message, "repeat_every_days": repeat_every_days}
+        if role_names is not None:
+            changes["role_names_json"] = json.dumps(list(role_names))
         if self._db_manager:
 
             async def edit(session) -> bool:
@@ -416,11 +427,7 @@ class EventSchedulerService(IEventSchedulerService):
                         ScheduledReminder.channel_id == channel_id,
                         ScheduledReminder.is_active.is_(True),
                     )
-                    .values(
-                        reminder_time=event_time,
-                        message=message,
-                        repeat_every_days=repeat_every_days,
-                    )
+                    .values(**changes)
                     .returning(ScheduledReminder.id)
                 )
                 return result.scalar_one_or_none() is not None
@@ -434,6 +441,7 @@ class EventSchedulerService(IEventSchedulerService):
                     event_time=event_time,
                     message=message,
                     repeat_every_days=repeat_every_days,
+                    role_names=list(role_names) if role_names is not None else event.role_names,
                 )
                 events.sort(key=lambda item: item.event_time)
                 return True

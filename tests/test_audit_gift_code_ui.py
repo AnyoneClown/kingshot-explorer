@@ -37,6 +37,7 @@ async def register(handler, owner, *player_ids):
     return await handler._player_registry_service.register_players(
         [{"player_id": pid, "player_name": f"Gov {pid}", "kingdom": str(KINGDOM)} for pid in player_ids],
         added_by_user_id=owner,
+        added_in_guild_id=GUILD,
     )
 
 
@@ -148,9 +149,9 @@ async def test_loading_the_roster_health_is_acknowledged_first(db):  # noqa: F81
     await handler._handle_list_players_slash(manager)
     view = manager.followup.sent[0]["view"]
 
-    # The report reads the kingdom's whole roster and its redemption history.
+    # The report reads the server's whole roster and its redemption history.
     click = interaction(MANAGER, manage=True)
-    seen = record_ack_state(registry, "list_kingdom_roster", click)
+    seen = record_ack_state(registry, "list_server_roster", click)
     await view.health_button.callback(click)
 
     assert seen == [True]

@@ -50,6 +50,9 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     session.end();
     throw new Error(SIGNED_OUT);
   }
+  if (response.status === 429) {
+    throw new Error(t("Too many requests at once. Wait a few seconds and try again.", "Забагато запитів підряд. Зачекайте кілька секунд і спробуйте ще раз."));
+  }
   return response;
 }
 

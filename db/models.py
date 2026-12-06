@@ -83,7 +83,7 @@ class TranslationLog(Base):
         nullable=False,
         index=True,
     )
-    guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
     channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     source_language: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     target_language: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -106,9 +106,9 @@ class TranslationLog(Base):
 class RegisteredPlayer(Base):
     """One game account on the gift-code list, shared by every server.
 
-    ``enabled`` decides whether codes are redeemed for the account, ``added_by_user_id``
-    who may manage it, and ``kingdom`` which servers list it in their roster: a server
-    shows the players of the kingdom chosen in its settings.
+    ``enabled`` decides whether codes are redeemed for the account. ``added_by_user_id``
+    and the managers of ``added_in_guild_id`` may manage it; that server's limit counts
+    it. ``kingdom`` adds it, read-only, to the roster of every server set to that kingdom.
     """
 
     __tablename__ = "registered_players"
@@ -117,7 +117,7 @@ class RegisteredPlayer(Base):
     player_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     player_uid: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, unique=True, index=True)
     player_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    kingdom: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    kingdom: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
     castle_level: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     # The photo the player uploaded in the game (KingShot Data API ``avatar_url``); None for
     # the game's own portraits. ``avatar_checked_at`` is when the bot last asked.
@@ -128,7 +128,11 @@ class RegisteredPlayer(Base):
         BigInteger,
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
     )
+    # The Discord server the account was added from. None for accounts added before the
+    # bot recorded it whose kingdom several servers share: only operators manage those.
+    added_in_guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

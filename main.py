@@ -248,7 +248,11 @@ class TranslatorBot:
         self.translation_service = TranslationService(translation_llm)
         self.event_scheduler_service = EventSchedulerService(self.db_manager)
         self.gift_code_service = GiftCodeService(self.db_manager)
-        self.player_registry_service = PlayerRegistryService(self.db_manager)
+        self.player_registry_service = PlayerRegistryService(
+            self.db_manager,
+            operator_ids=config.admin_user_ids,
+            server_limit=config.max_players_per_server,
+        )
         self.guild_configuration_service = GuildConfigurationService(
             default_use_random_replies=False,
             db_manager=self.db_manager,

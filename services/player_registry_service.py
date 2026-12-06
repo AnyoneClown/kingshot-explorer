@@ -2,8 +2,12 @@
 
 The list is shared by every server. One row of ``registered_players`` is one game
 account; a gift code is redeemed for every enabled account, whichever server it was
-added from. A server's roster is a view of that list: the accounts of the kingdom
-chosen in the server's settings, whoever added them.
+added from, up to a limit per server (``server_limit``) for accounts members added.
+The bot operators' own additions are not limited.
+
+Each account remembers the server it was added from (``added_in_guild_id``): that
+server's managers manage it. A server's roster lists those accounts plus, read-only,
+the other accounts of the kingdom chosen in its settings.
 """
 
 from __future__ import annotations
@@ -11,7 +15,7 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, Iterable, List, Optional
 
 from db.session import DatabaseManager, get_db
 from repositories.discord_repositories import RegisteredPlayerRepository
@@ -39,6 +43,7 @@ class RosterEntry:
     castle_level: Optional[str] = None
     enabled: bool = True
     added_by_user_id: Optional[int] = None
+    added_in_guild_id: Optional[int] = None
 
     @classmethod
     def from_profile(cls, player) -> "RosterEntry":
@@ -50,6 +55,7 @@ class RosterEntry:
             castle_level=player.castle_level,
             enabled=bool(player.enabled),
             added_by_user_id=player.added_by_user_id,
+            added_in_guild_id=getattr(player, "added_in_guild_id", None),
         )
 
 
@@ -62,6 +68,8 @@ class RegistrationOutcome:
     reenabled: list[str] = field(default_factory=list)
     # Not added: the member's own limit of self-registered accounts was reached.
     over_limit: list[str] = field(default_factory=list)
+    # Not added: the server already has as many accounts as its limit allows.
+    over_server_limit: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -89,11 +97,62 @@ def order_redeem_targets(targets: list, self_registered_max: int) -> list:
     return sorted(targets, key=lambda player: (tier(player), str(player.player_id)))
 
 
-class PlayerRegistryService:
-    """Service managing the shared gift-code list and its kingdom rosters."""
+def cap_per_server(targets: list, limit: int | None, operator_ids: Iterable[int] = ()) -> list:
+    """The targets within their server's limit.
 
-    def __init__(self, db_manager: DatabaseManager | None = None):
+    In each server the ``limit`` earliest-added accounts that members added are kept;
+    the rest are left out of redemption until room frees up. Accounts an operator added,
+    and accounts with no recorded server, are not limited. Order is kept.
+    """
+    if not limit or limit <= 0:
+        return list(targets)
+    operators = {int(user_id) for user_id in operator_ids}
+
+    def counted(player) -> bool:
+        return (
+            getattr(player, "added_in_guild_id", None) is not None
+            and getattr(player, "added_by_user_id", None) not in operators
+        )
+
+    def added_order(player):
+        created = getattr(player, "created_at", None)
+        return (created is None, created.timestamp() if created is not None else 0.0, str(player.player_id))
+
+    per_server: dict[int, int] = {}
+    left_out: set[int] = set()
+    for player in sorted((player for player in targets if counted(player)), key=added_order):
+        guild_id = player.added_in_guild_id
+        per_server[guild_id] = per_server.get(guild_id, 0) + 1
+        if per_server[guild_id] > limit:
+            left_out.add(id(player))
+    if left_out:
+        logger.info("%s account(s) are over their server's limit of %s and are not redeemed", len(left_out), limit)
+    return [player for player in targets if id(player) not in left_out]
+
+
+class PlayerRegistryService:
+    """Service managing the shared gift-code list and its server rosters."""
+
+    def __init__(
+        self,
+        db_manager: DatabaseManager | None = None,
+        *,
+        operator_ids: Iterable[int] = (),
+        server_limit: int | None = None,
+    ):
         self._db_manager = db_manager
+        # Bot operators: their additions are not limited per server.
+        self._operator_ids = frozenset(int(user_id) for user_id in operator_ids)
+        self._server_limit = server_limit if server_limit and server_limit > 0 else None
+
+    @property
+    def server_limit(self) -> int | None:
+        """How many accounts members may add per server (None: no limit)."""
+        return self._server_limit
+
+    def is_limited(self, user_id: int | None, guild_id: int | None) -> bool:
+        """Whether what ``user_id`` adds in ``guild_id`` counts toward the server's limit."""
+        return self._server_limit is not None and guild_id is not None and user_id not in self._operator_ids
 
     async def _get_db_manager(self):
         return self._db_manager or get_db()
@@ -168,13 +227,15 @@ class PlayerRegistryService:
     async def get_auto_redeem_targets(
         self, session: Optional[Any] = None, *, self_registered_max: int | None = None
     ) -> list:
-        """Every enabled account: what a gift code is redeemed for, automatically or by hand.
+        """Every enabled account within its server's limit: what a gift code is redeemed
+        for, automatically or by hand (see ``cap_per_server``).
 
         With ``self_registered_max`` the run is ordered so members' own accounts go
         first (see ``order_redeem_targets``).
         """
         async with self._session(session) as db_session:
             targets = await RegisteredPlayerRepository(db_session).list_auto_redeem_targets()
+        targets = cap_per_server(targets, self._server_limit, self._operator_ids)
         if self_registered_max is None or self_registered_max <= 0:
             return targets
         return order_redeem_targets(targets, self_registered_max)
@@ -189,6 +250,27 @@ class PlayerRegistryService:
         async with self._session(session) as db_session:
             players = await RegisteredPlayerRepository(db_session).list_by_kingdom(key)
         return [RosterEntry.from_profile(player) for player in players]
+
+    async def list_server_roster(
+        self, kingdom: Any, guild_id: Optional[int], session: Optional[Any] = None
+    ) -> list[RosterEntry]:
+        """The accounts added in a server plus every account of its kingdom."""
+        async with self._session(session) as db_session:
+            players = await RegisteredPlayerRepository(db_session).list_server_roster(kingdom_key(kingdom), guild_id)
+        return [RosterEntry.from_profile(player) for player in players]
+
+    async def count_server_accounts(self, guild_id: int, session: Optional[Any] = None) -> int:
+        """Accounts members added in a server: what its limit counts."""
+        async with self._session(session) as db_session:
+            return await RegisteredPlayerRepository(db_session).count_added_in_guild(
+                guild_id, excluding_owners=sorted(self._operator_ids)
+            )
+
+    async def server_room(self, user_id: int, guild_id: Optional[int], session: Optional[Any] = None) -> int | None:
+        """How many more accounts ``user_id`` may add in ``guild_id`` (None: no limit)."""
+        if not self.is_limited(user_id, guild_id):
+            return None
+        return max(0, self._server_limit - await self.count_server_accounts(guild_id, session=session))
 
     async def list_owned_entries(self, owner_id: int, session: Optional[Any] = None) -> list[RosterEntry]:
         """The accounts one member added."""
@@ -236,18 +318,22 @@ class PlayerRegistryService:
         profiles: list[dict[str, Any]],
         *,
         added_by_user_id: int,
+        added_in_guild_id: int | None = None,
         max_owned: int | None = None,
         enable_existing: bool = False,
         session: Optional[Any] = None,
     ) -> RegistrationOutcome:
-        """Add accounts to the list, within the member's own limit when there is one.
+        """Add accounts to the list from a server, within the member's own limit and the
+        server's limit.
 
         ``profiles`` rows carry ``player_id`` plus optional ``player_uid``,
         ``player_name``, ``kingdom`` and ``castle_level``. Accounts already on the list
-        keep their owner and are refreshed (``enable_existing`` switches disabled ones
-        back on). ``max_owned`` caps how many accounts ``added_by_user_id`` may own; it
-        is counted and the rows inserted in one SERIALIZABLE transaction, so two
-        concurrent additions cannot overshoot it together. A caller-supplied
+        keep their owner and server and are refreshed; ``enable_existing`` switches back
+        on the disabled ones the caller may manage (added in ``added_in_guild_id`` or by
+        ``added_by_user_id``; any for an operator). ``max_owned`` caps how many accounts
+        ``added_by_user_id`` may own and ``server_limit`` how many members may add in one
+        server; both are counted and the rows inserted in one SERIALIZABLE transaction,
+        so two concurrent additions cannot overshoot them together. A caller-supplied
         ``session`` keeps its own isolation level.
         """
         unique_profiles: dict[str, dict[str, Any]] = {}
@@ -263,6 +349,14 @@ class PlayerRegistryService:
             capacity: int | None = None
             if max_owned is not None:
                 capacity = max(0, max_owned - await players.count_owned(added_by_user_id))
+            server_capacity: int | None = None
+            if self.is_limited(added_by_user_id, added_in_guild_id):
+                server_capacity = max(
+                    0,
+                    self._server_limit
+                    - await players.count_added_in_guild(added_in_guild_id, excluding_owners=sorted(self._operator_ids)),
+                )
+            is_operator = added_by_user_id in self._operator_ids
 
             accepted: list[dict[str, Any]] = []
             refresh_only: list[dict[str, Any]] = []
@@ -270,17 +364,30 @@ class PlayerRegistryService:
                 listed = existing.get(player_id)
                 if listed is not None:
                     outcome.already_registered.append(player_id)
-                    if enable_existing and not listed.enabled:
+                    may_manage = (
+                        is_operator
+                        or listed.added_by_user_id == added_by_user_id
+                        or (added_in_guild_id is not None and listed.added_in_guild_id == added_in_guild_id)
+                    )
+                    if enable_existing and not listed.enabled and may_manage:
                         outcome.reenabled.append(player_id)
                     refresh_only.append(profile)
                     continue
                 if capacity is not None and len(accepted) >= capacity:
                     outcome.over_limit.append(player_id)
                     continue
+                if server_capacity is not None and len(accepted) >= server_capacity:
+                    outcome.over_server_limit.append(player_id)
+                    continue
                 accepted.append(profile)
 
             rows = [
-                {**profile, "added_by_user_id": added_by_user_id, "enabled": True}
+                {
+                    **profile,
+                    "added_by_user_id": added_by_user_id,
+                    "added_in_guild_id": added_in_guild_id,
+                    "enabled": True,
+                }
                 for profile in accepted
             ] + [
                 {
@@ -303,11 +410,14 @@ class PlayerRegistryService:
             isolation_level="SERIALIZABLE",
         )
         logger.info(
-            "Gift-code list: %s added, %s already listed, %s over the personal limit (by user %s)",
+            "Gift-code list: %s added, %s already listed, %s over the personal limit, "
+            "%s over the server limit (by user %s in guild %s)",
             len(outcome.added),
             len(outcome.already_registered),
             len(outcome.over_limit),
+            len(outcome.over_server_limit),
             added_by_user_id,
+            added_in_guild_id,
         )
         return outcome
 

@@ -73,8 +73,14 @@ Gift code support includes:
 - One gift-code list for all servers (`registered_players`). An account is listed once,
   with one enabled flag and the Discord user who added it, and a code is redeemed for
   every enabled account whichever server it was added from. Members can enroll up to
-  `MAX_SELF_REGISTERED_PLAYERS` (3) accounts of their own; server managers can add any
-  number and import alliances.
+  `MAX_SELF_REGISTERED_PLAYERS` (3) accounts of their own; server managers can add more
+  and import alliances. Each server holds at most `MAX_PLAYERS_PER_SERVER` (500)
+  accounts added by its members and managers; accounts over that limit (older data)
+  are left out of redemption. What the bot operators (`ADMIN_USER_IDS`) add is not
+  counted.
+- Each account remembers the server it was added from: that server's managers can
+  pause or remove it in `/giftadmin roster`, which also lists, read-only, the accounts
+  of the server's kingdom added elsewhere.
 - Members manage their own accounts in one place: **My accounts** on the panel lists
   them with the result of the three latest codes and has **Add account**,
   **Pause** / **Resume** and **Remove** (with confirmation).
@@ -195,8 +201,13 @@ LOG_LEVEL=INFO
 
 Use `ADMIN_USER_IDS=123,456` instead of `ADMIN_USER_ID` if multiple Discord users should be bot operators.
 
+The bot, the site and migrations verify the database's TLS certificate and host name
+(certifi's list of authorities, which signs CockroachDB Cloud's certificates). A database
+on `localhost` is reached without TLS; add `?ssl=...` (asyncpg) or `?sslmode=...` to the URL
+to choose yourself.
+
 Optional settings (defaults in parentheses): `BANNED_PLAYERS` (Discord user IDs the bot
-ignores), `MAX_SELF_REGISTERED_PLAYERS` (3),
+ignores), `MAX_SELF_REGISTERED_PLAYERS` (3), `MAX_PLAYERS_PER_SERVER` (500),
 `LLM_TIMEOUT_SECONDS` (30), `CHAT_USER_COOLDOWN_SECONDS` (10),
 `KINGSHOT_RAG_MAX_DISTANCE` (0.7) and `TRANSLATION_LOG_RETENTION_DAYS` (30; `0` keeps
 stored translation text forever). See `.env.local.example`.
@@ -421,9 +432,12 @@ docker compose up -d translator-bot-local
 - The reminder form asks for the date and time the reminder is posted, the message and
   an optional repeat interval. Times are entered in the server's timezone from
   `/settings` (UTC until one is set); the form and the preview name it. Nothing is saved
-  until **Save reminder**. The form refuses a channel where the bot cannot post, and the
-  preview warns when the bot lacks **Mention @everyone** there (the reminder would be
-  posted without a ping). Recurring reminders keep the same UTC time; local time may
+  until **Save reminder**. The form refuses a channel where the bot or the author cannot
+  post, and the preview warns when the bot lacks **Mention @everyone** there (the reminder
+  would be posted without a ping). The ping follows the author's own rights: a manager
+  who may not mention @everyone in the channel saves the reminder without a ping, and
+  editing a reminder whose ping the editor could not send turns that ping off (the preview
+  says so first). Recurring reminders keep the same UTC time; local time may
   change with daylight saving. Ambiguous or nonexistent local times must be corrected
   before saving.
 

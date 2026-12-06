@@ -51,6 +51,32 @@ def test_a_large_picture_is_shrunk_to_a_jpeg():
     assert len(result.data) < 100_000
 
 
+def _claiming_size(raw: bytes, width: int, height: int) -> bytes:
+    """A PNG whose header claims another size (as a decompression bomb's does)."""
+    import struct
+    import zlib
+
+    ihdr = raw[12:29]  # chunk type + 13 data bytes
+    data = struct.pack(">II", width, height) + ihdr[12:]
+    chunk = b"IHDR" + data
+    return raw[:8] + struct.pack(">I", 13) + chunk + struct.pack(">I", zlib.crc32(chunk)) + raw[33:]
+
+
+def test_a_small_file_claiming_a_huge_picture_is_not_decoded():
+    bomb = _claiming_size(picture_bytes(size=(8, 8), mode="RGBA"), 7000, 7000)
+    assert len(bomb) < 1000
+    assert render_image(bomb, key="bomb", max_side=1024) is None
+    # Just under the limit still works.
+    fine = picture_bytes(size=(3000, 2000), mode="RGBA")
+    assert opened(render_image(fine, key="ok", max_side=1024)).size == (1024, 683)
+
+
+def test_a_huge_animation_shows_its_first_frame_only(monkeypatch):
+    monkeypatch.setattr("services.chat_images.MAX_ANIMATION_PIXELS", 400 * 300 * 2)
+    result = render_image(animation_bytes(frames=5), key="gif", max_side=1024)
+    assert result is not None and result.frames == 1
+
+
 def test_a_small_picture_is_not_enlarged():
     assert opened(render_image(picture_bytes((300, 200)), key="k", max_side=1280)).size == (300, 200)
 

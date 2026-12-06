@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 DISCORD_MESSAGE_LIMIT = 2000
 EVERYONE_NAMES = frozenset({"everyone", "@everyone"})
 HERE_NAMES = frozenset({"here", "@here"})
+# Stored as a reminder's only target when it is posted without a ping. An empty list
+# is not used for that: reminders saved with no targets have always pinged @everyone.
+NO_PING = "nobody"
 
 
 def parse_event_time(date: str, time: str, time_zone: str) -> datetime:
@@ -61,12 +64,16 @@ def format_targets(role_names: list[str]) -> str:
     labels = []
     for name in names:
         lowered = name.casefold()
+        if lowered == NO_PING:
+            continue
         if lowered in EVERYONE_NAMES:
             labels.append("@everyone")
         elif lowered in HERE_NAMES:
             labels.append("@here")
         else:
             labels.append(f"@{name.lstrip('@')}")
+    if not labels:
+        return "nobody (posted without a ping)"
     return discord.utils.escape_markdown(", ".join(dict.fromkeys(labels)))
 
 
@@ -260,6 +267,13 @@ class EventPreview(OwnedView):
         if self.saving:
             await interaction.response.send_message("This preview has already been submitted.", ephemeral=True)
             return
+        problem, targets, _ = self.handler._author_targets(interaction, self.event.role_names)
+        if problem or targets != list(self.event.role_names):
+            await self.handler._send_error(
+                interaction,
+                problem or "Your permissions in this channel changed. Open the reminder form again.",
+            )
+            return
         self.saving = True
         await interaction.response.defer()
         event = self.event
@@ -281,6 +295,7 @@ class EventPreview(OwnedView):
                     event.event_time,
                     event.message,
                     event.repeat_every_days,
+                    role_names=event.role_names,
                 )
         except Exception:
             logger.exception("Could not save reminder for channel %s", self.channel_id)
@@ -808,11 +823,25 @@ class EventHandler:
         except ValueError as error:
             await self._send_error(interaction, str(error))
             return
-        role_names = event.role_names if event else ["everyone"]
+        problem, role_names, dropped = self._author_targets(interaction, event.role_names if event else ["everyone"])
+        if problem:
+            await self._send_error(interaction, problem)
+            return
         blocked, permission_warning = self._channel_permission_problems(interaction, role_names)
         if blocked:
             await self._send_error(interaction, blocked)
             return
+        warnings = [permission_warning] if permission_warning else []
+        if dropped and event is None:
+            warnings.append(
+                "You can't mention @everyone in this channel, so the reminder will be posted without a ping. "
+                "A member who may mention @everyone here can create it with one."
+            )
+        elif dropped:
+            warnings.append(
+                f"You can't mention {format_targets(dropped)} in this channel, so saving turns that ping off. "
+                "Press Discard to keep the reminder as it is."
+            )
         draft = ScheduledEvent(
             event.id if event else None,
             reminder_time,
@@ -822,7 +851,14 @@ class EventHandler:
         )
         embed = build_status_embed(
             title="Preview reminder changes" if event else "Preview reminder",
-            description=f"Check the time and the message, then save. The reminder will ping {format_targets(role_names)}.",
+            description=(
+                "Check the time and the message, then save. "
+                + (
+                    f"The reminder will ping {format_targets(role_names)}."
+                    if role_names != [NO_PING]
+                    else "The reminder will be posted without a ping."
+                )
+            ),
         )
         embed.add_field(
             name="Posted",
@@ -835,8 +871,8 @@ class EventHandler:
             inline=False,
         )
         embed.add_field(name="Repeat", value=self._format_repeat(repeat_every_days), inline=False)
-        if permission_warning:
-            embed.add_field(name="⚠️ No ping", value=permission_warning, inline=False)
+        if warnings:
+            embed.add_field(name="⚠️ No ping", value="\n\n".join(warnings)[:1024], inline=False)
         for offset in range(0, len(message), 950):
             embed.add_field(
                 name="Message" if offset == 0 else "Message (continued)",
@@ -857,6 +893,45 @@ class EventHandler:
             allowed_mentions=discord.AllowedMentions.none(),
         )
         view.message = await interaction.original_response()
+
+    def _author_targets(self, interaction, role_names) -> tuple[str | None, list[str], list[str]]:
+        """(blocking problem, targets the author may ping, targets dropped) for whoever saves a reminder.
+
+        The bot posts and pings with its own permissions, so the author's are checked
+        here: who cannot post in the channel cannot schedule posts there, and who cannot
+        mention @everyone cannot have the bot ping @everyone, @here or a role that is not
+        mentionable. Without any target left the reminder is saved as ``[NO_PING]``.
+        """
+        permissions = getattr(interaction, "permissions", None)
+        channel = getattr(interaction, "channel", None)
+        send_bit = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
+        if permissions is not None and (
+            getattr(permissions, "view_channel", True) is False or getattr(permissions, send_bit, True) is False
+        ):
+            return (
+                "You can't post in this channel, so you can't schedule reminders here. "
+                "Create the reminder in a channel you can write to.",
+                [],
+                [],
+            )
+        may_ping_everyone = getattr(permissions, "mention_everyone", False) is True
+        guild = getattr(interaction, "guild", None)
+        kept: list[str] = []
+        dropped: list[str] = []
+        for name in [str(name).strip() for name in role_names or () if str(name).strip()] or ["everyone"]:
+            lowered = name.casefold()
+            if lowered == NO_PING:
+                continue
+            if may_ping_everyone:
+                kept.append(name)
+                continue
+            role = None if lowered in EVERYONE_NAMES or lowered in HERE_NAMES else self._find_role(guild, name)
+            mentionable = role is not None and getattr(role, "mentionable", False) is True
+            if mentionable and not getattr(role, "is_default", lambda: False)():
+                kept.append(name)
+            else:
+                dropped.append(name)
+        return None, kept or [NO_PING], dropped
 
     @staticmethod
     def _channel_permission_problems(interaction, role_names) -> tuple[str | None, str | None]:
@@ -1151,6 +1226,8 @@ class EventHandler:
         everyone = False
         for name in names:
             lowered = name.casefold()
+            if lowered == NO_PING:
+                continue
             if lowered in EVERYONE_NAMES or lowered in HERE_NAMES:
                 everyone = True
                 parts.append("@here" if lowered in HERE_NAMES else "@everyone")
