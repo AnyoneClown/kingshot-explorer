@@ -1,0 +1,506 @@
+// Terms of Service and Privacy Policy: open to anyone, signed in or not.
+// Discord asks a bot's application page for links to both; they point here
+// (https://kingshot.anyoneclown.com/terms and /privacy).
+//
+// The privacy text follows what the code really stores (db/models.py, docs/web.md,
+// docs/ai-providers.md): change it when that changes.
+import { type ReactNode, useEffect } from "react";
+import { Link } from "react-router";
+
+import { LANG, t } from "../i18n";
+import { LanguageButton } from "../components/bits";
+
+export const CONTACT = "kingshot@anyoneclown.com";
+const UPDATED = { en: "6 December 2026", uk: "6 грудня 2026" };
+
+type Doc = "terms" | "privacy";
+
+interface Section {
+  title: string;
+  body: ReactNode;
+}
+
+const mail = (
+  <a href={`mailto:${CONTACT}`} translate="no">
+    {CONTACT}
+  </a>
+);
+
+// --- Terms of Service --------------------------------------------------------------------
+
+const TERMS_EN: Section[] = [
+  {
+    title: "What this is",
+    body: (
+      <>
+        <p>
+          FKA is a Discord bot for the mobile game KingShot and the web site at kingshot.anyoneclown.com (together,
+          “the service”). It translates chat messages, answers questions, posts reminders and event schedules, looks up
+          players and KvK data, and redeems gift codes for game accounts that members add to it. The service is run by
+          one private person as a hobby project, free of charge.
+        </p>
+        <p>By adding the bot to a server, using its commands or signing in on the site, you accept these terms.</p>
+      </>
+    ),
+  },
+  {
+    title: "Not affiliated with the game",
+    body: (
+      <p>
+        The service is not made, endorsed or supported by Century Games or the makers of KingShot, or by Discord.
+        KingShot and its names, pictures and data belong to their owners. Game data the bot shows comes from the game's
+        public gift-code page and from third-party data services, and may be late or wrong.
+      </p>
+    ),
+  },
+  {
+    title: "Your use",
+    body: (
+      <>
+        <p>You agree to:</p>
+        <ul>
+          <li>follow Discord's Terms of Service and Community Guidelines and the game's own terms;</li>
+          <li>add only game accounts that are yours or whose owner agreed to it;</li>
+          <li>not use the bot to spam, harass anyone, or send content that is illegal or harmful;</li>
+          <li>not try to break, overload or get around the limits of the bot, the site or its API.</li>
+        </ul>
+        <p>
+          Server managers decide which features are on in their server, and are responsible for telling their members
+          that the bot reads messages in channels where translation or chat replies are on.
+        </p>
+      </>
+    ),
+  },
+  {
+    title: "Gift codes and game accounts",
+    body: (
+      <p>
+        The bot enters gift codes on the game's official redemption page with the player ID you gave it. It never asks
+        for, and cannot use, your game password or log in to your account. Whether a code works is decided by the game:
+        the service does not promise any reward, and is not responsible for codes that expire, run out or fail.
+      </p>
+    ),
+  },
+  {
+    title: "AI features",
+    body: (
+      <p>
+        Translations and chat replies are written by AI language models. They can be wrong, incomplete or out of date. Do
+        not rely on them for anything important, and check what matters.
+      </p>
+    ),
+  },
+  {
+    title: "No warranty, limited liability",
+    body: (
+      <p>
+        The service is given “as is”, without any warranty. It may stop, change or lose data at any time, with or without
+        notice. As far as the law allows, the operator is not liable for any loss or damage that comes from using it or
+        from not being able to use it.
+      </p>
+    ),
+  },
+  {
+    title: "Ending use",
+    body: (
+      <p>
+        You can stop using the service at any time: remove the bot from your server, or stop using its commands and the
+        site. The operator may block a user or a server that breaks these terms, and may shut the service down.
+      </p>
+    ),
+  },
+  {
+    title: "Changes and contact",
+    body: (
+      <p>
+        These terms may change; the date at the top says when they last did. Using the service after a change means you
+        accept the new terms. Questions: {mail}.
+      </p>
+    ),
+  },
+];
+
+const TERMS_UK: Section[] = [
+  {
+    title: "Що це",
+    body: (
+      <>
+        <p>
+          FKA — це Discord-бот для мобільної гри KingShot і сайт kingshot.anyoneclown.com (разом — «сервіс»). Він
+          перекладає повідомлення в чаті, відповідає на запитання, надсилає нагадування й розклад подій, шукає гравців і
+          дані KvK, а також активує подарункові коди для ігрових акаунтів, які до нього додали учасники. Сервіс веде одна
+          приватна особа як хобі-проєкт, безкоштовно.
+        </p>
+        <p>Додаючи бота на сервер, користуючись його командами або входячи на сайт, ви приймаєте ці умови.</p>
+      </>
+    ),
+  },
+  {
+    title: "Не пов'язаний із грою",
+    body: (
+      <p>
+        Сервіс не створений, не схвалений і не підтримується Century Games чи розробниками KingShot, а також Discord.
+        KingShot, його назви, зображення й дані належать їхнім власникам. Ігрові дані бот бере з публічної сторінки
+        подарункових кодів гри та зі сторонніх сервісів даних, тож вони можуть запізнюватися або бути неточними.
+      </p>
+    ),
+  },
+  {
+    title: "Ваше користування",
+    body: (
+      <>
+        <p>Ви погоджуєтеся:</p>
+        <ul>
+          <li>дотримуватися Умов користування та Правил спільноти Discord і умов самої гри;</li>
+          <li>додавати лише ті ігрові акаунти, які належать вам або власник яких на це погодився;</li>
+          <li>не використовувати бота для спаму, цькування чи незаконного або шкідливого вмісту;</li>
+          <li>не намагатися зламати, перевантажити бота, сайт чи його API або обійти їхні обмеження.</li>
+        </ul>
+        <p>
+          Адміністратори сервера вирішують, які функції в ньому ввімкнені, і відповідають за те, щоб учасники знали: у
+          каналах з увімкненим перекладом чи відповідями в чаті бот читає повідомлення.
+        </p>
+      </>
+    ),
+  },
+  {
+    title: "Подарункові коди та ігрові акаунти",
+    body: (
+      <p>
+        Бот вводить подарункові коди на офіційній сторінці активації гри з ID гравця, який ви йому дали. Він ніколи не
+        просить і не може використати ваш пароль від гри чи увійти у ваш акаунт. Чи спрацює код, вирішує гра: сервіс не
+        обіцяє жодних нагород і не відповідає за коди, що закінчилися, вичерпалися чи не спрацювали.
+      </p>
+    ),
+  },
+  {
+    title: "Функції штучного інтелекту",
+    body: (
+      <p>
+        Переклади й відповіді в чаті пише мовна модель штучного інтелекту. Вони можуть бути хибними, неповними чи
+        застарілими. Не покладайтеся на них у важливих справах і перевіряйте те, що має значення.
+      </p>
+    ),
+  },
+  {
+    title: "Без гарантій, обмежена відповідальність",
+    body: (
+      <p>
+        Сервіс надається «як є», без жодних гарантій. Він може будь-коли зупинитися, змінитися чи втратити дані, з
+        попередженням або без нього. Наскільки дозволяє закон, власник не відповідає за будь-які втрати чи шкоду від
+        користування сервісом або від неможливості ним скористатися.
+      </p>
+    ),
+  },
+  {
+    title: "Припинення користування",
+    body: (
+      <p>
+        Ви можете будь-коли припинити користуватися сервісом: вилучити бота зі свого сервера або перестати користуватися
+        його командами й сайтом. Власник може заблокувати користувача чи сервер, що порушує ці умови, і може закрити
+        сервіс.
+      </p>
+    ),
+  },
+  {
+    title: "Зміни та контакт",
+    body: (
+      <p>
+        Ці умови можуть змінюватися; дата вгорі показує останню зміну. Користуючись сервісом після зміни, ви приймаєте
+        нові умови. Питання: {mail}.
+      </p>
+    ),
+  },
+];
+
+// --- Privacy Policy ----------------------------------------------------------------------
+
+const PRIVACY_EN: Section[] = [
+  {
+    title: "In short",
+    body: (
+      <p>
+        The bot keeps what it needs to work: who used it, the game accounts added to it, gift-code results, server
+        settings and a log of translations. It does not sell data, show ads or build profiles. Message text is sent to an
+        AI provider only to translate it or to answer it. You can ask for your data to be deleted at {mail}.
+      </p>
+    ),
+  },
+  {
+    title: "What is collected",
+    body: (
+      <ul>
+        <li>
+          <b>Your Discord account</b>, when you use a command or the site: user ID, username, display name, avatar, and
+          when you first and last used the bot.
+        </li>
+        <li>
+          <b>Messages</b>, only in channels where a server manager turned on translation or chat replies, and in messages
+          you ask the bot to translate or reply to. For translations the bot stores the original text, the translation,
+          the languages, and the server, channel and user they came from. For chat replies it reads recent messages of the
+          channel as context and does not store them.
+        </li>
+        <li>
+          <b>Game accounts</b> added for gift codes: player ID, in-game name, kingdom, level, the in-game photo if the
+          player uploaded one, who added it and in which server, and the result of every redemption attempt.
+        </li>
+        <li>
+          <b>Servers</b> the bot is in: name, icon, member count, channel names, the bot's settings there, reminders
+          created there, and daily counts of the commands used.
+        </li>
+        <li>
+          <b>On the site</b>: signing in with Discord gives the site only your user ID and name (the “identify” scope);
+          it cannot see your servers, messages or email. A signed session cookie keeps you signed in; your language and
+          theme choice stay in your browser.
+        </li>
+      </ul>
+    ),
+  },
+  {
+    title: "Why",
+    body: (
+      <p>
+        To run the features you use: translate, answer, remind, look up players, redeem codes and show their results; to
+        keep the limits per server and stop abuse; and to find and fix problems. Nothing is used for advertising.
+      </p>
+    ),
+  },
+  {
+    title: "Who else receives data",
+    body: (
+      <ul>
+        <li>
+          <b>AI providers</b> (Anthropic, and NVIDIA as a fallback) receive the text of messages to translate or answer.
+          They process it to return the answer.
+        </li>
+        <li>
+          <b>The game's gift-code page</b> (Century Games) and KingShot data services receive player IDs, to redeem codes
+          and look up profiles.
+        </li>
+        <li>
+          <b>Hosting</b>: the database is on CockroachDB Cloud, the site goes through Cloudflare, and the bot runs on a
+          private server of the operator.
+        </li>
+        <li>
+          <b>Other people</b>: players, codes and redemption results are visible to anyone signed in on the site, as the
+          bot already shows them to members in Discord. Discord accounts, servers, reminders and translations are visible
+          only to the bot's operators.
+        </li>
+      </ul>
+    ),
+  },
+  {
+    title: "How long it is kept",
+    body: (
+      <p>
+        Data is kept while the service runs and the data is useful for it. When the bot leaves a server, that server's
+        channels are removed and its name is kept so old records still make sense. Ask at {mail} and your data will be
+        deleted sooner.
+      </p>
+    ),
+  },
+  {
+    title: "Your choices and rights",
+    body: (
+      <ul>
+        <li>Don't use translation or chat replies, or ask a server manager to turn them off in a channel.</li>
+        <li>Remove a game account you added, or switch its code redemption off, with the bot's commands.</li>
+        <li>
+          Write to {mail} to see what is stored about you, to correct it or to delete it. Send your Discord user ID or
+          player ID with the request.
+        </li>
+      </ul>
+    ),
+  },
+  {
+    title: "Children",
+    body: (
+      <p>
+        The service is for people allowed to use Discord in their country (at least 13 years old). It does not knowingly
+        collect more data about children than described above.
+      </p>
+    ),
+  },
+  {
+    title: "Changes and contact",
+    body: (
+      <p>
+        This policy may change; the date at the top says when it last did. Questions and requests: {mail}.
+      </p>
+    ),
+  },
+];
+
+const PRIVACY_UK: Section[] = [
+  {
+    title: "Коротко",
+    body: (
+      <p>
+        Бот зберігає те, що потрібно для роботи: хто ним користувався, додані ігрові акаунти, результати подарункових
+        кодів, налаштування серверів і журнал перекладів. Дані не продаються, реклами й профілювання немає. Текст
+        повідомлень передається провайдеру штучного інтелекту лише для перекладу чи відповіді. Попросити видалити ваші
+        дані можна на {mail}.
+      </p>
+    ),
+  },
+  {
+    title: "Що збирається",
+    body: (
+      <ul>
+        <li>
+          <b>Ваш акаунт Discord</b>, коли ви користуєтеся командою чи сайтом: ID, ім'я користувача, відображуване ім'я,
+          аватар і коли ви вперше й востаннє користувалися ботом.
+        </li>
+        <li>
+          <b>Повідомлення</b> — лише в каналах, де адміністратор сервера ввімкнув переклад чи відповіді в чаті, і ті, які
+          ви просите бота перекласти або на які відповісти. Для перекладів бот зберігає оригінал, переклад, мови, а також
+          сервер, канал і користувача. Для відповідей у чаті він читає останні повідомлення каналу як контекст і не
+          зберігає їх.
+        </li>
+        <li>
+          <b>Ігрові акаунти</b>, додані для подарункових кодів: ID гравця, ім'я в грі, королівство, рівень, фото з гри,
+          якщо гравець його завантажив, хто й на якому сервері його додав, і результат кожної спроби активації.
+        </li>
+        <li>
+          <b>Сервери</b>, де є бот: назва, іконка, кількість учасників, назви каналів, налаштування бота, створені там
+          нагадування і щоденна кількість використаних команд.
+        </li>
+        <li>
+          <b>На сайті</b>: вхід через Discord передає сайту лише ваш ID та ім'я (дозвіл «identify»); сайт не бачить ваших
+          серверів, повідомлень чи email. Підписаний cookie сесії тримає вас у системі; вибір мови й теми зберігається у
+          вашому браузері.
+        </li>
+      </ul>
+    ),
+  },
+  {
+    title: "Навіщо",
+    body: (
+      <p>
+        Щоб працювали функції, якими ви користуєтеся: переклад, відповіді, нагадування, пошук гравців, активація кодів і
+        показ результатів; щоб тримати ліміти на сервер і запобігати зловживанням; щоб знаходити й виправляти проблеми.
+        Нічого не використовується для реклами.
+      </p>
+    ),
+  },
+  {
+    title: "Хто ще отримує дані",
+    body: (
+      <ul>
+        <li>
+          <b>Провайдери штучного інтелекту</b> (Anthropic, а як запасний — NVIDIA) отримують текст повідомлень для
+          перекладу чи відповіді й обробляють його, щоб повернути результат.
+        </li>
+        <li>
+          <b>Сторінка подарункових кодів гри</b> (Century Games) і сервіси даних KingShot отримують ID гравців, щоб
+          активувати коди й знайти профілі.
+        </li>
+        <li>
+          <b>Хостинг</b>: база даних — у CockroachDB Cloud, сайт працює через Cloudflare, бот — на приватному сервері
+          власника.
+        </li>
+        <li>
+          <b>Інші люди</b>: гравців, коди й результати активацій бачить будь-хто, хто увійшов на сайт, — так само, як бот
+          уже показує їх учасникам у Discord. Акаунти Discord, сервери, нагадування й переклади бачать лише оператори
+          бота.
+        </li>
+      </ul>
+    ),
+  },
+  {
+    title: "Скільки зберігається",
+    body: (
+      <p>
+        Дані зберігаються, поки працює сервіс і вони йому потрібні. Коли бот виходить із сервера, канали цього сервера
+        видаляються, а назва лишається, щоб старі записи були зрозумілими. Напишіть на {mail} — і ваші дані буде
+        видалено раніше.
+      </p>
+    ),
+  },
+  {
+    title: "Ваш вибір і права",
+    body: (
+      <ul>
+        <li>Не користуйтеся перекладом чи відповідями в чаті або попросіть адміністратора сервера вимкнути їх у каналі.</li>
+        <li>Вилучіть доданий вами ігровий акаунт або вимкніть для нього активацію кодів командами бота.</li>
+        <li>
+          Напишіть на {mail}, щоб дізнатися, що про вас зберігається, виправити це чи видалити. Додайте до запиту свій ID
+          у Discord або ID гравця.
+        </li>
+      </ul>
+    ),
+  },
+  {
+    title: "Діти",
+    body: (
+      <p>
+        Сервіс призначений для тих, кому дозволено користуватися Discord у їхній країні (від 13 років). Він свідомо не
+        збирає про дітей більше даних, ніж описано вище.
+      </p>
+    ),
+  },
+  {
+    title: "Зміни та контакт",
+    body: <p>Ця політика може змінюватися; дата вгорі показує останню зміну. Питання й запити: {mail}.</p>,
+  },
+];
+
+const DOCS: Record<Doc, { title: () => string; sections: Record<"en" | "uk", Section[]> }> = {
+  terms: { title: () => t("Terms of Service", "Умови користування"), sections: { en: TERMS_EN, uk: TERMS_UK } },
+  privacy: { title: () => t("Privacy Policy", "Політика конфіденційності"), sections: { en: PRIVACY_EN, uk: PRIVACY_UK } },
+};
+
+export function LegalPage({ doc }: { doc: Doc }) {
+  const { title, sections } = DOCS[doc];
+
+  useEffect(() => {
+    const before = document.title;
+    document.title = `${title()} — FKA`;
+    window.scrollTo(0, 0);
+    return () => {
+      document.title = before;
+    };
+  }, [title]);
+
+  return (
+    <main className="legal">
+      <header className="legal-bar">
+        <Link to="/" className="brand" aria-label={t("FKA, home", "FKA, на головну")}>
+          <span className="brand-mark" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          FKA
+        </Link>
+        <LanguageButton />
+      </header>
+      <article className="legal-body">
+        <h1>{title()}</h1>
+        <p className="legal-updated">
+          {t("Last updated", "Остання зміна")}: {UPDATED[LANG]}
+        </p>
+        {sections[LANG].map((section) => (
+          <section key={section.title}>
+            <h2>{section.title}</h2>
+            {section.body}
+          </section>
+        ))}
+      </article>
+      <LegalLinks />
+    </main>
+  );
+}
+
+/** The two links, for the foot of every page. */
+export function LegalLinks() {
+  return (
+    <footer className="legal-links">
+      <Link to="/terms">{t("Terms of Service", "Умови користування")}</Link>
+      <Link to="/privacy">{t("Privacy Policy", "Політика конфіденційності")}</Link>
+      <a href={`mailto:${CONTACT}`} translate="no">
+        {CONTACT}
+      </a>
+    </footer>
+  );
+}

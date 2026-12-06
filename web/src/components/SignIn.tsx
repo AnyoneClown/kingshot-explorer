@@ -1,5 +1,6 @@
 // The page a visitor sees until they sign in with Discord.
 import { t } from "../i18n";
+import { LegalLinks } from "../pages/Legal";
 import { LanguageButton } from "./bits";
 
 // Why the last attempt did not finish: the server sends the visitor back with ?signin=<code>
@@ -72,6 +73,7 @@ export function SignIn() {
             "Discord повідомить сайту лише ваш ID та ім'я. Сайт не бачить ваших серверів і повідомлень і нічого не може писати від вашого імені.",
           )}
         </p>
+        <LegalLinks />
       </div>
     </main>
   );
