@@ -2,9 +2,12 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 // In development the page comes from Vite; its data and sign-in come from the Python API
-// (see docs/web.md).
-const API = "http://127.0.0.1:8100";
-const proxy = { "/api": API, "/auth": API };
+// (see docs/web.md). KINGSHOT_API_URL points the page at an API on another port.
+const API = process.env.KINGSHOT_API_URL ?? "http://127.0.0.1:8100";
+// The Host header stays as the browser sent it: the API refuses a change whose Origin
+// differs from its Host, and the short form ("/api": API) would rewrite Host to the API's.
+const toApi = { target: API, changeOrigin: false };
+const proxy = { "/api": toApi, "/auth": toApi };
 
 export default defineConfig({
   plugins: [react()],

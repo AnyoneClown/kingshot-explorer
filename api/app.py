@@ -15,32 +15,70 @@ from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
-from pydantic import BaseModel
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api import actions, images, queries
+from api.access import Access, ServerAccess, View
 from api.auth import AuthSettings, DiscordAuth, SignInFailed, SiteUser
 from api.schemas import (
+    AddPlayers,
+    AllianceImport,
+    AllianceLookup,
+    BulkChange,
+    BulkResult,
     CodeDetail,
     CodeRow,
     GuildDetail,
     GuildRow,
+    JobView,
+    Limits,
     Me,
+    MovePlayers,
+    MoveResult,
+    NewReminder,
     Overview,
+    PlayerChange,
     PlayerDetail,
     PlayerList,
     PlayerRow,
+    Queued,
     RedemptionList,
+    ReminderEdit,
     ReminderRow,
+    RerunState,
     SearchResults,
+    ServerOverview,
+    ServerRef,
+    ServerReminder,
+    ServerReminders,
+    ServerSettings,
+    SettingsChange,
     TranslationRow,
     UserDetail,
     UserRow,
+    user_avatar,
 )
 from db.session import DatabaseManager
 from services.picture_store import PLAYERS, SERVERS, USERS
+from services.player_registry_service import PlayerRegistryService
+from services.reminder_rules import ReminderProblem, check_reminder, split_when
+from services.server_roles import MEMBER, OWNER
+from services.server_settings import SETTING_FIELDS, plan_settings_change
+from services.site_jobs import (
+    CANCEL_REMINDER,
+    IMPORT_ALLIANCE,
+    LIST_ALLIANCES,
+    MANAGER_KINDS,
+    RERUN_CODE,
+    SAVE_REMINDER,
+    UPDATE_SETTINGS,
+    Job,
+    JobRefused,
+    SiteJobQueue,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +114,11 @@ STRICT_TRANSPORT = "max-age=31536000"
 MAX_OFFSET = 10_000
 # Pictures are files a page asks for by the dozen and the browser caches: not rate limited.
 PICTURE_PATH = re.compile(r"^/api/(players/[^/]+/photo|users/[^/]+/avatar|servers/[^/]+/icon)$")
+# Why a job was not queued (services/site_jobs.py), in words for the page.
+JOB_REFUSALS = {
+    "too_many_own": "You already have requests waiting for the bot. Wait until they are done.",
+    "too_many": "The bot is busy with other requests. Try again in a minute.",
+}
 
 
 class RateLimiter:
@@ -136,11 +179,50 @@ def signed_in(request: Request) -> SiteUser:
     return user
 
 
-def admin_only(request: Request) -> SiteUser:
+def owner_only(request: Request) -> SiteUser:
     user = signed_in(request)
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Admins only")
+    if not user.is_owner:
+        raise HTTPException(status_code=403, detail="Owners only")
     return user
+
+
+async def in_server(guild_id: str, request: Request) -> ServerAccess:
+    """The visitor in the server an address names.
+
+    Someone who is not in it gets the answer of a server that does not exist, so the
+    site does not tell which servers the bot is in.
+    """
+    user = signed_in(request)
+    number = queries.parse_id(guild_id)
+    server = None
+    if number is not None:
+        server = await request.app.state.access.server(request.app.state.db, user, number)
+    request.state.server = _found(server)
+    return request.state.server
+
+
+async def managers_only(server: ServerAccess = Depends(in_server)) -> ServerAccess:
+    """A server's settings, reminders, alliance import and code re-runs are for its
+    managers and the owners. A member knows the server is there, so the answer is a 403."""
+    if not server.manages:
+        raise HTTPException(status_code=403, detail="Managers only")
+    return server
+
+
+def _server_view(request: Request) -> View:
+    """Reads and changes of a server address: that server's accounts, as the visitor's role there."""
+    server: ServerAccess = request.state.server
+    return View(signed_in(request).id, server.role, guild_id=server.id)
+
+
+def _owner_view(request: Request) -> View:
+    return View(owner_only(request).id, OWNER)
+
+
+def _own_view(request: Request) -> View:
+    """The accounts the visitor added, in any server or none."""
+    user = signed_in(request)
+    return View(user.id, OWNER if user.is_owner else MEMBER, own_only=True)
 
 
 async def _read(request: Request, load):
@@ -179,10 +261,6 @@ def _offset(offset: int) -> int:
     return min(max(offset, 0), MAX_OFFSET)
 
 
-def _private(request: Request) -> bool:
-    return signed_in(request).is_admin
-
-
 def _picture(request: Request, kind: str, owner: str, version: str) -> FileResponse:
     """A picture from the folder the bot fills; 404 until it is there."""
     found = request.app.state.pictures.find(kind, owner, version)
@@ -192,7 +270,105 @@ def _picture(request: Request, kind: str, owner: str, version: str) -> FileRespo
     return FileResponse(path, media_type=media_type, headers={"Cache-Control": images.BROWSER_CACHE})
 
 
-# --- for every signed-in visitor: game data only ----------------------------------------
+def _registry(request: Request) -> PlayerRegistryService:
+    state = request.app.state
+    if state.registry is None:
+        state.registry = PlayerRegistryService(
+            state.db,
+            operator_ids=state.auth.settings.admin_ids,
+            server_limit=state.limits.max_players_per_server,
+        )
+    return state.registry
+
+
+def _jobs(request: Request) -> SiteJobQueue:
+    state = request.app.state
+    if state.jobs is None:
+        state.jobs = SiteJobQueue(state.db)
+    return state.jobs
+
+
+def _limits(request: Request) -> Limits:
+    limits = request.app.state.limits
+    return Limits(max_owned=limits.max_self_registered, server_limit=limits.max_players_per_server)
+
+
+def _server_ref(server: ServerAccess) -> ServerRef:
+    return ServerRef(id=server.id, name=server.name, icon_hash=server.icon_hash, role=server.role)
+
+
+# --- the same reads and changes behind three kinds of address ----------------------------
+# A server's (its accounts), the owner's (every account) and the visitor's own. The
+# address decides the ``View``; what a view may return is decided in api/queries.py and
+# what it may change in api/actions.py.
+
+
+async def _players(request: Request, view: View, q, kingdom, state, sort, limit, offset, server="", mine=False):
+    return await _read(
+        request,
+        lambda session: queries.list_players(
+            session,
+            view,
+            q=q.strip()[:100],
+            kingdom=kingdom[:20],
+            state=state,
+            sort=sort,
+            limit=_page_size(limit),
+            offset=_offset(offset),
+            server=server[:20],
+            mine=mine,
+        ),
+    )
+
+
+async def _redemptions(request: Request, view: View, code, player, result, error, limit, offset):
+    return await _read(
+        request,
+        lambda session: queries.list_redemptions(
+            session,
+            view,
+            code=code.strip()[:100],
+            player=player.strip()[:100],
+            result=result,
+            error=error[:100],
+            limit=_page_size(limit),
+            offset=_offset(offset),
+        ),
+    )
+
+
+async def _search(request: Request, view: View, q: str):
+    term = q.strip()[:80]
+    if len(term) < 2:
+        return SearchResults(users=[], players=[], codes=[], guilds=[])
+    return await _read(request, lambda session: queries.search(session, view, term))
+
+
+async def _change(request: Request, view: View, player_ids: list[str], action: str) -> BulkResult:
+    visitor = signed_in(request)
+    result = await actions.change_players(
+        request.app.state.db, _registry(request), visitor, view, player_ids, action
+    )
+    if result.changed and action == actions.ENABLE:
+        await actions.queue_catch_up(_jobs(request), visitor)
+    return result
+
+
+async def _change_one(request: Request, view: View, player_id: str, action: str) -> None:
+    """One account: not found is a 404, an account of someone else a 403."""
+    result = await _change(request, view, [player_id[:255]], action)
+    if result.not_found:
+        raise HTTPException(status_code=404, detail="Not found")
+    if result.refused:
+        raise HTTPException(status_code=403, detail="You can change only the accounts you added")
+
+
+async def _switch(request: Request, view: View, player_id: str, enabled: bool) -> PlayerRow:
+    await _change_one(request, view, player_id, actions.ENABLE if enabled else actions.DISABLE)
+    return await _read(request, lambda session: queries.get_player_row(session, view, player_id))
+
+
+# --- for every signed-in visitor: who they are, their own accounts, pictures -------------
 
 router = APIRouter(prefix="/api", dependencies=[Depends(signed_in)])
 
@@ -200,170 +376,569 @@ router = APIRouter(prefix="/api", dependencies=[Depends(signed_in)])
 @router.get("/me", response_model=Me)
 async def me(request: Request):
     user = signed_in(request)
-    return Me(id=user.id, name=user.name, role=user.role)
-
-
-@router.get("/overview", response_model=Overview)
-async def overview(request: Request):
-    private = _private(request)
-    return await _read(request, lambda session: queries.get_overview(session, private=private))
-
-
-@router.get("/players", response_model=PlayerList)
-async def players(
-    request: Request,
-    q: str = "",
-    kingdom: str = "",
-    state: str = "",
-    sort: str = "created",
-    limit: int = 50,
-    offset: int = 0,
-):
-    private = _private(request)
-    return await _read(
-        request,
-        lambda session: queries.list_players(
-            session,
-            q=q.strip()[:100],
-            kingdom=kingdom[:20],
-            state=state,
-            sort=sort,
-            limit=_page_size(limit),
-            offset=_offset(offset),
-            private=private,
-        ),
+    servers = await request.app.state.access.servers(request.app.state.db, user)
+    try:
+        avatar_hash = await _read(request, lambda session: queries.user_avatar_hash(session, user.id))
+    except HTTPException:
+        avatar_hash = None  # no picture, or the bot has not met them yet
+    return Me(
+        id=user.id,
+        name=user.name,
+        avatar=user_avatar(user.id, avatar_hash),
+        is_owner=user.is_owner,
+        servers=[_server_ref(server) for server in servers],
+        limits=_limits(request),
     )
 
 
-@router.get("/players/{player_id}", response_model=PlayerDetail)
-async def player(player_id: str, request: Request):
-    private = _private(request)
-    return await _read(request, lambda session: queries.get_player(session, player_id, private=private))
+@router.get("/me/players", response_model=PlayerList)
+async def my_players(
+    request: Request, q: str = "", kingdom: str = "", state: str = "", sort: str = "created",
+    limit: int = 50, offset: int = 0,
+):
+    """The accounts the visitor added, whichever server they belong to (or none)."""
+    return await _players(request, _own_view(request), q, kingdom, state, sort, limit, offset)
+
+
+@router.post("/me/players/bulk", response_model=BulkResult)
+async def change_my_players(body: BulkChange, request: Request):
+    """Switch or remove several of the visitor's own accounts, whichever server they are in."""
+    return await _change(request, _own_view(request), body.player_ids, body.action)
+
+
+@router.get("/me/players/{player_id}", response_model=PlayerDetail)
+async def my_player(player_id: str, request: Request):
+    view = _own_view(request)
+    return await _read(request, lambda session: queries.get_player(session, view, player_id))
+
+
+@router.patch("/me/players/{player_id}", response_model=PlayerRow)
+async def change_my_player(player_id: str, change: PlayerChange, request: Request):
+    return await _switch(request, _own_view(request), player_id, change.enabled)
+
+
+@router.delete("/me/players/{player_id}", status_code=204)
+async def remove_my_player(player_id: str, request: Request):
+    await _change_one(request, _own_view(request), player_id, actions.REMOVE)
+    return Response(status_code=204)
+
+
+async def _sees_player(request: Request, player_id: str) -> None:
+    """A player's pictures are not under a server: any server of the visitor that has the
+    account, or the account being their own, lets them have it. Otherwise it is a 404."""
+    user = signed_in(request)
+    if user.is_owner:
+        return
+    servers = await request.app.state.access.servers(request.app.state.db, user)
+    server_ids = [server.id for server in servers]
+    seen = await _read(
+        request,
+        lambda session: queries.may_see_player(session, player_id, user_id=user.id, server_ids=server_ids),
+    )
+    if not seen:
+        raise HTTPException(status_code=404, detail="Not found")
 
 
 @router.get("/players/{player_id}/photo", include_in_schema=False)
 async def player_photo(player_id: str, request: Request, v: str = ""):
+    await _sees_player(request, player_id[:255])
     return _picture(request, PLAYERS, player_id, v)
 
 
-class PhotoCheck(BaseModel):
-    queued: bool
-
-
-@router.post("/players/{player_id}/photo-check", response_model=PhotoCheck)
+@router.post("/players/{player_id}/photo-check", response_model=Queued)
 async def player_photo_check(player_id: str, request: Request):
     """The page opened this player: the bot checks the in-game photo soon (at most once a day)."""
+    await _sees_player(request, player_id[:255])
     queued = _found(await actions.want_player_photo(request.app.state.db, player_id[:255]))
-    return PhotoCheck(queued=queued)
+    return Queued(queued=queued)
 
 
-@router.get("/codes", response_model=list[CodeRow])
-async def codes(request: Request):
-    return await _read(request, queries.list_codes)
+@router.get("/users/{user_id}/avatar", include_in_schema=False)
+async def user_avatar_picture(user_id: str, request: Request, v: str = ""):
+    """A Discord account's picture: their own for anyone, for a manager also of who added
+    an account in a server they manage, for an owner everyone's."""
+    user, number = signed_in(request), _id(user_id)
+    if not user.is_owner and number != user.id:
+        servers = await request.app.state.access.servers(request.app.state.db, user)
+        managed = [server.id for server in servers if server.manages]
+        if not await _read(request, lambda session: queries.added_an_account_in(session, number, managed)):
+            raise HTTPException(status_code=404, detail="Not found")
+    return _picture(request, USERS, str(number), v)
 
 
-@router.get("/codes/{code}", response_model=CodeDetail)
-async def code_detail(code: str, request: Request):
-    private = _private(request)
-    return await _read(request, lambda session: queries.get_code(session, code, private=private))
+@router.get("/servers/{guild_id}/icon", include_in_schema=False)
+async def server_icon(guild_id: str, request: Request, v: str = ""):
+    number = _id(guild_id)
+    user = signed_in(request)
+    # An owner also sees the icons of servers the bot has left (they stay in the logs).
+    if not user.is_owner:
+        _found(await request.app.state.access.server(request.app.state.db, user, number))
+    return _picture(request, SERVERS, str(number), v)
 
 
-@router.get("/redemptions", response_model=RedemptionList)
-async def redemptions(
-    request: Request,
-    code: str = "",
-    player: str = "",
-    result: str = "",
-    error: str = "",
-    limit: int = 50,
-    offset: int = 0,
+# --- a server, for the people in it -----------------------------------------------------
+
+server_router = APIRouter(prefix="/api/servers/{guild_id}", dependencies=[Depends(in_server)])
+
+
+@server_router.get("/overview", response_model=ServerOverview)
+async def server_overview(request: Request):
+    view = _server_view(request)
+    operators = request.app.state.auth.settings.admin_ids
+    totals, by_day, recent_codes = await _read(
+        request, lambda session: queries.get_server_overview(session, view, operator_ids=operators)
+    )
+    return ServerOverview(
+        server=_server_ref(request.state.server),
+        limits=_limits(request),
+        totals=totals,
+        redemptions_by_day=by_day,
+        recent_codes=recent_codes,
+    )
+
+
+@server_router.get("/players", response_model=PlayerList)
+async def server_players(
+    request: Request, q: str = "", kingdom: str = "", state: str = "", sort: str = "created",
+    mine: bool = False, limit: int = 50, offset: int = 0,
 ):
-    private = _private(request)
+    listing = await _players(request, _server_view(request), q, kingdom, state, sort, limit, offset, mine=mine)
+    listing.server = _server_ref(request.state.server)
+    return listing
+
+
+@server_router.post("/players", response_model=JobView, status_code=202)
+async def add_server_players(body: AddPlayers, request: Request):
+    """Add Governor IDs to this server's list. The bot does it (it looks each ID up in the
+    game); the answer is the job to ask about until it is done."""
+    try:
+        job = await actions.queue_add_players(
+            _jobs(request), signed_in(request), request.state.server.id, body.player_ids
+        )
+    except JobRefused as refusal:
+        return _not_queued(refusal)
+    return _job_view(job)
+
+
+@server_router.post("/players/bulk", response_model=BulkResult)
+async def change_server_players(body: BulkChange, request: Request):
+    return await _change(request, _server_view(request), body.player_ids, body.action)
+
+
+@server_router.get("/players/{player_id}", response_model=PlayerDetail)
+async def server_player(player_id: str, request: Request):
+    view = _server_view(request)
+    return await _read(request, lambda session: queries.get_player(session, view, player_id))
+
+
+@server_router.patch("/players/{player_id}", response_model=PlayerRow)
+async def change_server_player(player_id: str, change: PlayerChange, request: Request):
+    return await _switch(request, _server_view(request), player_id, change.enabled)
+
+
+@server_router.delete("/players/{player_id}", status_code=204)
+async def remove_server_player(player_id: str, request: Request):
+    await _change_one(request, _server_view(request), player_id, actions.REMOVE)
+    return Response(status_code=204)
+
+
+@server_router.get("/codes", response_model=list[CodeRow])
+async def server_codes(request: Request):
+    view = _server_view(request)
+    return await _read(request, lambda session: queries.list_codes(session, view))
+
+
+@server_router.get("/codes/{code}", response_model=CodeDetail)
+async def server_code(code: str, request: Request):
+    view = _server_view(request)
+    return await _read(request, lambda session: queries.get_code(session, view, code))
+
+
+@server_router.get("/redemptions", response_model=RedemptionList)
+async def server_redemptions(
+    request: Request, code: str = "", player: str = "", result: str = "", error: str = "",
+    limit: int = 50, offset: int = 0,
+):
+    return await _redemptions(request, _server_view(request), code, player, result, error, limit, offset)
+
+
+@server_router.get("/search", response_model=SearchResults)
+async def server_search(request: Request, q: str = ""):
+    return await _search(request, _server_view(request), q)
+
+
+def _job_view(job: Job) -> JobView:
+    return JobView(
+        id=job.id, kind=job.kind, status=job.status, progress=job.progress if job.status == "running" else None,
+        result=job.result, error=job.error, message=job.message,
+        created_at=job.created_at, started_at=job.started_at, finished_at=job.finished_at,
+    )
+
+
+def _not_queued(refusal: JobRefused) -> JSONResponse:
+    return JSONResponse(
+        {"error": JOB_REFUSALS.get(refusal.code, "Try again in a minute."), "code": refusal.code},
+        status_code=429,
+        headers={"Retry-After": "15"},
+    )
+
+
+def _refused(message: str, code: str, status_code: int = 422, **more) -> JSONResponse:
+    """A form the bot need not be asked about: the same ``code`` the job would fail with."""
+    return JSONResponse({"error": message, "code": code, **more}, status_code=status_code)
+
+
+async def _ask_bot(request: Request, kind: str, payload: dict):
+    """Queue a manager's request for the bot; the answer is the job to ask about."""
+    try:
+        job = await actions.ask_bot(_jobs(request), kind, signed_in(request), request.state.server.id, payload)
+    except JobRefused as refusal:
+        return _not_queued(refusal)
+    return _job_view(job)
+
+
+@server_router.get("/jobs/{job_id}", response_model=JobView)
+async def server_job(job_id: str, request: Request):
+    """A job this visitor asked for in this server (an owner: anyone's).
+
+    What a manager asked for is read by a manager: someone who has stopped managing the
+    server since gets the same 403 as from the address that queued it.
+    """
+    user = signed_in(request)
+    server: ServerAccess = request.state.server
+    job = _found(await _jobs(request).get(_id(job_id)))
+    if job.guild_id != server.id or (job.requested_by_user_id != user.id and not user.is_owner):
+        raise HTTPException(status_code=404, detail="Not found")
+    if job.kind in MANAGER_KINDS and not server.manages:
+        raise HTTPException(status_code=403, detail="Managers only")
+    return _job_view(job)
+
+
+# --- a server, for its managers ---------------------------------------------------------
+# What changes Discord or needs the game goes to the bot as a job (202 and a JobView to ask
+# about at ``jobs/{id}``); the bot checks the manager against the live server again. Forms
+# are checked here first against what the bot wrote down, so a wrong field is answered at
+# once (422) and the bot is not asked.
+
+manager_router = APIRouter(prefix="/api/servers/{guild_id}", dependencies=[Depends(managers_only)])
+
+# Ids in a form that name nothing: checked like an id that is not the server's.
+_NO_SUCH_ID = -1
+_ID_SETTINGS = ("gift_code_channel_id", "calendar_channel_id", "update_news_channel_id", "manager_role_id")
+# Settings that are not taken away, only changed: null is the same as not sent.
+_VALUE_SETTINGS = ("update_news_enabled", "translation_languages", "time_zone", "ai_replies")
+
+
+def _requested_settings(body: SettingsChange) -> dict:
+    """The fields a settings form sent, as ``services.server_settings`` names and takes them."""
+    requested = {}
+    for name in body.model_fields_set:
+        value = getattr(body, name)
+        if name in _ID_SETTINGS and value is not None:
+            number = queries.parse_id(value)
+            value = _NO_SUCH_ID if number is None else number
+        if value is None and name in _VALUE_SETTINGS:
+            continue
+        requested[name] = value
+    return requested
+
+
+@manager_router.get("/settings", response_model=ServerSettings)
+async def server_settings(request: Request):
+    server: ServerAccess = request.state.server
     return await _read(
         request,
-        lambda session: queries.list_redemptions(
-            session,
-            code=code.strip()[:100],
-            player=player.strip()[:100],
-            result=result,
-            error=error[:100],
-            limit=_page_size(limit),
-            offset=_offset(offset),
-            private=private,
+        lambda session: queries.get_server_settings(
+            session, server.id, can_change_manager_role=server.manages_server
         ),
     )
 
 
-@router.get("/search", response_model=SearchResults)
+@manager_router.patch("/settings", response_model=JobView, status_code=202)
+async def change_server_settings(body: SettingsChange, request: Request):
+    """Change what ``/settings`` changes in Discord. The bot saves it, so its own copy of
+    the settings is current at once."""
+    server: ServerAccess = request.state.server
+    requested = _requested_settings(body)
+    if not requested:
+        return _refused("Nothing to change.", "nothing_to_change")
+
+    async def check(session):
+        return plan_settings_change(
+            requested,
+            current=await queries.get_stored_settings(session, server.id),
+            facts=await queries.get_server_facts(session, server.id, may_change_manager_role=server.manages_server),
+        )
+
+    plan = await _read(request, check)
+    if plan.problems:
+        return _refused(
+            plan.problems[0].message,
+            "invalid_settings",
+            problems=[
+                {"field": SETTING_FIELDS[problem.field], "code": problem.code, "message": problem.message}
+                for problem in plan.problems
+            ],
+        )
+    return await _ask_bot(request, UPDATE_SETTINGS, {"changes": requested})
+
+
+@manager_router.get("/reminders", response_model=ServerReminders)
+async def server_reminders(request: Request, state: str = "active"):
+    """The server's reminders: the active ones, or with ``state=all`` the finished ones too."""
+    guild_id = request.state.server.id
+    return await _read(
+        request, lambda session: queries.list_server_reminders(session, guild_id, active_only=state != "all")
+    )
+
+
+@manager_router.get("/reminders/{reminder_id}", response_model=ServerReminder)
+async def server_reminder(reminder_id: str, request: Request):
+    guild_id, number = request.state.server.id, _id(reminder_id)
+    return await _read(request, lambda session: queries.get_server_reminder(session, guild_id, number))
+
+
+def _reminder_problem(message: str, repeat: int | None, when: str | None, time_zone: str, keep_time=None):
+    """Why a reminder form cannot be saved (a 422), or None. The bot checks it again."""
+    date, clock = split_when(when)
+    try:
+        check_reminder(message, repeat, date=date, time=clock, time_zone=time_zone, keep_time=keep_time)
+    except ReminderProblem as problem:
+        return _refused(str(problem), problem.code)
+    return None
+
+
+@manager_router.post("/reminders", response_model=JobView, status_code=202)
+async def create_server_reminder(body: NewReminder, request: Request):
+    """Schedule a reminder in one of the server's channels. The bot saves it after it has
+    checked what the author may do in that channel."""
+    guild_id = request.state.server.id
+    channel_id = queries.parse_id(body.channel_id)
+
+    async def load(session):
+        known = channel_id is not None and await queries.is_text_channel_of(session, guild_id, channel_id)
+        return known, await queries.get_time_zone(session, guild_id)
+
+    known, time_zone = await _read(request, load)
+    if not known:
+        return _refused("Pick a text channel of this server.", "unknown_channel")
+    problem = _reminder_problem(body.message, body.repeat_every_days, body.when, time_zone)
+    if problem is not None:
+        return problem
+    return await _ask_bot(
+        request,
+        SAVE_REMINDER,
+        {
+            "reminderId": None,
+            "channelId": channel_id,
+            "when": body.when,
+            "message": body.message,
+            "repeatEveryDays": body.repeat_every_days,
+            "preview": body.preview,
+        },
+    )
+
+
+@manager_router.patch("/reminders/{reminder_id}", response_model=JobView, status_code=202)
+async def change_server_reminder(reminder_id: str, body: ReminderEdit, request: Request):
+    guild_id, number = request.state.server.id, _id(reminder_id)
+    reminder = await _read(request, lambda session: queries.get_server_reminder(session, guild_id, number))
+    if not reminder.is_active:
+        return _refused("This reminder is no longer active.", "reminder_gone", 409)
+    keep_time = reminder.reminder_time if not split_when(body.when)[0] else None
+    problem = _reminder_problem(body.message, body.repeat_every_days, body.when, reminder.time_zone, keep_time)
+    if problem is not None:
+        return problem
+    return await _ask_bot(
+        request,
+        SAVE_REMINDER,
+        {
+            "reminderId": number,
+            "channelId": int(reminder.channel_id),
+            "when": body.when,
+            "message": body.message,
+            "repeatEveryDays": body.repeat_every_days,
+            "preview": body.preview,
+        },
+    )
+
+
+@manager_router.post("/reminders/{reminder_id}/cancel", response_model=JobView, status_code=202)
+async def cancel_server_reminder(reminder_id: str, request: Request):
+    """Stop a reminder for good, as **Cancel** in ``/reminders`` does. The bot does it
+    after it has checked what the manager may do in the reminder's channel, as for a change."""
+    guild_id, number = request.state.server.id, _id(reminder_id)
+    reminder = await _read(request, lambda session: queries.get_server_reminder(session, guild_id, number))
+    if not reminder.is_active:
+        return _refused("This reminder is no longer active.", "reminder_gone", 409)
+    return await _ask_bot(request, CANCEL_REMINDER, {"reminderId": number, "channelId": int(reminder.channel_id)})
+
+
+@manager_router.post("/alliances/lookup", response_model=JobView, status_code=202)
+async def look_up_alliances(body: AllianceLookup, request: Request):
+    """The alliances of a kingdom to choose from: the bot asks the game's data service."""
+    return await _ask_bot(request, LIST_ALLIANCES, {"kingdom": body.kingdom})
+
+
+@manager_router.post("/alliances/import", response_model=JobView, status_code=202)
+async def import_alliance(body: AllianceImport, request: Request):
+    """Put an alliance's members on the server's list: ``/giftadmin import``."""
+    return await _ask_bot(request, IMPORT_ALLIANCE, {"kingdom": body.kingdom, "alliance": body.alliance.strip()})
+
+
+@manager_router.get("/codes/{code}/rerun", response_model=RerunState)
+async def code_rerun_state(code: str, request: Request):
+    """Whether this code may be run again now, and when the next run is allowed."""
+    guild_id, is_owner = request.state.server.id, signed_in(request).is_owner
+    return await _read(
+        request, lambda session: queries.get_rerun_state(session, code[:255], guild_id, is_owner=is_owner)
+    )
+
+
+@manager_router.post("/codes/{code}/rerun", response_model=JobView, status_code=202)
+async def rerun_code(code: str, request: Request):
+    """Run a code the bot has again for this server's accounts that do not have it."""
+    guild_id, is_owner = request.state.server.id, signed_in(request).is_owner
+    state = await _read(
+        request, lambda session: queries.get_rerun_state(session, code[:255], guild_id, is_owner=is_owner)
+    )
+    if state.next_rerun_at is not None:
+        return _refused(
+            "This code was run again less than an hour ago.",
+            "too_soon",
+            409,
+            nextRerunAt=state.next_rerun_at.isoformat(),
+        )
+    return await _ask_bot(request, RERUN_CODE, {"code": state.code})
+
+
+# --- for owners: everything, across servers ---------------------------------------------
+
+owner_router = APIRouter(prefix="/api", dependencies=[Depends(owner_only)])
+
+
+@owner_router.get("/overview", response_model=Overview)
+async def overview(request: Request):
+    view = _owner_view(request)
+    return await _read(request, lambda session: queries.get_overview(session, view))
+
+
+@owner_router.get("/players", response_model=PlayerList)
+async def players(
+    request: Request, q: str = "", kingdom: str = "", state: str = "", sort: str = "created",
+    server: str = "", limit: int = 50, offset: int = 0,
+):
+    """Every account. ``server`` narrows it to one server's (its id) or to those of none (``none``)."""
+    return await _players(request, _owner_view(request), q, kingdom, state, sort, limit, offset, server=server)
+
+
+@owner_router.post("/players/bulk", response_model=BulkResult)
+async def change_players(body: BulkChange, request: Request):
+    return await _change(request, _owner_view(request), body.player_ids, body.action)
+
+
+@owner_router.post("/players/move", response_model=MoveResult)
+async def move_players(body: MovePlayers, request: Request):
+    """Give accounts to a server, or to none: how accounts added before servers owned
+    them get one. Nothing moves when the server has no room for all of them."""
+    owner = owner_only(request)
+    guild_id = None
+    if body.server_id is not None:
+        guild_id = _id(body.server_id)
+        if not await _read(request, lambda session: queries.is_present_server(session, guild_id)):
+            raise HTTPException(status_code=404, detail="Not found")
+    outcome = await actions.move_players(_registry(request), owner, body.player_ids, guild_id)
+    if outcome.room is not None:
+        return JSONResponse(
+            {
+                "error": f"This server has room for {outcome.room} more account(s) added by members.",
+                "room": outcome.room,
+            },
+            status_code=409,
+        )
+    if outcome.moved:
+        # Accounts the server's limit left out before may be redeemed for now.
+        await actions.queue_catch_up(_jobs(request), owner)
+    return MoveResult(moved=outcome.moved, not_found=outcome.missing)
+
+
+@owner_router.get("/players/{player_id}", response_model=PlayerDetail)
+async def player(player_id: str, request: Request):
+    view = _owner_view(request)
+    return await _read(request, lambda session: queries.get_player(session, view, player_id))
+
+
+@owner_router.patch("/players/{player_id}", response_model=PlayerRow)
+async def change_player(player_id: str, change: PlayerChange, request: Request):
+    return await _switch(request, _owner_view(request), player_id, change.enabled)
+
+
+@owner_router.delete("/players/{player_id}", status_code=204)
+async def remove_player(player_id: str, request: Request):
+    await _change_one(request, _owner_view(request), player_id, actions.REMOVE)
+    return Response(status_code=204)
+
+
+@owner_router.get("/codes", response_model=list[CodeRow])
+async def codes(request: Request):
+    view = _owner_view(request)
+    return await _read(request, lambda session: queries.list_codes(session, view))
+
+
+@owner_router.get("/codes/{code}", response_model=CodeDetail)
+async def code_detail(code: str, request: Request):
+    view = _owner_view(request)
+    return await _read(request, lambda session: queries.get_code(session, view, code))
+
+
+@owner_router.get("/redemptions", response_model=RedemptionList)
+async def redemptions(
+    request: Request, code: str = "", player: str = "", result: str = "", error: str = "",
+    limit: int = 50, offset: int = 0,
+):
+    return await _redemptions(request, _owner_view(request), code, player, result, error, limit, offset)
+
+
+@owner_router.get("/search", response_model=SearchResults)
 async def search(request: Request, q: str = ""):
-    term = q.strip()[:80]
-    if len(term) < 2:
-        return SearchResults(users=[], players=[], codes=[], guilds=[])
-    private = _private(request)
-    return await _read(request, lambda session: queries.search(session, term, private=private))
+    return await _search(request, _owner_view(request), q)
 
 
-# --- for admins: Discord accounts, servers, message text, and changes -------------------
-
-admin_router = APIRouter(prefix="/api", dependencies=[Depends(admin_only)])
-
-
-@admin_router.get("/users", response_model=list[UserRow])
+@owner_router.get("/users", response_model=list[UserRow])
 async def users(request: Request):
     return await _read(request, queries.list_users)
 
 
-@admin_router.get("/users/{user_id}", response_model=UserDetail)
+@owner_router.get("/users/{user_id}", response_model=UserDetail)
 async def user(user_id: str, request: Request):
-    number = _id(user_id)
-    return await _read(request, lambda session: queries.get_user(session, number))
+    number, view = _id(user_id), _owner_view(request)
+    return await _read(request, lambda session: queries.get_user(session, view, number))
 
 
-@admin_router.get("/users/{user_id}/avatar", include_in_schema=False)
-async def user_avatar(user_id: str, request: Request, v: str = ""):
-    return _picture(request, USERS, str(_id(user_id)), v)
-
-
-@admin_router.get("/servers/{guild_id}/icon", include_in_schema=False)
-async def server_icon(guild_id: str, request: Request, v: str = ""):
-    return _picture(request, SERVERS, str(_id(guild_id)), v)
-
-
-@admin_router.get("/servers", response_model=list[GuildRow])
+@owner_router.get("/servers", response_model=list[GuildRow])
 async def servers(request: Request):
     return await _read(request, queries.list_guilds)
 
 
-@admin_router.get("/servers/{guild_id}", response_model=GuildDetail)
+@owner_router.get("/servers/{guild_id}", response_model=GuildDetail)
 async def server(guild_id: str, request: Request):
     number = _id(guild_id)
     return await _read(request, lambda session: queries.get_guild(session, number))
 
 
-@admin_router.get("/reminders", response_model=list[ReminderRow])
+@owner_router.get("/reminders", response_model=list[ReminderRow])
 async def reminders(request: Request):
     return await _read(request, queries.list_reminders)
 
 
-@admin_router.get("/translations", response_model=list[TranslationRow])
+@owner_router.get("/translations", response_model=list[TranslationRow])
 async def translations(request: Request):
     return await _read(request, queries.list_translations)
 
 
-class PlayerChange(BaseModel):
-    enabled: bool
-
-
-@admin_router.patch("/players/{player_id}", response_model=PlayerRow)
-async def change_player(player_id: str, change: PlayerChange, request: Request):
-    return _found(
-        await actions.set_player_enabled(request.app.state.db, admin_only(request), player_id, change.enabled)
-    )
-
-
-@admin_router.post("/reminders/{reminder_id}/cancel", response_model=ReminderRow)
+@owner_router.post("/reminders/{reminder_id}/cancel", response_model=ReminderRow)
 async def cancel_reminder(reminder_id: str, request: Request):
-    return _found(await actions.cancel_reminder(request.app.state.db, admin_only(request), _id(reminder_id)))
+    return _found(await actions.cancel_reminder(request.app.state.db, owner_only(request), _id(reminder_id)))
 
 
 fallback = APIRouter(prefix="/api")
@@ -383,11 +958,14 @@ def create_app(
     site_dir: Path | None = DEFAULT_SITE_DIR,
     pictures: images.PictureFiles | None = None,
     limiter: RateLimiter | None = None,
+    access: Access | None = None,
+    limits: actions.ListLimits | None = None,
+    jobs: SiteJobQueue | None = None,
 ) -> FastAPI:
     """Build the application.
 
-    ``db``, ``auth``, ``pictures`` and ``limiter`` are given by tests; left out, they come from the
-    environment (``COCKROACHDB_URL`` and the settings in docs/web.md) or the defaults.
+    Everything but ``site_dir`` is given by tests; left out, it comes from the environment
+    (``COCKROACHDB_URL`` and the settings in docs/web.md) or the defaults.
     """
     load_dotenv()
     # Does nothing when logging is already set up (the bot's process, tests).
@@ -413,8 +991,13 @@ def create_app(
     app.state.db = db
     # The folder the bot fills (PICTURES_DIR); the site only reads it.
     app.state.pictures = pictures or images.PictureFiles()
-    auth = auth or DiscordAuth(AuthSettings.from_env(dict(os.environ)))
+    auth = app.state.auth = auth or DiscordAuth(AuthSettings.from_env(dict(os.environ)))
     limiter = limiter or RateLimiter()
+    access = app.state.access = access or Access()
+    app.state.limits = limits or actions.ListLimits.from_env(dict(os.environ))
+    # Made on first use: the database may be opened only when the application starts.
+    app.state.jobs = jobs
+    app.state.registry = None
     settings = auth.settings
     if not settings.configured:
         logger.warning(
@@ -422,7 +1005,7 @@ def create_app(
             " except the development user on this machine" if settings.dev_user_id is not None else "",
         )
     elif not settings.admin_ids:
-        logger.warning("ADMIN_USER_IDS is empty: nobody is an admin of the site.")
+        logger.warning("ADMIN_USER_IDS is empty: nobody is an owner on the site.")
 
     def cookie(response: Response, name: str, value: str, max_age: int) -> None:
         response.set_cookie(
@@ -468,6 +1051,11 @@ def create_app(
     async def http_error(request: Request, error: StarletteHTTPException):
         return JSONResponse({"error": str(error.detail)}, status_code=error.status_code)
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, error: RequestValidationError):
+        # The same shape as every other refusal; the page sends only what its own forms allow.
+        return JSONResponse({"error": "The request is not valid."}, status_code=422)
+
     @app.exception_handler(SQLAlchemyError)
     async def database_error(request: Request, error: SQLAlchemyError):
         logger.error("Database request failed on %s: %s", request.url.path, type(error).__name__)
@@ -502,18 +1090,23 @@ def create_app(
         except SignInFailed as failure:
             # The page explains the code in words (web/src/components/SignIn.tsx).
             return back_to_site(f"/?signin={failure}")
-        if not user.is_admin:
-            # The site is for people who use the bot: an account it has never met stays out.
-            try:
-                async with request.app.state.db.read_session() as session:
-                    known = await queries.is_known_user(session, user.id)
-            except SQLAlchemyError as error:
-                logger.error("Could not check a sign-in against the database: %s", type(error).__name__)
-                return back_to_site("/?signin=busy")
-            if not known:
-                logger.info("Sign-in refused, unknown to the bot: %s (%s)", user.id, user.name)
-                return back_to_site("/?signin=unknown")
-        logger.info("Signed in: %s (%s) as %s", user.id, user.name, user.role)
+        # The site is for the people of the servers the bot is in: an owner, or a member of
+        # at least one of them. Asked afresh, not from what was remembered a moment ago.
+        access.forget(user.id)
+        try:
+            servers = await access.servers(request.app.state.db, user)
+            if not servers and not user.is_owner:
+                logger.info("Sign-in refused, in no server with the bot: %s (%s)", user.id, user.name)
+                return back_to_site("/?signin=no_server")
+            # Before anything they do on the site can point at their row in ``users``.
+            await actions.remember_user(request.app.state.db, user)
+        except SQLAlchemyError as error:
+            logger.error("Could not check a sign-in against the database: %s", type(error).__name__)
+            return back_to_site("/?signin=busy")
+        logger.info(
+            "Signed in: %s (%s), %s, %s server(s)",
+            user.id, user.name, "owner" if user.is_owner else "visitor", len(servers),
+        )
         response = back_to_site(landing)
         cookie(response, auth.session_cookie, auth.issue_session(user), max_age=settings.session_days * 86400)
         return response
@@ -525,7 +1118,9 @@ def create_app(
         return response
 
     app.include_router(router)
-    app.include_router(admin_router)
+    app.include_router(server_router)
+    app.include_router(manager_router)
+    app.include_router(owner_router)
     app.include_router(fallback)
 
     # --- the built site: open to anyone, it holds no data ------------------------------

@@ -1,13 +1,15 @@
 """Player registry service: the gift-code list.
 
-The list is shared by every server. One row of ``registered_players`` is one game
-account; a gift code is redeemed for every enabled account, whichever server it was
-added from, up to a limit per server (``server_limit``) for accounts members added.
-The bot operators' own additions are not limited.
+One row of ``registered_players`` is one game account; a gift code is redeemed for every
+enabled account, whichever server it belongs to, up to a limit per server
+(``server_limit``) for accounts members added. The bot operators' own additions are not
+limited.
 
-Each account remembers the server it was added from (``added_in_guild_id``): that
-server's managers manage it. A server's roster lists those accounts plus, read-only,
-the other accounts of the kingdom chosen in its settings.
+An account belongs to the server it was added from (``added_in_guild_id``): that
+server's roster is those accounts and nothing else. Its members see them, its managers
+manage all of them, and a member manages the ones they added (see
+``services.server_roles.may_manage_account``). Accounts without a server are seen and
+managed by the bot's operators, and by whoever added them among their own accounts.
 """
 
 from __future__ import annotations
@@ -70,12 +72,28 @@ class RegistrationOutcome:
     over_limit: list[str] = field(default_factory=list)
     # Not added: the server already has as many accounts as its limit allows.
     over_server_limit: list[str] = field(default_factory=list)
+    # Of ``already_registered``: the accounts of the server they were being added to.
+    # The rest are on another list (another server's, or no server's), which is all the
+    # person adding them is told.
+    already_here: list[str] = field(default_factory=list)
 
 
 @dataclass
 class RemovalOutcome:
     removed: bool
     entry: Optional[RosterEntry] = None
+
+
+@dataclass
+class MoveOutcome:
+    """Result of moving accounts to a server."""
+
+    moved: list[str] = field(default_factory=list)
+    # Not on the list.
+    missing: list[str] = field(default_factory=list)
+    # Set when nothing was moved because the server has room for only this many more
+    # accounts added by members.
+    room: Optional[int] = None
 
 
 def order_redeem_targets(targets: list, self_registered_max: int) -> list:
@@ -242,21 +260,19 @@ class PlayerRegistryService:
 
     # ------------------------------------------------------------------- rosters
 
+    async def list_guild_roster(self, guild_id: int, session: Optional[Any] = None) -> list[RosterEntry]:
+        """A server's roster: the accounts added from it."""
+        async with self._session(session) as db_session:
+            players = await RegisteredPlayerRepository(db_session).list_added_in_guild(guild_id)
+        return [RosterEntry.from_profile(player) for player in players]
+
     async def list_kingdom_roster(self, kingdom: Any, session: Optional[Any] = None) -> list[RosterEntry]:
-        """The accounts of one kingdom, whoever added them."""
+        """Every account of one kingdom, whichever server it belongs to (operators only)."""
         key = kingdom_key(kingdom)
         if key is None:
             return []
         async with self._session(session) as db_session:
             players = await RegisteredPlayerRepository(db_session).list_by_kingdom(key)
-        return [RosterEntry.from_profile(player) for player in players]
-
-    async def list_server_roster(
-        self, kingdom: Any, guild_id: Optional[int], session: Optional[Any] = None
-    ) -> list[RosterEntry]:
-        """The accounts added in a server plus every account of its kingdom."""
-        async with self._session(session) as db_session:
-            players = await RegisteredPlayerRepository(db_session).list_server_roster(kingdom_key(kingdom), guild_id)
         return [RosterEntry.from_profile(player) for player in players]
 
     async def count_server_accounts(self, guild_id: int, session: Optional[Any] = None) -> int:
@@ -308,7 +324,7 @@ class PlayerRegistryService:
     async def disable_broken_players(self, player_ids: list[str], session: Optional[Any] = None) -> int:
         """Stop redeeming for accounts that keep failing as invalid.
 
-        A manager of the account's kingdom, or its owner, can switch it back on in
+        A manager of the account's server, or whoever added it, can switch it back on in
         ``/giftadmin roster`` (or under "My accounts") once the Governor ID is fixed. Returns how many were disabled.
         """
         return await self.set_players_enabled(player_ids, False, session=session)
@@ -327,10 +343,14 @@ class PlayerRegistryService:
         server's limit.
 
         ``profiles`` rows carry ``player_id`` plus optional ``player_uid``,
-        ``player_name``, ``kingdom`` and ``castle_level``. Accounts already on the list
-        keep their owner and server and are refreshed; ``enable_existing`` switches back
-        on the disabled ones the caller may manage (added in ``added_in_guild_id`` or by
-        ``added_by_user_id``; any for an operator). ``max_owned`` caps how many accounts
+        ``player_name``, ``kingdom`` and ``castle_level``. An account is already on the
+        list when a row has its Governor ID *or its game uid* (the same player stored
+        under an older ID). Such a row keeps its owner and server. Only a caller who may
+        manage it (it was added in ``added_in_guild_id`` or by ``added_by_user_id``; any
+        row for an operator) changes anything about it: its name, kingdom and level are
+        refreshed, an older ID is replaced by the one given, and ``enable_existing``
+        switches it back on. Anyone else is only told it is listed: another server's row
+        is not written to. ``max_owned`` caps how many accounts
         ``added_by_user_id`` may own and ``server_limit`` how many members may add in one
         server; both are counted and the rows inserted in one SERIALIZABLE transaction,
         so two concurrent additions cannot overshoot them together. A caller-supplied
@@ -346,6 +366,9 @@ class PlayerRegistryService:
             players = RegisteredPlayerRepository(db_session)
             outcome = RegistrationOutcome()
             existing = await players.get_many(list(unique_profiles))
+            by_uid = await players.list_by_uids(
+                [str(profile.get("player_uid") or "") for profile in unique_profiles.values()]
+            )
             capacity: int | None = None
             if max_owned is not None:
                 capacity = max(0, max_owned - await players.count_owned(added_by_user_id))
@@ -361,9 +384,11 @@ class PlayerRegistryService:
             accepted: list[dict[str, Any]] = []
             refresh_only: list[dict[str, Any]] = []
             for player_id, profile in unique_profiles.items():
-                listed = existing.get(player_id)
+                listed = existing.get(player_id) or by_uid.get(str(profile.get("player_uid") or ""))
                 if listed is not None:
                     outcome.already_registered.append(player_id)
+                    if added_in_guild_id is not None and listed.added_in_guild_id == added_in_guild_id:
+                        outcome.already_here.append(player_id)
                     may_manage = (
                         is_operator
                         or listed.added_by_user_id == added_by_user_id
@@ -371,7 +396,8 @@ class PlayerRegistryService:
                     )
                     if enable_existing and not listed.enabled and may_manage:
                         outcome.reenabled.append(player_id)
-                    refresh_only.append(profile)
+                    if may_manage:
+                        refresh_only.append(profile)
                     continue
                 if capacity is not None and len(accepted) >= capacity:
                     outcome.over_limit.append(player_id)
@@ -419,6 +445,52 @@ class PlayerRegistryService:
             added_by_user_id,
             added_in_guild_id,
         )
+        return outcome
+
+    async def remove_players(self, player_ids: list[str], session: Optional[Any] = None) -> int:
+        """Take several accounts off the list; returns how many were on it."""
+        if not player_ids:
+            return 0
+
+        async def operation(db_session) -> int:
+            return await RegisteredPlayerRepository(db_session).remove_many(player_ids)
+
+        return await self._run(operation, session=session)
+
+    async def move_players(
+        self, player_ids: list[str], guild_id: Optional[int], session: Optional[Any] = None
+    ) -> MoveOutcome:
+        """Move accounts to a server, or to no server (``guild_id`` None). Operators only.
+
+        The server's limit holds here too: accounts members added count toward it, so a
+        move that would put more of them in the server than it may hold moves nothing
+        (``room`` then says how many would fit). Counted and moved in one SERIALIZABLE
+        transaction, like an addition.
+        """
+        wanted = list(dict.fromkeys(str(player_id) for player_id in player_ids))
+
+        async def operation(db_session) -> MoveOutcome:
+            players = RegisteredPlayerRepository(db_session)
+            found = await players.get_many(wanted)
+            moving = [player for player in found.values() if player.added_in_guild_id != guild_id]
+            outcome = MoveOutcome(missing=[player_id for player_id in wanted if player_id not in found])
+            if guild_id is not None and self._server_limit is not None:
+                counted = [player for player in moving if player.added_by_user_id not in self._operator_ids]
+                room = max(
+                    0,
+                    self._server_limit
+                    - await players.count_added_in_guild(guild_id, excluding_owners=sorted(self._operator_ids)),
+                )
+                if len(counted) > room:
+                    outcome.room = room
+                    return outcome
+            await players.set_guild_many([player.player_id for player in moving], guild_id)
+            outcome.moved = [str(player.player_id) for player in moving]
+            return outcome
+
+        outcome = await self._run(operation, session=session, isolation_level="SERIALIZABLE")
+        if outcome.moved:
+            logger.info("Gift-code list: %s account(s) moved to guild %s", len(outcome.moved), guild_id)
         return outcome
 
     async def remove_player(self, player_id: str, session: Optional[Any] = None) -> RemovalOutcome:

@@ -1,12 +1,13 @@
-"""Sign-in with Discord, sessions and the two roles of the site.
+"""Sign-in with Discord and sessions.
 
 A visitor proves who they are to Discord, and Discord tells the site their id and name
 (scope ``identify``, nothing else). The site then keeps its own signed session cookie and
 holds on to nothing from Discord.
 
-Roles are not stored in the session: a signed-in visitor is an ``admin`` when their id is
-among the bot's ``ADMIN_USER_IDS`` and a ``user`` otherwise, decided on every request, so a
-change of that list takes effect at once. Accounts the bot bans (``BANNED_PLAYERS``) cannot
+The session says who the visitor is, never what they may do. Whether they are an owner
+(their id is among the bot's ``ADMIN_USER_IDS``) is decided on every request, and so is
+their role in each server (``api/access.py``, from what the bot wrote down), so a change
+takes effect without signing in again. Accounts the bot bans (``BANNED_PLAYERS``) cannot
 sign in, and a session they already hold stops working.
 """
 
@@ -31,8 +32,6 @@ REVOKE_URL = "https://discord.com/api/oauth2/token/revoke"
 IDENTITY_URL = "https://discord.com/api/users/@me"
 
 SIGN_IN_SECONDS = 600  # how long a visitor has to come back from Discord
-ADMIN = "admin"
-USER = "user"
 
 
 class SignInFailed(Exception):
@@ -42,12 +41,12 @@ class SignInFailed(Exception):
 @dataclass(frozen=True)
 class SiteUser:
     id: int
+    # The name to greet them with (Discord's display name).
     name: str
-    role: str  # ADMIN or USER
-
-    @property
-    def is_admin(self) -> bool:
-        return self.role == ADMIN
+    # A bot operator: sees and may change everything, in every server.
+    is_owner: bool = False
+    # Discord's unique user name; known only right after sign-in, not kept in the session.
+    username: str | None = None
 
 
 def _ids(*values: str) -> frozenset[int]:
@@ -130,8 +129,8 @@ class DiscordAuth:
 
     # --- roles and sessions -------------------------------------------------------------
 
-    def user(self, user_id: int, name: str) -> SiteUser:
-        return SiteUser(id=user_id, name=name, role=ADMIN if user_id in self.settings.admin_ids else USER)
+    def user(self, user_id: int, name: str, username: str | None = None) -> SiteUser:
+        return SiteUser(id=user_id, name=name, is_owner=user_id in self.settings.admin_ids, username=username)
 
     def dev_user(self) -> SiteUser | None:
         if self.settings.configured or self.settings.dev_user_id is None:
@@ -214,8 +213,9 @@ class DiscordAuth:
             raise SignInFailed("discord")
         if int(user_id) in self.settings.banned_ids:
             raise SignInFailed("refused")
-        name = str(identity.get("global_name") or identity.get("username") or user_id)[:64]
-        return self.user(int(user_id), name), _local_path(waiting.get("next"))
+        username = str(identity.get("username") or user_id)[:100]
+        name = str(identity.get("global_name") or username)[:64]
+        return self.user(int(user_id), name, username), _local_path(waiting.get("next"))
 
     async def _identity(self, code: str) -> dict:
         credentials = (self.settings.client_id, self.settings.client_secret)

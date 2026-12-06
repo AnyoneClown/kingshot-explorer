@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import type { RedemptionList, RedemptionRow } from "../types";
@@ -8,18 +8,20 @@ import { ResultTag } from "../components/domain";
 import { type Column, Table } from "../components/Table";
 import { dateTime, errorNote, num, plural } from "../format";
 import { t } from "../i18n";
+import { useScope } from "../me";
 
 const PAGE = 100;
 
-const COLUMNS: Column<RedemptionRow>[] = [
+/** `base` is the start of the page addresses of what is shown: "" or "/s/<server id>". */
+const columnsFor = (base: string): Column<RedemptionRow>[] => [
   { key: "when", header: t("When", "Коли"), kind: "dim", render: (row) => dateTime(row.createdAt) },
-  { key: "code", header: t("Code", "Код"), render: (row) => <Link to={`/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link> },
+  { key: "code", header: t("Code", "Код"), render: (row) => <Link to={`${base}/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link> },
   {
     key: "player",
     header: t("Player", "Гравець"),
     render: (row) => (
       <>
-        <Link className="primary" to={`/players/${encodeURIComponent(row.playerId)}`}>
+        <Link className="primary" to={`${base}/players/${encodeURIComponent(row.playerId)}`}>
           {row.playerName ?? row.playerId}
         </Link>
         {row.playerName && <span className="sub">ID {row.playerId}</span>}
@@ -31,6 +33,8 @@ const COLUMNS: Column<RedemptionRow>[] = [
 ];
 
 export function RedemptionsPage() {
+  const scope = useScope();
+  const columns = useMemo(() => columnsFor(scope.base), [scope.base]);
   const [params, setParams] = useSearchParams();
   const [code, setCode] = useState(params.get("code") ?? "");
   const [player, setPlayer] = useState(params.get("player") ?? "");
@@ -63,7 +67,7 @@ export function RedemptionsPage() {
     const value = params.get(name);
     if (value) query.set(name, value);
   }
-  const { data, error, loading, reload } = useApi<RedemptionList>(`/redemptions?${query}`);
+  const { data, error, loading, reload } = useApi<RedemptionList>(`${scope.api}/redemptions?${query}`);
   const filtered = Boolean(params.get("code") || params.get("player") || result || errorCode);
 
   return (
@@ -72,10 +76,15 @@ export function RedemptionsPage() {
         <div>
           <h1>{t("Redemptions", "Активації")}</h1>
           <p>
-            {t(
-              "Every attempt by the bot to redeem a code for a player, newest first. Filter by code, player or failure reason.",
-              "Кожна спроба бота активувати код для гравця, від найновішої. Фільтруйте за кодом, гравцем або причиною відмови.",
-            )}
+            {scope.kind === "server"
+              ? t(
+                  "Every attempt by the bot to redeem a code for a player of this server, newest first. Filter by code, player or failure reason.",
+                  "Кожна спроба бота активувати код для гравця цього сервера, від найновішої. Фільтруйте за кодом, гравцем або причиною відмови.",
+                )
+              : t(
+                  "Every attempt by the bot to redeem a code for a player, newest first. Filter by code, player or failure reason.",
+                  "Кожна спроба бота активувати код для гравця, від найновішої. Фільтруйте за кодом, гравцем або причиною відмови.",
+                )}
           </p>
         </div>
       </div>
@@ -133,7 +142,7 @@ export function RedemptionsPage() {
         <Empty title={t("No entries", "Записів немає")}>{t("The bot redeemed nothing that matches these filters.", "За такими фільтрами бот нічого не активував.")}</Empty>
       ) : (
         <>
-          <Table label={t("Redemptions", "Активації")} columns={COLUMNS} rows={data.rows} rowKey={(row) => row.id} stale={loading} />
+          <Table label={t("Redemptions", "Активації")} columns={columns} rows={data.rows} rowKey={(row) => row.id} stale={loading} />
           <Pager total={data.total} offset={offset} limit={PAGE} onChange={(value) => change("offset", value ? String(value) : "")} />
         </>
       )}

@@ -9,6 +9,7 @@ import { Link } from "react-router";
 
 import { LANG, t } from "../i18n";
 import { LanguageButton } from "../components/bits";
+import { BrandMark, Drift, Snowfall } from "../components/Winter";
 
 export const CONTACT = "kingshot@anyoneclown.com";
 const UPDATED = { en: "6 December 2026", uk: "6 грудня 2026" };
@@ -74,11 +75,18 @@ const TERMS_EN: Section[] = [
   {
     title: "Gift codes and game accounts",
     body: (
-      <p>
-        The bot enters gift codes on the game's official redemption page with the player ID you gave it. It never asks
-        for, and cannot use, your game password or log in to your account. Whether a code works is decided by the game:
-        the service does not promise any reward, and is not responsible for codes that expire, run out or fail.
-      </p>
+      <>
+        <p>
+          The bot enters gift codes on the game's official redemption page with the player ID you gave it. It never asks
+          for, and cannot use, your game password or log in to your account. Whether a code works is decided by the
+          game: the service does not promise any reward, and is not responsible for codes that expire, run out or fail.
+        </p>
+        <p>
+          A game account is on the list of one Discord server. The people of that server see it and its results on the
+          site. Whoever added it, the managers of that server and the bot's operators can switch its codes off or remove
+          it from the list. There is a limit on how many accounts one member may add and how many one server may hold.
+        </p>
+      </>
     ),
   },
   {
@@ -166,11 +174,18 @@ const TERMS_UK: Section[] = [
   {
     title: "Подарункові коди та ігрові акаунти",
     body: (
-      <p>
-        Бот вводить подарункові коди на офіційній сторінці активації гри з ID гравця, який ви йому дали. Він ніколи не
-        просить і не може використати ваш пароль від гри чи увійти у ваш акаунт. Чи спрацює код, вирішує гра: сервіс не
-        обіцяє жодних нагород і не відповідає за коди, що закінчилися, вичерпалися чи не спрацювали.
-      </p>
+      <>
+        <p>
+          Бот вводить подарункові коди на офіційній сторінці активації гри з ID гравця, який ви йому дали. Він ніколи не
+          просить і не може використати ваш пароль від гри чи увійти у ваш акаунт. Чи спрацює код, вирішує гра: сервіс
+          не обіцяє жодних нагород і не відповідає за коди, що закінчилися, вичерпалися чи не спрацювали.
+        </p>
+        <p>
+          Ігровий акаунт входить до списку одного Discord-сервера. Учасники цього сервера бачать його та його результати
+          на сайті. Вимкнути для нього коди чи вилучити його зі списку може той, хто його додав, менеджери цього сервера
+          й оператори бота. Кількість акаунтів, які може додати один учасник і які вміщує один сервер, обмежена.
+        </p>
+      </>
     ),
   },
   {
@@ -220,9 +235,10 @@ const PRIVACY_EN: Section[] = [
     title: "In short",
     body: (
       <p>
-        The bot keeps what it needs to work: who used it, the game accounts added to it, gift-code results, server
-        settings and a log of translations. It does not sell data, show ads or build profiles. Message text is sent to an
-        AI provider only to translate it or to answer it. You can ask for your data to be deleted at {mail}.
+        The bot keeps what it needs to work: who used it, who is in each server it is in, the game accounts added to it,
+        gift-code results, server settings and a log of translations. It does not sell data, show ads or build profiles.
+        Message text is sent to an AI provider only to translate it or to answer it. You can ask for your data to be
+        deleted at {mail}.
       </p>
     ),
   },
@@ -232,7 +248,15 @@ const PRIVACY_EN: Section[] = [
       <ul>
         <li>
           <b>Your Discord account</b>, when you use a command or the site: user ID, username, display name, avatar, and
-          when you first and last used the bot.
+          when you first and last used the bot. Signing in on the site creates this record (user ID, username and
+          display name) even if the bot had never met you before.
+        </li>
+        <li>
+          <b>Who is in each server</b> the bot is in. For every member who is not a bot, including people who never used
+          the bot, it stores four things: their Discord user ID, the server's ID, whether they manage the bot there, and
+          whether they have Discord's Manage Server or Administrator permission in that server. This is how the bot and
+          the site know whose list you may see and who may change a server's settings. The record is deleted when the
+          person leaves the server or the bot is removed from it.
         </li>
         <li>
           <b>Messages</b>, only in channels where a server manager turned on translation or chat replies, and in messages
@@ -245,13 +269,26 @@ const PRIVACY_EN: Section[] = [
           player uploaded one, who added it and in which server, and the result of every redemption attempt.
         </li>
         <li>
-          <b>Servers</b> the bot is in: name, icon, member count, channel names, the bot's settings there, reminders
-          created there, and daily counts of the commands used.
+          <b>Gift codes</b>: the codes are the game's own and the same for everyone. When a server manager runs a code
+          again, the bot stores when that last happened for that code in that server: a time, not who did it.
         </li>
         <li>
-          <b>On the site</b>: signing in with Discord gives the site only your user ID and name (the “identify” scope);
-          it cannot see your servers, messages or email. A signed session cookie keeps you signed in; your language and
-          theme choice stay in your browser.
+          <b>Servers</b> the bot is in: name, icon, member count, channel names and whether the bot may post in each
+          channel, the server's roles (ID, name, position, colour, whether the role can be mentioned and whether an app
+          manages it), the bot's settings there, reminders created there, and daily counts of the commands used.
+        </li>
+        <li>
+          <b>What you ask the site to do through the bot</b>, such as adding game accounts. Each request is stored with
+          who asked, your name, the server, what you submitted, the result and, while it runs, how far it is. What you
+          submitted is the player IDs you sent; for a server manager it can also be the fields of the settings form, a
+          reminder's text, time and channel, the kingdom and alliance chosen for an import, or the gift code to run
+          again. The request is deleted 7 days after it finishes.
+        </li>
+        <li>
+          <b>On the site</b>: signing in with Discord gives the site only your user ID and name (the “identify” scope).
+          The site does not ask Discord for your servers, messages or email and cannot see them: which servers you can
+          open comes from the bot's own list of members, described above. A signed session cookie keeps you signed in;
+          your language, your theme and the server you opened last stay in your browser.
         </li>
       </ul>
     ),
@@ -261,7 +298,8 @@ const PRIVACY_EN: Section[] = [
     body: (
       <p>
         To run the features you use: translate, answer, remind, look up players, redeem codes and show their results; to
-        keep the limits per server and stop abuse; and to find and fix problems. Nothing is used for advertising.
+        show each server's list only to the people of that server; to keep the limits per member and per server and stop
+        abuse; and to find and fix problems. Nothing is used for advertising.
       </p>
     ),
   },
@@ -282,9 +320,12 @@ const PRIVACY_EN: Section[] = [
           private server of the operator.
         </li>
         <li>
-          <b>Other people</b>: players, codes and redemption results are visible to anyone signed in on the site, as the
-          bot already shows them to members in Discord. Discord accounts, servers, reminders and translations are visible
-          only to the bot's operators.
+          <b>Other people</b>: on the site, the people in a Discord server see the game accounts added in that server
+          and their gift-code results. That server's managers also see which member added each account, the names of
+          the server's channels and roles, and the server's reminders, including the Discord ID and display name of
+          whoever created each one. An account that belongs to no server is seen only by whoever added it. The bot's
+          operators see everything, and only they see the lists of Discord accounts, of all servers and of
+          translations.
         </li>
       </ul>
     ),
@@ -294,8 +335,9 @@ const PRIVACY_EN: Section[] = [
     body: (
       <p>
         Data is kept while the service runs and the data is useful for it. When the bot leaves a server, that server's
-        channels are removed and its name is kept so old records still make sense. Ask at {mail} and your data will be
-        deleted sooner.
+        channels, roles and list of members are removed, and its name is kept so old records still make sense. When you
+        leave a server, the record that you were in it is removed. A request the site handed to the bot is deleted 7
+        days after it finishes. Ask at {mail} and your data will be deleted sooner.
       </p>
     ),
   },
@@ -304,7 +346,10 @@ const PRIVACY_EN: Section[] = [
     body: (
       <ul>
         <li>Don't use translation or chat replies, or ask a server manager to turn them off in a channel.</li>
-        <li>Remove a game account you added, or switch its code redemption off, with the bot's commands.</li>
+        <li>
+          Remove a game account you added, or switch its code redemption off, with the bot's commands or on the site
+          under “My accounts”.
+        </li>
         <li>
           Write to {mail} to see what is stored about you, to correct it or to delete it. Send your Discord user ID or
           player ID with the request.
@@ -336,10 +381,10 @@ const PRIVACY_UK: Section[] = [
     title: "Коротко",
     body: (
       <p>
-        Бот зберігає те, що потрібно для роботи: хто ним користувався, додані ігрові акаунти, результати подарункових
-        кодів, налаштування серверів і журнал перекладів. Дані не продаються, реклами й профілювання немає. Текст
-        повідомлень передається провайдеру штучного інтелекту лише для перекладу чи відповіді. Попросити видалити ваші
-        дані можна на {mail}.
+        Бот зберігає те, що потрібно для роботи: хто ним користувався, хто є на кожному сервері з ботом, додані ігрові
+        акаунти, результати подарункових кодів, налаштування серверів і журнал перекладів. Дані не продаються, реклами
+        й профілювання немає. Текст повідомлень передається провайдеру штучного інтелекту лише для перекладу чи
+        відповіді. Попросити видалити ваші дані можна на {mail}.
       </p>
     ),
   },
@@ -349,7 +394,15 @@ const PRIVACY_UK: Section[] = [
       <ul>
         <li>
           <b>Ваш акаунт Discord</b>, коли ви користуєтеся командою чи сайтом: ID, ім'я користувача, відображуване ім'я,
-          аватар і коли ви вперше й востаннє користувалися ботом.
+          аватар і коли ви вперше й востаннє користувалися ботом. Вхід на сайт створює цей запис (ID, ім'я користувача
+          й відображуване ім'я), навіть якщо бот вас раніше не зустрічав.
+        </li>
+        <li>
+          <b>Хто є на кожному сервері</b>, де є бот. Про кожного учасника, який не є ботом, зокрема про тих, хто ніколи
+          не користувався ботом, зберігаються чотири речі: його ID у Discord, ID сервера, те, чи керує він ботом на
+          цьому сервері, і те, чи має він на цьому сервері право Discord «Керувати сервером» або «Адміністратор». Так
+          бот і сайт знають, чий список вам можна бачити і хто може змінювати налаштування сервера. Запис видаляється,
+          коли людина виходить із сервера або бота з нього вилучають.
         </li>
         <li>
           <b>Повідомлення</b> — лише в каналах, де адміністратор сервера ввімкнув переклад чи відповіді в чаті, і ті, які
@@ -362,13 +415,26 @@ const PRIVACY_UK: Section[] = [
           якщо гравець його завантажив, хто й на якому сервері його додав, і результат кожної спроби активації.
         </li>
         <li>
-          <b>Сервери</b>, де є бот: назва, іконка, кількість учасників, назви каналів, налаштування бота, створені там
-          нагадування і щоденна кількість використаних команд.
+          <b>Подарункові коди</b>: самі коди належать грі й однакові для всіх. Коли менеджер сервера запускає код ще
+          раз, бот зберігає, коли це востаннє сталося з цим кодом на цьому сервері: час, а не те, хто це зробив.
         </li>
         <li>
-          <b>На сайті</b>: вхід через Discord передає сайту лише ваш ID та ім'я (дозвіл «identify»); сайт не бачить ваших
-          серверів, повідомлень чи email. Підписаний cookie сесії тримає вас у системі; вибір мови й теми зберігається у
-          вашому браузері.
+          <b>Сервери</b>, де є бот: назва, іконка, кількість учасників, назви каналів і те, чи може бот писати в кожному
+          з них, ролі сервера (ID, назва, позиція, колір, чи можна роль згадувати і чи керує нею застосунок),
+          налаштування бота, створені там нагадування і щоденна кількість використаних команд.
+        </li>
+        <li>
+          <b>Те, що ви просите сайт зробити через бота</b>, наприклад додати ігрові акаунти. Кожен такий запит
+          зберігається разом із тим, хто просив, вашим іменем, сервером, тим, що ви надіслали, результатом і, поки він
+          виконується, тим, скільки вже зроблено. Надіслане: це ID гравців; для менеджера сервера це можуть бути також
+          поля форми налаштувань, текст, час і канал нагадування, королівство й альянс, обрані для імпорту, або
+          подарунковий код, який треба запустити ще раз. Запит видаляють через 7 днів після завершення.
+        </li>
+        <li>
+          <b>На сайті</b>: вхід через Discord передає сайту лише ваш ID та ім'я (дозвіл «identify»). Сайт не запитує в
+          Discord ваші сервери, повідомлення чи email і не бачить їх: які сервери вам відкриті, він дізнається з
+          власного списку учасників бота, описаного вище. Підписаний cookie сесії тримає вас у системі; вибір мови,
+          теми й сервер, який ви відкривали останнім, зберігаються у вашому браузері.
         </li>
       </ul>
     ),
@@ -378,8 +444,9 @@ const PRIVACY_UK: Section[] = [
     body: (
       <p>
         Щоб працювали функції, якими ви користуєтеся: переклад, відповіді, нагадування, пошук гравців, активація кодів і
-        показ результатів; щоб тримати ліміти на сервер і запобігати зловживанням; щоб знаходити й виправляти проблеми.
-        Нічого не використовується для реклами.
+        показ результатів; щоб список кожного сервера бачили лише люди з цього сервера; щоб тримати ліміти на учасника
+        й на сервер і запобігати зловживанням; щоб знаходити й виправляти проблеми. Нічого не використовується для
+        реклами.
       </p>
     ),
   },
@@ -400,9 +467,11 @@ const PRIVACY_UK: Section[] = [
           власника.
         </li>
         <li>
-          <b>Інші люди</b>: гравців, коди й результати активацій бачить будь-хто, хто увійшов на сайт, — так само, як бот
-          уже показує їх учасникам у Discord. Акаунти Discord, сервери, нагадування й переклади бачать лише оператори
-          бота.
+          <b>Інші люди</b>: на сайті учасники Discord-сервера бачать ігрові акаунти, додані на цьому сервері, і
+          результати подарункових кодів для них. Менеджери цього сервера бачать також, хто з учасників додав кожен
+          акаунт, назви каналів і ролей сервера та нагадування сервера разом з ID у Discord і відображуваним іменем
+          того, хто створив кожне з них. Акаунт, що не належить жодному серверу, бачить лише той, хто його додав.
+          Оператори бота бачать усе, і лише вони бачать списки акаунтів Discord, усіх серверів і перекладів.
         </li>
       </ul>
     ),
@@ -411,9 +480,10 @@ const PRIVACY_UK: Section[] = [
     title: "Скільки зберігається",
     body: (
       <p>
-        Дані зберігаються, поки працює сервіс і вони йому потрібні. Коли бот виходить із сервера, канали цього сервера
-        видаляються, а назва лишається, щоб старі записи були зрозумілими. Напишіть на {mail} — і ваші дані буде
-        видалено раніше.
+        Дані зберігаються, поки працює сервіс і вони йому потрібні. Коли бот виходить із сервера, канали, ролі та
+        список учасників цього сервера видаляються, а назва лишається, щоб старі записи були зрозумілими. Коли ви
+        виходите із сервера, запис про те, що ви там були, видаляється. Запит, який сайт передав боту, видаляють через
+        7 днів після завершення. Напишіть на {mail} — і ваші дані буде видалено раніше.
       </p>
     ),
   },
@@ -422,7 +492,10 @@ const PRIVACY_UK: Section[] = [
     body: (
       <ul>
         <li>Не користуйтеся перекладом чи відповідями в чаті або попросіть адміністратора сервера вимкнути їх у каналі.</li>
-        <li>Вилучіть доданий вами ігровий акаунт або вимкніть для нього активацію кодів командами бота.</li>
+        <li>
+          Вилучіть доданий вами ігровий акаунт або вимкніть для нього активацію кодів командами бота чи на сайті в
+          розділі «Мої акаунти».
+        </li>
         <li>
           Напишіть на {mail}, щоб дізнатися, що про вас зберігається, виправити це чи видалити. Додайте до запиту свій ID
           у Discord або ID гравця.
@@ -464,22 +537,24 @@ export function LegalPage({ doc }: { doc: Doc }) {
 
   return (
     <main className="legal">
-      <header className="legal-bar">
-        <Link to="/" className="brand" aria-label={t("FKA, home", "FKA, на головну")}>
-          <span className="brand-mark" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          FKA
-        </Link>
-        <LanguageButton />
+      <header className="legal-head sky">
+        <Snowfall />
+        <div className="legal-bar">
+          <Link to="/" className="brand" aria-label={t("FKA, home", "FKA, на головну")}>
+            <BrandMark />
+            FKA
+          </Link>
+          <LanguageButton />
+        </div>
+        <div className="legal-title">
+          <h1>{title()}</h1>
+          <p className="legal-updated">
+            {t("Last updated", "Остання зміна")}: {UPDATED[LANG]}
+          </p>
+        </div>
+        <Drift className="legal-drift" />
       </header>
       <article className="legal-body">
-        <h1>{title()}</h1>
-        <p className="legal-updated">
-          {t("Last updated", "Остання зміна")}: {UPDATED[LANG]}
-        </p>
         {sections[LANG].map((section) => (
           <section key={section.title}>
             <h2>{section.title}</h2>

@@ -14,6 +14,7 @@ from db.models import (
     GiftCode,
     GiftCodeAnnouncement,
     GiftCodeRedemption,
+    GiftCodeRerun,
     GuildConfiguration,
     RegisteredPlayer,
     TranslationLog,
@@ -482,7 +483,7 @@ class RegisteredPlayerRepository:
         return players
 
     async def list_by_kingdom(self, kingdom: str) -> list[RegisteredPlayer]:
-        """The roster of a kingdom: every profile stored with that kingdom."""
+        """Every profile stored with a kingdom, whichever server it belongs to (operators)."""
         result = await self._session.execute(
             select(RegisteredPlayer)
             .where(RegisteredPlayer.kingdom == str(kingdom))
@@ -490,17 +491,12 @@ class RegisteredPlayerRepository:
         )
         return list(result.scalars().all())
 
-    async def list_server_roster(self, kingdom: Optional[str], guild_id: Optional[int]) -> list[RegisteredPlayer]:
-        """A server's roster: the profiles added in it plus every profile of its kingdom."""
-        conditions = []
-        if kingdom is not None:
-            conditions.append(RegisteredPlayer.kingdom == str(kingdom))
-        if guild_id is not None:
-            conditions.append(RegisteredPlayer.added_in_guild_id == guild_id)
-        if not conditions:
-            return []
+    async def list_added_in_guild(self, guild_id: int) -> list[RegisteredPlayer]:
+        """A server's roster: the profiles added from it."""
         result = await self._session.execute(
-            select(RegisteredPlayer).where(or_(*conditions)).order_by(RegisteredPlayer.player_id)
+            select(RegisteredPlayer)
+            .where(RegisteredPlayer.added_in_guild_id == guild_id)
+            .order_by(RegisteredPlayer.player_id)
         )
         return list(result.scalars().all())
 
@@ -545,6 +541,35 @@ class RegisteredPlayerRepository:
             )
             changed += int(result.rowcount or 0)
         return changed
+
+    async def set_guild_many(self, player_ids: Sequence[str], guild_id: Optional[int]) -> int:
+        """Move these profiles to a server (None: to no server); returns how many moved."""
+        moved = 0
+        for chunk in _chunks(_unique(str(player_id) for player_id in player_ids)):
+            result = await self._session.execute(
+                update(RegisteredPlayer)
+                .where(RegisteredPlayer.player_id.in_(chunk))
+                .where(
+                    RegisteredPlayer.added_in_guild_id.is_not(None)
+                    if guild_id is None
+                    else or_(
+                        RegisteredPlayer.added_in_guild_id.is_(None), RegisteredPlayer.added_in_guild_id != guild_id
+                    )
+                )
+                .values(added_in_guild_id=guild_id)
+            )
+            moved += int(result.rowcount or 0)
+        return moved
+
+    async def remove_many(self, player_ids: Sequence[str]) -> int:
+        """Take these profiles off the list; returns how many were there."""
+        removed = 0
+        for chunk in _chunks(_unique(str(player_id) for player_id in player_ids)):
+            result = await self._session.execute(
+                delete(RegisteredPlayer).where(RegisteredPlayer.player_id.in_(chunk))
+            )
+            removed += int(result.rowcount or 0)
+        return removed
 
     async def remove(self, player_id: str) -> bool:
         player = await self._get(player_id)
@@ -932,6 +957,38 @@ class GiftCodeAnnouncementRepository:
         result = await self._session.execute(
             delete(GiftCodeAnnouncement).where(GiftCodeAnnouncement.created_at < cutoff)
         )
+        return int(result.rowcount or 0)
+
+
+class GiftCodeRerunRepository:
+    """When each server's manager last ran a finished code again (``gift_code_reruns``)."""
+
+    def __init__(self, session: AsyncSession):
+        self._session = session
+
+    async def last(self, gift_code: str, guild_id: int) -> datetime | None:
+        result = await self._session.execute(
+            select(GiftCodeRerun.rerun_at).where(
+                GiftCodeRerun.gift_code == gift_code, GiftCodeRerun.guild_id == guild_id
+            )
+        )
+        return result.scalar_one_or_none()
+
+    async def mark(self, gift_code: str, guild_id: int, at: datetime | None = None) -> None:
+        """Note that this server's manager ran the code again just now."""
+        at = at or datetime.now(timezone.utc)
+        result = await self._session.execute(
+            select(GiftCodeRerun).where(GiftCodeRerun.gift_code == gift_code, GiftCodeRerun.guild_id == guild_id)
+        )
+        row = result.scalar_one_or_none()
+        if row is None:
+            self._session.add(GiftCodeRerun(gift_code=gift_code, guild_id=guild_id, rerun_at=at))
+        else:
+            row.rerun_at = at
+        await self._session.flush()
+
+    async def delete_older_than(self, cutoff: datetime) -> int:
+        result = await self._session.execute(delete(GiftCodeRerun).where(GiftCodeRerun.rerun_at < cutoff))
         return int(result.rowcount or 0)
 
 

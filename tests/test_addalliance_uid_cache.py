@@ -74,6 +74,9 @@ class FakeRegistryService:
                 outcome.added.append(profile["player_id"])
                 continue
             outcome.already_registered.append(profile["player_id"])
+            # Unless a test says otherwise, the cached accounts are this server's own.
+            if getattr(player, "here", True):
+                outcome.already_here.append(profile["player_id"])
             if not player.enabled:
                 outcome.reenabled.append(profile["player_id"])
         return outcome
@@ -156,9 +159,9 @@ def test_addalliance_uses_cached_uid_without_resolving_profile():
     ]
     embed = interaction.followup.sent_embed
     assert embed.title == "ℹ️ Alliance Already on the Gift-Code List"
-    assert "This server's managers manage the new players in `/giftadmin roster`" in embed.description
+    assert "The new accounts belong to this server: its managers manage them in `/giftadmin roster`" in embed.description
     assert [(field.name, field.value) for field in embed.fields] == [
-        ("Already on the list (1)", "Kept as they are."),
+        ("Already on this server's list (1)", "Kept as they are."),
     ]
 
 
@@ -197,7 +200,7 @@ def test_addalliance_resolves_uncached_uid_and_stores_uid_mapping():
     ]
     embed = interaction.followup.sent_embed
     assert "Added 1 Alliance Member" in embed.title
-    assert "This server's managers manage the new players in `/giftadmin roster`" in embed.description
+    assert "The new accounts belong to this server: its managers manage them in `/giftadmin roster`" in embed.description
     assert [field.name for field in embed.fields] == ["Added (1)"]
 
 
@@ -247,7 +250,7 @@ def test_addalliance_only_resolves_cache_misses():
     }
     embed = interaction.followup.sent_embed
     assert "Added 1 Alliance Member" in embed.title
-    assert [field.name for field in embed.fields] == ["Added (1)", "Already on the list (1)"]
+    assert [field.name for field in embed.fields] == ["Added (1)", "Already on this server's list (1)"]
 
 
 def test_addalliance_switches_a_cached_disabled_player_back_on():
@@ -280,7 +283,25 @@ def test_addalliance_switches_a_cached_disabled_player_back_on():
         }
     ]
     already = interaction.followup.sent_embed.fields[0]
-    assert (already.name, already.value) == ("Already on the list (1)", "Kept as they are (1 re-enabled).")
+    assert (already.name, already.value) == ("Already on this server's list (1)", "Kept as they are (1 re-enabled).")
+
+
+def test_addalliance_says_no_more_of_an_account_on_another_servers_list():
+    elsewhere = SimpleNamespace(
+        player_id="123456789", player_name="Cached Name", kingdom="830", castle_level="30", enabled=False, here=False,
+    )
+    registry = FakeRegistryService(cached_by_uid={"30669791": elsewhere})
+    kingshot = FakeKingshotDataService(
+        alliance_payload={"name": "Test Alliance", "members": [{"uid": 30669791, "rank": 4}]}
+    )
+    interaction = FakeInteraction()
+
+    asyncio.run(build_handler(registry, kingshot)._handle_add_alliance_slash(interaction, aid="83900009", kid=830))
+
+    (field,) = interaction.followup.sent_embed.fields
+    assert field.name == "Already on another list (1)"
+    assert "managed where they were added" in field.value
+    assert "123456789" not in field.value and "Cached Name" not in field.value
 
 
 def test_addalliance_uses_external_governor_ids_only_for_current_roster_uids():

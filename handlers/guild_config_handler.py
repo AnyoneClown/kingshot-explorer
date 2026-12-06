@@ -14,7 +14,15 @@ from handlers.permissions import AccessPolicy, manager_only_command, send_denied
 from handlers.ui import EmbedColors, OwnedView, build_status_embed, edit_panel_message, send_ui_error
 from handlers.update_news_handler import describe_destination
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, GuildConfigurationService, canonical_time_zone
-from services.kingshot_calendar_service import MAX_KINGDOM_NUMBER, CalendarError, KingdomNotTrackedError
+from services.server_settings import (
+    ROLE_NOT_ASSIGNABLE,
+    check_kingdom,
+    may_change_manager_role,
+    parse_kingdom,
+    post_calendar_now,
+    role_is_assignable,
+    update_news_channel_changes,
+)
 from services.translation_languages import (
     MAX_SERVER_LANGUAGES,
     SERVER_LANGUAGES,
@@ -438,29 +446,24 @@ class GuildConfigView(OwnedView):
             interaction, "configure the bot"
         ):
             return
-        value = raw_kingdom.strip().lstrip("#")
-        if not value.isdecimal() or not 1 <= int(value) <= MAX_KINGDOM_NUMBER:
+        kingdom = parse_kingdom(raw_kingdom)
+        if kingdom is None:
             await interaction.response.send_message(
                 "Enter the kingdom number, for example `795`.", ephemeral=True
             )
             return
-        kingdom = int(value)
         await interaction.response.defer()
-        if self._calendar is not None:
-            try:
-                await self._calendar.verify_kingdom(kingdom)
-            except KingdomNotTrackedError:
-                await interaction.followup.send(
-                    f"Kingdom **{kingdom}** is not on the kingshot.net calendar. Check the number; "
-                    "very new kingdoms appear there a little later.",
-                    ephemeral=True,
-                )
-                await self._show(interaction)
-                return
-            except CalendarError:
-                self._warnings.append(
-                    f"kingshot.net is not answering, so kingdom {kingdom} could not be checked. It is saved anyway."
-                )
+        accepted, warning = await check_kingdom(self._calendar, kingdom)
+        if not accepted:
+            await interaction.followup.send(
+                f"Kingdom **{kingdom}** is not on the kingshot.net calendar. Check the number; "
+                "very new kingdoms appear there a little later.",
+                ephemeral=True,
+            )
+            await self._show(interaction)
+            return
+        if warning:
+            self._warnings.append(warning)
         changes = {"kingdom_id": kingdom, "calendar_last_posted_on": None}
         if pending_channel_id:
             changes["calendar_channel_id"] = pending_channel_id
@@ -493,19 +496,10 @@ class GuildConfigView(OwnedView):
 
     async def _post_calendar_now(self) -> None:
         """Post today's calendar once the daily post is fully set up, as a visible check."""
-        if self._calendar is None:
-            return
-        guild_config = await self._settings()
-        if not getattr(guild_config, "calendar_channel_id", None) or not getattr(
-            guild_config, "kingdom_id", None
-        ):
-            return
-        try:
-            posted, message = await self._calendar.post_now(self._guild_id)
-        except Exception:
-            logger.warning("Could not post the calendar for guild %s", self._guild_id, exc_info=True)
-            posted, message = False, "Could not post the calendar right now. I will retry shortly."
-        (self._notes if posted else self._warnings).append(message)
+        result = await post_calendar_now(self._calendar, self._guild_config_service, self._guild_id)
+        if result is not None:
+            posted, message = result
+            (self._notes if posted else self._warnings).append(message)
 
     async def _update(self, interaction: discord.Interaction, **changes) -> None:
         await interaction.response.defer()
@@ -563,18 +557,14 @@ class GuildConfigView(OwnedView):
         row=3,
     )
     async def manager_role_select(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
-        # Holders of the manager role must not be able to hand it to another role:
-        # only Manage Server / Administrator members and bot operators may change it.
-        permissions = getattr(interaction.user, "guild_permissions", None)
-        can_change = self._access.is_super_admin(interaction.user.id) or (
-            getattr(permissions, "manage_guild", False) is True or getattr(permissions, "administrator", False) is True
-        )
-        if not can_change:
+        if not may_change_manager_role(
+            interaction.user, is_operator=self._access.is_super_admin(interaction.user.id)
+        ):
             await send_denied(interaction, "Only members with **Manage Server** can change the bot manager role.")
             return
         role = select.values[0] if select.values else None
-        if role is not None and (getattr(role, "is_default", lambda: False)() or getattr(role, "managed", False)):
-            self._warnings.append("Pick a regular role (not @everyone or a bot/integration role).")
+        if role is not None and not role_is_assignable(role):
+            self._warnings.append(ROLE_NOT_ASSIGNABLE)
             await interaction.response.defer()
             await self._show(interaction)
             return
@@ -646,11 +636,7 @@ class UpdateNewsView(OwnedView):
     )
     async def channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
         channel_id = select.values[0].id if select.values else None
-        changes = {"update_news_channel_id": channel_id}
-        if channel_id:
-            # Picking a channel is asking for the news.
-            changes["update_news_enabled"] = True
-        await self._save(interaction, **changes)
+        await self._save(interaction, **update_news_channel_changes(channel_id))
 
     @discord.ui.button(label="Turn off", style=discord.ButtonStyle.secondary, row=1)
     async def toggle_button(self, interaction: discord.Interaction, button: discord.ui.Button):

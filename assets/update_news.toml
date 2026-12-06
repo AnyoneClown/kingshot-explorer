@@ -33,3 +33,11 @@ text = """
 - **A stronger AI model** answers your questions and translates the chat.
 
 Pictures and reactions work where AI replies are on. Server managers switch them in `/settings` with the `AI Replies` button."""
+
+[[update]]
+id = "2026-12-site-for-your-server"
+title = "Your server's gift-code list, now on a web site"
+text = """
+- **A site for your server.** Sign in with Discord at https://kingshot.anyoneclown.com to see the game accounts added in this server and what each gift code did for them. You can add, pause or remove your own accounts there.
+- **For managers.** On the site you can also manage every account of the server, import an alliance, re-run a code, and change reminders and the bot's settings: the same things as `/giftadmin`, `/reminders` and `/settings`.
+- **Each server keeps its own list.** `/giftadmin roster` and the gift-code summaries now show only the accounts added in this server, not everyone in the kingdom. Codes are still redeemed for every account, as before."""

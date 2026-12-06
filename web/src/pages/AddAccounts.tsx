@@ -1,0 +1,438 @@
+// Adding accounts to a server's list by their player (Governor) IDs. The bot looks each ID up
+// in the game, so the page hands it a job and follows it: POST …/players, then GET
+// …/jobs/{id} every two seconds until it is done or failed (docs/web.md, "Adding accounts").
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+
+import type { AddPlayersResult, JobView, ServerOverview } from "../types";
+import { ApiError, access, send, useJob } from "../api";
+import { Button, Modal, Spinner, TextArea, useToast } from "../components/ui";
+import { num, plural } from "../format";
+import { t } from "../i18n";
+import { tooManyJobs, whyJobFailed } from "../jobs";
+import { useScope } from "../me";
+
+/** The bot takes this many IDs of one request (services/player_enrollment_service.py). */
+const AT_A_TIME = 50;
+/** The API refuses a request with more IDs, or with a longer one. */
+const MOST_IDS = 500;
+const LONGEST_ID = 32;
+
+const accounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
+
+interface Props {
+  /** Start of the server's API addresses: "/servers/<id>". */
+  api: string;
+  open: boolean;
+  onOpen: () => void;
+  onClose: () => void;
+  /** The server's limits and how much of them is used; undefined while loading. */
+  overview: ServerOverview | undefined;
+  /** The list changed (or may have): load it again. */
+  onChanged: () => void;
+  /** A request is with the bot (true) or not any more (false), also while the dialog is closed. */
+  onRunning?: (running: boolean) => void;
+}
+
+/** What the visitor typed, as IDs: split on spaces, commas and new lines, each once. */
+function parse(text: string): { ids: string[]; skipped: string[] } {
+  const ids: string[] = [];
+  const skipped: string[] = [];
+  for (const part of new Set(text.split(/[\s,;]+/).filter(Boolean))) {
+    if (/^[0-9]+$/.test(part) && part.length <= LONGEST_ID) ids.push(part);
+    else skipped.push(part.length > 20 ? `${part.slice(0, 20)}…` : part);
+  }
+  return { ids, skipped };
+}
+
+/** What the general failures mean for this request (the codes are in docs/web.md, "Jobs"). */
+const OWN_FAILURES: Record<string, string> = {
+  bot_unavailable: t(
+    "The bot didn't take this request: it is probably restarting. Nothing was added. Try again in a few minutes.",
+    "Бот не взяв цей запит: імовірно, він перезапускається. Нічого не додано. Спробуйте ще раз за кілька хвилин.",
+  ),
+  timeout: t(
+    "The bot didn't finish in time. Some of the accounts may have been added: the list on the page is loaded again, so look at it, then add the missing ones once more.",
+    "Бот не встиг завершити. Частину акаунтів, можливо, додано: список на сторінці завантажено наново, тож перегляньте його і додайте відсутні ще раз.",
+  ),
+  not_member: t("Discord says you are not in this server any more, so nothing was added.", "За даними Discord вас уже немає на цьому сервері, тож нічого не додано."),
+  not_found: t("The bot is not in this server any more, so nothing was added.", "Бота вже немає на цьому сервері, тож нічого не додано."),
+};
+
+const whyFailed = (job: JobView<AddPlayersResult>): string => whyJobFailed(job, OWN_FAILURES);
+
+/** One line for a toast when the dialog is closed. */
+function summary(result: AddPlayersResult): string {
+  const rest =
+    result.alreadyHere.length +
+    result.alreadyElsewhere.length +
+    result.overLimit.length +
+    result.overServerLimit.length +
+    result.notFound.length +
+    result.unchecked.length +
+    result.invalid.length +
+    result.ignored.length;
+  if (result.selfRegistrationOff) return t("Nothing was added: members can't add accounts on this bot.", "Нічого не додано: на цьому боті учасники не можуть додавати акаунти.");
+  if (result.added.length === 0) return t(`Nothing was added: ${accounts(rest)} could not be.`, `Нічого не додано: не вдалося додати ${accounts(rest)}.`);
+  const added = t(`Added ${accounts(result.added.length)}.`, `Додано: ${accounts(result.added.length)}.`);
+  return rest > 0 ? `${added} ${t(`${num(rest)} were not added.`, `Не додано: ${num(rest)}.`)}` : added;
+}
+
+export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, onRunning }: Props) {
+  const scope = useScope();
+  const toast = useToast();
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
+  const [started, setStarted] = useState<JobView<AddPlayersResult> | null>(null);
+  const { job, lost } = useJob<AddPlayersResult>(started ? `${api}/jobs/${started.id}` : null, started ?? undefined);
+  const { ids, skipped } = useMemo(() => parse(text), [text]);
+
+  const finished = job?.status === "done" || job?.status === "failed" || Boolean(lost);
+  const running = Boolean(started) && !finished;
+  useEffect(() => onRunning?.(running), [running, onRunning]);
+
+  // How long the bot has had the job: a long wait before it starts usually means a restart.
+  const [waited, setWaited] = useState(0);
+  useEffect(() => {
+    if (!running) return;
+    setWaited(0);
+    const timer = setInterval(() => setWaited((seconds) => seconds + 1), 1000);
+    return () => clearInterval(timer);
+  }, [running, started?.id]);
+
+  // The job ended: the list is loaded again, and a closed dialog reports with a toast.
+  const reported = useRef<string | null>(null);
+  const openNow = useRef(open);
+  openNow.current = open;
+  useEffect(() => {
+    if (!started || !finished || reported.current === started.id) return;
+    reported.current = started.id;
+    onChanged();
+    if (job?.status === "failed" && (job.error === "not_member" || job.error === "not_found")) access.doubt();
+    if (openNow.current) return;
+    const details = { action: { label: t("Details", "Докладніше"), onClick: onOpen } };
+    if (job?.status === "done" && job.result) {
+      if (job.result.added.length > 0) toast.good(summary(job.result), details);
+      else toast.bad(summary(job.result), details);
+    } else {
+      toast.bad(lost ?? (job ? whyFailed(job) : ""), details);
+    }
+    // Reported once per job, when it ends.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finished, started?.id]);
+
+  const submit = () => {
+    setSending(true);
+    setRefusal(undefined);
+    send<JobView<AddPlayersResult>>("POST", `${api}/players`, { playerIds: ids })
+      .then(setStarted)
+      .catch((problem: unknown) => {
+        const tooMany = tooManyJobs(problem);
+        if (tooMany) {
+          setRefusal(tooMany);
+        } else if (problem instanceof ApiError && (problem.status === 404 || problem.status === 403)) {
+          setRefusal(t("You can't add accounts to this server any more.", "Ви більше не можете додавати акаунти на цей сервер."));
+        } else {
+          setRefusal(problem instanceof Error ? problem.message : String(problem));
+        }
+      })
+      .finally(() => setSending(false));
+  };
+
+  /** Back to the form, with these IDs typed in (the ones worth sending again). */
+  const again = (next: string[] = []) => {
+    setStarted(null);
+    setRefusal(undefined);
+    setText(next.join("\n"));
+  };
+
+  const close = () => {
+    // A finished result has been read: the next opening starts clean.
+    if (finished) again();
+    onClose();
+  };
+
+  const member = scope.role === "member";
+  const limits = overview?.limits;
+  const ownRoom = member && limits && overview ? Math.max(0, limits.maxOwned - overview.totals.myOwned) : null;
+  const serverRoom = scope.role !== "owner" && limits && overview && limits.serverLimit !== null ? Math.max(0, limits.serverLimit - overview.totals.limitUsed) : null;
+  const cannot = member && limits?.maxOwned === 0;
+
+  let body: ReactNode;
+  let footer: ReactNode;
+
+  if (!started) {
+    body = (
+      <div className="form">
+        {cannot ? (
+          <p className="form-notice warn">
+            {t(
+              "On this bot members can't add accounts themselves. Ask a manager of your server to add yours.",
+              "На цьому боті учасники не можуть самі додавати акаунти. Попросіть менеджера свого сервера додати ваш.",
+            )}
+          </p>
+        ) : (
+          <>
+            <TextArea
+              label={t("Player IDs", "ID гравців")}
+              hint={t(
+                "The Governor ID from the game: tap your avatar, the number is under your name. Several at once: separate them with spaces, commas or new lines.",
+                "ID правителя з гри: натисніть на свій аватар, число під іменем. Кілька одразу: розділіть пробілами, комами або новими рядками.",
+              )}
+              error={
+                ids.length > MOST_IDS
+                  ? t(`One request takes up to ${MOST_IDS} IDs; this is ${num(ids.length)}.`, `Один запит приймає до ${MOST_IDS} ID; тут ${num(ids.length)}.`)
+                  : skipped.length > 0
+                    ? t(`Not player IDs, they will be left out: ${skipped.slice(0, 6).join(", ")}${skipped.length > 6 ? "…" : ""}`, `Це не ID гравців, їх буде пропущено: ${skipped.slice(0, 6).join(", ")}${skipped.length > 6 ? "…" : ""}`)
+                    : undefined
+              }
+              rows={4}
+              inputMode="text"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="12345678"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              data-autofocus=""
+            />
+            {ids.length > AT_A_TIME && ids.length <= MOST_IDS && (
+              <p className="form-notice">
+                {t(
+                  `The bot takes ${AT_A_TIME} IDs at a time: the first ${AT_A_TIME} are added now, and the dialog will offer the rest after.`,
+                  `Бот бере по ${AT_A_TIME} ID за раз: перші ${AT_A_TIME} буде додано зараз, решту діалог запропонує після цього.`,
+                )}
+              </p>
+            )}
+            {ownRoom !== null && limits && overview && (
+              <p className={ownRoom === 0 ? "form-notice warn" : "form-notice"}>
+                {ownRoom === 0
+                  ? t(
+                      `You have added ${accounts(overview.totals.myOwned)}, and a member may add ${num(limits.maxOwned)}, counted over all servers. Remove one you no longer need, or ask a manager to add this one.`,
+                      `Ви додали ${accounts(overview.totals.myOwned)}, а учасник може додати ${num(limits.maxOwned)}, разом на всіх серверах. Вилучіть непотрібний або попросіть менеджера додати цей.`,
+                    )
+                  : t(
+                      `You can add ${num(ownRoom)} more: a member may add ${accounts(limits.maxOwned)}, counted over all servers, and you have ${num(overview.totals.myOwned)}.`,
+                      `Ви можете додати ще ${num(ownRoom)}: учасник може додати ${accounts(limits.maxOwned)}, разом на всіх серверах, а у вас ${num(overview.totals.myOwned)}.`,
+                    )}
+              </p>
+            )}
+            {serverRoom !== null && limits && (ownRoom === null || serverRoom < ownRoom || serverRoom === 0) && (
+              <p className={serverRoom === 0 ? "form-notice warn" : "form-notice"}>
+                {serverRoom === 0
+                  ? t(
+                      `This server's list is full: ${accounts(limits.serverLimit ?? 0)}. Remove accounts nobody plays any more to make room.`,
+                      `Список цього сервера заповнено: ${accounts(limits.serverLimit ?? 0)}. Щоб звільнити місце, вилучіть акаунти, якими вже не грають.`,
+                    )
+                  : t(`This server's list has room for ${num(serverRoom)} more.`, `У списку цього сервера є місце ще на ${num(serverRoom)}.`)}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    );
+    footer = (
+      <>
+        {refusal && (
+          <span className="modal-error" role="alert">
+            {refusal}
+          </span>
+        )}
+        <Button disabled={sending} onClick={close}>
+          {t("Cancel", "Скасувати")}
+        </Button>
+        {!cannot && (
+          <Button variant="primary" busy={sending} disabled={ids.length === 0 || ids.length > MOST_IDS} onClick={submit}>
+            {ids.length > 1 ? t(`Add ${accounts(Math.min(ids.length, AT_A_TIME))}`, `Додати: ${accounts(Math.min(ids.length, AT_A_TIME))}`) : t("Add account", "Додати акаунт")}
+          </Button>
+        )}
+      </>
+    );
+  } else if (!finished) {
+    const sent = Math.min(ids.length, AT_A_TIME);
+    body = (
+      <div className="job" role="status">
+        <Spinner size={22} />
+        <div>
+          <strong>
+            {job?.status === "running"
+              ? t(`The bot is looking up ${accounts(sent)} in the game…`, `Бот шукає у грі: ${accounts(sent)}…`)
+              : t("Waiting for the bot to take the request…", "Чекаю, поки бот візьме запит…")}
+          </strong>
+          <p>
+            {job?.status !== "running" && waited >= 8
+              ? t(
+                  "This is taking longer than usual: the bot may be restarting. If it doesn't answer within two minutes, the request stops by itself and nothing is added.",
+                  "Це триває довше, ніж зазвичай: можливо, бот перезапускається. Якщо він не відповість за дві хвилини, запит зупиниться сам і нічого не буде додано.",
+                )
+              : t(
+                  "Usually a few seconds, about one per ID. You can close this window: the result will show up here on the page.",
+                  "Зазвичай кілька секунд, приблизно одна на ID. Це вікно можна закрити: результат з'явиться тут, на сторінці.",
+                )}
+          </p>
+        </div>
+      </div>
+    );
+    footer = <Button onClick={onClose}>{t("Close and keep going", "Закрити і продовжити")}</Button>;
+  } else if (job?.status === "done" && job.result) {
+    const result = job.result;
+    const retry = [...result.unchecked, ...result.ignored];
+    body = <Result result={result} />;
+    footer = (
+      <>
+        {retry.length > 0 ? (
+          <Button onClick={() => again(retry)}>{t(`Try the other ${num(retry.length)}`, `Спробувати решту: ${num(retry.length)}`)}</Button>
+        ) : (
+          <Button onClick={() => again()}>{t("Add more", "Додати ще")}</Button>
+        )}
+        <Button variant="primary" onClick={close} data-autofocus="">
+          {t("Done", "Готово")}
+        </Button>
+      </>
+    );
+  } else {
+    body = (
+      <div className="job failed" role="alert">
+        <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="6.2" />
+          <path d="M8 4.6v4M8 11.2v.2" />
+        </svg>
+        <div>
+          <strong>
+            {job?.error === "timeout" || lost
+              ? t("The bot's answer didn't arrive", "Відповідь бота не надійшла")
+              : t("The accounts were not added", "Акаунти не додано")}
+          </strong>
+          <p>{lost ?? (job ? whyFailed(job) : "")}</p>
+        </div>
+      </div>
+    );
+    footer = (
+      <>
+        <Button onClick={close}>{t("Close", "Закрити")}</Button>
+        <Button variant="primary" onClick={() => again(ids)} data-autofocus="">
+          {t("Try again", "Спробувати ще раз")}
+        </Button>
+      </>
+    );
+  }
+
+  return (
+    <Modal open={open} wide title={t("Add accounts to this server's list", "Додати акаунти до списку цього сервера")} onClose={() => !sending && close()} footer={footer}>
+      {body}
+    </Modal>
+  );
+}
+
+/** What became of each ID: every one the visitor sent is in exactly one group. */
+function Result({ result }: { result: AddPlayersResult }) {
+  const scope = useScope();
+  if (result.selfRegistrationOff) {
+    return (
+      <p className="form-notice warn">
+        {t(
+          "Nothing was added: on this bot members can't add accounts themselves. Ask a manager of your server.",
+          "Нічого не додано: на цьому боті учасники не можуть самі додавати акаунти. Зверніться до менеджера свого сервера.",
+        )}
+      </p>
+    );
+  }
+  return (
+    <div className="outcome">
+      {result.added.length > 0 && (
+        <section className="outcome-group good">
+          <h3>{t(`Added: ${num(result.added.length)}`, `Додано: ${num(result.added.length)}`)}</h3>
+          <ul>
+            {result.added.map((player) => (
+              <li key={player.playerId}>
+                <span className="primary">{player.name ?? t("No name", "Без імені")}</span>
+                <span className="sub">
+                  ID {player.playerId}
+                  {player.kingdom ? t(`, kingdom ${player.kingdom}`, `, королівство ${player.kingdom}`) : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p>
+            {result.catchingUp
+              ? t("The bot is redeeming the codes that are valid now for them.", "Бот уже активує для них коди, чинні зараз.")
+              : t("The bot will redeem every new code for them.", "Бот активуватиме для них кожен новий код.")}
+            {result.ownedAfter !== null && result.maxOwned !== null
+              ? ` ${t(`You have now added ${num(result.ownedAfter)} of ${num(result.maxOwned)}.`, `Тепер ви додали ${num(result.ownedAfter)} з ${num(result.maxOwned)}.`)}`
+              : ""}
+          </p>
+        </section>
+      )}
+      <Group
+        ids={result.alreadyHere}
+        title={t("Already on this server's list", "Уже у списку цього сервера")}
+        note={t("Nothing to do: the bot redeems codes for them if they are switched on.", "Нічого робити не треба: бот активує для них коди, якщо їх увімкнено.")}
+      />
+      <Group
+        tone="warn"
+        ids={result.alreadyElsewhere}
+        title={t("Already on another list", "Уже в іншому списку")}
+        note={t(
+          "An account can be on one list only, and this one was added from another Discord server or before lists belonged to servers. Codes are redeemed for it all the same. If it should be on this server's list, whoever added it can remove it there and add it here, or the bot's owner can move it.",
+          "Акаунт може бути лише в одному списку, а цей додано з іншого Discord-сервера або до того, як списки стали належати серверам. Коди для нього активуються так само. Якщо він має бути у списку цього сервера, той, хто його додав, може вилучити його там і додати тут, або власник бота може його перенести.",
+        )}
+      />
+      <Group
+        tone="warn"
+        ids={result.overLimit}
+        title={t("Over your limit", "Понад ваш ліміт")}
+        note={
+          result.maxOwned !== null
+            ? t(
+                `A member may add ${accounts(result.maxOwned)}, counted over all servers. Remove one you no longer need, or ask a manager of this server to add these.`,
+                `Учасник може додати ${accounts(result.maxOwned)}, разом на всіх серверах. Вилучіть непотрібний або попросіть менеджера цього сервера додати ці.`,
+              )
+            : undefined
+        }
+      />
+      <Group
+        tone="warn"
+        ids={result.overServerLimit}
+        title={t("No room on this server's list", "У списку цього сервера немає місця")}
+        note={
+          result.serverLimit !== null
+            ? t(
+                `The limit of the list is ${accounts(result.serverLimit)}. ${scope.role === "member" ? "A manager can remove" : "Remove"} accounts nobody plays any more to make room.`,
+                `Ліміт списку: ${accounts(result.serverLimit)}. Щоб звільнити місце, ${scope.role === "member" ? "менеджер може вилучити" : "вилучіть"} акаунти, якими вже не грають.`,
+              )
+            : undefined
+        }
+      />
+      <Group
+        tone="bad"
+        ids={result.notFound}
+        title={t("Not found in the game", "Не знайдено у грі")}
+        note={t("The game has no player with such an ID. Check the number in the game's profile.", "У грі немає гравця з таким ID. Перевірте число у профілі гри.")}
+      />
+      <Group
+        tone="bad"
+        ids={result.unchecked}
+        title={t("Not checked", "Не перевірено")}
+        note={t("The game stopped answering the bot before it got to these. Nothing is wrong with the IDs: try them again in a few minutes.", "Гра перестала відповідати боту раніше, ніж він дійшов до цих. З ID усе гаразд: спробуйте їх ще раз за кілька хвилин.")}
+      />
+      <Group tone="bad" ids={result.invalid} title={t("Not player IDs", "Це не ID гравців")} note={t("A player ID is a number.", "ID гравця: це число.")} />
+      <Group
+        ids={result.ignored}
+        title={t("Not sent yet", "Ще не надіслано")}
+        note={t(`The bot takes ${AT_A_TIME} IDs at a time. Send these next.`, `Бот бере по ${AT_A_TIME} ID за раз. Надішліть ці наступними.`)}
+      />
+    </div>
+  );
+}
+
+export function Group({ ids, title, note, tone }: { ids: string[]; title: string; note?: string; tone?: "warn" | "bad" }) {
+  if (ids.length === 0) return null;
+  return (
+    <section className={tone ? `outcome-group ${tone}` : "outcome-group"}>
+      <h3>
+        {title}: {num(ids.length)}
+      </h3>
+      <p className="outcome-ids">{ids.join(", ")}</p>
+      {note && <p>{note}</p>}
+    </section>
+  );
+}

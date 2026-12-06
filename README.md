@@ -11,7 +11,7 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   command. `/gift` opens it privately; `/giftadmin panel` posts it permanently in a channel.
 - Multi-server ready: per-server settings in `/settings` (the server's kingdom, the
   gift-code channel, daily event calendar, timezone, bot manager role) and one gift-code list
-  shared by all servers, shown to each server as the roster of its kingdom.
+  redeemed for all servers, of which each server sees and manages the accounts added in it.
 - Picture cards instead of walls of text: the event calendar, gift-code results, KvK
   history, KvK comparison, the prep dossier's rankings, the scout report, the
   `/leaderboard` rankings and the
@@ -54,7 +54,7 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
 - Player info lookups with a hero and governor gear/charm card, plus KVK history,
   comparisons and a KvK prep dossier.
 - Gift code polling and auto-redemption for registered players.
-- Searchable kingdom rosters for managers, with enabled/disabled filters.
+- A searchable roster of the server's accounts for managers, with enabled/disabled filters.
 - Scout reports (top players with their Arena lineups) and KvK history as picture cards,
   without controls.
 - Accounts added later get the codes that are still active.
@@ -78,26 +78,38 @@ Gift code support includes:
   accounts added by its members and managers; accounts over that limit (older data)
   are left out of redemption. What the bot operators (`ADMIN_USER_IDS`) add is not
   counted.
-- Each account remembers the server it was added from: that server's managers can
-  pause or remove it in `/giftadmin roster`, which also lists, read-only, the accounts
-  of the server's kingdom added elsewhere.
+- An account belongs to the server it was added from (`added_in_guild_id`). People of a
+  server see that server's accounts and nobody else's, in Discord and on the
+  [web site](docs/web.md): a member manages the accounts they added, a manager all of the
+  server's, a bot operator everything. An account without a server (added before servers
+  were recorded) is seen by whoever added it and by the bot operators, who can give it
+  to a server on the web site.
 - Members manage their own accounts in one place: **My accounts** on the panel lists
   them with the result of the three latest codes and has **Add account**,
   **Pause** / **Resume** and **Remove** (with confirmation).
-- Kingdom rosters for managers. `/giftadmin roster` shows the accounts of the kingdom
-  chosen in the server's `/settings`, whoever added them and from whichever server; two
-  servers of the same kingdom see the same roster. A server without a kingdom is asked to
-  set one. Bot operators can open any kingdom with `/giftadmin roster kingdom:<n>`.
-- Who may remove or pause an account: the user who added it, the managers of a
-  server set to the account's kingdom, and bot operators. Managers also get a **Roster
-  health** report for their kingdom: how many of its players recent codes reached, and
-  players whose redemptions keep failing permanently, with a one-click **Disable these**.
+- Server rosters for managers. `/giftadmin roster` shows the accounts added in this
+  server, whoever of its members added them. Two servers of the same kingdom have two
+  rosters; the kingdom chosen in `/settings` plays no part. Bot operators can also open
+  every account of a kingdom, from any server, with `/giftadmin roster kingdom:<n>`.
+- Who may remove or pause an account: the user who added it, the managers of the server
+  it was added from, and bot operators (`services/server_roles.py`, the same rule on the
+  web site). Managers also get a **Roster health** report for their server: how many of
+  its players recent codes reached, and players whose redemptions keep failing
+  permanently, with a one-click **Disable these**.
+- An account is on the list once. Adding one that is already there says "already on this
+  server's list" or "already on another list", and nothing more about the other list.
+  The same player under another Governor ID (the game's uid matches) counts as already
+  there too. An account of another server is left exactly as it is: adding or importing
+  it elsewhere neither renames it, nor refreshes it, nor switches it on.
 - Polling the upstream gift code source every minute (with back-off on network errors).
   Discovery runs independently of redemption, so a new code is recorded even while
   another code is being redeemed. Members can also send in a code with **Submit a code**
   on the panel: it is checked with up to three accounts (the member's own first) and, if
   it works, queued for everyone; one submission per member per minute. Managers do the
-  same with `/giftadmin redeem`, without the rate limit.
+  same with `/giftadmin redeem`, without the rate limit. A finished code is run again by
+  a server's managers at most once an hour (each server has its own hour; the time is
+  stored per code and server, so it survives a restart and the web site shows a server
+  when its next run is allowed, and nothing about another server's).
 - One kind of run and one kind of report. Every redemption goes through the automatic
   pipeline and ends as the summary card in the gift-code channel; there is no separate
   manual job.
@@ -109,9 +121,11 @@ Gift code support includes:
   running gets one more pass when that run ends.
 - Running a code again. When a manager enters a code the bot already finished
   (`/giftadmin redeem`, or **Submit a code**), it is redeemed for the enabled accounts
-  that do not have it, including those whose earlier failure looked final; the
-  manager's server gets a fresh summary in its gift-code channel. Members who enter a
-  known code are told the bot already has it.
+  that do not have it. The manager is told how many of the server's accounts that is,
+  the server's accounts whose earlier failure looked final are tried again, and the
+  server gets a fresh summary in its gift-code channel (a bot operator's re-run does
+  this for every account). One re-run per code per hour for each server. Members
+  who enter a known code are told the bot already has it.
 - The summary posted after an automatic run carries a result card (picture): share of
   accounts that have the reward, counts of received / already had it / rejected / invalid
   ID, and the same split per kingdom (the five largest; the rest folded into one row).
@@ -139,14 +153,15 @@ Gift code support includes:
   it has no expiry date. Entering a code is refused while the bot is shutting down.
 - Accounts that keep failing are paused. After a completed run, an account whose
   Governor ID or kingdom was rejected on at least 3 of the last 5 codes (including the
-  current one) and that none of them reached is disabled. The gift-code channels of
-  the servers set to its kingdom and the bot operators (by DM) get the list; a manager
-  of that kingdom re-enables the account in `/giftadmin roster`, or the owner presses
-  **Resume** under **My accounts**, after fixing the ID.
+  current one) and that none of them reached is disabled. The gift-code channel of
+  the server each account was added from gets that server's list, and the bot operators
+  (by DM) the whole one; a manager of that server re-enables the account in
+  `/giftadmin roster`, or the owner presses **Resume** under **My accounts**, after
+  fixing the ID.
 - One job per code: runs and the check of an entered code share a guard, so a code is
   never redeemed twice concurrently.
 - Posting summary embeds when at least one auto-redemption succeeds: each server's
-  summary (the players of its kingdom; every player when the server has no kingdom)
+  summary (the accounts added in that server; a server with none gets no summary)
   goes to the gift-code channel set in `/settings`, and
   the legacy `AUTO_REDEEM_CHANNELS` receive the global summary (a legacy channel that a
   server also chose in `/settings` gets only that server's summary). While at least a
@@ -227,14 +242,22 @@ translation otherwise. After that the role is not used and can be deleted.
 The bot uses three access levels, enforced by `handlers/permissions.py`:
 
 - **Bot operators** (`ADMIN_USER_ID` / `ADMIN_USER_IDS`) can do everything, including
-  managing the gift-code roster of any kingdom.
+  managing the gift-code accounts of every server.
 - **Server managers** manage the bot inside one server: members with **Manage Server**
   or **Administrator**, members with the bot manager role chosen in `/settings`, and
   bot operators. They configure the server, create/edit/cancel reminders, start/stop
   alliance tracking, import alliances, run redemptions (for everyone on the shared
-  list) and manage the gift-code accounts of the server's kingdom.
+  list) and manage the gift-code accounts added in their server.
 - **Members** use everything else: lookups, reports, translation, AI replies, and
   enrolling a few of their own accounts for gift codes.
+
+The [web site](docs/web.md) has the same three levels (there called owner, manager and
+member). The bot writes who is in each server and who manages it into the database;
+both sides decide "manager" with one function, `services/server_roles.py`. A server's
+managers can also do there what `/settings`, `/reminders`, `/giftadmin import` and a
+re-run with `/giftadmin redeem` do in Discord: the site hands each request to the bot,
+which checks the manager against Discord again and runs the same rules
+(`services/server_settings.py`, `services/reminder_rules.py`, the gift-code handler).
 
 Manager-only slash commands are hidden from members by default
 (`default_permissions(manage_guild=True)`); a server can expose them to the manager
@@ -264,8 +287,10 @@ Docker uses one Compose file with three services:
   gracefully on `docker stop` (SIGTERM, 30 s grace period): background jobs stop,
   gift-code progress is saved and connections close.
 - `web` runs the web site and its API from the same image on `127.0.0.1:8100`
-  ([docs/web.md](docs/web.md)). Visitors sign in with Discord: bot operators are its
-  admins, everyone else may only look. Until the `WEB_DISCORD_*` settings and
+  ([docs/web.md](docs/web.md)). Visitors sign in with Discord and see the servers they
+  share with the bot: a member manages the gift-code accounts they added, a manager all
+  of the server's plus the server's settings, reminders, alliance import and code
+  re-runs, a bot operator everything. Until the `WEB_DISCORD_*` settings and
   `WEB_PUBLIC_URL` are set, nobody can sign in.
 
 Container logs are rotated by Docker (`json-file`, 10 MB × 3 files per container) and
@@ -323,8 +348,8 @@ Gift code related commands:
   MightPulse's public kingdom view; AIDs remain the choice values and appear as fallback
   labels when names are unavailable). Governor IDs come from the roster, the local UID
   cache, the optional key-protected MightPulse roster (`MIGHTPULSE_API_KEY`) or player profiles.
-- `/giftadmin roster` (managers) browses the accounts of this server's kingdom (operators:
-  `kingdom:<n>` for another kingdom): name/ID search, enabled/disabled filter,
+- `/giftadmin roster` (managers) browses the accounts added in this server (operators:
+  `kingdom:<n>` for every account of a kingdom): name/ID search, enabled/disabled filter,
   **Enable/Disable**, **Remove** and **Roster health**.
 
 Gift-code redemption normally uses each Governor ID's kingdom cached in the database.

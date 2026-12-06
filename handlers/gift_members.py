@@ -6,8 +6,9 @@ Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 
 import logging
 import time
-from datetime import datetime
-from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, List, Sequence
 
 import discord
 
@@ -25,6 +26,7 @@ from services.gift_redemption_service import (
     is_global_code_rejection,
     is_retryable_result,
 )
+from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
 from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from handlers.gift_common import (
     ACCOUNT_ERROR_HINTS,
@@ -40,6 +42,25 @@ if TYPE_CHECKING:
     from handlers.gift_code_handler import GiftCodeHandler
 
 logger = logging.getLogger(__name__)
+
+
+RERUN_QUEUED, RERUN_NOT_NEEDED, RERUN_TOO_SOON, RERUN_UNAVAILABLE = "queued", "not_needed", "too_soon", "unavailable"
+# For a request that names the code (the web site): the bot does not have it, it is
+# being redeemed for everyone right now, or somebody is checking it this moment.
+RERUN_UNKNOWN, RERUN_RUNNING, RERUN_BUSY = "unknown", "running", "busy"
+
+
+@dataclass(frozen=True)
+class CodeRerun:
+    """What became of a manager's request to run a finished code again."""
+
+    status: str
+    # Enabled accounts in the asker's view (their server's; every account for an operator)
+    # without the code, and all of them.
+    missing: int = 0
+    total: int = 0
+    # With RERUN_TOO_SOON: how long until a manager may run this code again.
+    wait_seconds: float = 0.0
 
 
 class MyAccountsView(OwnedView):
@@ -138,7 +159,7 @@ class GiftMembersMixin:
     # An entered code is checked with at most this many accounts before it is queued.
     PROBE_ACCOUNTS = 3
     # How often a server manager may run a finished code again (operators: any time).
-    MANAGER_RERUN_INTERVAL_SECONDS = 3600
+    MANAGER_RERUN_INTERVAL_SECONDS = MANAGER_RERUN_INTERVAL_SECONDS
     MY_ACCOUNTS_CODES = 3
     MY_ACCOUNTS_LISTED = 10
     ACTIVE_CODES_LISTED = 20
@@ -519,9 +540,14 @@ class GiftMembersMixin:
             owned_ids = {
                 str(entry.player_id) for entry in await self._player_registry_service.list_owned_entries(interaction.user.id)
             }
-            probe_players = sorted(targets, key=lambda player: str(player.player_id) not in owned_ids)[
-                : self.PROBE_ACCOUNTS
-            ]
+            # ...then accounts of this server, before anyone else's.
+            probe_players = sorted(
+                targets,
+                key=lambda player: (
+                    str(player.player_id) not in owned_ids,
+                    getattr(player, "added_in_guild_id", None) != guild_id,
+                ),
+            )[: self.PROBE_ACCOUNTS]
 
             if self._closing:
                 # Shutdown began during the awaits above; a probe now would use closed clients.
@@ -582,9 +608,15 @@ class GiftMembersMixin:
             own_note = ""
             if str(probe_player.player_id) in owned_ids and result.get("status_category") == STATUS_SUCCESS:
                 own_note = " Your account already received it."
+            # A server is told about its own accounts only; the list as a whole is the operators'.
+            if self._access.is_super_admin(interaction.user.id):
+                reach = f"for {len(targets)} account(s)"
+            else:
+                here = sum(1 for player in targets if getattr(player, "added_in_guild_id", None) == guild_id)
+                reach = f"for everyone on the gift-code list, {here} account(s) of this server among them"
             await reply(
                 "✅ Code Accepted — Thank You!",
-                f"`{safe_code}` works.{own_note} It is now being redeemed for {len(targets)} account(s). "
+                f"`{safe_code}` works.{own_note} It is now being redeemed {reach}. "
                 + await self._summary_place(guild_id),
                 EmbedColors.SUCCESS,
             )
@@ -615,58 +647,143 @@ class GiftMembersMixin:
             )
             return
 
-        targets = await self._player_registry_service.get_auto_redeem_targets()
-        redeemed = await self._gift_code_service.get_redeemed_players(None, gift_code)
-        missing = [player for player in targets if str(player.player_id) not in redeemed]
-        if not missing:
+        is_operator = self._access.is_super_admin(interaction.user.id)
+        rerun = await self.rerun_known_code(code_row, guild_id, is_operator=is_operator)
+        whose = "on the gift-code list" if is_operator else "of this server"
+        if rerun.status == RERUN_NOT_NEEDED and not rerun.total:
+            await reply(
+                "ℹ️ No Accounts to Redeem For",
+                f"No enabled account {whose} is waiting for `{safe_code}`. Add Governor IDs with **Add my ID** in `/gift`.",
+                EmbedColors.INFO,
+            )
+        elif rerun.status == RERUN_NOT_NEEDED:
             await reply(
                 "✅ Everyone Already Has This Code",
-                f"All {len(targets)} enabled account(s) on the gift-code list have `{safe_code}`.",
+                f"All {rerun.total} enabled account(s) {whose} have `{safe_code}`.",
                 EmbedColors.SUCCESS,
             )
-            return
-        key = CodeJobGuard.key(gift_code)
-        is_operator = self._access.is_super_admin(interaction.user.id)
-        last_rerun = self._last_manager_rerun.get(key)
-        if not is_operator and last_rerun is not None:
-            wait = self.MANAGER_RERUN_INTERVAL_SECONDS - (time.monotonic() - last_rerun)
-            if wait > 0:
-                # Every server shares one queue: one manager re-running codes over and
-                # over would hold up new codes for everyone else.
-                await reply(
-                    "⏳ Ran Recently",
-                    f"`{safe_code}` was run again less than an hour ago. "
-                    f"Try again in about {max(1, round(wait / 60))} minute(s).",
-                    EmbedColors.WARNING,
-                )
-                return
-
-        if self._closing or not await self._reopen_code(code_row):
+        elif rerun.status == RERUN_TOO_SOON:
+            await reply(
+                "⏳ Ran Recently",
+                f"`{safe_code}` was run again less than an hour ago. "
+                f"Try again in about {max(1, round(rerun.wait_seconds / 60))} minute(s).",
+                EmbedColors.WARNING,
+            )
+        elif rerun.status == RERUN_UNAVAILABLE:
             await reply(
                 "⚠️ Could Not Run the Code Again",
                 "The code could not be queued right now. Try again in a minute.",
                 EmbedColors.WARNING,
             )
-            return
-        # The first pass also retries accounts whose earlier failure looked final (a
-        # fixed Governor ID, a Town Center that has grown since).
-        self._retry_failed.add(key)
+        else:
+            logger.info("User %s reopened gift code '%s' from guild %s", interaction.user.id, gift_code, guild_id)
+            minutes = max(1, round(rerun.missing * MIN_REQUEST_INTERVAL_SECONDS / 60))
+            await reply(
+                "🎁 Running the Code Again",
+                f"`{safe_code}` is being redeemed for the {rerun.missing} of {rerun.total} enabled account(s) "
+                f"{whose} that do not have it yet — about {minutes} minute(s). " + await self._summary_place(guild_id),
+                EmbedColors.SUCCESS,
+            )
+
+    async def rerun_known_code(self, code_row: Any, guild_id: int, *, is_operator: bool) -> "CodeRerun":
+        """Run a finished code again for a server's accounts that do not have it (managers).
+
+        The run itself is the ordinary automatic one and covers every account without a
+        stored result, as any run does. What belongs to the server that asked: the
+        count it is told, a second try for its accounts whose earlier failure looked
+        final (a fixed Governor ID, a Town Center that has grown since), and a fresh
+        summary in its channel. An operator's re-run does all of that for every account.
+        """
+        gift_code = str(code_row.code)
+        targets = await self._player_registry_service.get_auto_redeem_targets()
         if not is_operator:
-            self._last_manager_rerun[key] = time.monotonic()
+            targets = [player for player in targets if getattr(player, "added_in_guild_id", None) == guild_id]
+        redeemed = await self._gift_code_service.get_redeemed_players(None, gift_code)
+        missing = [player for player in targets if str(player.player_id) not in redeemed]
+        if not missing:
+            return CodeRerun(RERUN_NOT_NEEDED, total=len(targets))
+        key = CodeJobGuard.key(gift_code)
+        if not is_operator:
+            wait = await self._manager_rerun_wait(key, gift_code, guild_id)
+            if wait > 0:
+                # Every server shares one queue: a server re-running a code over and
+                # over would hold up new codes for everyone else. The hour is the
+                # server's own, so it neither waits for another server nor shows it
+                # when it ran the code.
+                return CodeRerun(RERUN_TOO_SOON, missing=len(missing), total=len(targets), wait_seconds=wait)
+        if self._closing or not await self._reopen_code(code_row):
+            return CodeRerun(RERUN_UNAVAILABLE, missing=len(missing), total=len(targets))
+        # None stands for every server: an operator's re-run retries everyone.
+        self._retry_failed.setdefault(key, set()).add(None if is_operator else guild_id)
+        if not is_operator:
+            self._last_manager_rerun[(key, guild_id)] = time.monotonic()
+            await self._remember_manager_rerun(gift_code, guild_id)
         self._rerun_guilds.setdefault(key, set()).add(guild_id)
         channel_id = await self._gift_channel_id(guild_id)
         if channel_id:
             # This server gets a fresh summary instead of an edit of the original one.
             (await self._load_announcements(gift_code)).pop(channel_id, None)
         self._ensure_pending_worker()
-        logger.info("User %s reopened gift code '%s' from guild %s", interaction.user.id, gift_code, guild_id)
-        minutes = max(1, round(len(missing) * MIN_REQUEST_INTERVAL_SECONDS / 60))
-        await reply(
-            "🎁 Running the Code Again",
-            f"`{safe_code}` is being redeemed for the {len(missing)} of {len(targets)} enabled account(s) "
-            f"that do not have it yet — about {minutes} minute(s). " + await self._summary_place(guild_id),
-            EmbedColors.SUCCESS,
-        )
+        return CodeRerun(RERUN_QUEUED, missing=len(missing), total=len(targets))
+
+    async def _manager_rerun_wait(self, key: str, gift_code: str, guild_id: int) -> float:
+        """Seconds until this server's managers may run the code again (0: now).
+
+        The server's last run is known from memory and from the database: the stored
+        time survives a restart and is what the web site shows.
+        """
+        wait = 0.0
+        last_rerun = self._last_manager_rerun.get((key, guild_id))
+        if last_rerun is not None:
+            wait = self.MANAGER_RERUN_INTERVAL_SECONDS - (time.monotonic() - last_rerun)
+        stored = None
+        read = getattr(self._gift_code_service, "get_manager_rerun", None)
+        if callable(read):
+            try:
+                stored = await read(gift_code, guild_id)
+            except Exception:
+                # The limit still holds in memory for as long as the bot runs.
+                logger.warning("Could not read the re-run time of gift code %s", gift_code, exc_info=True)
+        if isinstance(stored, datetime):
+            if stored.tzinfo is None:
+                stored = stored.replace(tzinfo=timezone.utc)
+            since = (datetime.now(timezone.utc) - stored).total_seconds()
+            wait = max(wait, self.MANAGER_RERUN_INTERVAL_SECONDS - since)
+        return max(0.0, wait)
+
+    async def _remember_manager_rerun(self, gift_code: str, guild_id: int) -> None:
+        mark = getattr(self._gift_code_service, "mark_manager_rerun", None)
+        if not callable(mark):
+            return
+        try:
+            await mark(gift_code, guild_id)
+        except Exception:
+            # The run is queued either way; the limit still holds in memory.
+            logger.warning("Could not store the re-run time of gift code %s", gift_code, exc_info=True)
+
+    async def request_rerun(self, gift_code: str, guild_id: int, *, is_operator: bool) -> "CodeRerun":
+        """A manager asks, by the code's name, to run a code the bot has again.
+
+        What ``/giftadmin redeem`` does for a known code, for a caller without a Discord
+        interaction (the web site). A code the bot does not know is not checked here:
+        handing the bot a new code stays in Discord.
+        """
+        gift_code = (gift_code or "").strip()
+        if not GIFT_CODE_PATTERN.fullmatch(gift_code):
+            return CodeRerun(RERUN_UNKNOWN)
+        if self._closing:
+            return CodeRerun(RERUN_UNAVAILABLE)
+        if self._jobs.get(gift_code) is not None:
+            return CodeRerun(RERUN_BUSY)
+        known = await self._gift_code_service.get_gift_code(gift_code)
+        if known is None:
+            return CodeRerun(RERUN_UNKNOWN)
+        if getattr(known, "auto_redeem_status", None) == AUTO_REDEEM_PENDING:
+            return CodeRerun(RERUN_RUNNING)
+        rerun = await self.rerun_known_code(known, guild_id, is_operator=is_operator)
+        if rerun.status == RERUN_QUEUED:
+            logger.info("Gift code '%s' reopened for guild %s from the web site", gift_code, guild_id)
+        return rerun
 
     @staticmethod
     def _estimate_finish(total: int, results: list[dict], started_at: float | None) -> int | None:
@@ -682,14 +799,8 @@ class GiftMembersMixin:
 
     # --------------------------------------------------------------- rosters
 
-    def _build_player_lines(
-        self, players: Sequence[Any], *, show_owner: Optional[Callable[[Any], bool]] = None
-    ) -> List[str]:
-        """Format bounded, labeled player rows; missing data stays unavailable.
-
-        ``show_owner`` decides per row whether the member who added it is named; the
-        other rows are marked as added in another server (the roster's read-only rows).
-        """
+    def _build_player_lines(self, players: Sequence[Any]) -> List[str]:
+        """Format bounded, labeled roster rows with who added each; missing data stays unavailable."""
         lines = []
         for player in players:
             status = "Enabled" if player.enabled else "Disabled"
@@ -698,10 +809,7 @@ class GiftMembersMixin:
             castle = getattr(player, "castle_level", None)
             castle = "Unavailable" if castle in (None, "") else castle
             owner = getattr(player, "added_by_user_id", None)
-            if show_owner is not None and not show_owner(player):
-                owner_text = " · added in another server"
-            else:
-                owner_text = f" · added by <@{owner}>" if owner else ""
+            owner_text = f" · added by <@{owner}>" if owner else ""
             lines.append(
                 f"**{name}** · `{player.player_id}` · {status}\nKingdom: {kingdom} · Castle: {castle}{owner_text}"
             )

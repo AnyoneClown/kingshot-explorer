@@ -7,7 +7,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from db.models import DiscordChannel, DiscordGuild, RegisteredPlayer, User
+from db.models import DiscordChannel, DiscordGuild, GuildConfiguration, RegisteredPlayer, User
 from repositories.discord_repositories import RegisteredPlayerRepository
 from services.discord_directory_service import DiscordDirectoryService
 from services.picture_store import (
@@ -46,8 +46,9 @@ def guild(guild_id, name, channels=(), icon=None):
 
 def database() -> SqliteDb:
     db = SqliteDb()
-    DiscordGuild.__table__.create(db.engine)
     DiscordChannel.__table__.create(db.engine)
+    # Who manages a server depends on the manager role in its settings.
+    GuildConfiguration.__table__.create(db.engine)
     return db
 
 

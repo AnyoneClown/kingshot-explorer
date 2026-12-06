@@ -149,6 +149,48 @@ class AllianceRoster:
     alliance_name: Optional[str] = None
 
 
+# What became of a look at a kingdom's alliances (``look_up_alliances``).
+ALLIANCES_FOUND = "ok"
+ALLIANCES_INVALID_KINGDOM = "invalid_kingdom"
+ALLIANCES_NOT_CONFIGURED = "not_configured"
+ALLIANCES_LOADING = "loading"
+ALLIANCES_NONE = "none_found"
+ALLIANCES_UNAVAILABLE = "lookup_failed"
+ALLIANCE_NOT_IN_LIST = "invalid_alliance"
+ALLIANCE_WITHOUT_ID = "invalid_alliance_id"
+
+# What became of an import (``import_alliance``).
+IMPORT_DONE = "ok"
+IMPORT_NOT_CONFIGURED = "not_configured"
+IMPORT_FETCH_FAILED = "fetch_failed"
+IMPORT_WRONG_ALLIANCE = "wrong_alliance"
+IMPORT_NO_MEMBERS = "no_members"
+# How long a list of alliances for a page waits for the names still being resolved.
+ALLIANCE_LIST_WAIT_SECONDS = 20.0
+
+
+@dataclass
+class AllianceLookup:
+    """A kingdom's alliances as the import offers them, and the one that was picked."""
+
+    status: str
+    alliances: List[Dict[str, Any]] = field(default_factory=list)
+    selected: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class AllianceImport:
+    """What an import did, for the Discord embed and for the web site's answer."""
+
+    status: str
+    name: str = ""
+    roster: AllianceRoster = field(default_factory=AllianceRoster)
+    outcome: RegistrationOutcome = field(default_factory=RegistrationOutcome)
+    catching_up: bool = False
+    # The data service's own words when the roster could not be fetched.
+    error_message: Optional[str] = None
+
+
 class GiftAlliancesMixin:
     """The alliance directory for autocomplete and the alliance import."""
 
@@ -645,50 +687,19 @@ class GiftAlliancesMixin:
 
     # ----------------------------------------------------------- /giftadmin import
 
-    async def _handle_add_alliance_choice_slash(
-        self,
-        interaction: discord.Interaction,
-        kid: int,
-        alliance: str,
-    ) -> None:
-        """Validate a native autocomplete selection, then import its roster."""
-        if not await self._access.require_manager(interaction, action="import alliances"):
-            return
-        await interaction.response.defer(thinking=True)
+    async def look_up_alliances(self, kid: Any, selection: Optional[str] = None) -> AllianceLookup:
+        """The alliances of a kingdom, and with ``selection`` the one it names.
 
-        if isinstance(kid, bool) or kid <= 0:
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Invalid Kingdom",
-                    description="Enter a positive kingdom ID.",
-                    color=EmbedColors.ERROR,
-                )
-            )
-            return
-
+        ``selection`` is an alliance ID from the list or an exact 3-character tag. Used by
+        ``/giftadmin import`` and by the web site, which first shows the list
+        (``selection`` None) and then imports one of it.
+        """
+        if isinstance(kid, bool) or not isinstance(kid, int) or kid <= 0:
+            return AllianceLookup(ALLIANCES_INVALID_KINGDOM)
         if self._kingshot_data_service is None:
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ KingShot Data API Not Configured",
-                    description="Alliance discovery requires the KingShot Data API service. Ask the bot operator to configure it.",
-                    color=EmbedColors.ERROR,
-                )
-            )
-            return
-
-        selection = alliance.strip() if isinstance(alliance, str) else ""
-        if selection in (ALLIANCE_LOADING_VALUE, f"loading:{kid}"):
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="⏳ Alliances Still Loading",
-                    description=(
-                        f"The alliance list for kingdom `{kid}` was still loading. Run `/giftadmin import` again in a "
-                        "few seconds and choose from the list, or type the exact 3-character tag."
-                    ),
-                    color=EmbedColors.WARNING,
-                )
-            )
-            return
+            return AllianceLookup(ALLIANCES_NOT_CONFIGURED)
+        if selection is not None and selection in (ALLIANCE_LOADING_VALUE, f"loading:{kid}"):
+            return AllianceLookup(ALLIANCES_LOADING)
 
         cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
         refresh: Optional[asyncio.Task[Optional[List[Dict[str, Any]]]]] = None
@@ -703,30 +714,22 @@ class GiftAlliancesMixin:
                 loaded = await completion
                 cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
             if cached is None:
-                if loaded == []:
-                    await interaction.followup.send(
-                        embed=self._build_status_embed(
-                            title="No Alliances Found",
-                            description=(
-                                f"No alliance leaderboard entries were found in kingdom `{kid}`."
-                            ),
-                            color=EmbedColors.WARNING,
-                        )
-                    )
-                    return
-                await interaction.followup.send(
-                    embed=self._build_status_embed(
-                        title="❌ Could Not Inspect Kingdom",
-                        description="Could not load alliances from the KingShot Data API. Try again in a minute.",
-                        color=EmbedColors.ERROR,
-                    )
-                )
-                return
+                return AllianceLookup(ALLIANCES_NONE if loaded == [] else ALLIANCES_UNAVAILABLE)
 
         alliances = cached
         refresh = self._alliance_completion_tasks.get(kid)
         if not resolution_complete or not is_fresh:
             refresh = self._start_alliance_completion(kid)
+
+        if selection is None:
+            if refresh is not None and not resolution_complete:
+                # A page shows names, not IDs: give the names a moment to arrive.
+                try:
+                    refreshed = await asyncio.wait_for(asyncio.shield(refresh), timeout=ALLIANCE_LIST_WAIT_SECONDS)
+                except asyncio.TimeoutError:
+                    refreshed = None
+                alliances = refreshed or alliances
+            return AllianceLookup(ALLIANCES_FOUND if alliances else ALLIANCES_NONE, list(alliances))
 
         selected = self._find_alliance_selection(alliances, selection)
         if selected is None and refresh is not None:
@@ -734,41 +737,72 @@ class GiftAlliancesMixin:
             if refreshed:
                 alliances = refreshed
                 selected = self._find_alliance_selection(alliances, selection)
-
         if not alliances:
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="No Alliances Found",
-                    description=f"No alliance leaderboard entries were found in kingdom `{kid}`.",
-                    color=EmbedColors.WARNING,
-                )
-            )
-            return
-
+            return AllianceLookup(ALLIANCES_NONE)
         if selected is None:
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Invalid Alliance",
-                    description=(
-                        "Choose an alliance from the autocomplete list for this kingdom, "
-                        "or enter its exact 3-character tag."
-                    ),
-                    color=EmbedColors.ERROR,
-                )
-            )
-            return
-
+            return AllianceLookup(ALLIANCE_NOT_IN_LIST, list(alliances))
         aid = str(selected.get("aid", "")).strip()
         if not aid.isdigit() or int(aid) <= 0:
+            return AllianceLookup(ALLIANCE_WITHOUT_ID, list(alliances))
+        return AllianceLookup(ALLIANCES_FOUND, list(alliances), selected)
+
+    async def _handle_add_alliance_choice_slash(
+        self,
+        interaction: discord.Interaction,
+        kid: int,
+        alliance: str,
+    ) -> None:
+        """Validate a native autocomplete selection, then import its roster."""
+        if not await self._access.require_manager(interaction, action="import alliances"):
+            return
+        await interaction.response.defer(thinking=True)
+
+        selection = alliance.strip() if isinstance(alliance, str) else ""
+        lookup = await self.look_up_alliances(kid, selection)
+        refusals = {
+            ALLIANCES_INVALID_KINGDOM: ("❌ Invalid Kingdom", "Enter a positive kingdom ID.", EmbedColors.ERROR),
+            ALLIANCES_NOT_CONFIGURED: (
+                "❌ KingShot Data API Not Configured",
+                "Alliance discovery requires the KingShot Data API service. Ask the bot operator to configure it.",
+                EmbedColors.ERROR,
+            ),
+            ALLIANCES_LOADING: (
+                "⏳ Alliances Still Loading",
+                f"The alliance list for kingdom `{kid}` was still loading. Run `/giftadmin import` again in a "
+                "few seconds and choose from the list, or type the exact 3-character tag.",
+                EmbedColors.WARNING,
+            ),
+            ALLIANCES_NONE: (
+                "No Alliances Found",
+                f"No alliance leaderboard entries were found in kingdom `{kid}`.",
+                EmbedColors.WARNING,
+            ),
+            ALLIANCES_UNAVAILABLE: (
+                "❌ Could Not Inspect Kingdom",
+                "Could not load alliances from the KingShot Data API. Try again in a minute.",
+                EmbedColors.ERROR,
+            ),
+            ALLIANCE_NOT_IN_LIST: (
+                "❌ Invalid Alliance",
+                "Choose an alliance from the autocomplete list for this kingdom, "
+                "or enter its exact 3-character tag.",
+                EmbedColors.ERROR,
+            ),
+            ALLIANCE_WITHOUT_ID: (
+                "❌ Invalid Alliance",
+                "The selected alliance does not have a valid internal ID. Pick another entry from the list.",
+                EmbedColors.ERROR,
+            ),
+        }
+        if lookup.status in refusals:
+            title, description, color = refusals[lookup.status]
             await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Invalid Alliance",
-                    description="The selected alliance does not have a valid internal ID. Pick another entry from the list.",
-                    color=EmbedColors.ERROR,
-                )
+                embed=self._build_status_embed(title=title, description=description, color=color)
             )
             return
 
+        selected = lookup.selected
+        aid = str(selected.get("aid", "")).strip()
         await self._handle_add_alliance_slash(
             interaction,
             aid=aid,
@@ -776,6 +810,59 @@ class GiftAlliancesMixin:
             defer_response=False,
             alliance_label=selected.get("abbr") or selected.get("name") or f"Alliance {aid}",
         )
+
+    async def import_alliance(
+        self,
+        aid: str,
+        kid: int,
+        *,
+        user_id: int,
+        guild_id: int,
+        alliance_label: Optional[str] = None,
+        progress: Optional[Callable[[str, int, int], Any]] = None,
+    ) -> AllianceImport:
+        """Put an alliance's members on ``guild_id``'s gift-code list.
+
+        The one import behind ``/giftadmin import`` and the web site. The caller has
+        checked that ``user_id`` manages the server and has a ``users`` row.
+        ``progress(step, done, total)`` is told how far it is: ``roster`` (fetching the
+        member list), ``ids`` (looking up Governor IDs, one call per finished lookup),
+        ``saving``.
+        """
+        if self._kingshot_data_service is None:
+            return AllianceImport(IMPORT_NOT_CONFIGURED)
+
+        async def tell(step: str, done: int = 0, total: int = 0) -> None:
+            if progress is not None:
+                await progress(step, done, total)
+
+        await tell("roster")
+        result = await self._kingshot_data_service.get_alliance(aid=aid, kid=kid)
+        if not result.get("success"):
+            return AllianceImport(
+                IMPORT_FETCH_FAILED,
+                error_message=str(result.get("error_message") or "KingShot Data API request failed."),
+            )
+        payload = result.get("data")
+        if isinstance(payload, dict) and payload.get("aid") is not None and str(payload["aid"]) != str(aid):
+            return AllianceImport(IMPORT_WRONG_ALLIANCE)
+        members = alliance_members(payload)
+        if not members:
+            return AllianceImport(IMPORT_NO_MEMBERS)
+
+        roster = await self._read_alliance_roster(members, aid, kid, progress=tell)
+        await tell("saving", len(roster.profiles), len(roster.profiles))
+        outcome = RegistrationOutcome()
+        if roster.profiles:
+            outcome = await self._player_registry_service.register_players(
+                roster.profiles,
+                added_by_user_id=user_id,
+                added_in_guild_id=guild_id,
+                enable_existing=True,
+            )
+        name = alliance_name(payload) or roster.alliance_name or alliance_label or f"Alliance {aid}"
+        catching_up = bool(outcome.added) and await self._catch_up_new_accounts() > 0
+        return AllianceImport(IMPORT_DONE, name=name, roster=roster, outcome=outcome, catching_up=catching_up)
 
     async def _handle_add_alliance_slash(
         self,
@@ -790,34 +877,22 @@ class GiftAlliancesMixin:
         if defer_response:
             await interaction.response.defer(thinking=True)
 
+        async def refuse(title: str, description: str, color=EmbedColors.ERROR) -> None:
+            await interaction.followup.send(
+                embed=self._build_status_embed(title=title, description=description, color=color)
+            )
+
         guild_id = interaction_guild_id(interaction)
         if guild_id is None:
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Server Required",
-                    description="Run `/giftadmin import` in a server.",
-                    color=EmbedColors.ERROR,
-                )
-            )
+            await refuse("❌ Server Required", "Run `/giftadmin import` in a server.")
             return
-
         if not aid or kid <= 0:
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Invalid Input",
-                    description="`aid` and positive `kid` are required.",
-                    color=EmbedColors.ERROR,
-                )
-            )
+            await refuse("❌ Invalid Input", "`aid` and positive `kid` are required.")
             return
-
         if self._kingshot_data_service is None:
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ KingShot Data API Not Configured",
-                    description="Alliance import requires the KingShot Data API service. Ask the bot operator to configure it.",
-                    color=EmbedColors.ERROR,
-                )
+            await refuse(
+                "❌ KingShot Data API Not Configured",
+                "Alliance import requires the KingShot Data API service. Ask the bot operator to configure it.",
             )
             return
 
@@ -829,82 +904,50 @@ class GiftAlliancesMixin:
                 discriminator=interaction.user.discriminator,
                 display_name=interaction.user.display_name,
             )
-
-            result = await self._kingshot_data_service.get_alliance(aid=aid, kid=kid)
-            if not result.get("success"):
-                await interaction.followup.send(
-                    embed=self._build_status_embed(
-                        title="❌ Could Not Fetch Alliance",
-                        description=str(result.get("error_message") or "KingShot Data API request failed.")[:1000]
-                        + "\nTry again in a minute.",
-                        color=EmbedColors.ERROR,
-                    )
-                )
-                return
-
-            payload = result.get("data")
-            if isinstance(payload, dict) and payload.get("aid") is not None:
-                if str(payload["aid"]) != str(aid):
-                    await interaction.followup.send(
-                        embed=self._build_status_embed(
-                            title="❌ Could Not Fetch Alliance",
-                            description="The alliance response does not match the selected alliance ID.",
-                            color=EmbedColors.ERROR,
-                        )
-                    )
-                    return
-            members = alliance_members(payload)
-            if not members:
-                await interaction.followup.send(
-                    embed=self._build_status_embed(
-                        title="No Alliance Members Found",
-                        description="The alliance response did not include a readable member roster.",
-                        color=EmbedColors.WARNING,
-                    )
-                )
-                return
-
-            roster = await self._read_alliance_roster(members, aid, kid)
-            outcome = RegistrationOutcome()
-            if roster.profiles:
-                outcome = await self._player_registry_service.register_players(
-                    roster.profiles,
-                    added_by_user_id=interaction.user.id,
-                    added_in_guild_id=interaction_guild_id(interaction),
-                    enable_existing=True,
-                )
-            name = alliance_name(payload) or roster.alliance_name or alliance_label or f"Alliance {aid}"
-            catching_up = bool(outcome.added) and await self._catch_up_new_accounts() > 0
-            await interaction.followup.send(
-                embed=self._build_alliance_import_embed(
-                    roster,
-                    outcome,
-                    name=name,
-                    kid=kid,
-                    catching_up=catching_up,
-                    server_limit=getattr(self._player_registry_service, "server_limit", None),
-                )
+            done = await self.import_alliance(
+                aid, kid, user_id=interaction.user.id, guild_id=guild_id, alliance_label=alliance_label
             )
+            if done.status == IMPORT_FETCH_FAILED:
+                await refuse("❌ Could Not Fetch Alliance", (done.error_message or "")[:1000] + "\nTry again in a minute.")
+            elif done.status == IMPORT_WRONG_ALLIANCE:
+                await refuse(
+                    "❌ Could Not Fetch Alliance", "The alliance response does not match the selected alliance ID."
+                )
+            elif done.status == IMPORT_NO_MEMBERS:
+                await refuse(
+                    "No Alliance Members Found",
+                    "The alliance response did not include a readable member roster.",
+                    EmbedColors.WARNING,
+                )
+            else:
+                await interaction.followup.send(
+                    embed=self._build_alliance_import_embed(
+                        done.roster,
+                        done.outcome,
+                        name=done.name,
+                        kid=kid,
+                        catching_up=done.catching_up,
+                        server_limit=getattr(self._player_registry_service, "server_limit", None),
+                    )
+                )
 
         except Exception as e:
             logger.error("Error adding alliance %s in kingdom %s: %s", aid, kid, e, exc_info=True)
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Could Not Add Alliance",
-                    description=(
-                        "The alliance roster could not be imported. Try again in a minute; if it keeps failing, "
-                        "check `/status` for KingShot Data API and database health."
-                    ),
-                    color=EmbedColors.ERROR,
-                )
+            await refuse(
+                "❌ Could Not Add Alliance",
+                "The alliance roster could not be imported. Try again in a minute; if it keeps failing, "
+                "check `/status` for KingShot Data API and database health.",
             )
 
-    async def _read_alliance_roster(self, members: List[Dict[str, Any]], aid: str, kid: int) -> AllianceRoster:
+    async def _read_alliance_roster(
+        self, members: List[Dict[str, Any]], aid: str, kid: int, *, progress: Optional[Callable[..., Any]] = None
+    ) -> AllianceRoster:
         """Turn roster rows into accounts for the gift-code list.
 
         A row may carry only the game's internal ID. Its Governor ID is then taken from
         an account already on the list, else from the second roster source, else from a
-        player lookup, in that order (cheapest first).
+        player lookup, in that order (cheapest first). ``progress("ids", done, total)``
+        is awaited as the lookups finish.
         """
         roster = AllianceRoster()
         member_uids = list(dict.fromkeys(uid for member in members if (uid := row_uid(member))))
@@ -925,7 +968,7 @@ class GiftAlliancesMixin:
             except MightPulseUnavailableError as exc:
                 logger.warning("Could not resolve Governor IDs for alliance %s: %s", aid, exc)
 
-        looked_up_by_uid = await self._look_up_profiles(sorted(missing_uids))
+        looked_up_by_uid = await self._look_up_profiles(sorted(missing_uids), progress=progress)
 
         seen_fids: set[str] = set()
         for member in members:
@@ -983,15 +1026,26 @@ class GiftAlliancesMixin:
             roster.profiles.append(profile_row)
         return roster
 
-    async def _look_up_profiles(self, uids: Sequence[str]) -> dict[str, Dict[str, Any]]:
+    async def _look_up_profiles(
+        self, uids: Sequence[str], *, progress: Optional[Callable[..., Any]] = None
+    ) -> dict[str, Dict[str, Any]]:
         """Player profiles for internal IDs, five lookups at a time; failed ones are left out."""
         if not uids:
             return {}
         semaphore = asyncio.Semaphore(5)
+        finished = 0
 
         async def look_up(uid: str) -> Optional[Dict[str, Any]]:
+            nonlocal finished
             async with semaphore:
                 result = await self._kingshot_data_service.get_player(uid)
+            finished += 1
+            if progress is not None:
+                try:
+                    await progress("ids", finished, len(uids))
+                except Exception:
+                    # How far it is matters less than the import itself.
+                    logger.debug("Could not report import progress", exc_info=True)
             if not result.get("success"):
                 logger.warning(
                     "Could not resolve alliance member uid %s to fid: %s",
@@ -1022,8 +1076,7 @@ class GiftAlliancesMixin:
         safe_name = discord.utils.escape_markdown(str(name))[:100]
         description = (
             f"Roster imported from **{safe_name}** in kingdom `{kid}`.\n"
-            "This server's managers manage the new players in `/giftadmin roster`; "
-            f"servers set to kingdom `{kid}` see them there read-only."
+            "The new accounts belong to this server: its managers manage them in `/giftadmin roster`."
         )
         if catching_up:
             description += "\nThe codes active right now are being redeemed for the new accounts too."
@@ -1050,11 +1103,20 @@ class GiftAlliancesMixin:
                 ),
                 inline=False,
             )
-        if outcome.already_registered:
+        here = set(getattr(outcome, "already_here", None) or ())
+        elsewhere = [fid for fid in outcome.already_registered if fid not in here]
+        if here:
             reenabled = f" ({len(outcome.reenabled)} re-enabled)" if outcome.reenabled else ""
             embed.add_field(
-                name=f"Already on the list ({len(outcome.already_registered)})",
+                name=f"Already on this server's list ({len(here)})",
                 value=f"Kept as they are{reenabled}.",
+                inline=False,
+            )
+        if elsewhere:
+            # Nothing more is said about those: whose they are is not this server's business.
+            embed.add_field(
+                name=f"Already on another list ({len(elsewhere)})",
+                value="Gift codes are redeemed for these accounts already; they are managed where they were added.",
                 inline=False,
             )
         over_server_limit = getattr(outcome, "over_server_limit", None) or []

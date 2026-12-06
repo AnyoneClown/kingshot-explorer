@@ -1,4 +1,8 @@
-"""What the web API answers, over a small database with known contents."""
+"""What the web API answers an owner, over a small database with known contents.
+
+The addresses here cover every server at once and are for owners (the bot's operators)
+only. What the people of one server get is in ``tests/test_api_servers.py``.
+"""
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -7,12 +11,12 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from api.access import Access
 from api.app import create_app
 from api.auth import AuthSettings, DiscordAuth
 from db.models import (
     CommandUsageDaily,
     DiscordChannel,
-    DiscordGuild,
     GiftCode,
     GiftCodeAnnouncement,
     GiftCodeRedemption,
@@ -44,8 +48,8 @@ FROM_SITE = {"Origin": SITE}
 
 
 def client(db, who: int | None, *, site_dir=None) -> httpx.AsyncClient:
-    """A browser on the site: signed in as ``who`` (Anna is the admin), or not at all."""
-    app = create_app(db=db, auth=AUTH, site_dir=site_dir)
+    """A browser on the site: signed in as ``who`` (Anna is the owner), or not at all."""
+    app = create_app(db=db, auth=AUTH, site_dir=site_dir, access=Access(ttl_seconds=0))
     browser = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=SITE)
     if who is not None:
         browser.cookies.set(AUTH.session_cookie, AUTH.issue_session(AUTH.user(who, "someone")))
@@ -67,10 +71,9 @@ def redemption(code, player, *, user=ANNA, ok=True, error=None, message=None, wh
 
 def database() -> SqliteDb:
     db = SqliteDb()
-    # The shared helper leaves out the two tables only the site reads in tests.
+    # The shared helper leaves out the tables only the site reads in tests.
     ScheduledReminder.__table__.create(db.engine)
     GuildConfiguration.__table__.create(db.engine)
-    DiscordGuild.__table__.create(db.engine)
     DiscordChannel.__table__.create(db.engine)
     return db
 
@@ -84,16 +87,18 @@ async def seed(db: SqliteDb) -> None:
                 User(id=NOBODY, username="quiet_one", joined_at=ago(days=5), last_seen=ago(days=3)),
                 RegisteredPlayer(
                     player_id="1001", player_uid="uid-1", player_name="Dragon", kingdom="830", castle_level="30",
-                    enabled=True, added_by_user_id=ANNA, created_at=ago(days=10), updated_at=ago(days=1),
+                    enabled=True, added_by_user_id=ANNA, added_in_guild_id=FKA_SERVER,
+                    created_at=ago(days=10), updated_at=ago(days=1),
                 ),
                 RegisteredPlayer(
                     player_id="1002", player_name="dragonfly", kingdom="830", enabled=False,
-                    added_by_user_id=ANNA, created_at=ago(days=9), updated_at=ago(days=2),
+                    added_by_user_id=ANNA, added_in_guild_id=FKA_SERVER, created_at=ago(days=9), updated_at=ago(days=2),
                 ),
                 RegisteredPlayer(
                     player_id="1003", player_name="Zed 100%", kingdom="831", enabled=True,
-                    added_by_user_id=BORYS, created_at=ago(days=8), updated_at=ago(days=3),
+                    added_by_user_id=BORYS, added_in_guild_id=QUIET_SERVER, created_at=ago(days=8), updated_at=ago(days=3),
                 ),
+                # Added before accounts belonged to servers: it has none.
                 RegisteredPlayer(
                     player_id="1004", player_name=None, kingdom=None, enabled=True,
                     added_by_user_id=BORYS, created_at=ago(days=7), updated_at=ago(days=4),
@@ -150,14 +155,14 @@ async def db():
 
 @pytest_asyncio.fixture
 async def api(db):
-    """The site as the admin sees it."""
+    """The site as the owner sees it."""
     async with client(db, ANNA) as browser:
         yield browser
 
 
 @pytest_asyncio.fixture
 async def as_user(db):
-    """The site as any other signed-in Discord account sees it."""
+    """The site as any other signed-in Discord account gets it."""
     async with client(db, BORYS) as browser:
         yield browser
 
@@ -238,6 +243,15 @@ async def test_players_can_be_filtered_sorted_and_paged(api):
     assert everyone["total"] == 4
     assert [row["playerId"] for row in everyone["rows"]] == ["1004", "1003", "1002", "1001"]
     assert everyone["kingdoms"] == [{"kingdom": "830", "players": 2}, {"kingdom": "831", "players": 1}]
+    # How many accounts each server has, and how many belong to none.
+    assert everyone["servers"] == [
+        {"id": str(FKA_SERVER), "name": None, "players": 2},
+        {"id": None, "name": None, "players": 1},
+        {"id": str(QUIET_SERVER), "name": None, "players": 1},
+    ]
+    assert [row["playerId"] for row in (await get(api, "/players", server=str(FKA_SERVER)))["rows"]] == ["1002", "1001"]
+    assert [row["playerId"] for row in (await get(api, "/players", server="none"))["rows"]] == ["1004"]
+    assert (await get(api, "/players", server="nonsense"))["total"] == 4
 
     by_name = await get(api, "/players", sort="name")
     assert [row["name"] for row in by_name["rows"]] == ["Dragon", "dragonfly", "Zed 100%", None]
@@ -259,6 +273,9 @@ async def test_player_page_shows_their_redemptions(api):
     detail = await get(api, "/players/1001")
 
     assert detail["player"]["name"] == "Dragon" and detail["player"]["castleLevel"] == "30"
+    assert (detail["player"]["serverId"], detail["player"]["mine"], detail["player"]["canManage"]) == (
+        str(FKA_SERVER), True, True,
+    )
     assert (detail["ok"], detail["failed"]) == (3, 0)
     assert [entry["code"] for entry in detail["redemptions"]] == ["FRESH2026", "FRESH2026", "OLDCODE"]
     assert detail["redemptions"][1]["guildId"] is None
@@ -333,7 +350,9 @@ async def test_servers_are_known_by_settings_or_by_use(api):
         str(FKA_SERVER), True, 830, "Europe/Kyiv",
     )
     assert (fka["uses30d"], fka["usesTotal"], fka["lastUsedOn"]) == (9, 49, TODAY.isoformat())
+    # The roster is the accounts added in the server, whatever kingdom it follows.
     assert (fka["rosterPlayers"], fka["reminders"], fka["useRandomReplies"]) == (2, 1, True)
+    assert quiet["rosterPlayers"] == 1
     # Seen only through a command: no settings, and direct messages are not a server.
     assert (quiet["id"], quiet["configured"], quiet["kingdomId"], quiet["uses30d"]) == (
         str(QUIET_SERVER), False, None, 1,
@@ -398,22 +417,21 @@ async def test_a_database_failure_is_reported_without_details():
     assert response.json() == {"error": "The database did not answer. Try again in a moment."}
 
 
-# --- what a user (not an admin) gets ---------------------------------------------------
+# --- nobody but an owner ---------------------------------------------------------------
 
-ADMIN_ONLY = ["/users", f"/users/{ANNA}", "/servers", f"/servers/{FKA_SERVER}", "/reminders", "/translations"]
-FOR_EVERYONE = [
-    "/me", "/overview", "/players", "/players?q=dragon&sort=name", "/players/1001", "/players/1003", "/codes",
+OWNER_ONLY = [
+    "/overview", "/players", "/players?q=dragon&sort=name", "/players/1001", "/players/1003", "/codes",
     "/codes/FRESH2026", "/redemptions", "/redemptions?player=1003", "/search?q=anna", "/search?q=dragon",
-    f"/search?q={ANNA}", "/search?q=830",
+    "/users", f"/users/{ANNA}", f"/users/{BORYS}", "/servers", f"/servers/{FKA_SERVER}", "/reminders", "/translations",
 ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("path", ADMIN_ONLY)
-async def test_accounts_servers_reminders_and_message_text_are_for_admins(as_user, path, db):
+@pytest.mark.parametrize("path", OWNER_ONLY)
+async def test_what_covers_every_server_is_for_owners(as_user, path, db):
     response = await as_user.get(f"/api{path}")
 
-    assert (response.status_code, response.json()) == (403, {"error": "Admins only"})
+    assert (response.status_code, response.json()) == (403, {"error": "Owners only"})
     async with client(db, None) as signed_out:
         assert (await signed_out.get(f"/api{path}")).status_code == 401
 
@@ -421,70 +439,22 @@ async def test_accounts_servers_reminders_and_message_text_are_for_admins(as_use
 @pytest.mark.asyncio
 async def test_nobody_signed_out_reads_anything(db):
     async with client(db, None) as signed_out:
-        for path in FOR_EVERYONE:
+        for path in ["/me", "/me/players", f"/servers/{FKA_SERVER}/players", *OWNER_ONLY]:
             assert (await signed_out.get(f"/api{path}")).status_code == 401, path
 
 
 @pytest.mark.asyncio
-async def test_a_user_sees_game_data_without_anything_about_discord_accounts_or_servers(as_user):
-    private = [
-        str(ANNA), str(NOBODY), "anna", "Anna K", "quiet_one",
-        str(FKA_SERVER), str(QUIET_SERVER), str(ANNOUNCE_CHANNEL), str(ANNOUNCE_MESSAGE),
-        "Bear trap", "Missing Access", "Привіт", "Europe/Kyiv",
-    ]
-    for path in FOR_EVERYONE:
-        response = await as_user.get(f"/api{path}")
-        assert response.status_code == 200, path
-        if path == "/search?q=anna" or path == f"/search?q={ANNA}":
-            assert response.json() == {"users": [], "players": [], "codes": [], "guilds": []}
-        if path == "/me":
-            assert response.json() == {"id": str(BORYS), "name": "someone", "role": "user"}
-            continue
-        text = response.text
-        for secret in [*private, str(BORYS), "borys"]:
-            assert secret not in text, f"{secret!r} in {path}"
-
-
-@pytest.mark.asyncio
-async def test_a_users_overview_has_only_the_game_side(as_user):
-    overview = await get(as_user, "/overview")
-
-    assert overview["totals"] == {
-        "players": 4,
-        "playersEnabled": 3,
-        "codes": 2,
-        "codesActive": 1,
-        "codesPending": 1,
-        "users": None,
-        "usersActive7d": None,
-        "guilds": None,
-        "remindersActive": None,
-        "remindersFailing": None,
-        "translations": None,
-        "redemptions30d": 5,
-        "redemptionsOk30d": 2,
-    }
-    assert (overview["commands"], overview["failingReminders"], overview["recentUsers"]) == ([], [], [])
-    assert len(overview["recentCodes"]) == 2 and len(overview["redemptionsByDay"]) >= 1
-
-
-@pytest.mark.asyncio
-async def test_a_user_gets_players_but_not_who_added_them(as_user, api):
-    mine = (await get(as_user, "/players/1003"))["player"]
-    theirs = (await get(api, "/players/1003"))["player"]
-
-    assert (mine["name"], mine["addedById"], mine["addedByName"]) == ("Zed 100%", None, None)
-    assert (theirs["addedById"], theirs["addedByName"]) == (str(BORYS), "borys")
-    # Searching by the name of who added a player works for the admin only.
-    assert (await get(as_user, "/players", q="borys"))["total"] == 0
+async def test_who_added_a_player_can_be_searched_by_name(api):
     assert (await get(api, "/players", q="borys"))["total"] == 2
-    redemption = (await get(as_user, "/redemptions", player="1003"))["rows"][0]
-    assert (redemption["userId"], redemption["guildId"], redemption["playerName"]) == (None, None, "Zed 100%")
-    assert (await get(as_user, "/codes/FRESH2026"))["announcements"] == []
-    assert (await get(as_user, "/search", q="830"))["guilds"] == []
+    theirs = (await get(api, "/players/1003"))["player"]
+    assert (theirs["addedById"], theirs["addedByName"], theirs["mine"]) == (str(BORYS), "borys", False)
+    redemption = (await get(api, "/redemptions", player="1003"))["rows"][0]
+    assert (redemption["userId"], redemption["guildId"], redemption["playerName"]) == (
+        str(BORYS), str(FKA_SERVER), "Zed 100%",
+    )
 
 
-# --- what an admin can change ----------------------------------------------------------
+# --- what an owner can change ----------------------------------------------------------
 
 
 async def stored(db, model, **where):
@@ -495,7 +465,7 @@ async def stored(db, model, **where):
 
 
 @pytest.mark.asyncio
-async def test_an_admin_switches_code_redemption_for_a_player_off_and_on(api, db):
+async def test_an_owner_switches_code_redemption_for_a_player_off_and_on(api, db):
     off = await api.patch("/api/players/1001", json={"enabled": False}, headers=FROM_SITE)
 
     assert off.status_code == 200
@@ -520,7 +490,7 @@ async def test_a_change_to_a_player_needs_a_player_and_a_clear_answer(api, db):
 
 
 @pytest.mark.asyncio
-async def test_an_admin_cancels_a_reminder_for_good(api, db):
+async def test_an_owner_cancels_a_reminder_for_good(api, db):
     reminder = await stored(db, ScheduledReminder, message="Bear trap")
 
     cancelled = await api.post(f"/api/reminders/{reminder.id}/cancel", headers=FROM_SITE)
@@ -537,15 +507,18 @@ async def test_an_admin_cancels_a_reminder_for_good(api, db):
 
 
 @pytest.mark.asyncio
-async def test_only_an_admin_on_the_site_itself_can_change_anything(api, as_user, db):
+async def test_only_an_owner_on_the_site_itself_can_change_anything_here(api, as_user, db):
     reminder = await stored(db, ScheduledReminder, message="Bear trap")
     changes = [
         ("PATCH", "/api/players/1001", {"enabled": False}),
+        ("DELETE", "/api/players/1001", None),
+        ("POST", "/api/players/bulk", {"action": "remove", "playerIds": ["1001"]}),
+        ("POST", "/api/players/move", {"playerIds": ["1001"], "serverId": None}),
         ("POST", f"/api/reminders/{reminder.id}/cancel", None),
     ]
     for method, path, body in changes:
         as_a_user = await as_user.request(method, path, json=body, headers=FROM_SITE)
-        assert (as_a_user.status_code, as_a_user.json()) == (403, {"error": "Admins only"}), path
+        assert (as_a_user.status_code, as_a_user.json()) == (403, {"error": "Owners only"}), path
         async with client(db, None) as signed_out:
             assert (await signed_out.request(method, path, json=body, headers=FROM_SITE)).status_code == 401, path
         # The admin's own browser, made to send the change by a page of another site.
@@ -553,7 +526,8 @@ async def test_only_an_admin_on_the_site_itself_can_change_anything(api, as_user
             forged = await api.request(method, path, json=body, headers=origin)
             assert (forged.status_code, forged.json()) == (403, {"error": "Cross-site request refused"}), path
 
-    assert (await stored(db, RegisteredPlayer, player_id="1001")).enabled is True
+    kept = await stored(db, RegisteredPlayer, player_id="1001")
+    assert (kept.enabled, kept.added_in_guild_id) == (True, FKA_SERVER)
     assert (await stored(db, ScheduledReminder, message="Bear trap")).is_active is True
 
 

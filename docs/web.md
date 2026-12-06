@@ -1,11 +1,12 @@
 # Web site and its API
 
 A web site over the bot's data at `https://kingshot.anyoneclown.com`. Visitors sign in with
-Discord; most of them may only look, the bot's operators may also change a few things. It is the
-first step of splitting the repository into one backend with several clients:
+Discord and see the Discord servers they share with the bot: in each, that server's
+gift-code accounts and what was redeemed for them, and nothing of any other server. It is
+the first step of splitting the repository into one backend with several clients:
 
-- `api/` — the backend's HTTP side: a FastAPI application over the same `db/` models (and,
-  as they move out of `handlers/`, the same `services/`) the bot uses.
+- `api/` — the backend's HTTP side: a FastAPI application over the same `db/` models and
+  `services/` the bot uses.
 - `web/` — the site (React, Vite), a client of that API.
 - The Discord bot stays a client of the same code in-process: it imports `services/` and
   `db/` directly and does not go through HTTP.
@@ -13,28 +14,78 @@ first step of splitting the repository into one backend with several clients:
 The API and the bot are separate processes built from one Docker image. The site is built
 into the image and served by the API, so one container holds the whole web side.
 
-## What it shows
+**The bot writes Discord's facts, the site only reads the database.** The site's process
+makes no request to Discord or to the game (sign-in apart) and holds no bot token or API
+key. Who is in which server, who manages it, channel and role names and pictures are
+written by the bot ("Names and pictures"); what needs Discord or the game is done by the
+bot as a job ("Work the bot does for the site").
 
-Every visitor signs in with Discord and gets one of two roles (see "Sign-in and roles").
+## Roles and what each sees
 
-| Section | A `user` sees | An `admin` also gets |
-|---|---|---|
-| Overview | Players and codes totals, redemptions per day for 30 days, newest codes | Users, servers and reminders totals, commands used, failing reminders, who was in the bot recently |
-| Players (`registered_players`) | Search by name or id, kingdom and state filters, paging; detail: redemption history | Who added the player, search by that person; **switch code redemption for the player on or off** |
-| Codes (`gift_codes`, `gift_code_redemptions`) | Result per code, failures by error code | Channels where the bot announced the code |
-| Redemptions (`gift_code_redemptions`) | The full log with filters by code, player, result and error code | The same |
-| Users (`users`) | Nothing | Everyone who used the bot; detail: added players, last translations, servers seen |
-| Servers (`discord_guilds`, `discord_channels`, `guild_configurations`, `command_usage_daily`) | Nothing | Every server the bot is in, by name and icon; its settings, channels and command usage |
-| Reminders (`scheduled_reminders`) | Nothing | Schedule, state and last error; **cancel a reminder** |
-| Translations (`translation_logs`) | Nothing | The newest 500 entries with the original and translated text |
+Three roles, the same in the bot and on the site (`services/server_roles.py`):
 
-`Cmd/Ctrl+K` (or `/`) opens one search: over players and codes for a user, and also over
-users and servers for an admin.
+| Role | Who |
+|---|---|
+| **Owner** | A bot operator (`ADMIN_USER_ID` / `ADMIN_USER_IDS`). In every server, member or not |
+| **Manager** of a server | A member with Discord's **Administrator** or **Manage Server**, or with the manager role chosen in `/settings` |
+| **Member** of a server | Anyone else in that server |
 
-The rule behind the split: a user sees game data (player names, kingdoms, codes, what the
-game answered), which the bot already shows to any member in Discord. Everything about
-Discord accounts and servers (names, ids, who added what, settings, reminders, message
-text) is for admins.
+A role belongs to a visitor *in a server*: the same person can manage one server and be a
+member of another. The rule for the gift-code list (decided with the owner, 2026-12-06):
+
+- An account is seen in the server it was added from (`registered_players.added_in_guild_id`).
+  It is on the list once; adding it from a second server says only "already on another list".
+- A **member** sees the server's accounts and adds, removes and switches the ones they
+  added. A **manager** does that for every account of the server. Nobody but an owner sees
+  or changes another server's accounts. There is no kingdom-wide roster any more, in the
+  bot or on the site.
+- An account with no server (added before servers were recorded: 715 of 1,122 on
+  2026-12-06) stays without one. An owner sees and manages it; whoever added it still sees
+  it among their own accounts. Nothing was backfilled: most of them are of one kingdom
+  that three servers share, and no rule says whose they are. An owner gives chosen
+  accounts to a server (`POST /api/players/move`).
+- Redemption is not scoped: a code is redeemed for every enabled account within each
+  server's limit. What a server is *shown* about it (summaries in Discord, counts and logs
+  on the site) covers its own accounts.
+
+| What | Member | Manager | Owner |
+|---|---|---|---|
+| Their servers (`/api/me`) | The servers they and the bot are both in | The same | Every server the bot is in |
+| A server's overview | Its accounts (all, enabled, the visitor's own), the two limits and how much of each is used, redemptions for its accounts per day for 30 days, the newest codes with its accounts' results | The same | The same |
+| A server's accounts | List, search by name or Governor ID, kingdom and state filters, detail with the redemption history; `mine` marks the visitor's own; **not** who added the others | Also who added each account (Discord name and avatar), and search by that person | The same |
+| Changing accounts | Add by Governor ID (up to `MAX_SELF_REGISTERED_PLAYERS` over all servers); switch on/off and remove the ones they added | Add without a personal limit; switch and remove any account of the server | The same, in every server; move accounts between servers |
+| "My accounts" (`/api/me/players`) | Everything the visitor added, in any server or none | The same | The same |
+| Codes | The game's codes (they are the same for everyone) with the results of this server's accounts and its failures by error code | Also the channels of this server where the bot announced the code | Also in the global view: every channel |
+| Redemption log | This server's accounts, with filters by code, player, result and error code | The same | Also who asked for a redemption and from which server |
+| Search | This server's accounts and the codes | The same | Global search also finds Discord users and servers |
+| The server's settings (what `/settings` changes) | Nothing (403) | Read them with the server's channels and roles to choose from; change them. The manager role only with Discord's **Manage Server** or **Administrator** | The same, the manager role included |
+| The server's reminders | Nothing (403) | List and detail of every channel's reminders; create, edit, cancel | The same |
+| Alliance import (`/giftadmin import`) | Nothing (403) | A kingdom's alliances, and the import of one onto the server's list | The same |
+| Running a known code again | Nothing (403) | Once an hour per code and server; for this server's accounts. A server's hour is its own: it neither waits for another server nor sees when another ran the code | Any time; for every server's accounts |
+| Everything across servers: global overview, all accounts, Discord users, servers with their settings, channels and roles, reminders (and cancelling one), the translation log | Nothing (403) | Nothing (403) | Yes |
+
+Why these lines:
+
+- A member sees game data of their server (names, kingdoms, what the game answered), which
+  the bot shows the same people in Discord. Of Discord accounts a member learns only
+  whether an account is their own.
+- A manager also learns who in their server added which account, because they are the one
+  who sorts out a wrong or abandoned account. They learn nothing about people who added
+  nothing there.
+- The translation log (message text written by members) and the full list of Discord
+  users are the owner's only.
+
+- Settings, reminders, the alliance import and the code re-run are the manager's in Discord
+  too (`/settings`, `/reminders`, `/giftadmin`). A member gets a 403 there rather than a
+  404: they know the server exists. Discord shows a channel's reminders to anyone who can
+  run `/reminders` in that channel; the site's list covers every channel of the server at
+  once, including channels a member cannot see, so it is the manager's. It also covers
+  channels the manager cannot see in Discord (see "Known limitations"): reading is by
+  role, while creating, changing and cancelling ask the bot what the manager may do in
+  that channel.
+- A holder of the manager role manages the bot but cannot hand that power to another role:
+  the manager role is changed only by someone with **Manage Server** itself, on the site
+  as in `/settings`.
 
 `/terms` and `/privacy` (`web/src/pages/Legal.tsx`) are open without sign-in: the Discord
 application's page links to them. Their contact address `kingshot@anyoneclown.com` is a
@@ -49,14 +100,16 @@ it to Ukrainian; the choice is remembered in the browser.
 
 The site shows servers and channels by their Discord names, users with their Discord
 avatars, servers with their icons and players with the photo they uploaded in the game. The
-site never asks Discord or the game for any of it: the bot writes names into the database
-and downloads pictures into a folder on the Pi (the `pictures` volume), and the API serves
-them from there at the site's own address.
+site never asks Discord or the game for any of it: the bot writes names, members and roles
+into the database and downloads pictures into a folder on the Pi (the `pictures` volume),
+and the API serves them from there at the site's own address.
 
 | What | Stored in | Written by |
 |---|---|---|
 | Server name, icon hash, member count, whether the bot is still there | `discord_guilds` | The bot (`services/discord_directory_service.py`): a full pass when it is ready and every 6 hours, plus `on_guild_join`/`remove`/`update` |
-| Channels (no threads): name, kind, category, position | `discord_channels` | The same pass, plus `on_guild_channel_create`/`update`/`delete` |
+| Channels (no threads): name, kind, category, position, and whether the bot may post there (`bot_can_post`: it sees the channel, may send and embed links) | `discord_channels` | The same pass, plus `on_guild_channel_create`/`update`/`delete`; `bot_can_post` again whenever the bot's own roles or a role's permissions change |
+| Roles (not `@everyone`): name, position, colour, mentionable, managed by an integration | `discord_roles` | The same pass, plus `on_guild_role_create`/`update`/`delete` |
+| Who is in each server (bots left out), whether they manage the bot there (`is_manager`) and whether they have Discord's **Manage Server** or **Administrator** themselves (`manages_server`: only they may change the manager role) | `discord_members` | The same pass, plus `on_member_join`, `on_raw_member_remove`, `on_member_update` (roles changed), a role's permissions changed or a role deleted, the server's owner changed, `on_guild_available`, and at once when a manager picks another manager role in `/settings` |
 | A user's avatar hash | `users.avatar_hash` | The same pass for users in `users` the bot can see, plus `on_user_update` |
 | A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at`, `avatar_wanted_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every 5 minutes up to 20 players opened on the site (see "Fresh photos on demand"), and every 30 minutes 40 players never checked or checked over 7 days ago; one request each, 1.5 s apart, stopping at the first 429/5xx |
 
@@ -65,6 +118,40 @@ them from there at the site's own address.
   or command.
 - Saving an avatar does not change `users.last_seen`, and saving a photo does not change
   `registered_players.updated_at`: neither is activity.
+- **`discord_members` is what the site's access rests on**: who may sign in, which servers
+  they see and what they may change there. `is_manager` is computed by
+  `services/server_roles.py::is_server_manager`, the function the bot's own permission check
+  (`AccessPolicy.is_guild_manager`) uses, from the live Discord member and the manager role
+  read from `guild_configurations` in the same transaction. Bot operators are not marked
+  in the table: the site knows them from `ADMIN_USER_IDS`.
+- **A row must not outlive what it stands for**, so the writes follow three rules
+  (`DiscordDirectoryService._in_turn`):
+  - The writes of one server run one after another, in the order they were asked for.
+    Discord's events are handled as separate tasks: without this, the delete of a member
+    who was kicked a moment after joining could be committed before the insert of the
+    join, and the row would stay.
+  - What is written is what the bot's cache says when the write's turn comes, not what
+    the event carried: a member the server no longer has is not written
+    (`save_member`), a member who is back is not deleted (`drop_member`), nothing is
+    written for a server the bot has left, and a leave handled after the bot came back
+    drops nothing (`mark_left`).
+  - A write that fails (the database is away) is not left for the next full pass: the
+    whole server is saved again after 15 seconds, then after 1 and after 5 minutes if
+    that fails too (`RETRY_DELAYS`). Only when all three fail does the full pass remain,
+    and the log says so.
+- A member is removed from the table when they leave, when the bot leaves the server, and
+  by a full pass that no longer finds them. A pass removes nobody while the bot does not
+  hold the server's whole member list yet (`guild.chunked` false, right after a start):
+  someone it has not been told about must not be taken for gone.
+- A server the bot leaves loses its channels, roles and members at once
+  (`DiscordDirectoryService.mark_left`), so nobody keeps access through it. A full pass
+  works from the list of servers as it was when the pass began and takes a while, so each
+  server is looked at again when its turn comes: one the bot left meanwhile is not written
+  back, and one it joined meanwhile is not taken for left. A full pass
+  also drops the servers it no longer finds, unless it finds **no server at all**: a bot
+  that reports zero servers has more likely lost its view of Discord (a pass during a
+  reconnect) than left every server, and forgetting everyone would lock all visitors out.
+  Such a pass marks nothing as left and logs a warning.
 - The KingShot Data API's profile has `avatar_url` (on `got-global-avatar.akamaized.net`)
   only for a player who uploaded a photo. Everyone else has the game's own portrait, given
   only as a number (`image`); the site has no pictures for those numbers and shows the
@@ -98,16 +185,19 @@ pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
   photo URL on the game's host over https. Folder and file names must be letters, digits,
   `_` or `-`.
 - **The site asks no one.** `/api/users/{id}/avatar?v={hash}`, `/api/servers/{id}/icon?v=`
-  and `/api/players/{id}/photo?v=` name a file; the API answers from disk with no database
-  query and no outgoing request. The browser keeps a picture for 30 days
-  (`private, immutable`), since a new version is a new address. A file not yet downloaded
-  is a 404 and the page shows the first letter of the name.
+  and `/api/players/{id}/photo?v=` name a file; the API answers from disk with no outgoing
+  request. Who may have a picture follows who may see its row ("API reference",
+  "Pictures"): that check is one small database read for a visitor who is not an owner,
+  once per picture, because the browser then keeps it for 30 days (`private, immutable`;
+  a new version is a new address). A file not yet downloaded is a 404 and the page shows
+  the first letter of the name.
 - **Size.** About 20 KB a picture (a game photo measured 22 KB; Discord serves avatars at
   128 px), so 10,000 pictures are about 200 MB. The folder can be deleted at any time: the
   next passes download everything again.
 
-Discord avatars and server icons are for admins, like names; a player's photo is game data,
-open to every signed-in visitor.
+A player's photo is game data: whoever sees the account sees it. A Discord avatar is shown
+to its own account, to a manager for the people who added accounts in their server, and to
+owners. A server's icon is shown to the people in that server and to owners.
 
 ### Fresh photos on demand
 
@@ -123,54 +213,198 @@ show the old one for days. So a player someone looks at is checked sooner:
   player not on the list. The bot's 5-minute job checks up to 20 queued players with the
   Data API, oldest request first, stores the photo, downloads it and clears the flag. The
   next time the drawer opens it shows the new photo.
-- Any signed-in visitor may ask, not only admins: it changes no data anyone sees, and the
-  one-day rule keeps it to one Data API request per player a day however often the page is
-  opened. Like the admin actions, it needs the site's own `Origin`.
+- Anyone who sees the account may ask (a member of its server, whoever added it, an
+  owner): it changes no data anyone sees, and the one-day rule keeps it to one Data API
+  request per player a day however often the page is opened. Like every change, it needs
+  the site's own `Origin`.
 
 Names and pictures appear only after the bot runs with migration `20261206120000`
-applied (the photo queue needs `20261206150000`): deploying only the `web` service shows
+applied (the photo queue needs `20261206150000`; members, roles, `bot_can_post` and jobs
+need `20261206180000`): deploying only the `web` service shows
 the old ids (and its new queries fail until the migration runs). The first full pass downloads every avatar and icon; photos of
 existing players fill in over hours (about 1,900 players a day are checked with the Data
 API).
+
+## Work the bot does for the site
+
+Adding an account means looking the Governor ID up in the game; a settings change must
+reach the running bot; a reminder is saved only where its author may post; an alliance
+import talks to three services. The site does none of that itself. It writes a row into `site_jobs` and the bot, which is connected to Discord
+and the game anyway, does the work through the same service code as its slash commands:
+
+```
+page  ── POST /api/servers/{id}/players ──▶  API: one row, status pending   (202 + the job)
+bot   ── every 3 s: SiteJobRunner.run_once ──▶  running ──▶ done (result) | failed (error, message)
+page  ── GET /api/servers/{id}/jobs/{jobId} every 2 s ──▶  shows the result
+```
+
+| Piece | Where |
+|---|---|
+| The table, limits, timeouts: `SiteJobQueue` (the site adds and reads, the bot takes and finishes) and `SiteJobRunner` (the bot's loop) | `services/site_jobs.py` |
+| What each kind of job does | `handlers/site_jobs.py` |
+| The loop, started when the bot is ready and stopped first on shutdown | `main.py` (`_site_job_loop`, `_stop_site_jobs`) |
+
+Rules:
+
+- **A job kind is a name and one function** registered with the runner. The function gets
+  the job (who asked, for which server, a JSON payload) and returns a JSON object, or
+  raises `JobFailed(code, message)`. The kinds:
+
+  | Kind | Asked by | Runs | May take |
+  |---|---|---|---|
+  | `players.add` | Server people: **Add my ID** | `services/player_enrollment_service.py::add_players_by_id`, as the Discord button | 5 min |
+  | `codes.catch_up` | The site itself, after it switched accounts on or moved them | `catch_up_new_accounts`: the codes active now for those accounts, as after the same change in Discord | 1 min |
+  | `settings.update` | Managers | `services/server_settings.py` (`plan_settings_change`, `apply_settings_change`), the rules `/settings` uses | 90 s |
+  | `reminders.save` | Managers | `services/reminder_rules.py` and `EventSchedulerService`, as the `/reminders` form and its preview | 30 s |
+  | `reminders.cancel` | Managers | `EventSchedulerService.cancel_event`, as **Cancel** in `/reminders`, after the same check of the manager's permissions in the reminder's channel as for a change | 30 s |
+  | `alliances.list` | Managers | `GiftAlliancesMixin.look_up_alliances`: the alliance list behind the autocomplete of `/giftadmin import` | 90 s |
+  | `alliances.import` | Managers | `GiftAlliancesMixin.import_alliance`, the import of `/giftadmin import` | 10 min |
+  | `codes.rerun` | Managers | `GiftMembersMixin.request_rerun`: a manager's `/giftadmin redeem` with a code the bot has | 1 min |
+- **The bot checks the visitor again, live.** The API checked the role from the database;
+  the job function asks Discord's own member list: someone who left the server since gets
+  `not_member`, a banned account `forbidden`, and manager rights come from
+  `AccessPolicy.is_guild_manager`, the check the slash commands use: a manager kind asked
+  by someone who is not a manager now fails with `not_manager`. What a manager may do
+  inside the server is asked live too: whether they have Manage Server (the manager
+  role), and their permissions in a reminder's channel (to create, change or cancel it).
+- **A manager's job is read by a manager.** `GET …/jobs/{jobId}` answers the visitor who
+  asked for the job. For the manager kinds (`MANAGER_KINDS` in `services/site_jobs.py`:
+  all but `players.add` and `codes.catch_up`) the visitor must also still manage the
+  server, or be an owner: someone demoted since gets the 403 of the address that queued
+  it, so a result with the server's settings, alliance or reminder is not read after the
+  role is gone.
+- **Forms are checked twice.** The API checks a settings or reminder form against what the
+  bot wrote down (the server's channels and roles, its timezone) and answers a wrong field
+  at once with a 422, without a job. The bot then checks the same form with the same
+  functions against Discord itself, so nothing rests on the site's copy.
+- **A long job says how far it is.** `alliances.import` writes `site_jobs.progress` (the
+  step, and how many members' Governor IDs are found) at most once a second; the page
+  reads it with the job. Progress that cannot be written never stops the job.
+- **Limits.** One visitor may have 3 jobs waiting or running, all visitors together 20
+  (`MAX_OPEN_PER_VISITOR`, `MAX_OPEN`); more are refused with 429 before a row is
+  written. The count and the insert are one SERIALIZABLE transaction (retried on a
+  conflict, as `register_players` is), so posts sent at the same moment cannot each
+  count "one place left". The bot runs 3 at a time. `players.add` takes the first 50 Governor IDs of a
+  request (as the Discord form does) and may run 5 minutes.
+- **Nothing is left hanging.** A job still `pending` 2 minutes after it was asked for
+  fails with `bot_unavailable` (the bot is down or restarting); one `running` longer than
+  it may (its own limit, at most 10 minutes) fails with `timeout`. The API applies the
+  same rules when it reads a job, so the page is told even while no bot is running. A bot
+  that shuts down gives running jobs 5 seconds, then fails them with `bot_unavailable`.
+- **A result says nothing about another server.** An account that is on another server's
+  list, or on none, comes back only as `alreadyElsewhere`. A crash is reported as `error`
+  with a fixed sentence, never with the bot's exception text.
+- Finished jobs are deleted after 7 days (the bot's daily maintenance).
+- Plain database changes (switching an account on or off, removing it, the owner's move,
+  the owner's cancel of any reminder) are not jobs: the API makes them directly through `PlayerRegistryService`, the service
+  the bot uses, and the bot reads the list from the database on every run.
+
+**How a settings change reaches the running bot.** The bot keeps each server's settings in
+memory for 5 minutes (`GuildConfigurationService`), so a row written by the site would be
+ignored until that copy expired. The site therefore writes nothing itself:
+
+1. `PATCH /api/servers/{id}/settings` checks the form against the database
+   (`plan_settings_change` on `discord_channels` and `discord_roles`) and queues
+   `settings.update` with the fields that were sent.
+2. Within about 3 seconds the bot takes the job, checks that the visitor still manages the
+   server, and plans the change again against the live server (its channels and roles now,
+   the visitor's Manage Server permission now).
+3. `apply_settings_change` asks the event calendar about a new kingdom, saves through
+   `GuildConfigurationService.update_for_guild` (which replaces the in-memory copy and
+   tells the listeners: a new manager role re-computes `discord_members.is_manager` and
+   `manages_server` at once) and posts today's calendar when the daily post just got its
+   kingdom or channel. These are the steps of `/settings`, from the same functions.
+4. The job's result carries the settings as saved; the page shows them without asking again.
+
+**One rule, two callers.** What the site can now do was moved out of the Discord handlers
+so that both use it: `services/server_settings.py` (what a setting may be, who changes the
+manager role, the kingdom check, the calendar post), `services/reminder_rules.py` (the
+time in the server's timezone, message and repeat limits, what the author and the bot may
+do in the channel), and Discord-free methods on the gift-code handler for the alliance
+list, the import and the re-run. The handlers kept their embeds and buttons and call the
+same functions; a rule changed there changes for the site too.
+
+A new feature of this kind is a job kind in `handlers/site_jobs.py` and an address under
+`/api/servers/{id}` with the role check that is already there.
 
 ## Layout
 
 | File | Role |
 |---|---|
-| `api/app.py` | The application: sessions and roles, routes under `/api` and `/auth`, the built site, security headers |
-| `api/auth.py` | Sign-in with Discord, the session cookie, who is an admin |
-| `api/queries.py` | Every database read, as SQLAlchemy expressions; `private=True` adds what only an admin is told |
-| `api/actions.py` | What an admin can change, through the bot's own repositories and services |
-| `api/schemas.py` | Response shapes (Pydantic); camelCase on the wire |
+| `api/app.py` | The application: sessions, the four groups of addresses (any visitor, a server's people, a server's managers, owners), the built site, security headers |
+| `api/auth.py` | Sign-in with Discord, the session cookie, who is an owner |
+| `api/access.py` | A visitor's servers and role in each, read from `discord_members` (kept in memory for 30 s); `View`, which says what one read may return |
+| `api/queries.py` | Every database read, as SQLAlchemy expressions; each takes a `View` |
+| `api/actions.py` | What a visitor can change, through the bot's own repositories and services; queues jobs |
+| `api/schemas.py` | Request and response shapes (Pydantic); camelCase on the wire |
 | `api/images.py` | Serves pictures from the folder the bot fills (read-only) |
+| `services/server_roles.py` | The roles, `is_server_manager` and `may_manage_account`: one rule for the bot and the site |
+| `services/discord_directory_service.py` | The bot's side of "the bot writes, the site reads": servers, channels, roles, members, avatars |
+| `services/site_jobs.py`, `handlers/site_jobs.py` | The job table and what the bot does for each kind of job |
+| `services/player_enrollment_service.py` | Adding accounts by Governor ID, for the Discord button and the site's job |
+| `services/server_settings.py` | Changing a server's settings: one set of rules for `/settings` and the site |
+| `services/reminder_rules.py` | What a reminder may be and who may save it where: for `/reminders` and the site |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
 | `web/src/i18n.ts` | The two languages of the page: which one is active, `t(en, uk)`, the switch |
 | `web/src/` | Pages, components, styles; `components/SignIn.tsx` is the page before sign-in |
 
 Decisions worth knowing:
 
-- **Queries are portable.** They run on CockroachDB in production and on SQLite in tests
-  (`tests/test_api.py`), so moments like "seven days ago" are computed in Python and the
-  day of a timestamp goes through the small `utc_day` construct in `api/queries.py`.
+- **The server is in the address.** Everything about one server lives under
+  `/api/servers/{id}/…`, and one dependency (`in_server`) checks the visitor's membership
+  and role before any route runs. The manager addresses add `managers_only` on top of it. The addresses without a server are the owner's
+  (`/api/players`, `/api/users`, …) or the visitor's own (`/api/me/…`).
+- **A read cannot leave its scope by mistake.** Every query that touches the gift-code
+  list or the redemption log takes a `View` (`api/access.py`): the server, or "only what
+  this visitor added", plus the role. `View` refuses to be built without a scope unless
+  the visitor is an owner, and the queries add the scope themselves (`_in_view`,
+  `_redemptions_in`), so a new route cannot forget it. Objects named by id (an account, a
+  job, a reminder) are looked up *inside* the scope: one of another server is simply not
+  found. A reminder is the server's when it records that server, or, for one made before
+  reminders recorded it, when its channel is the server's (`_reminder_of`).
+- **A form names only its own server's things.** A channel or role id in a settings or
+  reminder form is accepted only when it is among that server's own rows, first in the
+  API and again in the bot; an edit takes the reminder's channel from the stored reminder,
+  never from the form.
+- **Columns a role is not told are never selected**: the queries put `NULL` in their place
+  (who added an account for a member; who asked for a redemption for anyone but an owner),
+  instead of filtering the answer afterwards. The page hides what the server would
+  refuse, but the server decides.
+- **Not a member looks like no such server.** A server the visitor is not in, a server the
+  bot is not in and an id that is no server at all get the same 404, for reads and for
+  changes, so the site does not tell which servers the bot is in.
+- **Who may change an account is the bot's rule**, `may_manage_account`: whoever added it,
+  a manager of the server it belongs to, an owner. A bulk change is checked and made in
+  one transaction, account by account.
+- **Limits are the bot's.** An addition runs in the bot, which applies the personal limit
+  (`MAX_SELF_REGISTERED_PLAYERS`) and the server's (`MAX_PLAYERS_PER_SERVER`) exactly as
+  for **Add my ID**. The site reads the same two variables only to show them and to check
+  the owner's move against the server's limit.
+- **"My accounts" is a view of its own** (`/api/me/players`), not part of a server: the
+  personal limit counts everything a person added, whichever server, and an account
+  without a server would otherwise be invisible to the member who added it.
+- **Pictures are not under a server.** A row carries one address for its picture
+  (`/api/players/{id}/photo`, `/api/users/{id}/avatar`, `/api/servers/{id}/icon`), and the
+  API decides from the visitor's servers whether they may have it. The alternative, a
+  picture address per server, would make the same account's photo three addresses and
+  three cached copies.
+- **Queries are portable.** They run on CockroachDB in production and on SQLite in tests,
+  so moments like "seven days ago" are computed in Python and the day of a timestamp goes
+  through the small `utc_day` construct in `api/queries.py`.
 - **Ids are strings in JSON.** Discord ids and CockroachDB row ids are 64-bit and do not fit
   a JavaScript number.
 - **One session per read**, opened inside the route (`_read`), not as a FastAPI dependency:
   a 404 raised while a dependency session is open would be logged as a database error.
-- **No cache yet.** Each request reads the database; a page costs 3–6 queries of 30–100 ms.
-- **A user's answer is built without the private columns**, not filtered afterwards: the
-  queries select `NULL` in their place (`private=False` is the default), so a new route
-  cannot leak them by forgetting a filter. The page hides what the server would refuse, but
-  the server decides.
 - **Both languages of a text are written where it is used**: `t("Players", "Гравці")`, and
   `plural(n, ["player", "players"], ["гравець", "гравці", "гравців"])` for counts. There
   are no key files to keep in step, and TypeScript refuses a text with one language
   missing. The language is read once when the page loads and switching it reloads the
   page, so texts in constants (table columns, menu sections) need no special handling.
   Dates and numbers follow the language (`en-GB` or `uk-UA`).
-- **Admin actions call the bot's code** (`RegisteredPlayerRepository.set_enabled_many`,
-  `EventSchedulerService.cancel_event`), so "switched off" and "cancelled" mean the same on
-  the site and in Discord. The bot reads players and reminders from the database on every
-  pass, so a change needs no restart.
+- **Changes call the bot's code** (`PlayerRegistryService`, `EventSchedulerService.cancel_event`),
+  so "switched off", "removed" and "cancelled" mean the same on the site and in Discord.
+  The bot reads players and reminders from the database on every pass, so such a change
+  needs no restart and no job.
 
 ## Sign-in and roles
 
@@ -178,47 +412,88 @@ Decisions worth knowing:
    (OAuth2 authorization-code flow, scope `identify`) and sets a short-lived cookie that
    remembers the random `state` and the page to return to.
 2. Discord sends the visitor back to `/auth/callback`. The API checks `state` against the
-   cookie, exchanges the code for a token, asks Discord who this is (id and name), revokes
+   cookie, exchanges the code for a token, asks Discord who this is (id and names), revokes
    the token and keeps nothing else from Discord.
-3. Unless the visitor is an operator, the API checks that the bot knows them: a row in
-   `users`, which the bot writes when someone uses a command or the translator. An account
-   the bot has never met is sent back with `unknown`.
-4. The API sets its own session cookie: a signed token (HS256) with the Discord id and name,
+3. The API checks, in its own database, that the visitor is an owner or is in at least one
+   server the bot is in (`discord_members`, written by the bot). Anyone else is sent back
+   with `no_server`. Discord is not asked for the visitor's servers: the scope stays
+   `identify`.
+4. The API makes sure the visitor has a row in `users` (id, user name, display name),
+   because accounts they add will point at it. Someone the bot has met keeps the row the
+   bot wrote.
+5. The API sets its own session cookie: a signed token (HS256) with the Discord id and name,
    valid for `WEB_SESSION_DAYS` (30 by default). `POST /auth/logout` removes it.
 
-The role is not stored in the session. On every request a signed-in visitor is an `admin`
-when their Discord id is in the bot's `ADMIN_USER_ID` / `ADMIN_USER_IDS`, and a `user`
-otherwise, so changing that list takes effect after a restart of the `web` service without
-anyone signing in again. Accounts in the bot's `BANNED_PLAYERS` cannot sign in, and a
-session they already hold stops working the same way.
+Nothing about roles or servers is stored in the session. On every request:
+
+- the visitor is an **owner** when their Discord id is in `ADMIN_USER_ID` /
+  `ADMIN_USER_IDS` (changing that list takes effect after a restart of the `web` service,
+  without anyone signing in again);
+- their servers and role in each are read from `discord_members` and
+  `discord_guilds.bot_present`, and kept in memory for 30 seconds (`ROLE_CACHE_SECONDS` in
+  `api/access.py`) because one page makes several requests. So someone who left a server,
+  or lost the manager role, loses that access on the site within 30 seconds of the bot
+  seeing it, without signing out;
+- accounts in the bot's `BANNED_PLAYERS` cannot sign in, and a session they already hold
+  stops working.
+
+A visitor who still holds a session but is in no server any more stays signed in and sees
+no server: `/api/me` answers with an empty `servers`, and the page says so.
 
 When sign-in fails, the visitor returns to `/?signin=<code>` and the page explains it:
 `unavailable` (not configured), `expired` (took over ten minutes), `mismatch` (the answer
-came to another browser), `declined`, `discord` (Discord did not confirm), `unknown` (the
-bot has never met this account), `refused` (banned), `busy` (the database did not answer
-the check).
+came to another browser), `declined`, `discord` (Discord did not confirm), `no_server` (the
+account signed in with Discord but is in no server with the bot; until 2026-12-06 this was
+`unknown`), `refused` (banned), `busy` (the database did not answer the check).
 
 ## Security
 
-- Without a valid session every `/api` address answers 401; an admin-only address answers
-  403 to a user. Only `/healthz` (says `ok`), the sign-in addresses and the built page
-  (which holds no data) are open.
+- Without a valid session every `/api` address that exists answers 401. An owner's address
+  answers 403 to anyone else. A server's address answers 404 to anyone who is not in that server.
+  Only `/healthz` (says `ok`), the sign-in addresses and the built page (which holds no
+  data) are open.
+- **Rows:** what a visitor can read or change is decided by the server in the address and
+  their role there, in `api/access.py` and `api/queries.py` ("Layout"). An account, code
+  result, redemption or job of another server is not found, whether asked for in a list,
+  by id or in a bulk change. `tests/test_api_servers.py` holds these rules.
+- **Columns:** Discord ids, names and avatars of other people reach a manager only for
+  those who added an account in their server; a member gets none. The translation log
+  contains message text written by members, and the users list every Discord account the
+  bot has met: both are the owner's, and neither may move to an address a manager or
+  member can read, or to a page that is open without sign-in.
 - With `WEB_DISCORD_CLIENT_ID`, `WEB_DISCORD_CLIENT_SECRET` or `WEB_PUBLIC_URL` unset nobody
   can sign in and no session is accepted, so a container started before sign-in is
   configured exposes nothing.
 - Sessions are signed with a key derived from the client secret, so the site keeps one
   secret. Replacing the client secret in Discord and on the server signs everyone out; a
-  single session cannot be revoked before it expires.
+  single session cannot be revoked before it expires (what it may do still follows the
+  roles of the moment).
 - Cookies are `HttpOnly`, `Secure`, `SameSite=Lax` and carry the `__Host-` prefix. A request
   that changes something (any method but GET/HEAD/OPTIONS) must also carry an `Origin`
-  equal to the site's own address, or it is refused with 403: another site cannot make an
-  admin's browser act.
+  equal to the site's own address, or it is refused with 403: another site cannot make a
+  visitor's browser act.
 - After sign-in the visitor lands only on a path of this site (`_local_path`), never on an
   address taken from the link.
 - The process signs in to the database with the bot's own login. Reads are SELECTs in
-  `api/queries.py`; the only writes are in `api/actions.py`: the two admin actions, each
-  logged with the admin's id and name, and the photo-check request any visitor may make
-  (it only sets `registered_players.avatar_wanted_at`, see "Fresh photos on demand").
+  `api/queries.py`. The writes are in `api/actions.py` and `services/site_jobs.py`:
+  switching, removing and moving accounts (each logged with the visitor's id and name),
+  an owner's cancel of a reminder, the `users` row at sign-in, a job row, and the
+  photo-check request (it only sets `registered_players.avatar_wanted_at`). Settings and
+  reminders (a manager's cancel included) are saved by the bot, never by the site's
+  process.
+- The site's container still has no bot token and no API key: what needs Discord or the
+  game is a job the bot runs. A job's payload is data (Governor IDs, the visitor's name,
+  the fields of a settings or reminder form, a kingdom and an alliance, a code), never
+  code or an address, and the bot checks the visitor's membership and role again before
+  it acts. The payload and the result stay in `site_jobs` until the job is deleted, 7
+  days after it finished.
+- A manager's addresses answer a member with 403 and everyone outside the server with 404.
+  A reminder, channel or role of another server is not found or not accepted, for an
+  owner's request through a server's address as well. `tests/test_api_manager.py` holds
+  these rules.
+- Request bodies are validated (`api/schemas.py`): at most 500 Governor IDs in a change,
+  each 1–32 characters; a reminder message of at most 4,000 characters (the rule itself,
+  1,900, is the bot's); anything else is a 422.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY` and
   `no-store` (hashed files under `/assets/` and pictures may be cached). Fonts are bundled
   and pictures go through the API (see "Names and pictures"), so the page makes no
@@ -228,7 +503,8 @@ the check).
   `CF-Connecting-IP`) may make 60 requests at once and 2 a second after that to `/api` and
   `/auth` (`RateLimiter` in `api/app.py`, in memory). More answer 429 with `Retry-After`.
   Pictures are not counted: a page asks for dozens and the browser caches them. Lists go
-  no deeper than `offset` 10,000; past that, a filter narrows them.
+  no deeper than `offset` 10,000; past that, a filter narrows them. Jobs have their own
+  limits ("Work the bot does for the site").
 - Over HTTPS every response carries `Strict-Transport-Security: max-age=31536000`.
 - In `compose.yaml` the port is published on `127.0.0.1` only: the tunnel connects on the
   machine itself, nothing on the network can. The container gets only `.env.web` (the
@@ -236,9 +512,6 @@ the check).
   read-only file system, no Linux capabilities and `no-new-privileges`.
 - Reads go through `DatabaseManager.read_session`: a separate pool in autocommit, so a
   read is one round trip to the database, tried once more if its connection was dead.
-- The translation log contains message text written by members, and the admin lists contain
-  Discord names and ids. None of that may move to a route a `user` can read or to a page
-  that is open without sign-in.
 
 ### Settings
 
@@ -248,8 +521,9 @@ the check).
 | `WEB_DISCORD_CLIENT_ID` | Client ID of the Discord application (Developer Portal → OAuth2); the bot's own application works |
 | `WEB_DISCORD_CLIENT_SECRET` | Its Client Secret. A secret: it also signs the sessions |
 | `WEB_PUBLIC_URL` | The site's address, `https://kingshot.anyoneclown.com`. The application's OAuth2 redirects must list `<address>/auth/callback` |
-| `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot's operators (same variables as the bot): they are the site's admins |
+| `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot's operators (same variables as the bot): they are the site's owners |
 | `BANNED_PLAYERS` | Optional, the bot's banned Discord accounts: they cannot sign in |
+| `MAX_SELF_REGISTERED_PLAYERS`, `MAX_PLAYERS_PER_SERVER` | Optional (3 and 500, the bot's defaults): the gift-code list's limits. The bot enforces them when an account is added; the site shows them and checks the owner's move against the second. Give the site the bot's values when the bot's are not the defaults |
 | `WEB_SESSION_DAYS` | Optional, 30 by default |
 | `WEB_DEV_USER_ID` | Development only, see below |
 | `PICTURES_DIR` | Optional: the picture folder, `pictures` by default (`/app/pictures` in the container, the `pictures` volume) |
@@ -257,7 +531,9 @@ the check).
 ## Run locally
 
 Two processes: the API on port 8100 and, while working on the page, Vite on 5173, which
-proxies `/api` and `/auth` to it.
+proxies `/api` and `/auth` to it. The proxy's target is `http://127.0.0.1:8100` unless
+`KINGSHOT_API_URL` names another one (`web/vite.config.ts`), for example a second API on
+another port.
 
 ```bash
 WEB_DEV_USER_ID=1 ADMIN_USER_IDS=1 uv run uvicorn api.app:create_app --factory --port 8100
@@ -271,8 +547,10 @@ The API reads `COCKROACHDB_URL` from `.env`. `WEB_DEV_USER_ID` signs that Discor
 without Discord, and only when all of these hold: Discord sign-in is not configured, the
 request comes from this machine's own address, it is addressed to `localhost`, and it
 carries no Cloudflare headers. Never set it on the server. With the command above the
-development user is an admin; leave `ADMIN_USER_IDS=1` out to see the site as a user. As an
-admin on the production database, the action buttons change real data.
+development user is an owner. To see the site as a member or manager, set
+`WEB_DEV_USER_ID` to a Discord id that `discord_members` has in some server and leave it
+out of `ADMIN_USER_IDS`; an id that is in no server sees no servers. Against the
+production database the buttons change real data, and an addition is run by the real bot.
 
 To try the real sign-in locally, set the three `WEB_DISCORD_*` / `WEB_PUBLIC_URL` settings
 with `WEB_PUBLIC_URL=http://localhost:8100` and add `http://localhost:8100/auth/callback`
@@ -281,9 +559,15 @@ to the application's redirects.
 After `npm run build --prefix web` the API serves the built site itself at
 `http://localhost:8100`, as it does in the container.
 
+Under `npm run dev` the page has a component gallery at `/kit` (`web/src/pages/Kit.tsx`):
+every building block of the pages in its states, for work on the design. It is for
+development only and is not in the production build. Headings are set in Cormorant and
+body text in Onest; both fonts are bundled with the site ("Security": the page makes no
+third-party requests).
+
 | Task | Command |
 |---|---|
-| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py` |
+| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py tests/test_api_servers.py tests/test_api_manager.py tests/test_site_jobs.py tests/test_site_manager_jobs.py tests/test_server_settings.py tests/test_server_membership.py` |
 | Type-check and build the site | `npm run build --prefix web` |
 | Build the image (bot + site) | `docker compose build web` |
 
@@ -295,6 +579,21 @@ To update only the site, without restarting the bot:
 ```bash
 git pull --ff-only && docker compose up -d --build web
 ```
+
+A release that changes what the bot writes for the site (a migration, the members and
+roles, a new kind of job) goes in this order: the migration, then the bot, then the site.
+The site's tables come from two migrations: `20261206180000` (members, roles, jobs,
+`bot_can_post`) and `20261206190000` (`site_jobs.progress`,
+`discord_members.manages_server`, and the table `gift_code_reruns`: when each server's
+manager last ran a code again); each adds only what is missing and backfills nothing.
+`manages_server` is false for everyone until the bot's first pass after that migration,
+so until then the site refuses a manager's change of the manager role (owners are not
+affected, and `/settings` in Discord asks Discord itself).
+The bot fills `discord_members`, `discord_roles` and `discord_channels.bot_can_post` in
+the pass it makes when it is ready (seconds for a few servers); a site started before that
+pass lets only owners in, and shows them servers without members. A site that is newer
+than the bot queues jobs the bot does not know: they fail with `unknown_kind`, or with
+`bot_unavailable` when the old bot has no job loop at all.
 
 How a request gets there:
 
@@ -312,38 +611,833 @@ refuses to start the service without the file. Made once from the bot's files, t
 secret never passes through anyone's hands:
 
 ```bash
-grep -hE '^(COCKROACHDB_URL|WEB_[A-Z_]+|ADMIN_USER_IDS?|BANNED_PLAYERS|LOG_LEVEL)=' .env .env.local > .env.web
+grep -hE '^(COCKROACHDB_URL|WEB_[A-Z_]+|ADMIN_USER_IDS?|BANNED_PLAYERS|MAX_SELF_REGISTERED_PLAYERS|MAX_PLAYERS_PER_SERVER|LOG_LEVEL)=' .env .env.local > .env.web
 ```
 
-A change to the database URL, the operators or the banned list then goes into both files.
+A change to the database URL, the operators, the banned list or the two list limits then
+goes into both files.
 Until the three sign-in settings are set the site shows the sign-in page and answers
 "sign-in is not configured".
 
 A schema change in `db/models.py` that renames or drops a column the site reads fails
-`tests/test_api.py`; fix `api/queries.py`, `api/schemas.py` and `web/src/types.ts` together.
+`tests/test_api.py` or `tests/test_api_servers.py`; fix `api/queries.py`, `api/schemas.py`,
+`web/src/types.ts` and the "API reference" above together.
+
+## API reference
+
+Everything the page can ask. The shapes are the Pydantic models of `api/schemas.py`,
+written here as they travel: camelCase names, ids as strings, moments as ISO 8601 in UTC
+(`2026-12-06T18:00:00Z`), days as `YYYY-MM-DD`. `T | null` means the field is always
+present and may be null.
+
+### Common rules
+
+- **Session.** Every `/api` address below needs the session cookie the sign-in sets; the
+  page sends it by itself (same origin). Without it: `401 {"error": "Sign in first"}`.
+- **Changes** (`POST`, `PATCH`, `DELETE`) send JSON (`Content-Type: application/json`) and
+  must carry the site's own `Origin`, which a browser adds to such a request from the
+  site's pages. Without it: `403 {"error": "Cross-site request refused"}`.
+- **Errors** are always `{"error": "<a sentence in English>"}`, some with extra fields
+  named below. The page should decide by the status (and `code` where given), not by
+  the sentence.
+
+| Status | When | Body |
+|---|---|---|
+| 401 | No valid session | `{"error": "Sign in first"}` |
+| 403 | A change without the site's `Origin` | `{"error": "Cross-site request refused"}` |
+| 403 | An owner's address, asked by someone else | `{"error": "Owners only"}` |
+| 403 | A member changes an account of their server that someone else added (single-account addresses) | `{"error": "You can change only the accounts you added"}` |
+| 403 | A manager's address of a server, asked by a member of that server; also a manager's job read by someone who no longer manages the server | `{"error": "Managers only"}` |
+| 404 | No such thing *for this visitor*: a server they are not in (or that does not exist, or the bot left), an account outside the address's scope, another visitor's job, an unknown address | `{"error": "Not found"}` |
+| 404 | A picture the bot has not downloaded | `{"error": "No picture"}` |
+| 405 | An unknown address with a method other than GET | `{"error": "Method not allowed"}` |
+| 409 | `POST /api/players/move`: the server has no room | `{"error": "...", "room": <number>}` |
+| 409 | A manager's change that cannot be made now: a reminder that is no longer active, a code re-run inside the hour | `{"error": "...", "code": "reminder_gone" \| "too_soon"}` (`too_soon` with `nextRerunAt`) |
+| 422 | A body or parameter of the wrong shape | `{"error": "The request is not valid."}` |
+| 422 | A settings or reminder form with a wrong value | `{"error": "...", "code": "<code>"}`, for settings also `problems` (see the managers' part) |
+| 429 | Too many requests (60 at once, then 2 a second) | `{"error": "Too many requests. Wait a few seconds."}`, header `Retry-After: <seconds>` |
+| 429 | Too many jobs waiting (`POST …/players` and every manager address that answers 202) | `{"error": "...", "code": "too_many_own" \| "too_many"}`, header `Retry-After: 15` |
+| 503 | The database did not answer | `{"error": "The database did not answer. Try again in a moment."}` |
+
+- **Lists** take `limit` (1–200, default 50) and `offset` (0–10,000); values outside are
+  clamped, not refused.
+- **Who may call** is written per group below. "Server people" means a member or manager
+  of the server in the address, or an owner. To everyone else a server address answers
+  404, whatever comes after the server id. A manager's address answers a member of the
+  server with 403.
+- Roles in a response are `"owner"`, `"manager"` or `"member"`.
+
+### Shapes used in several answers
+
+```ts
+ServerRef  { id: string, name: string | null, icon: string | null, role: "owner" | "manager" | "member" }
+Limits     { maxOwned: number,            // accounts a member may add, over all servers; 0: members cannot add
+             serverLimit: number | null } // accounts the members of one server may add together; null: no limit
+
+PlayerRow {
+  id: string,                 // row id; use playerId in addresses
+  playerId: string,           // Governor ID
+  playerUid: string | null,
+  name: string | null,
+  kingdom: string | null,
+  castleLevel: string | null,
+  enabled: boolean,           // codes are redeemed for it
+  createdAt: string, updatedAt: string,
+  serverId: string | null,    // the server the account belongs to; null: none
+  serverName: string | null,
+  mine: boolean,              // the visitor added it
+  canManage: boolean,         // the visitor may switch and remove it
+  addedById: string | null,   // who added it: managers and owners; always null for a member
+  addedByName: string | null,
+  addedByAvatar: string | null,   // address of that person's avatar, or null
+  avatar: string | null       // address of the photo uploaded in the game, or null
+}
+
+RedemptionRow {
+  id: string, code: string, playerId: string, playerName: string | null,
+  userId: string | null, guildId: string | null,   // who asked and where: owners; null for everyone else
+  success: boolean, errorCode: string | null, message: string | null, createdAt: string
+}
+
+CodeRow {
+  code: string, discoveredAt: string, expiresAt: string | null,
+  status: string,             // the bot's auto-redeem state, e.g. "pending", "completed"
+  completedAt: string | null,
+  ok: number, failed: number, players: number   // counted over the accounts the address covers
+}
+
+DayCount   { day: string, ok: number, failed: number }
+
+PlayerList {
+  rows: PlayerRow[], total: number,                     // total matches the filters
+  kingdoms: { kingdom: string, players: number }[],     // of every account the address covers, largest first
+  servers: { id: string | null, name: string | null, players: number }[],  // only in GET /api/players; else []
+  server: ServerRef | null    // only in GET /api/servers/{id}/players: the server and the visitor's role in it now
+}
+PlayerDetail   { player: PlayerRow, ok: number, failed: number, redemptions: RedemptionRow[] }   // newest 60
+CodeDetail     { code: CodeRow,
+                 errors: { errorCode: string | null, count: number, sample: string | null }[],
+                 announcements: { channelId: string, channelName: string | null, guildId: string | null,
+                                  messageId: string, createdAt: string }[] }   // [] for a member
+RedemptionList { rows: RedemptionRow[], total: number, errorCodes: { errorCode: string, count: number }[] }
+SearchResults  { users: SearchUser[], players: { playerId, name, kingdom }[], codes: { code }[], guilds: SearchGuild[] }
+BulkResult     { changed: string[], refused: string[], notFound: string[] }   // Governor IDs
+
+JobView {
+  id: string, kind: string,
+  status: "pending" | "running" | "done" | "failed",
+  progress: object | null,    // while a long job runs (alliances.import: JobProgress); null otherwise
+  result: object | null,      // when done; its shape depends on kind
+  error: string | null,       // when failed: a short code
+  message: string | null,     // when failed: a sentence to show
+  createdAt: string, startedAt: string | null, finishedAt: string | null
+}
+```
+
+Pictures: `avatar`, `addedByAvatar` and `icon` are addresses on this site (or null), to be
+used as an `<img src>` as they are.
+
+### Any signed-in visitor
+
+| Method and address | Answer |
+|---|---|
+| `GET /api/me` | `Me` |
+| `GET /api/me/players` | `PlayerList`: the accounts the visitor added, in any server or none |
+| `GET /api/me/players/{playerId}` | `PlayerDetail`; 404 unless the visitor added it |
+| `PATCH /api/me/players/{playerId}` | Body `{"enabled": boolean}` → the changed `PlayerRow`; 404 unless the visitor added it |
+| `DELETE /api/me/players/{playerId}` | `204`, no body; 404 unless the visitor added it |
+| `POST /api/me/players/bulk` | Body `{"action": "enable" \| "disable" \| "remove", "playerIds": string[]}` → `BulkResult`, as a server's bulk change, over the accounts the visitor added (in any server or none). An account someone else added is in `notFound`, also for a manager or owner; `refused` is always empty here |
+| `POST /api/players/{playerId}/photo-check` | `{"queued": boolean}`: the bot checks the in-game photo within minutes (true), or it was checked in the last day (false). 404 unless the visitor sees the account |
+
+```ts
+Me { id: string, name: string, avatar: string | null, isOwner: boolean,
+     servers: ServerRef[],    // by name; for an owner every server the bot is in, each with role "owner"
+     limits: Limits }
+```
+
+`GET /api/me/players` takes `q`, `kingdom`, `state`, `sort`, `limit`, `offset` as the
+server's list below. Its rows have `mine: true`, `canManage: true`, and `serverId` /
+`serverName` say where each account belongs. There is no adding here: an account is added
+to a server.
+
+`servers` may be empty (a visitor whose servers the bot has left, or an owner before the
+bot's first pass): show "no servers", not an error.
+
+### A server: `/api/servers/{serverId}/…`
+
+For the server's people. `{serverId}` is `ServerRef.id`.
+
+| Method and address | Who | Answer |
+|---|---|---|
+| `GET …/overview` | Server people | `ServerOverview` |
+| `GET …/players` | Server people | `PlayerList`: the accounts that belong to this server. `server.role` is the visitor's role there at this request (the same `ServerRef` as in the overview), so a page left open notices a role that changed |
+| `POST …/players` | Server people | Body `{"playerIds": string[]}` → `202` and a `JobView` (kind `players.add`), see "Adding accounts" |
+| `POST …/players/bulk` | Server people | Body `{"action": "enable" \| "disable" \| "remove", "playerIds": string[]}` → `BulkResult` |
+| `GET …/players/{playerId}` | Server people | `PlayerDetail`; 404 when the account is not this server's |
+| `PATCH …/players/{playerId}` | Whoever added it, a manager, an owner | Body `{"enabled": boolean}` → the changed `PlayerRow`; 404 not this server's; 403 someone else's (member) |
+| `DELETE …/players/{playerId}` | The same | `204`, no body; 404 / 403 as above. The account leaves the list altogether |
+| `GET …/codes` | Server people | `CodeRow[]`, newest first (at most 2,000): every code of the game, counts for this server's accounts |
+| `GET …/codes/{code}` | Server people | `CodeDetail`; 404 for an unknown code. `announcements`: this server's channels for a manager or owner, `[]` for a member |
+| `GET …/redemptions` | Server people | `RedemptionList`: redemptions for the accounts that belong to this server now |
+| `GET …/search?q=` | Server people | `SearchResults`: up to 8 of this server's accounts and 5 codes; `users` and `guilds` are `[]`. A `q` under 2 characters answers all-empty |
+| `GET …/jobs/{jobId}` | Whoever asked for the job, or an owner | `JobView`; 404 for another visitor's job or a job of another server; `403 {"error": "Managers only"}` for a job of a manager kind (every kind but `players.add`) when the visitor no longer manages the server |
+
+```ts
+ServerOverview {
+  server: ServerRef, limits: Limits,
+  totals: {
+    players: number, playersEnabled: number,   // accounts of this server
+    myPlayers: number,                         // of them, added by the visitor
+    myOwned: number,                           // everything the visitor added anywhere: counts against limits.maxOwned
+    limitUsed: number,                         // accounts members added here: counts against limits.serverLimit
+    codes: number, codesActive: number, codesPending: number,   // the game's codes, the same for every server
+    redemptions30d: number, redemptionsOk30d: number            // for this server's accounts
+  },
+  redemptionsByDay: DayCount[],   // the last 30 UTC days, oldest first; a day without redemptions is left out
+  recentCodes: CodeRow[]          // newest 6
+}
+```
+
+Parameters of `GET …/players` (all optional):
+
+| Parameter | Meaning |
+|---|---|
+| `q` | Part of a name, Governor ID or UID (up to 100 characters). For a manager or owner also part of the Discord name of who added the account |
+| `kingdom` | Exactly this kingdom |
+| `state` | `on` (enabled) or `off` (disabled) |
+| `mine` | `true`: only the accounts the visitor added |
+| `sort` | `created` (newest first, the default), `updated`, `name`, `kingdom` |
+| `limit`, `offset` | Paging |
+
+Parameters of `GET …/redemptions`: `code` (exact), `player` (exact Governor ID, or part of
+a name), `result` (`ok` or `failed`), `error` (exact error code; `errorCodes` in the answer
+lists the 40 most frequent), `limit`, `offset`. Newest first.
+
+**Changing accounts.** `canManage` on a row says whether the visitor may change it; the
+server checks again. For a member that is the accounts they added; a member may add
+accounts only while `totals.myOwned < limits.maxOwned` (the bot decides, see below).
+
+- `PATCH` and `DELETE` on one account answer 404 or 403 as in the table.
+- `POST …/players/bulk` never fails for a single account: every Governor ID (1–500 of
+  them, each once) ends in exactly one list of `BulkResult`: `changed`, `refused` (in this
+  server, but someone else's and the visitor is a member), `notFound` (not on the list, or
+  not this server's). The accounts in `changed` are changed even when others are refused.
+- Enabling an account makes the bot redeem the codes active now for it (the site queues
+  that itself; there is nothing to poll).
+
+**Adding accounts** is a job, because the bot looks each Governor ID up in the game:
+
+1. `POST …/players` with `{"playerIds": ["12345678", "23456789"]}` (1–500 strings of 1–32
+   characters; the bot takes the first 50 valid ones of a request). The answer is `202`
+   with the `JobView`, `status: "pending"`.
+   - `429` with `code: "too_many_own"` or `"too_many"`: too many jobs are open ("Jobs:
+     the limits and every error code"). Try again after `Retry-After`.
+2. Poll `GET …/jobs/{id}` about every 2 seconds until `status` is `done` or `failed`. A
+   job usually finishes within seconds (one lookup per new ID). Stop polling after
+   `done`/`failed`; a finished job stays readable for 7 days.
+3. `done`: `result` is an `AddPlayersResult`. Every Governor ID sent is in exactly one of
+   its lists (with `selfRegistrationOff` nothing was looked up: only `invalid` and
+   `ignored` are filled):
+
+```ts
+AddPlayersResult {
+  added: { playerId: string, name: string | null, kingdom: string | null }[],
+  alreadyHere: string[],        // already on this server's list
+  alreadyElsewhere: string[],   // on another list; nothing more is told
+  overLimit: string[],          // over the visitor's own limit
+  overServerLimit: string[],    // over the server's limit
+  notFound: string[],           // the game knows no such player
+  unchecked: string[],          // the game's lookup did not answer: try these again later
+  invalid: string[],            // not a number
+  ignored: string[],            // more than 50 in one request
+  ownedAfter: number | null,    // accounts the visitor owns now; null for managers and owners
+  maxOwned: number | null,      // and may own; null for managers and owners
+  serverLimit: number | null,
+  selfRegistrationOff: boolean, // members cannot add accounts on this bot; nothing was added
+  catchingUp: boolean           // the codes active now are being redeemed for the new accounts
+}
+```
+
+4. `failed`: `error` is a code from "Jobs: the limits and every error code" below
+   (`players.add` has only the general ones); `message` says the same in English.
+
+A job stays `pending` until the bot's next poll (every 3 seconds) and `running` while it
+works. While it is `pending` for long, the bot is probably restarting: the page may say so,
+and after 2 minutes the job fails by itself.
+
+### A server's managers: settings, reminders, alliance import, running a code again
+
+Added on 2026-12-06 on top of the server addresses above. Nothing above changed, and
+three things were added there the same day: `JobView.progress`, `PlayerList.server`, and
+`POST /api/me/players/bulk`.
+
+All of these are under `/api/servers/{serverId}/…` and are for the server's **managers and
+owners**:
+
+- a **member** of the server gets `403 {"error": "Managers only"}`;
+- anyone outside the server gets the usual `404 {"error": "Not found"}`;
+- a reminder, channel or role that belongs to another server is not found (404) or not
+  accepted (422), for an owner asking through this server's address too.
+
+| Method and address | Answer |
+|---|---|
+| `GET …/settings` | `ServerSettings`: the settings and everything the form offers |
+| `PATCH …/settings` | Body `SettingsChange` → `202` and a `JobView` (kind `settings.update`); `422` for a wrong form |
+| `GET …/reminders` | `ServerReminders`: the active reminders; with `?state=all` the finished ones too (at most 500) |
+| `GET …/reminders/{reminderId}` | `ServerReminder`; 404 when it is not this server's |
+| `POST …/reminders` | Body `NewReminder` → `202` and a `JobView` (kind `reminders.save`); `422` for a wrong form |
+| `PATCH …/reminders/{reminderId}` | Body `ReminderEdit` → `202` and a `JobView` (kind `reminders.save`); 404 not this server's; `409` when it is no longer active; `422` for a wrong form |
+| `POST …/reminders/{reminderId}/cancel` | No body → `202` and a `JobView` (kind `reminders.cancel`); 404 not this server's; `409` when it is no longer active |
+| `POST …/alliances/lookup` | Body `{"kingdom": number}` → `202` and a `JobView` (kind `alliances.list`) |
+| `POST …/alliances/import` | Body `{"kingdom": number, "alliance": string}` → `202` and a `JobView` (kind `alliances.import`) |
+| `GET …/codes/{code}/rerun` | `RerunState`; 404 for a code the bot does not have |
+| `POST …/codes/{code}/rerun` | No body → `202` and a `JobView` (kind `codes.rerun`); 404 unknown code; `409` inside the hour |
+
+**Jobs here work as "Adding accounts" above**: `202` with a `JobView`, poll
+`GET …/jobs/{id}` about every 2 seconds until `done` or `failed`. A job of these kinds is
+read only while the visitor still manages the server: after a demotion the poll answers
+`403 {"error": "Managers only"}`, like every other address here (an owner reads any job). When a job is not
+queued, and every `error` a failed job of each kind can carry, are in "Jobs: the limits
+and every error code" below.
+
+**Forms are answered at once when they are wrong.** `PATCH …/settings` and the two
+reminder forms are checked by the API before the bot is asked; a wrong form is a `422`
+whose body has a `code` (and for settings a `problems` list), not a job. The bot checks
+again against Discord, so the same `code` can still come back as a failed job or, for
+settings, inside a `done` result with `saved: false`.
+
+#### Settings
+
+```ts
+SettingsValues {
+  kingdom: number | null,
+  giftCodeChannelId: string | null,     // where code summaries and the sign-up panel go
+  calendarChannelId: string | null,     // the daily event calendar; needs a kingdom
+  updateNewsChannelId: string | null,   // null: the server's general channel
+  updateNewsEnabled: boolean,
+  translationLanguages: string[],       // language codes, at most maxLanguages; []: translation is off
+  timeZone: string,                     // IANA name; reminder times are entered in it
+  managerRoleId: string | null,         // null: only members with Manage Server manage the bot
+  aiReplies: boolean
+}
+
+ServerSettings {
+  settings: SettingsValues,
+  canChangeManagerRole: boolean,   // false: show managerRoleId read-only
+  channels: ChannelRow[],          // every channel of the server, by position (categories too, for grouping)
+  roles: RoleChoice[],             // highest first; @everyone is not among them
+  languages: { code: string, name: string, native: string, flag: string }[],
+  maxLanguages: number,            // 3
+  timeZones: string[]              // every name the bot accepts, sorted (about 600)
+}
+ChannelRow { id: string, name: string, kind: string,   // "text", "news", "voice", "category", "forum", …
+             categoryId: string | null, position: number,
+             botCanPost: boolean | null }   // null for a category and until the bot has recorded it
+RoleChoice { id: string, name: string, position: number, color: number, mentionable: boolean,
+             managed: boolean,      // a bot's or an integration's role
+             assignable: boolean }  // may be chosen as the manager role (not managed)
+```
+
+- A channel setting takes a channel of kind `text` or `news` only. `botCanPost: false`
+  means the bot cannot post there now: allow the choice, and expect the `bot_cannot_post`
+  warning in the result.
+- `canChangeManagerRole` is true for an owner and for a manager who has Discord's
+  **Manage Server** or **Administrator** themselves; a manager who only holds the manager
+  role may not change it.
+
+`SettingsChange` (the body of `PATCH …/settings`) has the fields of `SettingsValues`, all
+optional. **Only the fields that are sent are changed**, and a field sent with its current
+value is not a change, so the page may send its whole form.
+
+```ts
+SettingsChange {
+  kingdom?: number | null,              // 1–99999. null is accepted only while the server has none: a kingdom cannot be removed
+  giftCodeChannelId?: string | null,    // null clears the channel
+  calendarChannelId?: string | null,
+  updateNewsChannelId?: string | null,  // choosing a channel also switches the news on, unless updateNewsEnabled is sent
+  updateNewsEnabled?: boolean,
+  translationLanguages?: string[],      // [] switches translation off
+  timeZone?: string,                    // matched as /settings does: case is ignored, "Kyiv" finds Europe/Kyiv
+  managerRoleId?: string | null,        // null: back to Manage Server only
+  aiReplies?: boolean
+}
+```
+
+Answers of `PATCH …/settings`:
+
+- `422 {"error": "Nothing to change.", "code": "nothing_to_change"}`: no known field was sent.
+- `422 {"error": "<the first problem>", "code": "invalid_settings", "problems": SettingsProblem[]}`:
+  nothing was asked of the bot. Every wrong field is listed.
+- `202` and the job. Its `result` when `done`:
+
+```ts
+SettingsProblem { field: string,     // the name of the field in SettingsValues
+                  code: string, message: string }
+
+SettingsResult {
+  saved: boolean,                    // false: nothing was saved; problems says why
+  problems: SettingsProblem[],
+  changed: string[],                 // names of the fields that changed; [] when the form changed nothing
+  settings: SettingsValues,          // the settings as they are now: put them in the form
+  warnings: { code: string, message: string, field: string | null }[],
+  calendar: { posted: boolean, message: string | null } | null   // today's calendar, after a new kingdom or calendar channel
+}
+```
+
+A form is saved whole or not at all: one problem and no field is changed.
+
+| Problem `code` | Field | Meaning |
+|---|---|---|
+| `invalid_kingdom` | `kingdom` | Not a number from 1 to 99999, or an attempt to remove the kingdom |
+| `kingdom_not_tracked` | `kingdom` | The event calendar (kingshot.net) does not know this kingdom. Only the bot can tell: comes in a `done` result |
+| `unknown_channel` | a channel field | Not a text or announcement channel of this server |
+| `kingdom_required` | `calendarChannelId` | A calendar channel needs a kingdom: send both |
+| `unknown_language`, `too_many_languages` | `translationLanguages` | A code not in `languages`; more than `maxLanguages` |
+| `unknown_time_zone` | `timeZone` | Not a name from `timeZones` (`GMT+2` is refused on purpose) |
+| `manager_role_denied` | `managerRoleId` | The visitor may not change the manager role |
+| `unknown_role`, `role_not_assignable` | `managerRoleId` | Not a role of this server; a bot's or integration's role |
+
+| Warning `code` | Meaning |
+|---|---|
+| `bot_cannot_post` | Saved, but the bot lacks View Channel, Send Messages or Embed Links in the channel named by `field` |
+| `kingdom_unchecked` | Saved, but the event calendar did not answer, so the kingdom was not checked |
+
+`calendar` is null unless the kingdom or the calendar channel changed and the server has
+both; `posted: false` comes with the calendar's own sentence (for example that it will
+retry). A job can also fail with `invalid` (a payload that is not a settings form: not
+reachable from this address).
+
+Not on the site: posting the gift-code sign-up panel (a button of `/settings` that posts a
+message, not a setting); it stays `/giftadmin panel` in Discord.
+
+#### Reminders
+
+```ts
+ServerReminder {
+  id: string,
+  guildId: string | null,        // null for a reminder made before reminders recorded their server
+  channelId: string, channelName: string | null,
+  reminderTime: string,          // the next time it is posted (UTC)
+  localTime: string,             // the same on the server's clock: "YYYY-MM-DD HH:MM"
+  timeZone: string,
+  roles: string[],               // whom it pings: "everyone", "here" or role names; []: nobody
+  message: string,
+  repeatEveryDays: number | null,
+  isActive: boolean,
+  createdBy: string | null, createdByName: string | null,
+  lastSentAt: string | null, lastError: string | null, createdAt: string
+}
+ServerReminders {
+  timeZone: string,              // the server's; change it in the settings
+  reminders: ServerReminder[],   // active first, then by time
+  channels: ChannelRow[]         // where a reminder can be created: the server's text and announcement channels
+}
+
+NewReminder  { channelId: string,
+               when: string,                 // "YYYY-MM-DD HH:MM" (or with a T between) on the server's clock
+               message: string,              // 1–1900 characters after trimming
+               repeatEveryDays?: number | null,   // 1–365; null: once
+               preview?: boolean }           // true: check everything, save nothing
+ReminderEdit { when?: string | null,         // null or left out: keep the reminder's time
+               message: string, repeatEveryDays?: number | null, preview?: boolean }
+```
+
+An edit sends the whole reminder (`message` and `repeatEveryDays` as they should be
+afterwards; leaving `repeatEveryDays` out makes it a one-time reminder). The channel of a
+reminder cannot be changed. Threads are not offered for new reminders (the bot does not
+record them), but a reminder made in a thread through Discord is listed and can be edited
+and cancelled.
+
+`422` answers of the two forms, `{"error": "<sentence>", "code": "<code>"}`:
+
+| `code` | Meaning |
+|---|---|
+| `unknown_channel` | (`POST`) not a text or announcement channel of this server |
+| `invalid_time` | `when` is not `YYYY-MM-DD HH:MM` |
+| `time_does_not_exist`, `time_is_ambiguous` | The local time falls into the hour the clocks skip, or the hour they repeat |
+| `time_in_past` | Not in the future |
+| `invalid_message` | Empty, or over 1900 characters |
+| `invalid_repeat` | Not 1–365 |
+| `invalid_time_zone` | The server's stored timezone is not valid: set it in the settings |
+
+`PATCH` also answers `409 {"error": "This reminder is no longer active.", "code": "reminder_gone"}`.
+`POST …/cancel` answers the same `409` for a reminder that is already cancelled or finished.
+
+The job (`reminders.save`) is where the bot asks Discord what the author may do in the
+channel, exactly as the `/reminders` form does. `result` when `done`:
+
+```ts
+ReminderResult {
+  saved: boolean,                // false for a preview
+  reminderId: string | null,     // null only for a preview of a new reminder
+  channelId: string,
+  time: string, localTime: string, timeZone: string,
+  message: string, repeatEveryDays: number | null,
+  pings: string[],               // labels to show: "@everyone", "@Role"; []: nobody is pinged
+  droppedPings: string[],        // pings the author may not use in this channel: left out
+  warnings: { code: string, message: string }[]
+}
+```
+
+- A new reminder pings `@everyone` when its author may mention everyone in that channel,
+  and nobody otherwise (`droppedPings: ["@everyone"]`, warning `ping_dropped`). An edit
+  keeps the reminder's pings, minus the ones its editor may not use.
+- Warning `bot_cannot_ping`: the bot itself may not mention `@everyone` there; the
+  reminder is saved and will be posted without notifying anyone.
+- `preview: true` is Discord's preview step: the same checks and the same result with
+  `saved: false`. Show it before saving when the page wants a confirmation.
+
+A failed job carries `cannot_post` (the author cannot write in that channel, so cannot
+schedule posts there), `bot_cannot_post` (the bot cannot write there: the reminder could
+never be delivered), `channel_gone`, `reminder_gone`, or one of the `422` codes above.
+
+**Cancelling** (`POST …/reminders/{reminderId}/cancel`, no body) is a job too, since
+2026-12-06 (it was a direct change for a few hours before; no page was built on that). In
+Discord, **Cancel** works only in the reminder's own channel, so only for a manager who
+can be there; the site cannot know that, so the bot asks Discord what the manager may do
+in the reminder's channel, with the same check as for a change:
+
+- `404 {"error": "Not found"}`: not a reminder of this server;
+- `409 {"error": "This reminder is no longer active.", "code": "reminder_gone"}`: already
+  cancelled or finished (answered at once, no job);
+- `429`: too many open jobs (see below);
+- `202` and the job (kind `reminders.cancel`). `result` when `done`:
+
+```ts
+ReminderCancelled { cancelled: true, reminderId: string, channelId: string }
+```
+
+A failed cancel carries `cannot_post` (the manager cannot see or write in the reminder's
+channel: the code an edit gets there), `reminder_gone` (cancelled or finished between the
+page's check and the bot's) or `channel_gone`. The bot's own permissions do not matter for
+a cancel. After `done`, read the list again: the reminder is there with `isActive: false`
+under `?state=all`.
+
+#### Alliance import
+
+What `/giftadmin import` does: pick a kingdom, pick one of its alliances, and its members
+are put on this server's gift-code list. There is no preview in Discord and none here; the
+selection step is the alliance list.
+
+1. `POST …/alliances/lookup` with `{"kingdom": 830}` (a whole number from 1). Job kind
+   `alliances.list`; usually seconds, up to about 20 while the names are still being
+   resolved. `result`:
+
+```ts
+AllianceList {
+  kingdom: number,
+  alliances: { aid: string,              // send this as "alliance" to import it
+               tag: string | null,       // the 3-character tag
+               name: string | null,
+               power: number | null, rank: number | null, memberCount: number | null,
+               label: string }[]         // one line, as Discord's menu shows it: "[FKN] Frost Knights - 97 members"
+}                                         // strongest first; [] when the kingdom has none
+```
+
+2. `POST …/alliances/import` with `{"kingdom": 830, "alliance": "<aid>"}`. `alliance` may
+   also be an alliance's exact 3-character tag (case is ignored), as in Discord. Job kind
+   `alliances.import`; it may run several minutes for a large alliance whose members the
+   bot has not met (one lookup per member), at most 10. While it is `running`, the
+   `JobView` carries `progress`:
+
+```ts
+JobProgress { step: "roster" | "ids" | "saving",   // reading the member list; finding Governor IDs; writing the list
+              done: number, total: number }        // for "ids": members looked up so far, of those that need a lookup
+```
+
+   `progress` is null before the first report, for other kinds, and once the job has
+   ended. It is updated at most once a second: a bar, not a counter to rely on.
+
+3. `result` when `done`. Every member is in `added`, `alreadyHere`, `alreadyElsewhere`,
+   `overServerLimit` or `skipped` (`reenabled` repeats some of `alreadyHere`):
+
+```ts
+AllianceImportResult {
+  alliance: { aid: string, tag: string | null, name: string, kingdom: number },
+  added: { playerId: string, name: string | null }[],
+  alreadyHere: string[],        // Governor IDs already on this server's list
+  alreadyElsewhere: string[],   // on another list; nothing more is told
+  reenabled: string[],          // were switched off on this server's list: on again
+  overServerLimit: string[],    // the server's list is full
+  skipped: string[],            // in-game names of members no source gave a Governor ID for
+  serverLimit: number | null,
+  catchingUp: boolean,          // the codes active now are being redeemed for the new accounts
+  sources: { cache: number, lookup: number, rosterSource: number }   // where the Governor IDs came from
+}
+```
+
+The imported accounts belong to this server and are added by the manager who ran the
+import; there is no personal limit for an import, only the server's.
+
+The failure codes of both kinds are in the table of "Jobs: the limits and every error
+code". The list is written in one step near the end, so after a `timeout` either every
+member was handled or none: reload the list before trying again.
+
+#### Running a code again
+
+A manager's `/giftadmin redeem` with a code the bot already has: the code is run again for
+the enabled accounts of this server that do not have it, and the summary is posted in the
+server's gift-code channel. A server has one such run per code per hour (every server
+waits in one redemption queue), whichever of its managers asks, in Discord or here. The
+hour is the server's own (`gift_code_reruns`, a row per code and server): another server's
+run neither makes this one wait nor shows in this server's answer. Owners are not limited,
+an owner's run covers every server's accounts and uses up no server's hour. Handing the
+bot a *new* code stays in Discord.
+
+```ts
+RerunState {
+  code: string,
+  status: string,                // the code's state; "pending": it is being redeemed right now
+  lastRerunAt: string | null,    // the last run a manager of THIS server asked for (in Discord or here)
+  nextRerunAt: string | null,    // when a manager of this server may ask again; null: now. Always null for an owner
+  canRerun: boolean              // nextRerunAt is null and the code is not being redeemed
+}
+```
+
+The shape is as it was; since 2026-12-06 `lastRerunAt` and `nextRerunAt` are this server's
+only (before, one hour was shared by all servers and its time shown to each). `status` is
+the code's own state and the same for every server: while the code is being redeemed for
+anyone it is `pending` and `canRerun` is false.
+
+`POST …/codes/{code}/rerun`:
+
+- `409 {"error": "...", "code": "too_soon", "nextRerunAt": "<moment>"}` inside the hour
+  (for a manager), without asking the bot.
+- `202` and the job (kind `codes.rerun`). `result` when `done`:
+
+```ts
+RerunResult {
+  status: "queued"        // the code is running again; watch the redemption log and the Discord summary
+        | "not_needed"    // every enabled account of the server has the code (or it has no accounts)
+        | "too_soon"      // a manager of this server ran it within the hour: see nextRerunAt
+        | "running" | "busy"   // the code is being redeemed already
+        | "unavailable",  // the bot is shutting down, or could not reopen the code
+  missing: number, total: number,    // enabled accounts of the server without the code, and all of them (an owner: of every server)
+  minutes: number | null,            // about how long the run takes, when queued
+  nextRerunAt: string | null,        // with too_soon
+  summaryChannelId: string | null    // the server's gift-code channel; null: none is set, no summary is posted
+}
+```
+
+A job fails with `unknown_code` when the bot does not have the code (it was removed
+between the page's check and the bot's). The run itself is not part of the job: it goes
+on in the bot's redemption queue for about `minutes`, and its results appear in
+`GET …/redemptions?code=` as they are made.
+
+### Jobs: the limits and every error code
+
+For every address that answers `202` with a `JobView` (`POST …/players` and the managers'
+addresses).
+
+**When a job is not queued (429).** The body is
+`{"error": "<sentence>", "code": "too_many_own" | "too_many"}` with `Retry-After: 15`; no
+job was written. (The 429 of the request rate limit has no `code`.) A job is *open* while
+it is `pending` or `running`.
+
+| `code` | Refused when | What is counted |
+|---|---|---|
+| `too_many_own` | The visitor already has **3** open jobs (`MAX_OPEN_PER_VISITOR`) | Every open job this visitor asked for: all kinds, all servers. It includes a `codes.catch_up` the site queued in their name when they switched accounts on or moved them (that job is itself never refused) |
+| `too_many` | **20** jobs are open in all (`MAX_OPEN`) | Every open job of every visitor and server, the site's own included. Checked after `too_many_own` |
+
+A job stops counting the moment it is `done` or `failed`; one nobody took fails by itself
+after 2 minutes, and one left `running` by a bot that died after 11.
+
+**When a job fails.** `status` is `failed`, `error` is one of the codes below and nothing
+else, and `message` is an English sentence for the same thing. The page shows its own text
+by `error`; a code it does not know (a newer bot) can fall back to `message`.
+
+Every kind:
+
+| `error` | Meaning |
+|---|---|
+| `bot_unavailable` | No bot took the job within 2 minutes, or the bot restarted while it ran. Try again later |
+| `timeout` | The bot did not finish within the kind's time ("Work the bot does for the site"). The change may or may not have been made: read the list, the settings or the reminders again before trying once more. `players.add` may have added some of the accounts; the others save in one step, so it is all or nothing |
+| `error` | The job crashed in the bot. The message is a fixed sentence |
+| `unknown_kind` | The bot is older than the site and does not know this kind |
+| `forbidden` | The visitor's account is banned from the bot |
+| `not_member` | The visitor is not in the server any more (also: the bot is not in it, asked by anyone but an owner) |
+| `not_found` | The bot is not in the server any more (asked by an owner) |
+
+Per kind, in addition:
+
+| Kind | `error` | Meaning |
+|---|---|---|
+| `players.add` | — | None: what became of each Governor ID is in the result |
+| every manager kind | `not_manager` | The visitor does not manage the server any more |
+| `settings.update` | `invalid` | The payload is not a settings form (not reachable from the site's address). Wrong values are not failures: the job is `done` with `saved: false` and `problems` |
+| `reminders.save` | `channel_gone` | The channel is not in the server any more |
+| | `reminder_gone` | (edit) the reminder is no longer active, or was cancelled meanwhile |
+| | `cannot_post` | The author cannot write in that channel |
+| | `bot_cannot_post` | The bot cannot write in that channel |
+| | `invalid_time`, `time_does_not_exist`, `time_is_ambiguous`, `time_in_past`, `invalid_time_zone`, `invalid_message`, `invalid_repeat` | The form's own checks, made again by the bot (the API answers them with a 422 first) |
+| `reminders.cancel` | `channel_gone` | The reminder's channel is not in the server any more |
+| | `reminder_gone` | The reminder is no longer active (cancelled or finished meanwhile) |
+| | `cannot_post` | The manager cannot see or write in the reminder's channel, so cannot cancel what is posted there |
+| `alliances.list` | `invalid_kingdom` | Not a positive whole number |
+| | `not_configured` | The bot has no game data service set up |
+| | `lookup_failed` | The alliances could not be loaded: try again |
+| `alliances.import` | `invalid_kingdom`, `not_configured`, `lookup_failed` | As for the list |
+| | `none_found` | The kingdom has no alliances |
+| | `loading` | The list was still loading: ask for the list again |
+| | `invalid_alliance` | Not an id from the list, nor an exact tag |
+| | `invalid_alliance_id` | The chosen alliance has no usable id |
+| | `fetch_failed` | The alliance's members could not be loaded |
+| | `wrong_alliance` | The data service answered with another alliance |
+| | `no_members` | The alliance has no readable member list |
+| `codes.rerun` | `unknown_code` | The bot does not have this code |
+
+`codes.catch_up` is queued by the site for itself and never returned to a page.
+
+### Owners: everything, across servers
+
+All of these answer `403 {"error": "Owners only"}` to anyone who is not an owner.
+
+| Method and address | Answer |
+|---|---|
+| `GET /api/overview` | `Overview`: totals over everything, redemptions per day, commands used, newest codes, failing reminders, recent users |
+| `GET /api/players` | `PlayerList` over every account. Parameters as a server's list (without `mine`), plus `server`: a server id, or `none` for the accounts of no server. `servers` in the answer counts the accounts per server (`id: null` for none) |
+| `POST /api/players/bulk` | As a server's, over every account |
+| `POST /api/players/move` | Body `{"playerIds": string[], "serverId": string \| null}` → `{"moved": string[], "notFound": string[]}` |
+| `GET /api/players/{playerId}` · `PATCH` · `DELETE` | As a server's, for any account |
+| `GET /api/codes` · `GET /api/codes/{code}` | Counts over every account; every announcement |
+| `GET /api/redemptions` | The whole log, with `userId` and `guildId` |
+| `GET /api/search?q=` | Also up to 6 Discord users and 5 servers |
+| `GET /api/users` | `UserRow[]`: everyone the bot has met (newest activity first, at most 2,000) |
+| `GET /api/users/{userId}` | `UserDetail`: the accounts they added, their last translations, the servers they were seen in |
+| `GET /api/servers` | `GuildRow[]`: every server, with its settings and usage |
+| `GET /api/servers/{serverId}` | `GuildDetail`: also its channels (`botCanPost`), roles, how many members and managers the bot knows of, command usage, reminders |
+| `GET /api/reminders` | `ReminderRow[]` |
+| `POST /api/reminders/{reminderId}/cancel` | The cancelled `ReminderRow`; 404 for an unknown one |
+| `GET /api/translations` | `TranslationRow[]`: the newest 500 |
+
+`POST /api/players/move` gives accounts to a server (`serverId`) or to none (`null`):
+
+- `moved`: the accounts whose server changed. One already in that server is in neither
+  list. `notFound`: not on the gift-code list.
+- `404` when `serverId` is not a server the bot is in.
+- `409 {"error": "...", "room": n}` when the accounts added by members (not by owners)
+  would put the server over `MAX_PLAYERS_PER_SERVER`: nothing is moved, and `room` is how
+  many more such accounts fit.
+- Enabled accounts that moved get the codes active now (queued by the site).
+
+An owner's servers in `GET /api/me` all have `role: "owner"`, and every server address
+answers an owner as it answers a manager, plus the owner-only columns (`userId`,
+`guildId` of a redemption). An owner adds accounts through a server's address too
+(`POST /api/servers/{id}/players`); there is no adding without a server.
+
+`GET /api/reminders` and `POST /api/reminders/{reminderId}/cancel` stay the owner's view
+over every server; a server's own reminders are in the managers' part above.
+
+The shapes of `Overview`, `UserRow`, `UserDetail`, `GuildRow`, `GuildDetail`, `ChannelRow`,
+`RoleRow`, `ReminderRow` and `TranslationRow` are in `api/schemas.py`; apart from
+`GuildDetail` (new: `roles`, `members`, `managers`, `channels[].botCanPost`) they did not
+change with the server model.
+
+### Pictures
+
+| Address | Who gets it |
+|---|---|
+| `GET /api/players/{playerId}/photo?v=` | An owner; whoever added the account; anyone in the server it belongs to |
+| `GET /api/users/{userId}/avatar?v=` | An owner; the account itself; a manager of a server in which that person added an account |
+| `GET /api/servers/{serverId}/icon?v=` | An owner; anyone in that server |
+
+Everyone else, and a file the bot has not downloaded yet, gets 404: show the first letter
+of the name. Use the addresses the rows carry (`avatar`, `addedByAvatar`, `icon`); `v`
+names the file's version and the browser may keep the picture for 30 days.
+
+### Sign-in addresses
+
+| Address | What it does |
+|---|---|
+| `GET /auth/login?next=<path>` | Redirects to Discord; afterwards to `next` (a path of this site) or `/` |
+| `GET /auth/callback` | Discord's return. On failure redirects to `/?signin=<code>` ("Sign-in and roles") |
+| `POST /auth/logout` | `204`; removes the session |
+| `GET /healthz` | `ok`, without a session |
 
 ## Known limitations
 
-- Two admin actions only: switching code redemption for a player and cancelling a
-  reminder. No adding or removing players, re-running a code, or editing server settings.
-- Roles are global: an admin is a bot operator. There is no per-server manager role on the
-  site, and a user is not limited to their own alliance's players.
-- "Known to the bot" means a row in `users`: anyone who once used a command in any server
-  the bot is in. It is not a check of the server they are in now.
+- Settings, creating, editing and cancelling reminders, the alliance import and the code
+  re-run need the bot: while it is down they fail after 2 minutes with `bot_unavailable`.
+  Reading them works without it, and so does an owner's cancel in the global view.
+- **A manager sees reminders of channels they may not see in Discord.** The list and the
+  detail (`GET …/reminders`, `GET …/reminders/{id}`) show every channel's reminders of
+  the server to every manager of the bot there: channel name, text, time and pings,
+  including channels Discord hides from that manager (a private staff channel, when the
+  manager role is given to someone outside it). This is a decision, not an oversight: the
+  site reads what the bot wrote down and does not know a member's permissions per channel,
+  and the server's admins chose who manages the bot. What such a manager cannot do is
+  act there: creating, changing and cancelling ask the bot for their permissions in that
+  channel and fail with `cannot_post`.
+- The settings page offers the channels and roles the bot wrote down; a channel made
+  seconds ago may be missing until the bot has recorded it, and one deleted seconds ago is
+  refused by the bot (`unknown_channel` in the result) though the page still offered it.
+- `canChangeManagerRole` follows `discord_members.manages_server`, which is false for
+  everyone until the bot's first pass after migration `20261206190000`. Until then the
+  site refuses a manager's change of the manager role (not an owner's).
+- A new reminder from the site pings `@everyone` or nobody, as one made with `/reminders`;
+  neither has a choice of roles. Reminders cannot be created in threads from the site.
+- The site does not post the gift-code sign-up panel and does not hand the bot a new gift
+  code; both stay in Discord (`/giftadmin panel`, `/giftadmin redeem`).
+- When a server's next re-run is allowed is read from `gift_code_reruns`, which the bot
+  writes from this release on. A re-run made in the hour before the release is known
+  only to the old bot's memory, so right after the deploy the page may offer a run the
+  hour has not passed for; the bot then allows it too (its memory was lost in the restart).
+  Rows older than 14 days are deleted by the bot's daily maintenance.
+- The hour is per server, so a code can be run again once an hour by each server. Whether
+  a code is being redeemed right now (`status: "pending"`, `canRerun: false`, a job result
+  `running`) is one state for all servers, as on the Codes page: a manager can see that
+  the code is running, not who started it or for whom.
+- An account is "already listed" by its Governor ID or by its game uid (the same player
+  under an older ID). Adding or importing it from another server reports it as
+  `alreadyElsewhere` and changes nothing of the row: no name, kingdom or Town Center
+  level is refreshed and it is not switched on. Only who may manage the row (an owner,
+  who added it, a manager of its server) refreshes it by adding it again.
+- After a failed write of members or roles the bot saves the server again within about
+  6 minutes at the latest (three tries); if the database is away for longer than that,
+  what the site reads of that server can be stale until the next full pass (6 hours) or
+  the next event that saves the whole server.
+- A job's progress is written at most once a second and only by the alliance import.
+- Members do not see reminders on the site (in Discord they see a channel's with
+  `/reminders`).
+- A member's or manager's access follows the bot's picture of Discord. Until the bot has
+  run once with migration `20261206180000` and finished its first pass, `discord_members`
+  is empty and only owners can sign in. While the bot is down, joins, leaves and role
+  changes are not seen; the pass on its next start catches up.
+- A role or membership change reaches the site up to 30 seconds after the bot saw it (the
+  in-memory role cache), and owners follow `ADMIN_USER_IDS` only after a restart.
+- A server whose member list the bot does not hold completely (Discord has not sent it
+  yet) keeps members who left until the next pass with the full list.
+- Accounts with no server are visible only to owners and to whoever added them. Until an
+  owner moves them, a server whose accounts were all added before servers were recorded
+  looks empty on the site, and gets no code summaries in Discord.
+- A redemption is shown in the server its account belongs to *now*: the log follows an
+  account that an owner moves, and redemptions of accounts since removed from the list
+  are in the owner's log only.
+- Adding accounts needs the bot: while it is down, an addition fails after 2 minutes with
+  `bot_unavailable`. Switching and removing work without it.
+- The API's first check of a form uses the bot's last picture of the server and the
+  bot's second one uses Discord: a form the API accepted can still come back from the bot
+  with a problem, and the page must show both.
+- The job and rate limits live in one process each and are small on purpose; the 20 open
+  jobs are shared by all servers, so many people adding at once wait for each other.
+- The site reads `MAX_SELF_REGISTERED_PLAYERS` and `MAX_PLAYERS_PER_SERVER` from its own
+  settings. If they differ from the bot's, the page shows the wrong limit (the bot's still
+  holds for additions).
+- An owner the bot shares no server with is recorded in `users` under the name they
+  signed in with.
 - The rate limit lives in the process: a restart forgets it.
 - Nothing is open without sign-in.
 - A session cannot be revoked on its own; see "Security".
-- Role names are not stored: the manager role is shown by id.
 - Players with the game's own portrait have no picture (see "Names and pictures").
-- A server the bot was in only before this was added, and that has no settings, is shown
+- A server the bot was in only before names were saved, and that has no settings, is shown
   by id until it is seen again.
 - The page starts in English whatever the browser's language is; Ukrainian is chosen by
   hand. Texts that come from the data (reminder messages, the game's answers, error
-  messages stored by the bot) are shown as stored.
+  messages stored by the bot, a job's `message`) are shown as stored.
 - Charts and "30 days" windows use UTC days.
 - Offset paging on the redemptions log; fine at the current size (tens of thousands of rows).
-- Background work (gift-code polling, reminders, the calendar, update news) still runs
-  inside the bot process.
+- Background work (gift-code polling, reminders, the calendar, update news, the site's
+  jobs) runs inside the bot process.
 
 ## History
 
@@ -359,7 +1453,178 @@ site). It was replaced by sign-in with Discord before Access was ever switched o
 site's visitors are the bot's Discord users, roles follow the bot's own operator list, and
 the Cloudflare account needed no extra product.
 
-## Verification performed (2026-12-05)
+Until 2026-12-06 the site had two global roles: a `user` (anyone the bot had ever met)
+saw every account, code and redemption without Discord names, and an `admin` (a bot
+operator) saw and changed everything. The owner's rule replaced it: the people of a
+Discord server see and change only what belongs to that server. Hence the three roles per
+server, the server in every address, `discord_members` written by the bot, and jobs for
+what the site cannot do alone. The bot's kingdom-wide roster (every account of the
+server's kingdom, read-only for accounts added elsewhere) went away at the same time:
+`/giftadmin roster` lists the accounts added in the server.
+
+## Verification performed
+
+### Fixes after an independent review (2026-12-06)
+
+A read-only review of the server ownership and manager changes found eight faults at the
+edges (no hole through which one server reads another's data). Each is fixed with a test.
+Everything ran on SQLite in tests; nothing was run against the production database, and
+migration `20261206190000`, changed in place because it was applied nowhere, was not
+applied either.
+
+- `uv run ruff check .` passes; `uv run pytest` passes in full (1,235 tests; 1,220 before).
+- **Cancelling a server's reminder skipped the channel check.** It is now the job
+  `reminders.cancel` with the live check a change gets. `tests/test_site_manager_jobs.py`
+  (38): a manager who cannot write in the reminder's channel is refused with
+  `cannot_post`, as for an edit; a member, an outsider, another server's reminder and a
+  foreign channel are refused; who may write there, an admin and an owner outside the
+  server cancel; a second cancel is `reminder_gone`. `tests/test_api_manager.py` (41):
+  the address queues the job with the reminder's own channel and stops nothing itself, a
+  stopped reminder is a 409 at once, and the owner's global cancel is still direct.
+- **A game uid match was not "already listed".** `tests/test_guild_rosters_storage.py`
+  (18) and `tests/test_site_jobs.py` (19): adding the same player under another Governor
+  ID from another server reports it as elsewhere and leaves the row as it was (name, ID,
+  paused); its own server's manager still refreshes it.
+- **An import refreshed other servers' rows.** Same file: an import in one server leaves
+  another server's account untouched and refreshes its own.
+- **Membership rows could outlive a departure.** `tests/test_server_membership.py` (16):
+  a kick handled as a second task waits behind the join it follows (the test fails with
+  the per-server order taken out); a late join, role change or leave writes what the
+  server has now; nothing is written for a server the bot left, and a late leave drops
+  nothing once the bot is back; a failed write is made good by the new tries (a lost
+  delete, a lost insert, a lost leave), three failures in a row are logged, closing
+  cancels the tries.
+- **A demoted manager read manager jobs.** `tests/test_api_manager.py`: after the role is
+  taken away the job answers 403, the owner still reads it, and the same person's
+  `players.add` job stays readable. `tests/test_site_manager_jobs.py`: `MANAGER_KINDS`
+  is every registered kind but the two a member may ask for.
+- **The re-run hour was shared and shown to all servers.** `tests/test_gift_code_rosters.py`
+  (41), `tests/test_site_manager_jobs.py`, `tests/test_api_manager.py`: a server inside
+  its hour is refused while another server runs the code at once and then has its own
+  hour; the stored time survives a restart; another server's state shows no last or next
+  run; an owner's run uses up no server's hour; old times are purged.
+  `tests/test_server_ownership_migration.py` (6): the table is made once, kept with its
+  rows by a second run, dropped by the downgrade, and `gift_codes` gets no column.
+- **Job limits were counted without isolation.** `tests/test_site_jobs.py`: the count and
+  the insert run in one SERIALIZABLE transaction with retries. SQLite cannot show two
+  posts colliding; the test checks that the transaction is asked for.
+- **A full pass wrote back a server the bot had left.** `tests/test_server_membership.py`:
+  a server left (and one joined) while the pass ran is neither written back nor forgotten.
+- The reviewer's three probes (kept outside the repo) were run against the fixed code:
+  the demoted manager's read is a 403, the uid collision reports `alreadyElsewhere` with
+  the row unchanged, and the import leaves the other server's row as it was.
+- **Not verified:** two real posts racing for the last job place on CockroachDB; the order
+  of real gateway events under load; the repair tries against a database that is really
+  away; the changed migration on CockroachDB; any of it against the running bot.
+
+### Manager features (2026-12-06)
+
+The counts and three statements below are as they were when this was written; the review
+fixes above changed them (cancelling is a job, the re-run hour is per server and stored
+in `gift_code_reruns`, the second migration adds two columns and that table).
+
+Settings, reminders, alliance import and code re-run for managers, the three fixes, and
+three additions asked for by the site's pages. Everything below ran on SQLite in tests.
+Nothing was run against the production database: migration `20261206190000` was not
+applied, and neither the bot nor the API was started with the real settings.
+
+- `uv run ruff check .` passes; `uv run pytest` passes in full (1,220 tests; 1,128
+  before this change).
+- `tests/test_api_manager.py` (38): every manager read and change against every role (the
+  owner and the server's manager are served; a member of the server gets 403 "Managers
+  only"; a manager or member of another server and someone in no server get 404; signed
+  out 401; a forged cross-site change 403) and that a refused change queues no job; the
+  settings page's shape, that it offers only this server's channels and roles, and who
+  may change the manager role; the payload the bot receives for each form; every 422 of
+  the settings and reminder forms, including another server's channel and role, also for
+  an owner; a server's reminders with times on its clock, legacy reminders found by
+  channel, and that another server's reminder cannot be seen, edited or cancelled through
+  this server's address; cancelling; progress of a running job and who may read it; the
+  per-visitor job limit on these addresses; the re-run state before, inside and after the
+  hour, for a manager of each server and for an owner, and the 409.
+- `tests/test_site_manager_jobs.py` (36), each job kind against a stand-in bot with real
+  services on SQLite: who gets a manager job done (a member, a manager of another server,
+  a banned account and a server the bot is not in are refused; a manager by Discord
+  permission, by the chosen role, and an owner outside the server are served); settings
+  saved through `GuildConfigurationService` with the in-memory copy and the listeners
+  updated, each problem code, the manager-role rule, the kingdom check (unknown, calendar
+  down, cannot be removed), the calendar post, cleared channels and the `bot_cannot_post`
+  warning; reminders created, previewed and edited in the server's timezone, the author's
+  and the bot's permissions (cannot post, cannot ping, pings dropped), every form
+  refusal, clock changes, another server's or a cancelled reminder; the alliance list;
+  an import with its result per account, progress, the server's limit and each refusal of
+  the Discord command; the re-run for a server's accounts, the shared hour, the owner's
+  exemption, a code the bot does not have, a bot shutting down; each kind stopped by its
+  timeout; every result validated against its model in `api/schemas.py`.
+- `tests/test_server_settings.py` (11): the planning rules on their own (an unchanged
+  form is no change, all-or-nothing, the update-news switch), and the reminder helpers.
+- `tests/test_server_membership.py` (11): a full pass that sees no server at all removes
+  no member, role or channel and marks no server as left; a pass that sees some servers
+  still drops the others; `manages_server` tells Manage Server from the manager role.
+- `tests/test_gift_code_rosters.py`: a re-run asked for by name follows the Discord rule,
+  and the hour survives a restart of the bot (read from `gift_codes.manager_rerun_at`).
+- `tests/test_server_ownership_migration.py` (6): both migrations in order give tables
+  equal to the models; the second adds its three columns once, skips tables that are not
+  there, and takes them back. **Not run on CockroachDB.**
+- `tests/test_api_auth.py`: a Discord account in no server with the bot is sent back with
+  `no_server`. `tests/test_api_servers.py` (43): `POST /api/me/players/bulk` changes only
+  what the visitor added; a server's player list carries the visitor's role there.
+- The Discord commands whose rules moved into `services/` (`/settings`, `/reminders`,
+  `/giftadmin import`, `/giftadmin redeem`) keep their own test files, which pass
+  unchanged apart from two imports.
+- **Not verified:** any of these addresses from a browser or against the running bot; the
+  bot's job loop with the new kinds; a settings change reaching a live bot; the calendar
+  post, the reminder permissions and the alliance import against real Discord and the
+  real data service; the migration on CockroachDB; anything on the Raspberry Pi.
+
+### Server ownership (2026-12-06)
+
+Everything below ran on SQLite in tests. Nothing was run against the production database:
+the migration was not applied, and neither the bot nor the API was started with the real
+settings.
+
+- `uv run ruff check .` passes; `uv run pytest` passes in full (1,128 tests; 1,040 before
+  this change).
+- `tests/test_api_servers.py` (41): `/api/me` for each role; each role against every
+  server address; a server the visitor is not in, a server the bot left and an id that is
+  no server all answer 404, for reads and for changes; no response of server A's
+  addresses contains a name, id or count of server B (lists, search, codes, redemptions,
+  overview, by id, in a bulk change, photos and photo checks); a member cannot change
+  another member's account and a manager can; an owner can everywhere; who-added columns
+  are null for a member; body validation; `/api/me/players`; queuing an addition, polling
+  it, another visitor's job is a 404, the per-visitor limit is a 429, a job nobody took is
+  reported failed; enabling queues one catch-up; the owner's move, its 409 and 404, and
+  its 403 for everyone else.
+- `tests/test_api.py` (56), `tests/test_api_auth.py` (39), `tests/test_api_pictures.py`
+  (19): the owner's global side and its 403 for everyone else; sign-in by membership
+  (owner, member, in no server, banned, database failure), the `users` row made at
+  sign-in, roles read per request and the 30-second cache; who gets which picture.
+- `tests/test_site_jobs.py` (17): the life of a job; a refusal, a crash and an unknown
+  kind; pickup and run timeouts, also seen from the site's side with no bot running; a
+  bot shutting down; the limits per visitor and overall; at most three running; purge; and
+  the two job kinds against a stand-in bot, including someone who left the server, a
+  banned account and that the result matches `AddPlayersResult`.
+- `tests/test_server_membership.py` (9): `is_server_manager` and `may_manage_account`;
+  the bot's pass writes members (bots left out), roles and `bot_can_post`; a manager role
+  chosen in settings re-computes `is_manager` at once; an incomplete member list removes
+  nobody; leaving a server drops its members.
+- `tests/test_server_ownership_migration.py` (4): the revision chain, tables equal to the
+  models, nothing backfilled, upgrade and downgrade repeatable. The migration was read
+  for CockroachDB (plain `CREATE TABLE`/`ADD COLUMN`, boolean and text defaults as in
+  earlier migrations) but **not run on CockroachDB**.
+- The bot's side (`tests/test_gift_code_rosters.py`, `test_gift_code_members.py`,
+  `test_addalliance_uid_cache.py`, `test_audit_gift_code_ui.py`): rosters list only the
+  server's accounts; summaries, live progress and paused-account notices count only the
+  server's; a manager's re-run counts and retries only the server's; operators still open
+  a whole kingdom.
+- **Not verified:** the new addresses in a browser (the pages are being rebuilt and
+  `web/src/types.ts` does not match the API yet); the bot's member events against real
+  Discord (join, leave, role change, an unavailable server); the job loop in the running
+  bot; anything on the Raspberry Pi.
+
+### The first version (2026-12-05)
+
+The roles named below are the two global ones of that version ("History").
 
 - Every read route compared answer by answer with the Worker version on the production
   database (36 addresses: lists, details, filters, paging, search, 404s): identical apart

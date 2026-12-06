@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, fields
 from datetime import date
 from functools import lru_cache
+from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo, available_timezones
 
 from sqlalchemy import select
@@ -42,6 +43,11 @@ DEFAULT_TIME_ZONE = "UTC"
 def _time_zone_names() -> dict[str, str]:
     """Every known IANA timezone by its lower-case name."""
     return {name.casefold(): name for name in available_timezones()}
+
+
+def known_time_zones() -> list[str]:
+    """Every timezone name a server can choose, sorted: what a form offers."""
+    return sorted(_time_zone_names().values())
 
 
 def canonical_time_zone(raw: str | None) -> str | None:
@@ -124,6 +130,22 @@ class GuildConfigurationService:
         # Bumped by every update: a read that started before an update finished must
         # not put its (old) row back into the cache afterwards.
         self._generations: dict[int, int] = {}
+        self._listeners: list[Callable[[int, set[str]], Awaitable[None]]] = []
+
+    def add_listener(self, listener: Callable[[int, set[str]], Awaitable[None]]) -> None:
+        """Call ``listener(guild_id, changed_names)`` after every saved update.
+
+        For what has to follow a setting at once (the web site's member list depends on
+        the manager role). A failing listener is logged; the setting stays saved.
+        """
+        self._listeners.append(listener)
+
+    async def _notify(self, guild_id: int, changed: set[str]) -> None:
+        for listener in self._listeners:
+            try:
+                await listener(guild_id, changed)
+            except Exception:
+                logger.exception("A settings listener failed for guild %s", guild_id)
 
     async def _get_db_manager(self):
         return self._db_manager or get_db()
@@ -230,8 +252,10 @@ class GuildConfigurationService:
             self._generations[guild_id] = self._generations.get(guild_id, 0) + 1
         if overlapped:
             self.invalidate(guild_id)
-            return settings
-        return self._remember(settings)
+        else:
+            self._remember(settings)
+        await self._notify(guild_id, set(changes))
+        return settings
 
     async def claim_update_news(self, guild_id: int, seen_id: str | None, new_id: str | None) -> bool:
         """Move a guild's update-news marker from ``seen_id`` to ``new_id``.

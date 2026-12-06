@@ -33,7 +33,8 @@ from tests.test_gift_code_rosters import (
 
 OUTAGE = {"success": False, "error_code": "API_ERROR", "message": "Service unavailable"}
 MISMATCH = {"success": False, "error_code": "KINGDOM_MISMATCH", "message": "The kingdom does not match this player."}
-# ``register`` stores accounts with kingdom 830; a server follows the kingdom in its settings.
+# ``register`` stores accounts with kingdom 830. The kingdom a server follows in its settings
+# decides nothing here: a server hears about the accounts added in it.
 KINGDOM, OTHER_KINGDOM = 830, 795
 THIRD_GUILD = 3003
 
@@ -51,12 +52,12 @@ def no_retry_delays(handler):
 
 
 def server(guild_id, channel_id, kingdom):
-    """A server's settings row: its gift-code channel and the kingdom it follows (None: the whole list)."""
+    """A server's settings row: its gift-code channel and the kingdom it follows (None: none chosen)."""
     return SimpleNamespace(guild_id=guild_id, gift_code_channel_id=channel_id, kingdom_id=kingdom)
 
 
 def add_account(db, player_id, owner):  # noqa: F811
-    """Put an account of the other kingdom on the shared list."""
+    """Put an account on the list that belongs to no server (of the other kingdom)."""
     with Session(db.engine) as session, session.begin():
         session.add(RegisteredPlayer(
             player_id=player_id, player_name=f"Gov {player_id}", kingdom=str(OTHER_KINGDOM),
@@ -129,8 +130,8 @@ async def test_accounts_failing_on_three_codes_are_paused_and_reported(db):  # n
         responses={951: MISMATCH, 953: MISMATCH},
         guild_settings=[
             server(GUILD, 777, KINGDOM),
-            server(OTHER_GUILD, 888, None),  # no kingdom chosen: follows the whole list
-            server(THIRD_GUILD, 999, 111),   # a kingdom without accounts
+            server(OTHER_GUILD, 888, None),  # no kingdom chosen, and no account of its own
+            server(THIRD_GUILD, 999, 111),
         ],
         channels={777: channel, 888: whole_list, 999: elsewhere},
     ))
@@ -144,28 +145,27 @@ async def test_accounts_failing_on_three_codes_are_paused_and_reported(db):  # n
         assert await handler._run_auto_redemption(code_row) is True
         with Session(db.engine) as session:
             flags = dict(session.execute(select(RegisteredPlayer.player_id, RegisteredPlayer.enabled)).all())
-        # Two failures are not enough; the third code pauses both broken accounts, whichever kingdom.
+        # Two failures are not enough; the third code pauses both broken accounts, whichever server.
         assert flags == {"951": index < 3, "953": index < 3, "952": True}
 
     report = channel.sent[-1]["embed"]
     assert report.title == "⏸️ Paused 1 Account(s) That Keep Failing"
     assert "`951`" in report.description and "kingdom does not match (3 codes)" in report.description
-    assert "These accounts (kingdom 830)" in report.description
-    assert "953" not in report.description  # an account of another kingdom
-    everything = whole_list.sent[-1]["embed"]
-    assert everything.title == "⏸️ Paused 2 Account(s) That Keep Failing"
-    assert "`951`" in everything.description and "`953`" in everything.description
-    assert elsewhere.sent == []
+    assert "These accounts of this server" in report.description
+    assert "953" not in report.description  # an account that is not this server's
+    # 953 belongs to no server: no server is told, the operators are.
+    assert not any("Paused" in (message["embed"].title or "") for message in whole_list.sent + elsewhere.sent)
     operator_report = operator_dm.send.await_args.kwargs["embed"]
+    assert operator_report.title == "⏸️ Paused 2 Account(s) That Keep Failing"
     assert "`951`" in operator_report.description and "`953`" in operator_report.description
-    assert "(every kingdom)" in operator_report.description
+    assert "(every server)" in operator_report.description
     # Paused accounts are no longer redeemed for.
     targets = await handler._player_registry_service.get_auto_redeem_targets()
     assert [player.player_id for player in targets] == ["952"]
 
 
 @pytest.mark.asyncio
-async def test_paused_account_notices_are_split_by_the_kingdom_each_server_follows(db):  # noqa: F811
+async def test_paused_account_notices_go_to_the_server_each_account_belongs_to(db):  # noqa: F811
     channels = {
         777: Channel(777, GUILD), 888: Channel(888, OTHER_GUILD), 999: Channel(999, THIRD_GUILD),
     }
@@ -181,22 +181,22 @@ async def test_paused_account_notices_are_split_by_the_kingdom_each_server_follo
         channels=channels,
     )
     handler._bot.get_user = lambda user_id: operator_dm if user_id == OPERATOR else None
-    failing = [FailingPlayer(pid, f"Gov {pid}", 3, "KINGDOM_MISMATCH") for pid in ("1", "2", "3")]
+    failing = [FailingPlayer(pid, f"Gov {pid}", 3, "KINGDOM_MISMATCH") for pid in ("1", "2", "3", "4")]
 
-    # Kingdoms come as the profiles store them (text), as numbers, or not at all.
-    await handler._notify_disabled_accounts(failing, {"1": "830", "2": OTHER_KINGDOM, "3": None})
+    # The server of each account; "3" belongs to none.
+    await handler._notify_disabled_accounts(failing, {"1": GUILD, "2": OTHER_GUILD, "3": None, "4": 4004})
 
     def reported(channel_id):
         (message,) = channels[channel_id].sent
-        return [pid for pid in ("1", "2", "3") if f"`{pid}`" in message["embed"].description]
+        return [pid for pid in ("1", "2", "3", "4") if f"`{pid}`" in message["embed"].description]
 
     assert reported(777) == ["1"]
     assert reported(888) == ["2"]
-    # An account without a stored kingdom only reaches the servers that follow the whole list.
-    assert reported(999) == ["1", "2", "3"]
-    assert "(every registered player)" in channels[999].sent[0]["embed"].description
+    # A server is told about its own accounts only: the third has none among these, and an
+    # account without a server reaches no server at all.
+    assert channels[999].sent == []
     operator_report = operator_dm.send.await_args.kwargs["embed"]
-    assert operator_report.title == "⏸️ Paused 3 Account(s) That Keep Failing"
+    assert operator_report.title == "⏸️ Paused 4 Account(s) That Keep Failing"
 
 
 # --------------------------------------------------- outages and retry rules
@@ -289,7 +289,7 @@ async def test_long_runs_announce_the_code_while_redeeming_and_then_edit_the_sum
     handler.LIVE_ANNOUNCE_INTERVAL_SECONDS = 3600.0
     await register(handler, GUILD, MEMBER, "801", "802")
     await register(handler, GUILD, MANAGER, "803", "804")
-    # Redeemed in the same run, but not this server's kingdom: not in its counts.
+    # Redeemed in the same run, but not this server's account: not in its counts.
     add_account(db, "805", OTHER_MEMBER)
     add_code(db, 1, "LIVE", expires_in_days=2)
     code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]
@@ -300,7 +300,7 @@ async def test_long_runs_announce_the_code_while_redeeming_and_then_edit_the_sum
     assert len(channel.sent) == 1
     live = channel.sent[0]["embed"]
     assert live.title == "🎁 New Gift Code — Redeeming…"
-    assert "Redeeming for kingdom 830: **1/4** players processed" in live.description
+    assert "Redeeming for this server's accounts: **1/4** players processed" in live.description
     assert field(live, "Gift Code").value.startswith("`LIVE` · expires <t:")
     assert "Governor ID" in field(live, "Don't want to wait?").value
     # The live message has no picture; the summary replaces the text results with the card.
@@ -336,10 +336,11 @@ async def test_a_restart_edits_the_stored_announcement_instead_of_posting_again(
 
     assert channel.sent == []
     partial.edit.assert_awaited_once()
-    # Called without the run's targets: the account's kingdom is read from the list, so
-    # the summary still counts it for its kingdom's server, and only there.
+    # Called without the run's targets: the account's server is read from the list, so
+    # the summary still counts it for its server, and only there.
     edited = partial.edit.await_args.kwargs["embed"]
-    assert edited.title == "🎁 New Gift Code Redeemed!" and "finished for kingdom 830" in edited.description
+    assert edited.title == "🎁 New Gift Code Redeemed!"
+    assert "finished for this server's accounts" in edited.description
     assert other_kingdom.sent == []
     assert handler._auto_announcements == {} and handler._announcements_loaded == set()
 
@@ -362,8 +363,8 @@ async def test_a_server_channel_that_is_also_a_legacy_channel_gets_only_the_serv
     assert await handler._run_auto_redemption(code_row) is True
 
     assert len(channel.sent) == 1
-    assert "finished for kingdom 830" in channel.sent[0]["embed"].description
-    # One card, of the server's kingdom: the summary of all 2 accounts was not drawn for this channel.
+    assert "finished for this server's accounts" in channel.sent[0]["embed"].description
+    # One card, of the server's own account: the summary of all 2 accounts was not drawn for this channel.
     assert [card.stats.total for card in gift_cards] == [1]
 
 
@@ -376,7 +377,7 @@ async def test_a_member_submitted_code_is_checked_with_their_account_and_queued(
     started = []
     handler._ensure_pending_worker = lambda: started.append(True)
     await register(handler, GUILD, MANAGER, "701")
-    # Their account plays in another kingdom than this server follows; it is theirs all the same.
+    # Their account belongs to no server; it is theirs all the same.
     add_account(db, "702", MEMBER)
 
     action = interaction(MEMBER)
@@ -385,7 +386,9 @@ async def test_a_member_submitted_code_is_checked_with_their_account_and_queued(
     assert action.response.deferred["ephemeral"] is True
     embed = action.followup.sent[0]["embed"]
     assert embed.title == "✅ Code Accepted — Thank You!"
-    assert "Your account already received it" in embed.description and "2 account(s)" in embed.description
+    assert "Your account already received it" in embed.description
+    # The member is told how many of this server's accounts the run covers, not the list's size.
+    assert "everyone on the gift-code list, 1 account(s) of this server among them" in embed.description
     # The member's own account was the test account, and its result is stored for the run.
     assert handler._gift_code_service.calls == [(702, "FOUND2026")]
     assert pending_codes(db) == ["FOUND2026"] and started == [True]

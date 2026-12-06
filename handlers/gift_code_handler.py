@@ -1,5 +1,5 @@
-"""Gift codes: the member panel (``/gift``), the managers' ``/giftadmin`` commands, the shared
-gift-code list with its kingdom rosters, code polling and the automatic redemption runs.
+"""Gift codes: the member panel (``/gift``), the managers' ``/giftadmin`` commands, the
+gift-code list with its server rosters, code polling and the automatic redemption runs.
 
 Every redemption is an automatic run: a new code, a code a member or manager entered,
 and a finished code that is run again for accounts added later all go through the
@@ -125,10 +125,12 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._reopen_after_run: set[str] = set()
         # A manager's "run it again": the servers that get a fresh summary, by code key.
         self._rerun_guilds: dict[str, set[int]] = {}
-        # ... and its first pass also retries players whose earlier failure looked final.
-        self._retry_failed: set[str] = set()
-        # When a manager last ran a finished code again (monotonic seconds, by job key).
-        self._last_manager_rerun: dict[str, float] = {}
+        # ... and its first pass also retries the accounts of those servers whose earlier
+        # failure looked final (None among them: an operator asked, so every account).
+        self._retry_failed: dict[str, set[int | None]] = {}
+        # When each server's manager last ran a finished code again (monotonic seconds,
+        # by job key and server).
+        self._last_manager_rerun: dict[tuple[str, int], float] = {}
         # Summaries already posted for a code that is still retrying, by channel ID, so
         # later passes edit them instead of posting a second summary.
         self._auto_announcements: dict[str, dict[int, Any]] = {}
@@ -264,13 +266,13 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             """Accept a positive kingdom ID while warming its alliance cache."""
             return await self._get_kid_autocomplete_choices(interaction, current)
 
-        @admin.command(name="roster", description="Manage the gift-code roster of this server's kingdom")
-        @app_commands.describe(kingdom="Bot operators only: the roster of another kingdom")
+        @admin.command(name="roster", description="Manage the accounts added to the gift-code list in this server")
+        @app_commands.describe(kingdom="Bot operators only: every account of a kingdom, from any server")
         async def list_players(
             interaction: discord.Interaction,
             kingdom: Optional[app_commands.Range[int, 1, 99999]] = None,
         ):
-            """List the accounts of this server's kingdom."""
+            """List the accounts added in this server."""
             await self._handle_list_players_slash(interaction, kingdom)
 
         @admin.command(name="panel", description="Post the gift-code panel with buttons in this channel")
@@ -425,6 +427,10 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             return False
         return bool(await reopen(code_row.id))
 
+    async def catch_up_new_accounts(self) -> int:
+        """For callers outside the handler (jobs from the web site)."""
+        return await self._catch_up_new_accounts()
+
     async def _catch_up_new_accounts(self) -> int:
         """Queue the active codes again so accounts added just now get them too.
 
@@ -521,7 +527,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             self._auto_retry_after.pop(key, None)
             self._auto_transient_passes.pop(key, None)
             self._rerun_guilds.pop(key, None)
-            self._retry_failed.discard(key)
+            self._retry_failed.pop(key, None)
             self._reopen_after_run.discard(key)
 
     async def _ensure_bot_user(self) -> int:
@@ -550,8 +556,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         # manager's "run it again"): it updates the summaries that exist instead of
         # announcing the code as new.
         rerun = getattr(code_row, "auto_redeem_completed_at", None) is not None
-        retry_failed = job.key in self._retry_failed
-        self._retry_failed.discard(job.key)
+        retry_servers = self._retry_failed.pop(job.key, None) or set()
         # This run reads the list of accounts now, so it covers everyone added so far.
         self._reopen_after_run.discard(job.key)
         try:
@@ -578,7 +583,12 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                     channel_id=None,
                     progress=self._auto_progress(code, targets, expires_at, job, live=not rerun),
                     stop_event=job.stop_event,
-                    use_recorded_outcomes=not retry_failed,
+                    use_recorded_outcomes=None not in retry_servers,
+                    retry_failed_for={
+                        str(player.player_id)
+                        for player in targets
+                        if getattr(player, "added_in_guild_id", None) in retry_servers
+                    },
                     stop_on_transient_probe=True,
                 ),
                 name=f"auto-gift-code-{code}",
@@ -744,7 +754,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             logger.exception("Could not check for repeatedly failing accounts after '%s'", gift_code)
             return []
         try:
-            await self._notify_disabled_accounts(failing, self._kingdoms_of(targets))
+            await self._notify_disabled_accounts(failing, self._servers_of(targets))
         except Exception:
             logger.exception("Could not report the paused accounts after '%s'", gift_code)
         return failing
@@ -775,8 +785,9 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         )
         return embed
 
-    async def _notify_disabled_accounts(self, failing: Sequence[Any], kingdoms: dict[str, Any]) -> None:
-        """Tell each server's gift-code channel about its kingdom's paused accounts, and DM the operators."""
+    async def _notify_disabled_accounts(self, failing: Sequence[Any], servers: dict[str, Any]) -> None:
+        """Tell each server's gift-code channel about its own paused accounts, and DM the operators
+        about all of them. ``servers`` is the server of each account, by Governor ID."""
         all_settings: Sequence[Any] = ()
         if self._guild_configuration_service is not None:
             try:
@@ -787,18 +798,14 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         if all_settings:
             for settings in all_settings:
                 channel = self._guild_gift_channel(settings)
-                kingdom, scope = self._server_scope(settings)
-                mine = [
-                    player for player in failing
-                    if self._in_scope(kingdom, kingdoms.get(str(player.player_id)))
-                ]
+                mine = [player for player in failing if servers.get(str(player.player_id)) == settings.guild_id]
                 if channel is None or not mine:
                     continue
                 try:
-                    await channel.send(embed=self._build_disabled_accounts_embed(mine, scope=f"({scope})"))
+                    await channel.send(embed=self._build_disabled_accounts_embed(mine, scope="of this server"))
                 except discord.HTTPException:
                     logger.warning("Could not report paused accounts to guild %s", settings.guild_id, exc_info=True)
-        embed = self._build_disabled_accounts_embed(failing, scope="(every kingdom)")
+        embed = self._build_disabled_accounts_embed(failing, scope="(every server)")
         for admin_id in sorted(self._access.super_admin_ids):
             try:
                 get_user = getattr(self._bot, "get_user", None)

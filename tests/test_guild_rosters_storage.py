@@ -230,9 +230,9 @@ async def test_additions_arriving_together_cannot_overshoot_the_personal_cap(db)
 
 
 @pytest.mark.asyncio
-async def test_an_account_already_on_the_list_keeps_its_owner_and_is_refreshed(db):
+async def test_an_account_already_on_the_list_keeps_its_owner_and_only_who_manages_it_refreshes_it(db):
     seed(db, ("200", True, OTHER_KINGDOM, 2))
-    registry = PlayerRegistryService(db)
+    registry = PlayerRegistryService(db, operator_ids={99})
 
     # Listed accounts are free for everyone: they do not count against the caller's cap.
     outcome = await registry.register_players(
@@ -240,13 +240,83 @@ async def test_an_account_already_on_the_list_keeps_its_owner_and_is_refreshed(d
     )
     assert outcome.already_registered == ["200"] and outcome.added == ["201"] and outcome.over_limit == []
 
+    # Someone else's account, of no server of the caller's: told it is listed, and not written to.
     row = stored(db, "200")
-    assert row.added_by_user_id == 2
-    assert (row.player_name, row.kingdom, row.castle_level, row.enabled) == ("Name 200", KINGDOM, "30", True)
+    assert (row.added_by_user_id, row.player_name, row.kingdom, row.castle_level, row.enabled) == (
+        2, "P200", OTHER_KINGDOM, None, True,
+    )
     assert stored(db, "201").added_by_user_id == 1
     assert await registry.count_owned(2) == 1 and await registry.count_owned(1) == 1
+
+    # Its owner, and an operator, bring its name, kingdom and level up to date; it stays its owner's.
+    await registry.register_players([profile("200", castle_level="30")], added_by_user_id=2)
+    row = stored(db, "200")
+    assert (row.added_by_user_id, row.player_name, row.kingdom, row.castle_level) == (2, "Name 200", KINGDOM, "30")
+    await registry.register_players([profile("200", castle_level="31")], added_by_user_id=99)
+    assert (stored(db, "200").castle_level, stored(db, "200").added_by_user_id) == ("31", 2)
     with Session(db.engine) as session:
         assert len(session.scalars(select(RegisteredPlayer)).all()) == 2
+
+
+@pytest.mark.asyncio
+async def test_another_servers_account_is_not_rewritten_by_an_import_and_this_servers_is(db):
+    with Session(db.engine) as session, session.begin():
+        session.add(RegisteredPlayer(player_id="300", player_name="Theirs", kingdom="111", castle_level="5",
+                                     enabled=False, added_by_user_id=2, added_in_guild_id=20))
+        session.add(RegisteredPlayer(player_id="301", player_name="Ours", kingdom="111", castle_level="5",
+                                     enabled=False, added_by_user_id=2, added_in_guild_id=10))
+    registry = PlayerRegistryService(db)
+
+    # What an alliance import does: a manager of server 10 brings in everyone, switching back on what is off.
+    outcome = await registry.register_players(
+        [profile("300", castle_level="30"), profile("301", castle_level="30")],
+        added_by_user_id=1, added_in_guild_id=10, enable_existing=True,
+    )
+
+    assert (outcome.already_registered, outcome.already_here, outcome.reenabled) == (["300", "301"], ["301"], ["301"])
+    theirs, ours = stored(db, "300"), stored(db, "301")
+    assert (theirs.player_name, theirs.kingdom, theirs.castle_level, theirs.enabled) == ("Theirs", "111", "5", False)
+    assert (ours.player_name, ours.kingdom, ours.castle_level, ours.enabled) == ("Name 301", KINGDOM, "30", True)
+    assert (theirs.added_in_guild_id, ours.added_in_guild_id, ours.added_by_user_id) == (20, 10, 2)
+
+
+@pytest.mark.asyncio
+async def test_the_same_player_under_another_governor_id_is_already_listed_not_added(db):
+    # The game's uid names the player; a row can hold an older Governor ID for them.
+    with Session(db.engine) as session, session.begin():
+        session.add(RegisteredPlayer(player_id="900", player_uid="U1", player_name="Old", kingdom="111",
+                                     enabled=False, added_by_user_id=2, added_in_guild_id=10))
+    registry = PlayerRegistryService(db, operator_ids={99})
+    same_player = profile("901", player_uid="U1")
+
+    # From another server: only "already on another list". Not renamed, not switched on,
+    # not refreshed, and not counted as the caller's.
+    outcome = await registry.register_players(
+        [same_player], added_by_user_id=1, added_in_guild_id=20, max_owned=3, enable_existing=True
+    )
+    assert (outcome.added, outcome.already_registered, outcome.already_here, outcome.reenabled) == ([], ["901"], [], [])
+    row = stored(db, "900")
+    assert (row.player_uid, row.player_name, row.kingdom, row.enabled, row.added_by_user_id, row.added_in_guild_id) == (
+        "U1", "Old", "111", False, 2, 10,
+    )
+    assert await registry.get_entry("901") is None and await registry.count_owned(1) == 0
+
+    # A member of its own server who did not add it: listed here; left off unless asked to switch it on.
+    outcome = await registry.register_players([same_player], added_by_user_id=1, added_in_guild_id=10)
+    assert (outcome.added, outcome.already_here, outcome.reenabled) == ([], ["901"], [])
+
+    # Whoever may manage it (here a manager of its server) gets the row corrected to the ID the game gives now.
+    outcome = await registry.register_players(
+        [same_player], added_by_user_id=3, added_in_guild_id=10, enable_existing=True
+    )
+    assert (outcome.added, outcome.already_here, outcome.reenabled) == ([], ["901"], ["901"])
+    row = stored(db, "901")
+    assert await registry.get_entry("900") is None
+    assert (row.player_uid, row.player_name, row.enabled, row.added_by_user_id, row.added_in_guild_id) == (
+        "U1", "Name 901", True, 2, 10,
+    )
+    with Session(db.engine) as session:
+        assert len(session.scalars(select(RegisteredPlayer)).all()) == 1
 
 
 @pytest.mark.asyncio

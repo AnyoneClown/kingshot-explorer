@@ -35,6 +35,8 @@ from handlers import (
     UpdateNewsHandler,
 )
 from handlers.permissions import AccessPolicy, build_denied_embed
+from handlers.setup_prompts import bot_can_post
+from handlers.site_jobs import SiteJobs
 from handlers.ui import EmbedColors
 from services.chat_images import ChatImageLoader
 from services.chat_tools import build_chat_tool_registry
@@ -53,6 +55,7 @@ from services.llm_client import (
 from services.usage_stats_service import UsageStatsService
 from services.discord_directory_service import DiscordDirectoryService
 from services.picture_store import PictureStore
+from services.site_jobs import SiteJobQueue, SiteJobRunner
 from services.player_avatar_service import PlayerAvatarService
 from services import (
     EventSchedulerService,
@@ -359,7 +362,12 @@ class TranslatorBot:
         )
         # Pictures go to PICTURES_DIR, which the web service reads (compose.yaml).
         self.picture_store = PictureStore()
-        self.discord_directory_service = DiscordDirectoryService(self.db_manager, self.picture_store)
+        self.discord_directory_service = DiscordDirectoryService(
+            self.db_manager, self.picture_store, can_post=bot_can_post, find_guild=self.bot.get_guild
+        )
+        self.bot.add_cleanup("names for the web site", self.discord_directory_service.close)
+        # Who manages a server depends on its manager role: the site's member list follows it.
+        self.guild_configuration_service.add_listener(self._on_settings_changed)
         self.player_avatar_service = PlayerAvatarService(
             self.db_manager, self.kingshot_data_service, self.picture_store
         )
@@ -410,6 +418,23 @@ class TranslatorBot:
             gift_handler=self.gift_code_handler,
         )
 
+        # What the web site asks the bot to do (services/site_jobs.py).
+        self.site_job_queue = SiteJobQueue(self.db_manager)
+        self.site_job_runner = SiteJobRunner(self.site_job_queue)
+        SiteJobs(
+            self.bot,
+            access_policy=self.access_policy,
+            player_registry_service=self.player_registry_service,
+            player_info_service=self.player_info_service,
+            interaction_tracking_service=self.interaction_tracking_service,
+            gift_code_handler=self.gift_code_handler,
+            max_self_registered=config.max_self_registered_players,
+            guild_configuration_service=self.guild_configuration_service,
+            calendar_handler=self.calendar_handler,
+            scheduler_service=self.event_scheduler_service,
+            queue=self.site_job_queue,
+        ).register(self.site_job_runner)
+
         self.status_handler = StatusHandler(
             self.bot,
             config,
@@ -435,6 +460,7 @@ class TranslatorBot:
         self.bot.add_cleanup("daily calendar posts", self._stop_calendar_posts)
         self.bot.add_cleanup("event scheduler", self._stop_event_scheduler)
         self.bot.add_cleanup("maintenance", self._stop_maintenance)
+        self.bot.add_cleanup("web site jobs", self._stop_site_jobs)
         self._maintenance_loop = tasks.loop(hours=24)(self._run_maintenance)
         # Names and pictures for the web site (docs/web.md).
         self._directory_loop = tasks.loop(hours=6)(self._sync_directory)
@@ -442,6 +468,8 @@ class TranslatorBot:
         # Players opened on the web site.
         self._wanted_photo_loop = tasks.loop(minutes=5)(self.player_avatar_service.run_wanted)
         self._usage_flush_loop = tasks.loop(minutes=5)(self.usage_stats_service.flush)
+        # A visitor waits for these, so the table is read often; one small indexed query.
+        self._site_job_loop = tasks.loop(seconds=3)(self.site_job_runner.run_once)
         logger.info("All handlers initialized")
 
         # Setup bot
@@ -507,6 +535,8 @@ class TranslatorBot:
                 self._wanted_photo_loop.start()
             if not self._usage_flush_loop.is_running():
                 self._usage_flush_loop.start()
+            if not self._site_job_loop.is_running():
+                self._site_job_loop.start()
 
         @self.bot.event
         async def on_command_error(ctx, error):
@@ -550,9 +580,57 @@ class TranslatorBot:
             await self._directory("forget server", self.discord_directory_service.mark_left, guild.id)
 
         @self.bot.event
+        async def on_guild_available(guild):
+            # After an outage on Discord's side the member list may have changed unseen.
+            await self._directory("save server", self.discord_directory_service.sync_guild, guild)
+
+        @self.bot.event
         async def on_guild_update(before, after):
             if (before.name, before.icon) != (after.name, after.icon):
                 await self._directory("rename server", self.discord_directory_service.save_guild, after)
+            if before.owner_id != after.owner_id:
+                # The server's owner has every permission, so who manages changed.
+                await self._directory("save members", self.discord_directory_service.sync_members, after)
+
+        # Who is in a server and who manages it: the web site's access rests on these.
+
+        @self.bot.event
+        async def on_member_join(member):
+            await self._directory("save member", self.discord_directory_service.save_member, member)
+
+        @self.bot.event
+        async def on_raw_member_remove(payload):
+            # The raw event also comes for members the bot did not have cached.
+            await self._directory(
+                "drop member", self.discord_directory_service.drop_member, payload.guild_id, payload.user.id
+            )
+
+        @self.bot.event
+        async def on_member_update(before, after):
+            if before.roles == after.roles:
+                return
+            if self.bot.user is not None and after.id == self.bot.user.id:
+                # The bot's own roles decide where it may post.
+                await self._directory("save server", self.discord_directory_service.sync_guild, after.guild)
+            else:
+                await self._directory("save member", self.discord_directory_service.save_member, after)
+
+        @self.bot.event
+        async def on_guild_role_create(role):
+            await self._directory("save role", self.discord_directory_service.save_role, role)
+
+        @self.bot.event
+        async def on_guild_role_update(before, after):
+            await self._directory("save role", self.discord_directory_service.save_role, after)
+            if before.permissions != after.permissions:
+                # Every holder of the role may have become a manager or stopped being
+                # one, and the bot may post in other channels than before.
+                await self._directory("save server", self.discord_directory_service.sync_guild, after.guild)
+
+        @self.bot.event
+        async def on_guild_role_delete(role):
+            # Its holders may have been managers through it, and the bot may have posted through it.
+            await self._directory("save server", self.discord_directory_service.sync_guild, role.guild)
 
         @self.bot.event
         async def on_guild_channel_create(channel):
@@ -564,7 +642,9 @@ class TranslatorBot:
 
         @self.bot.event
         async def on_guild_channel_delete(channel):
-            await self._directory("drop channel", self.discord_directory_service.drop_channel, channel.id)
+            await self._directory(
+                "drop channel", self.discord_directory_service.drop_channel, channel.id, channel.guild.id
+            )
 
         @self.bot.event
         async def on_user_update(before, after):
@@ -572,11 +652,24 @@ class TranslatorBot:
                 await self._directory("save avatar", self.discord_directory_service.save_avatar, after)
 
     async def _directory(self, what: str, action, *args) -> None:
-        """Names and avatars are for the web site: a failure is logged, never raised into an event."""
+        """Names and avatars are for the web site: a failure is logged, never raised into an
+        event. The directory service saves the server again shortly after a failed write."""
         try:
             await action(*args)
         except Exception:
             logger.warning("Could not %s for the web site", what, exc_info=True)
+
+    async def _on_settings_changed(self, guild_id: int, changed: set[str]) -> None:
+        if "manager_role_id" not in changed:
+            return
+        guild = self.bot.get_guild(guild_id)
+        if guild is not None:
+            await self._directory("save members", self.discord_directory_service.sync_members, guild)
+
+    async def _stop_site_jobs(self) -> None:
+        if self._site_job_loop.is_running():
+            self._site_job_loop.cancel()
+        await self.site_job_runner.stop()
 
     async def _sync_directory(self) -> None:
         await self._directory("save names and avatars", self.discord_directory_service.sync_all, list(self.bot.guilds), self.bot.get_user)
@@ -602,7 +695,9 @@ class TranslatorBot:
         """
         for name, purge in (
             ("old gift-code announcement records", self.gift_code_service.purge_announcements),
+            ("old gift-code re-run times", self.gift_code_service.purge_manager_reruns),
             ("old command usage counters", self.usage_stats_service.purge_old),
+            ("finished jobs of the web site", self.site_job_queue.purge_finished),
         ):
             try:
                 deleted = await purge()

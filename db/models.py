@@ -104,11 +104,12 @@ class TranslationLog(Base):
 
 
 class RegisteredPlayer(Base):
-    """One game account on the gift-code list, shared by every server.
+    """One game account on the gift-code list.
 
-    ``enabled`` decides whether codes are redeemed for the account. ``added_by_user_id``
-    and the managers of ``added_in_guild_id`` may manage it; that server's limit counts
-    it. ``kingdom`` adds it, read-only, to the roster of every server set to that kingdom.
+    A code is redeemed for every enabled account, whichever server it belongs to. The
+    account belongs to the server it was added from (``added_in_guild_id``): only that
+    server's members see it, its managers and ``added_by_user_id`` may change it, and
+    that server's limit counts it.
     """
 
     __tablename__ = "registered_players"
@@ -133,7 +134,8 @@ class RegisteredPlayer(Base):
         index=True,
     )
     # The Discord server the account was added from. None for accounts added before the
-    # bot recorded it whose kingdom several servers share: only operators manage those.
+    # bot recorded it: the bot's operators and whoever added the account see and manage
+    # those, until an operator moves them to a server on the web site.
     added_in_guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -214,6 +216,22 @@ class GiftCode(Base):
 
     def __repr__(self) -> str:
         return f"<GiftCode(id={self.id}, code={self.code})>"
+
+
+class GiftCodeRerun(Base):
+    """When a server's manager last ran a finished code again.
+
+    One such run an hour per code and server. Stored so a restart does not forget it and
+    the site can say when the next one is allowed. A row is that server's alone: one
+    server neither holds up another nor learns when another ran a code.
+    """
+
+    __tablename__ = "gift_code_reruns"
+    __table_args__ = (PrimaryKeyConstraint("gift_code", "guild_id"),)
+
+    gift_code: Mapped[str] = mapped_column(String(255), nullable=False)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rerun_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class GiftCodeAnnouncement(Base):
@@ -342,9 +360,85 @@ class DiscordChannel(Base):
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
     category_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Whether the bot may post embeds there (View Channel, Send Messages, Embed Links);
+    # None for a category and for rows saved before the bot recorded it.
+    bot_can_post: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class DiscordRole(Base):
+    """A role of a server the bot is in (not @everyone). Written by the bot."""
+
+    __tablename__ = "discord_roles"
+
+    role_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # Discord's order: the higher, the nearer the top of the server's role list.
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    color: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Anyone may mention it; otherwise only members with "Mention @everyone" may.
+    mentionable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Owned by a bot or an integration: nobody can be given it by hand.
+    managed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class DiscordMember(Base):
+    """Who is in a server the bot is in (bots left out), and whether they manage the bot there.
+
+    Written by the bot (``services/discord_directory_service.py``); the web site reads it
+    to decide who may sign in and what each visitor may see and change.
+    """
+
+    __tablename__ = "discord_members"
+    __table_args__ = (PrimaryKeyConstraint("guild_id", "user_id"),)
+
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    # Administrator, Manage Server or the manager role of /settings
+    # (``services.server_roles.is_server_manager``).
+    is_manager: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Administrator or Manage Server itself, not only the manager role: who may choose
+    # which role that is (a holder of the role must not hand it on).
+    manages_server: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class SiteJob(Base):
+    """Work the web site asks the bot to do, because it needs Discord or the game.
+
+    The site inserts a row and the bot picks it up, runs it and writes the result
+    (``services/site_jobs.py``).
+    """
+
+    __tablename__ = "site_jobs"
+    __table_args__ = (Index("ix_site_jobs_status_created_at", "status", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(50), nullable=False)
+    # The server the job is for; None for a job of the bot's operators that has none.
+    guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    # No foreign key: the bot makes sure the ``users`` row exists when it runs the job.
+    requested_by_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    payload: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # JSON object
+    # pending, running, done, failed
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    result: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON object, when done
+    # JSON object a long job writes while it runs (how far it is), for the page that waits.
+    progress: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Why it failed: a short code for the page (``error``) and a sentence to show (``message``).
+    error: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class KingshotEntity(Base):
