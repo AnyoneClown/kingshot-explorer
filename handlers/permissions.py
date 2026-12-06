@@ -1,10 +1,9 @@
 """Shared access policy for bot commands and panels.
 
-Three levels are used across the bot:
+Three levels are used across the bot and the web site (``services.server_roles``):
 
-* **Bot operators** (``ADMIN_USER_IDS``) can run global actions that affect every
-  server: the shared knowledge base, unassigned legacy players, global player
-  toggles.
+* **Bot operators** (``ADMIN_USER_IDS``), the owners, can do everything in every
+  server: the shared knowledge base, accounts without a server, any server's roster.
 * **Server managers** can manage the bot inside one server: members with the
   Discord *Manage Server* or *Administrator* permission, members holding the
   manager role chosen in ``/settings``, and bot operators.
@@ -26,6 +25,7 @@ import discord
 from discord import app_commands
 
 from handlers.ui import EmbedColors
+from services.server_roles import is_server_manager
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +43,6 @@ def interaction_guild_id(interaction) -> int | None:
     if guild_id is None:
         guild_id = getattr(getattr(interaction, "guild", None), "id", None)
     return guild_id
-
-
-def _has_permission(member, name: str) -> bool:
-    permissions = getattr(member, "guild_permissions", None)
-    return getattr(permissions, name, False) is True
 
 
 def build_denied_embed(description: str) -> discord.Embed:
@@ -113,13 +108,11 @@ class AccessPolicy:
             return True
         if guild_id is None:
             return False
-        if _has_permission(member, "administrator") or _has_permission(member, "manage_guild"):
+        # Asked without the manager role first: Discord's own permissions need no
+        # database read, and most managers have them.
+        if is_server_manager(member, None):
             return True
-        role_id = await self.manager_role_id(guild_id)
-        if role_id is None:
-            return False
-        member_role_ids = {getattr(role, "id", None) for role in getattr(member, "roles", None) or ()}
-        return role_id in member_role_ids
+        return is_server_manager(member, await self.manager_role_id(guild_id))
 
     async def can_manage(self, interaction: discord.Interaction) -> bool:
         return await self.is_guild_manager(interaction.user, interaction_guild_id(interaction))

@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock, Mock
 import discord
 import pytest
 
-from handlers.event_handler import NO_PING, EventHandler, EventListView, format_targets, parse_event_time, when_label
+from handlers.event_handler import EventHandler, EventListView, format_targets, when_label
 from handlers.permissions import AccessPolicy
 from services.event_scheduler_service import EventSchedulerService
+from services.reminder_rules import NO_PING, parse_event_time
 
 
 # What a member who may ping everyone has in the channel; Discord sends it with every interaction.

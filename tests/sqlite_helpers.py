@@ -8,10 +8,15 @@ from sqlalchemy.orm import Session
 from db.models import (
     Base,
     CommandUsageDaily,
+    DiscordGuild,
+    DiscordMember,
+    DiscordRole,
     GiftCodeAnnouncement,
     GiftCode,
     GiftCodeRedemption,
+    GiftCodeRerun,
     RegisteredPlayer,
+    SiteJob,
     TranslationLog,
     User,
 )
@@ -55,7 +60,12 @@ class SqliteDb:
                 GiftCode.__table__,
                 GiftCodeRedemption.__table__,
                 GiftCodeAnnouncement.__table__,
+                GiftCodeRerun.__table__,
                 CommandUsageDaily.__table__,
+                DiscordGuild.__table__,
+                DiscordMember.__table__,
+                DiscordRole.__table__,
+                SiteJob.__table__,
             ],
         )
 

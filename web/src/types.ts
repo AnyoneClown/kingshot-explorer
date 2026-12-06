@@ -1,12 +1,29 @@
 // Shapes of the API responses. They mirror api/schemas.py: change both together.
 // Discord and row ids are strings: they do not fit a JavaScript number.
 
-export type Role = "admin" | "user";
+/** Who the visitor is in a server: a bot operator, a manager of the server, or a member of it. */
+export type ServerRole = "owner" | "manager" | "member";
+
+/** A server the visitor may open, and as what. */
+export interface ServerRef {
+  id: string;
+  name: string | null;
+  icon: string | null; // the site's own address of the server's icon
+  role: ServerRole;
+}
+
+export interface Limits {
+  maxOwned: number; // accounts a member may add, over all servers; 0: members cannot add
+  serverLimit: number | null; // accounts the members of one server may add together; null: no limit
+}
 
 export interface Me {
   id: string;
   name: string;
-  role: Role;
+  avatar: string | null;
+  isOwner: boolean; // a bot operator: every address answers them, in every server
+  servers: ServerRef[]; // may be empty
+  limits: Limits;
 }
 
 export interface DayCount {
@@ -57,7 +74,6 @@ export interface Overview {
     codesPending: number;
     redemptions30d: number;
     redemptionsOk30d: number;
-    // Only an admin is told about the bot's users, servers and reminders.
     users: number | null;
     usersActive7d: number | null;
     guilds: number | null;
@@ -95,9 +111,14 @@ export interface PlayerRow {
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
-  // Who added the player: only an admin is told.
+  serverId: string | null; // the server the account belongs to; null: none
+  serverName: string | null;
+  mine: boolean; // the visitor added it
+  canManage: boolean; // the visitor may switch and remove it
+  // Who added the account: for the server's managers and for owners; null for a member.
   addedById: string | null;
   addedByName: string | null;
+  addedByAvatar: string | null;
   avatar: string | null; // the photo uploaded in the game, served by the site
 }
 
@@ -158,11 +179,24 @@ export interface ChannelRow {
   kind: string; // text, voice, category, news, stage_voice, forum, media
   categoryId: string | null;
   position: number;
+  botCanPost: boolean | null; // null for a category and until the bot has recorded it
+}
+
+export interface RoleRow {
+  id: string;
+  name: string;
+  position: number;
+  color: number;
+  mentionable: boolean;
+  managed: boolean; // owned by a bot or an integration
 }
 
 export interface GuildDetail {
   guild: GuildRow;
   channels: ChannelRow[];
+  roles: RoleRow[];
+  members: number; // people in the server the bot knows of, bots left out
+  managers: number; // of them, how many manage the bot
   commands: CommandUse[];
   usageByDay: { day: string; uses: number }[];
   reminders: ReminderRow[];
@@ -173,6 +207,10 @@ export interface PlayerList {
   rows: PlayerRow[];
   total: number;
   kingdoms: { kingdom: string; players: number }[];
+  // Accounts per server (id null: of no server): only in the owner's list of everything.
+  servers: { id: string | null; name: string | null; players: number }[];
+  // Only in a server's list: the server and the visitor's role in it at this request.
+  server: ServerRef | null;
 }
 
 export interface RedemptionRow {
@@ -180,7 +218,7 @@ export interface RedemptionRow {
   code: string;
   playerId: string;
   playerName: string | null;
-  userId: string | null; // only for an admin
+  userId: string | null; // who asked and where: owners only
   guildId: string | null;
   success: boolean;
   errorCode: string | null;
@@ -218,4 +256,213 @@ export interface SearchResults {
   players: { playerId: string; name: string | null; kingdom: string | null }[];
   codes: { code: string }[];
   guilds: { id: string; kingdomId: number | null; name: string | null }[];
+}
+
+// --- a server as its people see it ---------------------------------------------------------
+
+export interface ServerOverview {
+  server: ServerRef;
+  limits: Limits;
+  totals: {
+    players: number; // accounts of this server
+    playersEnabled: number;
+    myPlayers: number; // of them, added by the visitor
+    myOwned: number; // everything the visitor added anywhere: counts against limits.maxOwned
+    limitUsed: number; // accounts members added here: counts against limits.serverLimit
+    codes: number;
+    codesActive: number;
+    codesPending: number;
+    redemptions30d: number;
+    redemptionsOk30d: number;
+  };
+  redemptionsByDay: DayCount[];
+  recentCodes: CodeRow[];
+}
+
+// --- changes -------------------------------------------------------------------------------
+
+/** What became of each Governor ID of a change of several accounts. */
+export interface BulkResult {
+  changed: string[];
+  refused: string[]; // in this server, but someone else's
+  notFound: string[];
+}
+
+export interface MoveResult {
+  moved: string[];
+  notFound: string[];
+}
+
+/** `result` of a finished `players.add` job: every Governor ID sent is in exactly one list. */
+export interface AddPlayersResult {
+  added: { playerId: string; name: string | null; kingdom: string | null }[];
+  alreadyHere: string[];
+  alreadyElsewhere: string[]; // on another list; nothing more is told
+  overLimit: string[]; // over the visitor's own limit
+  overServerLimit: string[];
+  notFound: string[]; // the game knows no such player
+  unchecked: string[]; // the game's lookup did not answer
+  invalid: string[]; // not a number
+  ignored: string[]; // more than one request takes
+  ownedAfter: number | null; // null for managers and owners
+  maxOwned: number | null;
+  serverLimit: number | null;
+  selfRegistrationOff: boolean; // members cannot add accounts on this bot
+  catchingUp: boolean; // the codes active now are being redeemed for the new accounts
+}
+
+/** Work the bot does for the site: asked for with a POST, then read until it is done or failed. */
+export interface JobView<Result = Record<string, unknown>> {
+  id: string;
+  kind: string;
+  status: "pending" | "running" | "done" | "failed";
+  progress: JobProgress | null; // while a long job runs (alliances.import); null otherwise
+  result: Result | null;
+  error: string | null; // when failed: a short code from the documented list
+  message: string | null; // when failed: the same in an English sentence
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+/** How far a running alliance import is. Updated at most once a second: a bar, not a counter. */
+export interface JobProgress {
+  step: "roster" | "ids" | "saving"; // reading the member list; finding Governor IDs; writing the list
+  done: number;
+  total: number;
+}
+
+// --- a server's managers: settings ----------------------------------------------------------
+
+export interface SettingsValues {
+  kingdom: number | null;
+  giftCodeChannelId: string | null; // where code summaries and the sign-up panel go
+  calendarChannelId: string | null; // the daily event calendar; needs a kingdom
+  updateNewsChannelId: string | null; // null: the server's general channel
+  updateNewsEnabled: boolean;
+  translationLanguages: string[]; // language codes, at most maxLanguages; []: translation is off
+  timeZone: string; // IANA name; reminder times are entered in it
+  managerRoleId: string | null; // null: only members with Manage Server manage the bot
+  aiReplies: boolean;
+}
+
+export type SettingName = keyof SettingsValues;
+
+export interface RoleChoice extends RoleRow {
+  assignable: boolean; // may be chosen as the manager role (not a bot's or an integration's)
+}
+
+export interface LanguageChoice {
+  code: string;
+  name: string;
+  native: string;
+  flag: string;
+}
+
+export interface ServerSettings {
+  settings: SettingsValues;
+  canChangeManagerRole: boolean;
+  channels: ChannelRow[]; // every channel of the server, by position (categories too)
+  roles: RoleChoice[]; // highest first; @everyone is not among them
+  languages: LanguageChoice[];
+  maxLanguages: number;
+  timeZones: string[];
+}
+
+export interface SettingsProblem {
+  field: string; // a name of SettingsValues
+  code: string;
+  message: string;
+}
+
+export interface SettingsResult {
+  saved: boolean; // false: nothing was saved; problems says why
+  problems: SettingsProblem[];
+  changed: string[];
+  settings: SettingsValues; // the settings as they are now
+  warnings: { code: string; message: string; field: string | null }[];
+  calendar: { posted: boolean; message: string | null } | null;
+}
+
+// --- a server's managers: reminders ---------------------------------------------------------
+
+export interface ServerReminder extends ReminderRow {
+  localTime: string; // reminderTime on the server's clock: "YYYY-MM-DD HH:MM"
+  timeZone: string;
+}
+
+export interface ServerReminders {
+  timeZone: string;
+  reminders: ServerReminder[]; // active first, then by time
+  channels: ChannelRow[]; // where a reminder can be created
+}
+
+export interface ReminderResult {
+  saved: boolean; // false for a preview
+  reminderId: string | null;
+  channelId: string;
+  time: string;
+  localTime: string;
+  timeZone: string;
+  message: string;
+  repeatEveryDays: number | null;
+  pings: string[]; // labels: "@everyone", "@Role"; []: nobody is pinged
+  droppedPings: string[]; // pings the author may not use in this channel
+  warnings: { code: string; message: string }[];
+}
+
+// --- a server's managers: alliance import ---------------------------------------------------
+
+export interface AllianceChoice {
+  aid: string; // send this as "alliance" to import it
+  tag: string | null;
+  name: string | null;
+  power: number | null;
+  rank: number | null;
+  memberCount: number | null;
+  label: string;
+}
+
+export interface AllianceList {
+  kingdom: number;
+  alliances: AllianceChoice[]; // strongest first; [] when the kingdom has none
+}
+
+export interface AllianceImportResult {
+  alliance: { aid: string; tag: string | null; name: string; kingdom: number };
+  added: { playerId: string; name: string | null }[];
+  alreadyHere: string[];
+  alreadyElsewhere: string[];
+  reenabled: string[]; // of alreadyHere: were switched off, on again
+  overServerLimit: string[];
+  skipped: string[]; // in-game names of members no source gave a Governor ID for
+  serverLimit: number | null;
+  catchingUp: boolean;
+  sources: { cache: number; lookup: number; rosterSource: number };
+}
+
+// --- a server's managers: running a code again ----------------------------------------------
+
+export interface RerunState {
+  code: string;
+  status: string; // "pending": the code is being redeemed right now
+  lastRerunAt: string | null;
+  nextRerunAt: string | null; // when a manager may ask again; null: now
+  canRerun: boolean;
+}
+
+/** What a done `reminders.cancel` job carries. */
+export interface ReminderCancelled {
+  cancelled: boolean;
+  reminderId: string;
+  channelId: string;
+}
+
+export interface RerunResult {
+  status: "queued" | "not_needed" | "too_soon" | "running" | "busy" | "unavailable";
+  missing: number;
+  total: number;
+  minutes: number | null;
+  nextRerunAt: string | null;
+  summaryChannelId: string | null;
 }

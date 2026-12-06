@@ -65,6 +65,7 @@ export function RemindersPage() {
       {
         key: "action",
         header: t("Action", "Дія"),
+        kind: "action",
         render: (reminder) =>
           reminder.isActive ? (
             <ConfirmButton

@@ -5,6 +5,7 @@ import type { CodeRow, GuildRow, RedemptionRow, ReminderRow } from "../types";
 import { useApi } from "../api";
 import { dateTime, errorNote, plural, serverTitle } from "../format";
 import { t } from "../i18n";
+import { useScope } from "../me";
 import { Tag, When } from "./bits";
 
 export function isExpired(code: CodeRow): boolean {
@@ -44,15 +45,19 @@ export function ReminderState({ reminder }: { reminder: ReminderRow }) {
 
 /** A short history of redemptions, newest first, for a drawer. */
 export function RedemptionHistory({ rows, by }: { rows: RedemptionRow[]; by: "code" | "player" }) {
+  // Links stay in the server (or the owner's view of everything) the page is about.
+  const scope = useScope();
   return (
     <ul className="mini">
       {rows.map((row) => (
         <li key={row.id}>
           <div className="line">
-            {by === "code" ? (
-              <Link to={`/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link>
+            {scope.kind === "none" ? (
+              <span>{by === "code" ? row.code : (row.playerName ?? row.playerId)}</span>
+            ) : by === "code" ? (
+              <Link to={`${scope.base}/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link>
             ) : (
-              <Link to={`/players/${encodeURIComponent(row.playerId)}`}>{row.playerName ?? row.playerId}</Link>
+              <Link to={`${scope.base}/players/${encodeURIComponent(row.playerId)}`}>{row.playerName ?? row.playerId}</Link>
             )}
             <span className="right">
               <When iso={row.createdAt} />
@@ -68,7 +73,7 @@ export function RedemptionHistory({ rows, by }: { rows: RedemptionRow[]; by: "co
   );
 }
 
-/** A server by its Discord name (or kingdom when unnamed); the id shows on hover. */
+/** A server by its Discord name (or kingdom when unnamed); the id shows on hover. For owners' pages only. */
 export function ServerLink({ id }: { id: string }) {
   const servers = useApi<GuildRow[]>("/servers");
   const server = servers.data?.find((candidate) => candidate.id === id);

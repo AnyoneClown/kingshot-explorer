@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
 from typing import Optional
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
@@ -20,61 +20,28 @@ from services.event_scheduler_service import (
     ScheduledEvent,
 )
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
+from services.reminder_rules import (
+    EVERYONE_NAMES,
+    HERE_NAMES,
+    NO_PING,
+    author_targets,
+    bot_permission_problems,
+    check_reminder,
+    find_role,
+    ping_labels,
+)
 
 logger = logging.getLogger(__name__)
 
 DISCORD_MESSAGE_LIMIT = 2000
-EVERYONE_NAMES = frozenset({"everyone", "@everyone"})
-HERE_NAMES = frozenset({"here", "@here"})
-# Stored as a reminder's only target when it is posted without a ping. An empty list
-# is not used for that: reminders saved with no targets have always pinged @everyone.
-NO_PING = "nobody"
-
-
-def parse_event_time(date: str, time: str, time_zone: str) -> datetime:
-    """Resolve a local time without silently accepting DST gaps or overlaps."""
-    try:
-        local = datetime.strptime(f"{date.strip()} {time.strip()}", "%Y-%m-%d %H:%M")
-    except ValueError:
-        raise ValueError("Use YYYY-MM-DD for the date and HH:MM for the time.") from None
-    try:
-        zone = ZoneInfo(time_zone.strip())
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError(
-            "The server's timezone is not valid. A server manager can set it in /settings, "
-            "for example Europe/Kyiv or America/New_York."
-        ) from None
-    candidates = set()
-    for fold in (0, 1):
-        candidate = local.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
-        if candidate.astimezone(zone).replace(tzinfo=None) == local:
-            candidates.add(candidate)
-    if not candidates:
-        raise ValueError("That local time does not exist because the clocks move forward. Choose another time.")
-    if len(candidates) > 1:
-        raise ValueError("That local time occurs twice when the clocks move back. Choose a time outside that hour.")
-    return candidates.pop()
 
 
 def format_targets(role_names: list[str]) -> str:
     """Human-readable ping targets for previews and cards (never sent as a mention)."""
-    names = [str(name).strip() for name in role_names or () if str(name).strip()]
-    if not names:
-        return "@everyone"
-    labels = []
-    for name in names:
-        lowered = name.casefold()
-        if lowered == NO_PING:
-            continue
-        if lowered in EVERYONE_NAMES:
-            labels.append("@everyone")
-        elif lowered in HERE_NAMES:
-            labels.append("@here")
-        else:
-            labels.append(f"@{name.lstrip('@')}")
+    labels = ping_labels(role_names)
     if not labels:
         return "nobody (posted without a ping)"
-    return discord.utils.escape_markdown(", ".join(dict.fromkeys(labels)))
+    return discord.utils.escape_markdown(", ".join(labels))
 
 
 def _short_label(message: str, limit: int = 60) -> str:
@@ -812,14 +779,9 @@ class EventHandler:
         if not await self._can_manage(interaction):
             return
         try:
-            message = message.strip()
-            if not message or len(message) > 1900:
-                raise ValueError("Provide a reminder message between 1 and 1900 characters.")
-            if repeat_every_days is not None and not 1 <= repeat_every_days <= 365:
-                raise ValueError("Repeat interval must be between 1 and 365 days, or blank for a one-time reminder.")
-            reminder_time = keep_time or parse_event_time(date, time, time_zone)
-            if reminder_time <= datetime.now(timezone.utc):
-                raise ValueError("The reminder must be in the future. Choose a later date or time.")
+            message, reminder_time = check_reminder(
+                message, repeat_every_days, date=date, time=time, time_zone=time_zone, keep_time=keep_time
+            )
         except ValueError as error:
             await self._send_error(interaction, str(error))
             return
@@ -895,43 +857,15 @@ class EventHandler:
         view.message = await interaction.original_response()
 
     def _author_targets(self, interaction, role_names) -> tuple[str | None, list[str], list[str]]:
-        """(blocking problem, targets the author may ping, targets dropped) for whoever saves a reminder.
-
-        The bot posts and pings with its own permissions, so the author's are checked
-        here: who cannot post in the channel cannot schedule posts there, and who cannot
-        mention @everyone cannot have the bot ping @everyone, @here or a role that is not
-        mentionable. Without any target left the reminder is saved as ``[NO_PING]``.
-        """
-        permissions = getattr(interaction, "permissions", None)
-        channel = getattr(interaction, "channel", None)
-        send_bit = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
-        if permissions is not None and (
-            getattr(permissions, "view_channel", True) is False or getattr(permissions, send_bit, True) is False
-        ):
-            return (
-                "You can't post in this channel, so you can't schedule reminders here. "
-                "Create the reminder in a channel you can write to.",
-                [],
-                [],
-            )
-        may_ping_everyone = getattr(permissions, "mention_everyone", False) is True
-        guild = getattr(interaction, "guild", None)
-        kept: list[str] = []
-        dropped: list[str] = []
-        for name in [str(name).strip() for name in role_names or () if str(name).strip()] or ["everyone"]:
-            lowered = name.casefold()
-            if lowered == NO_PING:
-                continue
-            if may_ping_everyone:
-                kept.append(name)
-                continue
-            role = None if lowered in EVERYONE_NAMES or lowered in HERE_NAMES else self._find_role(guild, name)
-            mentionable = role is not None and getattr(role, "mentionable", False) is True
-            if mentionable and not getattr(role, "is_default", lambda: False)():
-                kept.append(name)
-            else:
-                dropped.append(name)
-        return None, kept or [NO_PING], dropped
+        """(blocking problem, targets the author may ping, targets dropped) for whoever
+        saves a reminder: ``services.reminder_rules.author_targets`` with the author's
+        permissions in the channel the command was used in."""
+        return author_targets(
+            getattr(interaction, "permissions", None),
+            getattr(interaction, "guild", None),
+            role_names,
+            in_thread=isinstance(getattr(interaction, "channel", None), discord.Thread),
+        )
 
     @staticmethod
     def _channel_permission_problems(interaction, role_names) -> tuple[str | None, str | None]:
@@ -941,33 +875,12 @@ class EventHandler:
         a reminder could be saved that can never be delivered.
         """
         channel = getattr(interaction, "channel", None)
-        me = getattr(getattr(interaction, "guild", None), "me", None)
-        permissions_for = getattr(channel, "permissions_for", None)
-        if me is None or not callable(permissions_for):
-            return None, None
-        try:
-            permissions = permissions_for(me)
-        except Exception:
-            # For example a thread whose parent channel is not cached: do not block.
-            return None, None
-        # Posting in a thread needs "Send Messages in Threads" of the parent channel.
-        send_bit = "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
-        if getattr(permissions, "view_channel", True) is False or getattr(permissions, send_bit, True) is False:
-            return (
-                "I can't post in this channel. Give me **View Channel** and **Send Messages** here, "
-                "or create the reminder in a channel I can write to.",
-                None,
-            )
-        pings_everyone = any(
-            str(name).strip().casefold() in EVERYONE_NAMES or str(name).strip().casefold() in HERE_NAMES
-            for name in role_names or ("everyone",)
+        return bot_permission_problems(
+            channel,
+            getattr(getattr(interaction, "guild", None), "me", None),
+            role_names,
+            in_thread=isinstance(channel, discord.Thread),
         )
-        if pings_everyone and getattr(permissions, "mention_everyone", True) is False:
-            return None, (
-                "I don't have **Mention @everyone, @here and All Roles** in this channel, so the reminder "
-                "will be posted without notifying anyone. Grant the permission to get a real ping."
-            )
-        return None, None
 
     async def _handle_list_events(self, interaction: discord.Interaction):
         if interaction.channel_id is None:
@@ -1204,20 +1117,7 @@ class EventHandler:
 
     @staticmethod
     def _find_role(guild, name: str):
-        roles = list(getattr(guild, "roles", None) or ())
-        bare = name.strip()
-        if bare.startswith("<@&") and bare.endswith(">"):
-            bare = bare[3:-1]
-        if bare.isdigit():
-            match = next((role for role in roles if getattr(role, "id", None) == int(bare)), None)
-            if match is not None:
-                return match
-        bare = bare.lstrip("@")
-        exact = next((role for role in roles if getattr(role, "name", None) == bare), None)
-        if exact is not None:
-            return exact
-        folded = bare.casefold()
-        return next((role for role in roles if str(getattr(role, "name", "")).casefold() == folded), None)
+        return find_role(guild, name)
 
     def _resolve_mentions(self, guild, role_names: list[str]):
         """Return (mention text, allowed mentions, missing role names)."""

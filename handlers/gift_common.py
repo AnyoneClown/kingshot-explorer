@@ -6,13 +6,13 @@ from typing import Any, Iterable, Optional
 import discord
 
 from services.kingshot_api import HOSTNAME as GIFT_CODE_SITE
+from services.player_enrollment_service import MAX_IDS_PER_REQUEST as MAX_IDS_PER_ADDPLAYER  # noqa: F401
 
 EMBED_FIELD_LIMIT = 1024
 # Lists in multi-field embeds stay well below the 6000-character embed total.
 EMBED_LIST_LIMIT = 500
 # Value of the placeholder autocomplete choice shown while alliances still load.
 ALLIANCE_LOADING_VALUE = "__loading__"
-MAX_IDS_PER_ADDPLAYER = 50
 GIFT_CODE_PATTERN = re.compile(r"^[^\s`@<>]{1,64}$")
 # A probe that fails with one of these still proves the code itself exists.
 CODE_VALID_ERROR_CODES = frozenset({"CASTLE_LEVEL_TOO_LOW", "SPEND_REQUIREMENT_NOT_MET", "VIP_REQUIREMENT_NOT_MET"})

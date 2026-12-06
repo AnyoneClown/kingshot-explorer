@@ -1,4 +1,4 @@
-"""Sign-in with Discord, sessions and roles of the web site."""
+"""Sign-in with Discord and sessions of the web site: who gets in, and as whom."""
 
 import base64
 import time
@@ -8,9 +8,13 @@ import httpx
 import jwt
 import pytest
 
+from sqlalchemy import select
+
+from api.access import Access
+from api.actions import ListLimits
 from api.app import RateLimiter, create_app
-from api.auth import ADMIN, USER, AuthSettings, DiscordAuth, SignInFailed
-from db.models import User
+from api.auth import AuthSettings, DiscordAuth, SignInFailed
+from db.models import DiscordGuild, DiscordMember, User
 from tests.sqlite_helpers import SqliteDb
 
 SITE = "https://kingshot.anyoneclown.com"
@@ -58,7 +62,7 @@ def state_of(address: str) -> str:
 # --- settings and roles -----------------------------------------------------------------
 
 
-def test_settings_come_from_the_environment_and_admins_are_the_bots_operators():
+def test_settings_come_from_the_environment_and_owners_are_the_bots_operators():
     read = AuthSettings.from_env(
         {
             "WEB_DISCORD_CLIENT_ID": " 1234567890 ",
@@ -76,13 +80,15 @@ def test_settings_come_from_the_environment_and_admins_are_the_bots_operators():
     assert not AuthSettings.from_env({"WEB_DISCORD_CLIENT_ID": "1"}).configured
 
 
-def test_a_visitor_is_an_admin_only_while_on_the_operator_list():
+def test_a_visitor_is_an_owner_only_while_on_the_operator_list():
     token = auth_with().issue_session(auth_with().user(OWNER, "Owner"))
 
-    assert auth_with().read_session(token).role == ADMIN
+    assert auth_with().read_session(token).is_owner is True
     # The same session after the owner was taken off the list.
-    assert auth_with(admin_ids=frozenset()).read_session(token).role == USER
-    assert auth_with().user(MEMBER, "Member").role == USER
+    assert auth_with(admin_ids=frozenset()).read_session(token).is_owner is False
+    assert auth_with().user(MEMBER, "Member").is_owner is False
+    # The session says who, never what they may do.
+    assert set(jwt.decode(token, options={"verify_signature": False})) == {"typ", "sub", "name", "iat", "exp"}
 
 
 # --- sessions ---------------------------------------------------------------------------
@@ -93,7 +99,7 @@ def test_a_session_names_its_visitor():
 
     visitor = auth.read_session(auth.issue_session(auth.user(MEMBER, "Member Name")))
 
-    assert (visitor.id, visitor.name, visitor.role) == (MEMBER, "Member Name", USER)
+    assert (visitor.id, visitor.name, visitor.is_owner) == (MEMBER, "Member Name", False)
 
 
 def test_a_session_that_does_not_check_out_is_nobody():
@@ -141,7 +147,9 @@ async def test_coming_back_from_discord_signs_the_visitor_in_and_keeps_nothing_o
 
     visitor, landing = await auth.finish(code="the-code", state=state_of(address), cookie=waiting)
 
-    assert (visitor.id, visitor.name, visitor.role, landing) == (MEMBER, "Member Name", USER, "/players/1001")
+    assert (visitor.id, visitor.name, visitor.username, visitor.is_owner, landing) == (
+        MEMBER, "Member Name", "member", False, "/players/1001",
+    )
     exchange = discord.sent_to("/api/oauth2/token")
     assert parse_qs(exchange.content.decode()) == {
         "grant_type": ["authorization_code"],
@@ -154,13 +162,13 @@ async def test_coming_back_from_discord_signs_the_visitor_in_and_keeps_nothing_o
 
 
 @pytest.mark.asyncio
-async def test_an_operator_comes_back_as_an_admin_and_a_plain_username_is_enough():
+async def test_an_operator_comes_back_as_an_owner_and_a_plain_username_is_enough():
     auth = auth_with(Discord(identity={"id": str(OWNER), "username": "owner", "global_name": None}))
     address, waiting = auth.begin(None)
 
     visitor, landing = await auth.finish(code="c", state=state_of(address), cookie=waiting)
 
-    assert (visitor.name, visitor.role, landing) == ("owner", ADMIN, "/")
+    assert (visitor.name, visitor.is_owner, landing) == ("owner", True, "/")
 
 
 @pytest.mark.asyncio
@@ -222,7 +230,10 @@ async def test_a_refusal_or_a_strange_answer_from_discord_does_not_sign_in():
 def client_for(
     auth: DiscordAuth, *, host="kingshot.anyoneclown.com", address="172.18.0.2", site_dir=None, db=None, limiter=None
 ):
-    app = create_app(db=db or object(), auth=auth, site_dir=site_dir, limiter=limiter)
+    app = create_app(
+        db=db or SqliteDb(), auth=auth, site_dir=site_dir, limiter=limiter, access=Access(ttl_seconds=0),
+        limits=ListLimits(max_self_registered=3, max_players_per_server=500),
+    )
     transport = httpx.ASGITransport(app=app, client=(address, 50000))
     scheme = "http" if host in ("localhost", "127.0.0.1") else "https"
     return httpx.AsyncClient(transport=transport, base_url=f"{scheme}://{host}")
@@ -262,7 +273,10 @@ async def test_the_whole_sign_in_through_the_site():
     for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", f"Max-Age={30 * 86400}"):
         assert flag in session
     assert "Domain" not in session
-    assert who.json() == {"id": str(OWNER), "name": "Owner", "role": "admin"}
+    assert who.json() == {
+        "id": str(OWNER), "name": "Owner", "avatar": None, "isOwner": True, "servers": [],
+        "limits": {"maxOwned": 3, "serverLimit": 500},
+    }
     assert after.status_code == 401
 
 
@@ -336,7 +350,7 @@ async def test_the_development_user_exists_only_for_requests_made_on_this_machin
 
     assert response.status_code == status
     if status == 200:
-        assert response.json() == {"id": str(OWNER), "name": "dev", "role": "admin"}
+        assert (response.json()["id"], response.json()["name"], response.json()["isOwner"]) == (str(OWNER), "dev", True)
 
 
 @pytest.mark.asyncio
@@ -350,23 +364,122 @@ async def test_the_development_user_is_off_once_discord_sign_in_is_configured():
 # --- who may come in, and how often -----------------------------------------------------
 
 
+SERVER, LEFT_SERVER = 700000000000000001, 700000000000000002
+
+
+async def sign_in(db, identity):
+    """The whole round trip; returns where the visitor lands and what ``/api/me`` then says."""
+    async with client_for(auth_with(Discord(identity=identity)), db=db) as client:
+        start = await client.get("/auth/login")
+        back = await client.get("/auth/callback", params={"code": "c", "state": state_of(start.headers["location"])})
+        who = await client.get("/api/me")
+        return back.headers["location"], who
+
+
 @pytest.mark.asyncio
-async def test_only_accounts_the_bot_knows_can_sign_in_and_operators_always_can():
+async def test_only_members_of_a_server_the_bot_is_in_can_sign_in_and_owners_always_can():
     db = SqliteDb()
-
-    async def sign_in(identity):
-        async with client_for(auth_with(Discord(identity=identity)), db=db) as client:
-            start = await client.get("/auth/login")
-            back = await client.get("/auth/callback", params={"code": "c", "state": state_of(start.headers["location"])})
-            return back.headers["location"], (await client.get("/api/me")).status_code
-
-    member = {"id": str(MEMBER), "username": "member"}
-    assert await sign_in(member) == ("/?signin=unknown", 401)
+    member = {"id": str(MEMBER), "username": "member", "global_name": "Member Name"}
     async with db.session() as session:
-        session.add(User(id=MEMBER, username="member"))
-    assert await sign_in(member) == ("/", 200)
-    # An operator needs no history with the bot.
-    assert await sign_in({"id": str(OWNER), "username": "owner"}) == ("/", 200)
+        # Known to the bot from long ago, but in no server with it now.
+        session.add(User(id=MEMBER, username="old_name"))
+        session.add(DiscordGuild(guild_id=SERVER, name="Kingdom 830", bot_present=True))
+        session.add(DiscordGuild(guild_id=LEFT_SERVER, name="Left", bot_present=False))
+        session.add(DiscordMember(guild_id=LEFT_SERVER, user_id=MEMBER, is_manager=True))
+
+    landing, who = await sign_in(db, member)
+    assert (landing, who.status_code) == ("/?signin=no_server", 401)
+
+    async with db.session() as session:
+        session.add(DiscordMember(guild_id=SERVER, user_id=MEMBER, is_manager=False))
+    landing, who = await sign_in(db, member)
+    assert (landing, who.status_code) == ("/", 200)
+    assert (who.json()["isOwner"], who.json()["servers"]) == (
+        False, [{"id": str(SERVER), "name": "Kingdom 830", "icon": None, "role": "member"}],
+    )
+
+    # An owner needs no server; they are an owner in every server the bot is in.
+    landing, who = await sign_in(db, {"id": str(OWNER), "username": "owner"})
+    assert (landing, who.status_code) == ("/", 200)
+    assert (who.json()["isOwner"], who.json()["servers"]) == (
+        True, [{"id": str(SERVER), "name": "Kingdom 830", "icon": None, "role": "owner"}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_signing_in_makes_sure_the_visitor_has_a_row_the_bot_can_point_at():
+    db = SqliteDb()
+    async with db.session() as session:
+        session.add(DiscordGuild(guild_id=SERVER, name="Kingdom 830", bot_present=True))
+        session.add(DiscordMember(guild_id=SERVER, user_id=MEMBER, is_manager=False))
+        session.add(User(id=OWNER, username="as_the_bot_knows_them", display_name="Bot Name"))
+
+    await sign_in(db, {"id": str(MEMBER), "username": "member", "global_name": "Member Name"})
+    await sign_in(db, {"id": str(OWNER), "username": "owner", "global_name": "Site Name"})
+
+    async with db.session() as session:
+        users = {row.id: (row.username, row.display_name) for row in (await session.execute(select(User))).scalars()}
+    # Someone new gets a row; someone the bot has met keeps the one the bot wrote.
+    assert users == {MEMBER: ("member", "Member Name"), OWNER: ("as_the_bot_knows_them", "Bot Name")}
+
+
+@pytest.mark.asyncio
+async def test_roles_are_read_for_each_request_not_kept_in_the_session():
+    db = SqliteDb()
+    async with db.session() as session:
+        session.add(DiscordGuild(guild_id=SERVER, name="Kingdom 830", bot_present=True))
+        session.add(DiscordMember(guild_id=SERVER, user_id=MEMBER, is_manager=False))
+    auth = auth_with()
+
+    async def roles(client):
+        return [server["role"] for server in (await client.get("/api/me")).json()["servers"]]
+
+    async with client_for(auth, db=db) as client:
+        client.cookies.set("__Host-session", auth.issue_session(auth.user(MEMBER, "Member")))
+        assert await roles(client) == ["member"]
+        # The bot records that they were given the manager role, then that they left.
+        async with db.session() as session:
+            (await session.execute(select(DiscordMember))).scalar_one().is_manager = True
+        assert await roles(client) == ["manager"]
+        async with db.session() as session:
+            await session.delete((await session.execute(select(DiscordMember))).scalar_one())
+        assert await roles(client) == []
+        # Still signed in, with nothing to open.
+        assert (await client.get(f"/api/servers/{SERVER}/players")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_visitors_servers_are_remembered_for_a_few_seconds_only():
+    db = SqliteDb()
+    async with db.session() as session:
+        session.add(DiscordGuild(guild_id=SERVER, name="Kingdom 830", bot_present=True))
+        session.add(DiscordMember(guild_id=SERVER, user_id=MEMBER, is_manager=False))
+    clock = [0.0]
+    access = Access(ttl_seconds=30, clock=lambda: clock[0])
+    member, owner = auth_with().user(MEMBER, "Member"), auth_with(admin_ids=frozenset({MEMBER})).user(MEMBER, "Member")
+
+    assert [server.role for server in await access.servers(db, member)] == ["member"]
+    async with db.session() as session:
+        await session.delete((await session.execute(select(DiscordMember))).scalar_one())
+    assert len(await access.servers(db, member)) == 1  # within the half minute
+    # Made an owner meanwhile: what was remembered for a plain visitor is not used.
+    assert [server.role for server in await access.servers(db, owner)] == ["owner"]
+    clock[0] = 31.0
+    assert await access.servers(db, member) == ()
+    assert await access.server(db, member, SERVER) is None
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_cannot_reach_the_database_says_so():
+    class Down:
+        def read_session(self):
+            from sqlalchemy.exc import OperationalError
+
+            raise OperationalError("SELECT 1", {}, Exception("no route"))
+
+    landing, who = await sign_in(Down(), {"id": str(MEMBER), "username": "member"})
+
+    assert (landing, who.status_code) == ("/?signin=busy", 401)
 
 
 @pytest.mark.asyncio

@@ -2,9 +2,18 @@
 import { t } from "../i18n";
 import { LegalLinks } from "../pages/Legal";
 import { LanguageButton } from "./bits";
+import { BrandMark, KeepScene, Snowfall } from "./Winter";
 
 // Why the last attempt did not finish: the server sends the visitor back with ?signin=<code>
 // (see /auth/login and /auth/callback in api/app.py).
+// The site learns who is in which server from the bot's own member list, never from Discord
+// at sign-in. The code is "no_server"; until 2026-12-06 the API sent the same thing as
+// "unknown" (docs/web.md, "Sign-in and roles"), so a page opened across the update still explains it.
+const NO_SERVER = t(
+  "This Discord account is in no server that has the bot. Join a server with the bot, or ask an admin of yours to add it; the bot notices a new member within a few minutes. Then sign in again.",
+  "Цього Discord-акаунта немає на жодному сервері з ботом. Приєднайтеся до сервера з ботом або попросіть адміністратора свого сервера додати його; бот помічає нового учасника за кілька хвилин. Тоді увійдіть ще раз.",
+);
+
 const REASONS: Record<string, string> = {
   unavailable: t(
     "Sign-in with Discord isn't set up on this server yet.",
@@ -20,10 +29,8 @@ const REASONS: Record<string, string> = {
     "Discord didn't confirm the sign-in. Try again in a minute.",
     "Discord не підтвердив вхід. Спробуйте ще раз за хвилину.",
   ),
-  unknown: t(
-    "The site is for people who use the bot. Use any of its commands in your Discord server, then sign in again.",
-    "Сайт для тих, хто користується ботом. Скористайтеся будь-якою його командою у своєму Discord-сервері й увійдіть ще раз.",
-  ),
+  unknown: NO_SERVER,
+  no_server: NO_SERVER,
   refused: t("This Discord account can't use the site.", "Цей Discord-акаунт не може користуватися сайтом."),
   busy: t(
     "The site couldn't check your account right now. Try again in a minute.",
@@ -40,22 +47,21 @@ function landing(): string {
 }
 
 export function SignIn() {
-  const reason = REASONS[new URLSearchParams(window.location.search).get("signin") ?? ""];
+  const code = new URLSearchParams(window.location.search).get("signin");
+  // A code this page doesn't know (a newer API) still says that the sign-in did not finish.
+  const reason = code === null ? undefined : (REASONS[code] ?? t("The sign-in didn't finish. Start it again.", "Вхід не завершився. Почніть його ще раз."));
 
   return (
-    <main className="signin">
-      <div className="signin-language">
+    <main className="signin sky">
+      <Snowfall />
+      <div className="signin-top">
+        <span className="brand">
+          <BrandMark />
+          FKA
+        </span>
         <LanguageButton />
       </div>
       <div className="signin-card">
-        <span className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          FKA
-        </span>
         <h1>
           {t(
             "KingShot gift codes: see who the bot has redeemed them for",
@@ -64,8 +70,8 @@ export function SignIn() {
         </h1>
         <p>
           {t(
-            "Here you can see the player list, the codes the bot found and every redemption attempt with the game's answer. To open the site, sign in with your Discord account.",
-            "Тут видно список гравців, знайдені коди та кожну спробу активації з відповіддю гри. Щоб відкрити сайт, увійдіть зі своїм акаунтом Discord.",
+            "Here you can see your Discord server's player list, add your own game accounts to it, and read every redemption attempt with the game's answer. To open the site, sign in with your Discord account.",
+            "Тут видно список гравців вашого Discord-сервера, можна додати до нього свої ігрові акаунти і прочитати кожну спробу активації з відповіддю гри. Щоб відкрити сайт, увійдіть зі своїм акаунтом Discord.",
           )}
         </p>
         {reason && (
@@ -78,12 +84,15 @@ export function SignIn() {
         </a>
         <p className="signin-note">
           {t(
-            "Discord tells the site only your ID and name. The site can't see your servers or messages and can't post anything on your behalf.",
-            "Discord повідомить сайту лише ваш ID та ім'я. Сайт не бачить ваших серверів і повідомлень і нічого не може писати від вашого імені.",
+            "Discord tells the site only your ID and name. The site doesn't ask Discord for your servers or messages and can't post anything on your behalf; which servers you share with the bot it knows from the bot.",
+            "Discord повідомить сайту лише ваш ID та ім'я. Сайт не запитує в Discord ваші сервери чи повідомлення і нічого не може писати від вашого імені; на яких серверах ви разом із ботом, він знає від бота.",
           )}
         </p>
-        <LegalLinks />
       </div>
+      <div className="signin-scene">
+        <KeepScene />
+      </div>
+      <LegalLinks />
     </main>
   );
 }

@@ -1,0 +1,626 @@
+"""The work the web site hands to the bot (``services/site_jobs.py``).
+
+Each function here is one job kind. It runs the same service code as the slash command or
+button that does the same thing in Discord, and checks the visitor again against the live
+server: the site decided from what the bot wrote down a moment ago, the bot decides from
+what Discord says now.
+
+What a job returns is shown on the page that asked, so it says nothing about another
+server: an account listed elsewhere is only "already on another list". The shapes are in
+``api/schemas.py`` (``AddPlayersResult``, ``SettingsResult``, ``ReminderResult``,
+``ReminderCancelled``, ``AllianceList``, ``AllianceImportResult``, ``RerunResult``).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import discord
+
+from handlers import gift_alliances as alliances
+from handlers.gift_members import RERUN_QUEUED, RERUN_TOO_SOON, RERUN_UNKNOWN
+from handlers.setup_prompts import bot_can_post
+from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
+from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
+from services.player_enrollment_service import Enrollment, add_players_by_id
+from services.reminder_rules import (
+    NO_PING,
+    ReminderProblem,
+    author_targets,
+    bot_permission_problems,
+    check_reminder,
+    ping_labels,
+    split_when,
+)
+from services.server_settings import (
+    SETTING_FIELDS,
+    TEXT_CHANNEL_KINDS,
+    ServerFacts,
+    SettingsOutcome,
+    apply_settings_change,
+    may_change_manager_role,
+    plan_settings_change,
+    role_is_assignable,
+    settings_values,
+)
+from services.site_jobs import (
+    ADD_PLAYERS,
+    CANCEL_REMINDER,
+    CATCH_UP_CODES,
+    IMPORT_ALLIANCE,
+    LIST_ALLIANCES,
+    RERUN_CODE,
+    SAVE_REMINDER,
+    UPDATE_SETTINGS,
+    Job,
+    JobFailed,
+    SiteJobQueue,
+    SiteJobRunner,
+)
+
+logger = logging.getLogger(__name__)
+
+# One sentence for "no such server" and "you are not in it", so the answer does not tell
+# which servers the bot is in.
+NOT_IN_SERVER = "You are not in this server any more."
+NOT_A_MANAGER = "Only this server's managers can do this."
+# A running job says how far it is at most this often (each time is a database write).
+PROGRESS_EVERY_SECONDS = 1.0
+# Discord's autocomplete narrows a kingdom's alliances as the manager types; a page gets
+# them all at once and narrows them itself. No kingdom has near this many.
+MAX_ALLIANCES_LISTED = 300
+
+# The settings that name a channel the bot posts in.
+CHANNEL_SETTINGS = ("gift_code_channel_id", "calendar_channel_id", "update_news_channel_id")
+
+# Why a kingdom's alliances could not be shown or one of them picked, in words for the page.
+ALLIANCE_REFUSALS = {
+    alliances.ALLIANCES_INVALID_KINGDOM: "Enter a positive kingdom number.",
+    alliances.ALLIANCES_NOT_CONFIGURED: "Alliance import is not set up on this bot.",
+    alliances.ALLIANCES_LOADING: "The alliance list is still loading. Try again in a few seconds.",
+    alliances.ALLIANCES_UNAVAILABLE: "The alliances could not be loaded. Try again in a minute.",
+    alliances.ALLIANCES_NONE: "No alliances were found in this kingdom.",
+    alliances.ALLIANCE_NOT_IN_LIST: "Choose an alliance from this kingdom's list, or enter its exact 3-character tag.",
+    alliances.ALLIANCE_WITHOUT_ID: "This alliance cannot be imported. Pick another one from the list.",
+    alliances.IMPORT_FETCH_FAILED: "The alliance's members could not be loaded. Try again in a minute.",
+    alliances.IMPORT_WRONG_ALLIANCE: "The game answered with another alliance. Try again in a minute.",
+    alliances.IMPORT_NO_MEMBERS: "The alliance has no readable member list.",
+}
+
+
+def _text(value: Any) -> str | None:
+    """An id as the site carries it (a string: it does not fit a JavaScript number)."""
+    return None if value is None else str(value)
+
+
+def enrollment_result(enrollment: Enrollment, *, server_limit: int | None, catching_up: bool) -> dict[str, Any]:
+    """The answer of ``players.add`` as the site shows it (``api/schemas.py``: ``AddPlayersResult``)."""
+    return {
+        "added": [
+            {"playerId": player_id, "name": enrollment.names.get(player_id), "kingdom": enrollment.kingdoms.get(player_id)}
+            for player_id in enrollment.added
+        ],
+        "alreadyHere": enrollment.already_here,
+        "alreadyElsewhere": enrollment.already_elsewhere,
+        "overLimit": enrollment.over_limit,
+        "overServerLimit": enrollment.over_server_limit,
+        "notFound": enrollment.not_found,
+        "unchecked": enrollment.unchecked,
+        "invalid": enrollment.invalid,
+        "ignored": enrollment.ignored,
+        "ownedAfter": enrollment.owned_after,
+        "maxOwned": enrollment.max_owned,
+        "serverLimit": server_limit,
+        "selfRegistrationOff": enrollment.self_registration_off,
+        "catchingUp": catching_up,
+    }
+
+
+def alliance_view(alliance: dict[str, Any], label: str) -> dict[str, Any]:
+    return {
+        "aid": str(alliance["aid"]),
+        "tag": alliance.get("abbr"),
+        "name": alliance.get("name"),
+        "power": alliance.get("power"),
+        "rank": alliance.get("rank"),
+        "memberCount": alliance.get("member_count"),
+        "label": label,
+    }
+
+
+class SiteJobs:
+    """The job kinds: adding accounts, a server's settings, reminders, alliance import,
+    running a code again."""
+
+    def __init__(
+        self,
+        bot,
+        *,
+        access_policy,
+        player_registry_service,
+        player_info_service,
+        interaction_tracking_service,
+        gift_code_handler,
+        max_self_registered: int,
+        guild_configuration_service=None,
+        calendar_handler=None,
+        scheduler_service=None,
+        queue: SiteJobQueue | None = None,
+    ):
+        self._bot = bot
+        self._access = access_policy
+        self._registry = player_registry_service
+        self._player_info = player_info_service
+        self._tracking = interaction_tracking_service
+        self._gift = gift_code_handler
+        self._max_self_registered = max_self_registered
+        self._settings = guild_configuration_service
+        # Checks a kingdom and posts the first daily calendar, as for ``/settings``.
+        self._calendar = calendar_handler
+        self._scheduler = scheduler_service
+        # Where a long job says how far it is.
+        self._queue = queue
+
+    def register(self, runner: SiteJobRunner) -> None:
+        # Fifty lookups in the game take well under these five minutes.
+        runner.register(ADD_PLAYERS, self.add_players, timeout=300)
+        runner.register(CATCH_UP_CODES, self.catch_up_codes, timeout=60)
+        # A kingdom is checked with the event calendar and today's calendar may be posted.
+        runner.register(UPDATE_SETTINGS, self.update_settings, timeout=90)
+        runner.register(SAVE_REMINDER, self.save_reminder, timeout=30)
+        runner.register(CANCEL_REMINDER, self.cancel_reminder, timeout=30)
+        runner.register(LIST_ALLIANCES, self.list_alliances, timeout=90)
+        # An alliance of a hundred members whose IDs must all be looked up: the longest job.
+        runner.register(IMPORT_ALLIANCE, self.import_alliance)
+        runner.register(RERUN_CODE, self.rerun_code, timeout=60)
+
+    # --- who asks -----------------------------------------------------------------------
+
+    async def _visitor(self, job: Job) -> tuple[Any, bool]:
+        """The visitor as a member of the job's server now, and whether they manage it.
+
+        An owner needs no membership. Anyone else must still be in the server.
+        """
+        user_id = job.requested_by_user_id
+        if self._access.is_banned(user_id):
+            raise JobFailed("forbidden", "You can't use this bot.")
+        guild = self._bot.get_guild(job.guild_id) if job.guild_id is not None else None
+        member = guild.get_member(user_id) if guild is not None else None
+        if self._access.is_super_admin(user_id):
+            if guild is None:
+                raise JobFailed("not_found", "The bot is not in this server.")
+            return member or self._bot.get_user(user_id), True
+        if member is None or getattr(member, "bot", False):
+            raise JobFailed("not_member", NOT_IN_SERVER)
+        return member, await self._access.is_guild_manager(member, job.guild_id)
+
+    async def _manager(self, job: Job) -> tuple[Any, Any, bool]:
+        """(the server, the visitor in it, whether they are a bot operator) for a job only
+        the server's managers may ask for."""
+        person, is_manager = await self._visitor(job)
+        if not is_manager:
+            raise JobFailed("not_manager", NOT_A_MANAGER)
+        return self._bot.get_guild(job.guild_id), person, self._access.is_super_admin(job.requested_by_user_id)
+
+    async def _track(self, job: Job, person: Any) -> None:
+        """Make sure the visitor has a row in ``users``: what they add points at it.
+
+        An owner the bot shares no server with is known only by the name the site signed
+        them in with.
+        """
+        name = getattr(person, "name", None) or str(job.payload.get("visitorName") or job.requested_by_user_id)
+        await self._tracking.track_user(
+            session=None,
+            user_id=job.requested_by_user_id,
+            username=name[:100],
+            discriminator=getattr(person, "discriminator", None),
+            display_name=getattr(person, "display_name", None),
+        )
+
+    # --- accounts -----------------------------------------------------------------------
+
+    async def add_players(self, job: Job) -> dict[str, Any]:
+        """Add Governor IDs to the server's list: the site's **Add my ID**.
+
+        Payload: ``{"playerIds": [...], "visitorName": "..."}``.
+        """
+        person, is_manager = await self._visitor(job)
+        await self._track(job, person)
+        enrollment = await add_players_by_id(
+            job.payload.get("playerIds") or [],
+            registry=self._registry,
+            player_info_service=self._player_info,
+            user_id=job.requested_by_user_id,
+            guild_id=job.guild_id,
+            is_manager=is_manager,
+            max_self_registered=self._max_self_registered,
+        )
+        catching_up = bool(enrollment.added) and await self._gift.catch_up_new_accounts() > 0
+        logger.info(
+            "User %s added %s players to the gift-code list from the web site (guild %s)",
+            job.requested_by_user_id, len(enrollment.added), job.guild_id,
+        )
+        return enrollment_result(enrollment, server_limit=self._registry.server_limit, catching_up=catching_up)
+
+    async def catch_up_codes(self, job: Job) -> dict[str, Any]:
+        """Redeem the codes active now for accounts the site switched on (or moved).
+
+        Queued by the site itself after such a change, never on a visitor's request.
+        """
+        return {"codes": await self._gift.catch_up_new_accounts()}
+
+    # --- settings -----------------------------------------------------------------------
+
+    @staticmethod
+    def _facts(guild: Any, person: Any, *, is_operator: bool) -> ServerFacts:
+        """The server as Discord shows it now: what a settings change is checked against."""
+        return ServerFacts(
+            text_channel_ids=frozenset(
+                int(channel.id)
+                for channel in getattr(guild, "channels", None) or ()
+                if getattr(getattr(channel, "type", None), "name", None) in TEXT_CHANNEL_KINDS
+            ),
+            roles={
+                int(role.id): role_is_assignable(role)
+                for role in getattr(guild, "roles", None) or ()
+                if not getattr(role, "is_default", lambda: False)()
+            },
+            may_change_manager_role=may_change_manager_role(person, is_operator=is_operator),
+        )
+
+    async def update_settings(self, job: Job) -> dict[str, Any]:
+        """Change the server's settings: what ``/settings`` does, for a form.
+
+        Payload: ``{"changes": {...}}`` with the names of
+        ``services.server_settings.SETTING_NAMES``. Saved through
+        ``GuildConfigurationService.update_for_guild``, so the bot's own copy of the
+        settings and what follows them (the member list after a new manager role) are
+        current at once.
+        """
+        guild, person, is_operator = await self._manager(job)
+        changes = job.payload.get("changes")
+        if not isinstance(changes, dict):
+            raise JobFailed("invalid", "The request is not valid.")
+        current = await self._settings.get_or_create_for_guild(job.guild_id)
+        try:
+            plan = plan_settings_change(
+                changes, current=current, facts=self._facts(guild, person, is_operator=is_operator)
+            )
+        except ValueError:
+            raise JobFailed("invalid", "The request is not valid.") from None
+        outcome = await apply_settings_change(job.guild_id, plan, service=self._settings, calendar=self._calendar)
+        if outcome.saved and outcome.changed:
+            logger.info(
+                "User %s changed settings of guild %s from the web site: %s",
+                job.requested_by_user_id, job.guild_id, ", ".join(outcome.changed),
+            )
+        return self._settings_result(outcome, guild, current)
+
+    @staticmethod
+    def _settings_result(outcome: SettingsOutcome, guild: Any, before: Any) -> dict[str, Any]:
+        warnings = [{"code": code, "message": message, "field": None} for code, message in outcome.warnings]
+        settings = outcome.settings or before
+        for name in CHANNEL_SETTINGS:
+            channel_id = getattr(settings, name, None)
+            if name not in outcome.changed or not channel_id:
+                continue
+            channel = guild.get_channel(channel_id) if guild is not None else None
+            if channel is not None and not bot_can_post(channel):
+                warnings.append(
+                    {
+                        "code": "bot_cannot_post",
+                        "message": "I need View Channel, Send Messages and Embed Links in that channel.",
+                        "field": SETTING_FIELDS[name],
+                    }
+                )
+        calendar = None
+        if outcome.calendar_posted is not None:
+            calendar = {"posted": outcome.calendar_posted, "message": outcome.calendar_message}
+        return {
+            "saved": outcome.saved,
+            "problems": [
+                {"field": SETTING_FIELDS.get(problem.field, problem.field), "code": problem.code, "message": problem.message}
+                for problem in outcome.problems
+            ],
+            "changed": [SETTING_FIELDS.get(name, name) for name in outcome.changed],
+            "settings": settings_values(settings),
+            "warnings": warnings,
+            "calendar": calendar,
+        }
+
+    # --- reminders ----------------------------------------------------------------------
+
+    async def _time_zone(self, guild_id: int) -> str:
+        settings = await self._settings.get_or_create_for_guild(guild_id)
+        return canonical_time_zone(getattr(settings, "time_zone", None)) or DEFAULT_TIME_ZONE
+
+    async def save_reminder(self, job: Job) -> dict[str, Any]:
+        """Create or change a reminder: the form and the preview of ``/reminders``.
+
+        Payload: ``{"reminderId": id or None, "channelId": id, "when": "YYYY-MM-DD HH:MM"
+        or None, "message": "...", "repeatEveryDays": n or None, "preview": bool}``.
+        ``when`` is in the server's timezone; None keeps a reminder's stored moment. With
+        ``preview`` everything is checked and nothing is saved.
+
+        The author's permissions in the reminder's channel are taken from Discord now:
+        who cannot write there cannot schedule posts there, and who cannot mention
+        @everyone gets a reminder without a ping.
+        """
+        guild, _, is_operator = await self._manager(job)
+        payload = job.payload
+        reminder_id = payload.get("reminderId")
+        channel = self._reminder_channel(guild, payload.get("channelId"))
+        event = await self._active_reminder(guild, channel, reminder_id) if reminder_id is not None else None
+
+        time_zone = await self._time_zone(job.guild_id)
+        date, clock = split_when(payload.get("when"))
+        keep_time = event.event_time if event is not None and not date else None
+        repeat = payload.get("repeatEveryDays")
+        try:
+            if isinstance(repeat, bool) or (repeat is not None and not isinstance(repeat, int)):
+                raise ReminderProblem("invalid_repeat", "Repeat must be a whole number of days.")
+            message, reminder_time = check_reminder(
+                str(payload.get("message") or ""),
+                repeat,
+                date=date,
+                time=clock,
+                time_zone=time_zone,
+                keep_time=keep_time,
+            )
+        except ReminderProblem as problem:
+            raise JobFailed(problem.code, str(problem)) from None
+
+        in_thread = isinstance(channel, discord.Thread)
+        problem, targets, dropped = author_targets(
+            self._permissions_in(guild, channel, job.requested_by_user_id, is_operator),
+            guild,
+            event.role_names if event is not None else ["everyone"],
+            in_thread=in_thread,
+        )
+        if problem:
+            raise JobFailed("cannot_post", "You can't post in this channel, so you can't schedule reminders there.")
+        blocked, bot_warning = bot_permission_problems(channel, getattr(guild, "me", None), targets, in_thread=in_thread)
+        if blocked:
+            raise JobFailed("bot_cannot_post", "The bot can't post in this channel.")
+
+        warnings = []
+        if bot_warning:
+            warnings.append(
+                {
+                    "code": "bot_cannot_ping",
+                    "message": "The bot may not mention @everyone in this channel: the reminder is posted "
+                    "without notifying anyone.",
+                }
+            )
+        if dropped:
+            warnings.append(
+                {
+                    "code": "ping_dropped",
+                    "message": "You can't mention " + ", ".join(ping_labels(dropped)) + " in this channel, "
+                    "so the reminder is saved without that ping.",
+                }
+            )
+
+        preview = payload.get("preview") is True
+        saved_id = event.id if event is not None else None
+        if not preview:
+            if event is None:
+                saved = await self._scheduler.schedule_event(
+                    int(channel.id), reminder_time, targets, message, repeat,
+                    guild_id=guild.id, created_by_user_id=job.requested_by_user_id,
+                )
+            else:
+                saved = await self._scheduler.update_event(
+                    int(channel.id), event.id, reminder_time, message, repeat, role_names=targets
+                )
+            if not saved:
+                raise JobFailed("reminder_gone", "This reminder is no longer active or its time has passed.")
+            if event is None:
+                saved_id = await self._new_reminder_id(int(channel.id), reminder_time, message, job.requested_by_user_id)
+            logger.info(
+                "User %s %s a reminder in channel %s of guild %s from the web site",
+                job.requested_by_user_id, "changed" if event is not None else "created", channel.id, guild.id,
+            )
+        return {
+            "saved": not preview,
+            "reminderId": _text(saved_id),
+            "channelId": str(channel.id),
+            "time": reminder_time.astimezone(timezone.utc).isoformat(),
+            "localTime": reminder_time.astimezone(ZoneInfo(time_zone)).strftime("%Y-%m-%d %H:%M"),
+            "timeZone": time_zone,
+            "message": message,
+            "repeatEveryDays": repeat,
+            "pings": [] if targets == [NO_PING] else ping_labels(targets),
+            "droppedPings": ping_labels(dropped) if dropped else [],
+            "warnings": warnings,
+        }
+
+    async def cancel_reminder(self, job: Job) -> dict[str, Any]:
+        """Stop a reminder for good: **Cancel** of ``/reminders``.
+
+        Payload: ``{"reminderId": id, "channelId": id}``. Discord takes that button only
+        in the reminder's own channel, so only from someone who can be there; here the
+        same is asked of the manager's permissions in that channel now, exactly as for a
+        change (``save_reminder``). A manager who cannot write in a channel does not stop
+        what is posted there.
+        """
+        guild, _, is_operator = await self._manager(job)
+        channel = self._reminder_channel(guild, job.payload.get("channelId"))
+        reminder_id = job.payload.get("reminderId")
+        if reminder_id is None:
+            raise JobFailed("reminder_gone", "This reminder is no longer active.")
+        event = await self._active_reminder(guild, channel, reminder_id)
+        problem, _, _ = author_targets(
+            self._permissions_in(guild, channel, job.requested_by_user_id, is_operator),
+            guild,
+            event.role_names,
+            in_thread=isinstance(channel, discord.Thread),
+        )
+        if problem:
+            raise JobFailed("cannot_post", "You can't post in this channel, so you can't cancel reminders there.")
+        if not await self._scheduler.cancel_event(int(channel.id), event.id):
+            # Someone cancelled it, or it was posted for the last time, a moment ago.
+            raise JobFailed("reminder_gone", "This reminder is no longer active.")
+        logger.info(
+            "User %s cancelled reminder %s in channel %s of guild %s from the web site",
+            job.requested_by_user_id, event.id, channel.id, guild.id,
+        )
+        return {"cancelled": True, "reminderId": str(event.id), "channelId": str(channel.id)}
+
+    @staticmethod
+    def _reminder_channel(guild: Any, channel_id: Any) -> Any:
+        find = getattr(guild, "get_channel_or_thread", None) or guild.get_channel
+        channel = find(int(channel_id)) if channel_id is not None else None
+        if channel is None:
+            # Also what a channel of another server looks like from here.
+            raise JobFailed("channel_gone", "This channel is not in the server any more.")
+        return channel
+
+    async def _active_reminder(self, guild: Any, channel: Any, reminder_id: Any) -> Any:
+        """The reminder as the scheduler has it now; one that ended, or is not this server's, is gone."""
+        active = await self._scheduler.get_events_for_channel(int(channel.id))
+        event = next((found for found in active if found.id == int(reminder_id)), None)
+        if event is None or event.guild_id not in (None, guild.id):
+            raise JobFailed("reminder_gone", "This reminder is no longer active.")
+        return event
+
+    @staticmethod
+    def _permissions_in(guild: Any, channel: Any, user_id: int, is_operator: bool) -> Any:
+        """What the person may do in the channel, asked of Discord now."""
+        member = guild.get_member(user_id)
+        if member is not None:
+            return channel.permissions_for(member)
+        # A bot operator who is not in the server: nobody's permissions to ask about.
+        return discord.Permissions.all() if is_operator else discord.Permissions.none()
+
+    async def _new_reminder_id(self, channel_id: int, when: datetime, message: str, user_id: int) -> int | None:
+        """The id of the reminder just created, so the page can open it: scheduling answers
+        only that it worked."""
+        made = [
+            event.id
+            for event in await self._scheduler.get_events_for_channel(channel_id)
+            if event.event_time == when and event.message == message and event.created_by_user_id == user_id
+        ]
+        return max(made) if made else None
+
+    # --- alliance import ----------------------------------------------------------------
+
+    def _reporter(self, job: Job):
+        """``progress(step, done, total)`` for a long job: written for the page that waits,
+        not more often than it can use."""
+        last = 0.0
+
+        async def report(step: str, done: int = 0, total: int = 0) -> None:
+            nonlocal last
+            now = time.monotonic()
+            if self._queue is None or (step == "ids" and done < total and now - last < PROGRESS_EVERY_SECONDS):
+                return
+            last = now
+            try:
+                await self._queue.report(job.id, {"step": step, "done": done, "total": total})
+            except Exception:
+                logger.debug("Could not report the progress of job %s", job.id, exc_info=True)
+
+        return report
+
+    async def list_alliances(self, job: Job) -> dict[str, Any]:
+        """The alliances of a kingdom the import offers: the autocomplete of ``/giftadmin import``.
+
+        Payload: ``{"kingdom": n}``.
+        """
+        await self._manager(job)
+        kingdom = job.payload.get("kingdom")
+        lookup = await self._gift.look_up_alliances(kingdom)
+        if lookup.status not in (alliances.ALLIANCES_FOUND, alliances.ALLIANCES_NONE):
+            raise JobFailed(lookup.status, ALLIANCE_REFUSALS.get(lookup.status, "Try again in a minute."))
+        return {
+            "kingdom": kingdom,
+            "alliances": [
+                alliance_view(alliance, self._gift._format_alliance_choice_name(alliance))
+                for alliance in lookup.alliances[:MAX_ALLIANCES_LISTED]
+            ],
+        }
+
+    async def import_alliance(self, job: Job) -> dict[str, Any]:
+        """Put an alliance's members on the server's list: ``/giftadmin import``.
+
+        Payload: ``{"kingdom": n, "alliance": "<id from the list, or a 3-character tag>"}``.
+        """
+        _, person, _ = await self._manager(job)
+        kingdom = job.payload.get("kingdom")
+        selection = str(job.payload.get("alliance") or "").strip()
+        lookup = await self._gift.look_up_alliances(kingdom, selection)
+        if lookup.status != alliances.ALLIANCES_FOUND or lookup.selected is None:
+            raise JobFailed(lookup.status, ALLIANCE_REFUSALS.get(lookup.status, "Try again in a minute."))
+        selected = lookup.selected
+        aid = str(selected["aid"]).strip()
+        await self._track(job, person)
+        done = await self._gift.import_alliance(
+            aid,
+            kingdom,
+            user_id=job.requested_by_user_id,
+            guild_id=job.guild_id,
+            alliance_label=selected.get("abbr") or selected.get("name") or f"Alliance {aid}",
+            progress=self._reporter(job),
+        )
+        if done.status != alliances.IMPORT_DONE:
+            raise JobFailed(done.status, ALLIANCE_REFUSALS.get(done.status, "Try again in a minute."))
+        roster, outcome = done.roster, done.outcome
+        here = set(outcome.already_here)
+        logger.info(
+            "User %s imported alliance %s of kingdom %s from the web site (guild %s): %s added",
+            job.requested_by_user_id, aid, kingdom, job.guild_id, len(outcome.added),
+        )
+        return {
+            "alliance": {"aid": aid, "tag": selected.get("abbr"), "name": done.name, "kingdom": kingdom},
+            "added": [{"playerId": fid, "name": roster.names.get(fid)} for fid in outcome.added],
+            "alreadyHere": [fid for fid in outcome.already_registered if fid in here],
+            "alreadyElsewhere": [fid for fid in outcome.already_registered if fid not in here],
+            "reenabled": list(outcome.reenabled),
+            "overServerLimit": list(outcome.over_server_limit),
+            # Members no source gave a Governor ID for, by the name the roster has.
+            "skipped": [str(name) for name in roster.skipped],
+            "serverLimit": self._registry.server_limit,
+            "catchingUp": done.catching_up,
+            "sources": {
+                "cache": roster.from_cache,
+                "lookup": roster.from_lookup,
+                "rosterSource": roster.from_roster_source,
+            },
+        }
+
+    # --- running a code again -----------------------------------------------------------
+
+    async def rerun_code(self, job: Job) -> dict[str, Any]:
+        """Run a code the bot has again for this server's accounts: a manager's
+        ``/giftadmin redeem`` with a known code.
+
+        Payload: ``{"code": "..."}``. The run is the ordinary one; the summary goes to
+        the server's gift-code channel as after the command.
+        """
+        _, _, is_operator = await self._manager(job)
+        rerun = await self._gift.request_rerun(
+            str(job.payload.get("code") or ""), job.guild_id, is_operator=is_operator
+        )
+        if rerun.status == RERUN_UNKNOWN:
+            raise JobFailed("unknown_code", "The bot does not have this code.")
+        next_rerun_at = None
+        if rerun.status == RERUN_TOO_SOON:
+            next_rerun_at = (datetime.now(timezone.utc) + timedelta(seconds=rerun.wait_seconds)).isoformat()
+        minutes = None
+        if rerun.status == RERUN_QUEUED:
+            minutes = max(1, round(rerun.missing * MIN_REQUEST_INTERVAL_SECONDS / 60))
+        settings = await self._settings.get_or_create_for_guild(job.guild_id)
+        return {
+            "status": rerun.status,
+            # Enabled accounts of this server (an owner: of every server) without the code, and all of them.
+            "missing": rerun.missing,
+            "total": rerun.total,
+            "minutes": minutes,
+            "nextRerunAt": next_rerun_at,
+            "summaryChannelId": _text(getattr(settings, "gift_code_channel_id", None)),
+        }

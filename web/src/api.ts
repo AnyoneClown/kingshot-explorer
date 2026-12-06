@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "./i18n";
+import type { JobView, SettingsProblem } from "./types";
 
 export interface ApiState<T> {
   data: T | undefined;
@@ -32,6 +33,46 @@ export const session = {
   },
 };
 
+// --- what the visitor may open ------------------------------------------------------------
+// Roles are decided by the server on every request. A 403, or a 404 from a server's address,
+// may mean the visitor left that server or lost a role while the page was open: the app
+// listens here and asks again who they are (`/api/me`), at most once in a few seconds.
+
+const accessListeners = new Set<() => void>();
+let accessAsked = 0;
+
+export const access = {
+  subscribe(listener: () => void): () => void {
+    accessListeners.add(listener);
+    return () => accessListeners.delete(listener);
+  },
+  doubt(): void {
+    const now = Date.now();
+    if (now - accessAsked < 5000) return;
+    accessAsked = now;
+    cache.clear();
+    for (const listener of accessListeners) listener();
+  },
+};
+
+/** A refusal by the server. Pages decide by `status` (and `code`), never by the sentence. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** What exactly was refused, where the reference names it: "too_many_own", "too_soon", "time_in_past"… */
+    readonly code?: string,
+    /** 409 from moving accounts: how many more the server takes. */
+    readonly room?: number,
+    /** 422 from a settings form: every wrong field. */
+    readonly problems?: SettingsProblem[],
+    /** 409 "too_soon" from running a code again: when it may be asked again. */
+    readonly nextRerunAt?: string,
+  ) {
+    super(message);
+  }
+}
+
 const NO_CONNECTION = t(
   "Can't reach the server. Check your connection and try again.",
   "Немає зв'язку з сервером. Перевірте інтернет і спробуйте ще раз.",
@@ -44,41 +85,86 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     response = await fetch(path, init);
   } catch (error) {
     if (init.signal?.aborted) throw error;
-    throw new Error(NO_CONNECTION);
+    throw new ApiError(NO_CONNECTION, 0);
   }
   if (response.status === 401) {
     session.end();
-    throw new Error(SIGNED_OUT);
-  }
-  if (response.status === 429) {
-    throw new Error(t("Too many requests at once. Wait a few seconds and try again.", "Забагато запитів підряд. Зачекайте кілька секунд і спробуйте ще раз."));
+    throw new ApiError(SIGNED_OUT, 401);
   }
   return response;
 }
 
+/** A server's addresses that only its managers (and the bot's owners) may ask. */
+const MANAGERS_PATH = /^\/servers\/[^/]+\/(settings|reminders|alliances|jobs|codes\/[^/]+\/rerun)(\/|\?|$)/;
+const MANAGERS_ONLY = t("Only this server's managers can do this.", "Це можуть робити лише менеджери цього сервера.");
+const OWNERS_ONLY = t("Only the bot's owners can open this.", "Це відкрито лише власникам бота.");
+const DATABASE = t("The database didn't answer. Try again in a minute.", "База даних не відповіла. Спробуйте ще раз за хвилину.");
+const TOO_MANY = t("Too many requests at once. Wait a few seconds and try again.", "Забагато запитів підряд. Зачекайте кілька секунд і спробуйте ще раз.");
+
+/** Errors are `{"error": "<a sentence in English>"}`, some with `code` or `room`. */
+async function refusal(response: Response, path: string, changing: boolean): Promise<ApiError> {
+  let body: { code?: unknown; room?: unknown; problems?: unknown; nextRerunAt?: unknown } = {};
+  try {
+    body = (await response.json()) as typeof body;
+  } catch {
+    // Not JSON: the status alone decides.
+  }
+  const code = typeof body.code === "string" ? body.code : undefined;
+  const room = typeof body.room === "number" ? body.room : undefined;
+  const problems = Array.isArray(body.problems) ? (body.problems as SettingsProblem[]) : undefined;
+  const nextRerunAt = typeof body.nextRerunAt === "string" ? body.nextRerunAt : undefined;
+  const status = response.status;
+  const ofServer = path.startsWith("/servers/");
+  const forManagers = MANAGERS_PATH.test(path);
+  if (status === 403 || (status === 404 && ofServer)) access.doubt();
+
+  let message = changing ? t("Couldn't save. Try again in a minute.", "Не вдалося зберегти. Спробуйте ще раз за хвилину.") : DATABASE;
+  if (status === 404) {
+    message = changing ? t("That record no longer exists.", "Такого запису вже немає.") : t("There is no such record.", "Такого запису немає.");
+  } else if (status === 403) {
+    message = forManagers
+      ? MANAGERS_ONLY
+      : !changing
+        ? OWNERS_ONLY
+        : ofServer
+          ? t("You can change only the accounts you added.", "Змінювати можна лише ті акаунти, які додали ви.")
+          : t("Only the bot's owners can do this.", "Це можуть робити лише власники бота.");
+  } else if (status === 409) {
+    message = t("This can't be done right now. Reload the page to see why.", "Зараз це зробити не можна. Оновіть сторінку, щоб побачити чому.");
+  } else if (status === 422) {
+    message = t("The server didn't accept this request. Reload the page and try again.", "Сервер не прийняв цей запит. Оновіть сторінку і спробуйте ще раз.");
+  } else if (status === 429) {
+    message = TOO_MANY;
+  }
+  return new ApiError(message, status, code, room, problems, nextRerunAt);
+}
+
 async function request<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await call(`/api${path}`, { signal, headers: { Accept: "application/json" } });
-  if (response.status === 404) throw new Error(t("There is no such record.", "Такого запису немає."));
-  if (response.status === 403) throw new Error(t("Only admins can see this section.", "Цей розділ бачать лише адміністратори."));
-  if (!response.ok) {
-    throw new Error(t("The database didn't answer. Try again in a minute.", "База даних не відповіла. Спробуйте ще раз за хвилину."));
-  }
+  if (!response.ok) throw await refusal(response, path, false);
   return (await response.json()) as T;
 }
 
-/** Makes a change through `/api{path}` and returns the changed record. Admins only. */
-export async function send<T>(method: "PATCH" | "POST", path: string, body?: unknown): Promise<T> {
+/**
+ * Makes a change through `/api{path}` and returns the answer (nothing for a 204). The server
+ * checks who may do it; a refusal is an `ApiError` with the status.
+ */
+export async function send<T = void>(method: "PATCH" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
   const response = await call(`/api${path}`, {
     method,
     headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (response.status === 404) throw new Error(t("That record no longer exists.", "Такого запису вже немає."));
-  if (response.status === 403) throw new Error(t("Only an admin can do this.", "Це може робити лише адміністратор."));
-  if (!response.ok) throw new Error(t("Couldn't save. Try again in a minute.", "Не вдалося зберегти. Спробуйте ще раз за хвилину."));
+  if (!response.ok) throw await refusal(response, path, true);
   // Every list and detail may show what just changed.
   cache.clear();
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
+}
+
+/** Forgets every loaded answer, so what is on screen is asked for again when it reloads. */
+export function forget(): void {
+  cache.clear();
 }
 
 /** Tells the server what the page is showing, without waiting for or showing the answer. Changes nothing on the page. */
@@ -138,4 +224,75 @@ export function useDebounced<T>(value: T, delay = 250): T {
     return () => clearTimeout(timer);
   }, [value, delay]);
   return settled;
+}
+
+// --- work the bot does for the site ---------------------------------------------------------
+
+const POLL_MS = 2000;
+// A job fails by itself after two minutes of waiting or ten of running; this is a net under that.
+const GIVE_UP_MS = 13 * 60 * 1000;
+
+export interface JobState<Result> {
+  job: JobView<Result> | undefined;
+  /** The job can't be read any more (the visitor left the server, or the connection is gone). */
+  lost: string | undefined;
+}
+
+/**
+ * Follows a job the bot does: reads `/api{path}` every two seconds until it is done or
+ * failed. `started` is the job as the POST answered it. A null path follows nothing.
+ */
+export function useJob<Result>(path: string | null, started?: JobView<Result>): JobState<Result> {
+  const [state, setState] = useState<JobState<Result> & { path: string | null }>({ job: started, lost: undefined, path });
+
+  useEffect(() => {
+    if (!path) {
+      setState({ job: undefined, lost: undefined, path });
+      return;
+    }
+    setState({ job: started, lost: undefined, path });
+    const controller = new AbortController();
+    const since = Date.now();
+    let misses = 0;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const read = () => {
+      request<JobView<Result>>(path, controller.signal)
+        .then((job) => {
+          misses = 0;
+          setState({ job, lost: undefined, path });
+          if (job.status === "done" || job.status === "failed") {
+            cache.clear();
+            return;
+          }
+          if (Date.now() - since > GIVE_UP_MS) {
+            setState({ job, lost: t("The bot hasn't answered for too long. Reload the list to see what was done.", "Бот надто довго не відповідає. Оновіть список, щоб побачити, що зроблено."), path });
+            return;
+          }
+          timer = setTimeout(read, POLL_MS);
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          misses += 1;
+          const status = error instanceof ApiError ? error.status : 0;
+          // A lost connection may come back; a refusal will not change.
+          if (status === 0 || status === 429 || status >= 500) {
+            if (misses < 8) {
+              timer = setTimeout(read, POLL_MS * 2);
+              return;
+            }
+          }
+          setState((current) => ({ job: current.job, lost: error instanceof Error ? error.message : String(error), path }));
+        });
+    };
+    timer = setTimeout(read, 900);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+    // `started` is the first picture of the same job, not a reason to start again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path]);
+
+  return state.path === path ? { job: state.job, lost: state.lost } : { job: started, lost: undefined };
 }

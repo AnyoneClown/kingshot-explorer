@@ -16,11 +16,18 @@ from repositories.discord_repositories import (
     GiftCodeAnnouncementRepository,
     GiftCodeRedemptionRepository,
     GiftCodeRepository,
+    GiftCodeRerunRepository,
 )
 from services.kingshot_api import KingshotAPIClient
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
+
+
+# How often a server's managers may run a finished code again for that server (bot
+# operators: any time). Kept by the bot; the web site shows when the next run is allowed
+# from the same number.
+MANAGER_RERUN_INTERVAL_SECONDS = 3600
 
 
 class IGiftCodeService(ABC):
@@ -186,6 +193,31 @@ class GiftCodeService(IGiftCodeService):
 
         async def _inner(db_session: AsyncSession):
             return await GiftCodeRepository(db_session).mark_pending(code_id)
+
+        return await run_db_operation(await self._get_db_manager(), _inner)
+
+    async def mark_manager_rerun(self, gift_code: str, guild_id: int) -> None:
+        """Remember when this server's manager ran a finished code again (one such run an hour)."""
+
+        async def _inner(db_session: AsyncSession):
+            await GiftCodeRerunRepository(db_session).mark(gift_code, guild_id)
+
+        await run_db_operation(await self._get_db_manager(), _inner, retry_on_integrity_error=True)
+
+    async def get_manager_rerun(self, gift_code: str, guild_id: int) -> datetime | None:
+        """When this server's manager last ran the code again; None: never (or long ago)."""
+
+        async def _inner(db_session: AsyncSession):
+            return await GiftCodeRerunRepository(db_session).last(gift_code, guild_id)
+
+        return await self._with_session(None, _inner)
+
+    async def purge_manager_reruns(self, older_than_days: int = 14) -> int:
+        """Forget re-run times that no longer limit anything."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
+
+        async def _inner(db_session: AsyncSession):
+            return await GiftCodeRerunRepository(db_session).delete_older_than(cutoff)
 
         return await run_db_operation(await self._get_db_manager(), _inner)
 

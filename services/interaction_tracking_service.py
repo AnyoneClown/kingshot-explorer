@@ -140,7 +140,7 @@ class InteractionTrackingService:
         """Record a lookup: refresh the user and, when the player is on the gift-code list, its profile.
 
         A lookup never puts a player on the list: every profile row is a listed
-        account (shown in its kingdom's roster, owned by who added it), so a player
+        account (shown in its server's roster, owned by who added it), so a player
         that is not listed gets no row. There is no lookup log table, so
         ``guild_id``/``channel_id`` are only used for diagnostics.
         """

@@ -1,43 +1,100 @@
 /*
-  The KingShot site. The dark theme is the bot's own "classic" picture-card palette
-  (services/card_theme.py), so the console reads as the same family as the cards members
-  see in Discord; the light theme is that palette turned over onto warm stone.
-  Amber is the one brand mark. Blue and red are the chart pair (checked for colour-blind
+  The KingShot site in winter: a keep under snow.
+
+  Two times of day, not one palette turned over. Dark is the polar night: deep fjord blue,
+  moonlit snow for text, ice for links. Light is a snow day: white drifts with blue shadows
+  and ink the colour of the fjord. In both, amber is the one warm thing, the lantern in the
+  keep's window: the brand's centre, the primary button, the place you are in the menu.
+
+  The sky (the side rail, the sign-in and legal pages) carries the snowfall and the keep;
+  everything that holds data stays still and flat so dense tables read easily.
+
+  Blue and red are the chart pair, unchanged from the first design (checked for colour-blind
   separation against both surfaces); green, amber and red text are status only.
 */
 
 :root {
   color-scheme: light dark;
 
-  --bg: light-dark(#f5f4f2, #221f1d);
-  --surface: light-dark(#ffffff, #2a2725);
-  --raised: light-dark(#efedea, #332f2d);
-  --line: light-dark(#e2dfda, #3d3936);
-  --line-strong: light-dark(#cfcac3, #504b47);
-  --text: light-dark(#221f1d, #fafaf9);
-  --muted: light-dark(#6b655f, #a6a09b);
+  /* Ground: where data sits. */
+  --bg: light-dark(#edf2f7, #0d1828);
+  --surface: light-dark(#ffffff, #132238);
+  --raised: light-dark(#e4ecf4, #1b2f4b);
+  --line: light-dark(#d3deea, #24395a);
+  --line-strong: light-dark(#a9bccf, #3a5880);
+  --control-line: light-dark(#6b8198, #5f7fa6);
+  --text: light-dark(#10233b, #eaf2fa);
+  --muted: light-dark(#4d6078, #9db2c9);
 
-  --accent: #f0a532;
-  --accent-ink: light-dark(#8a5200, #f5b95a);
-  --link: light-dark(#1d5fbf, #7db5ff);
-  --focus: light-dark(#1d6fd6, #7db5ff);
+  /* The lantern. */
+  --accent: light-dark(#f0a532, #ffb347);
+  --accent-hover: light-dark(#f6b651, #ffc670);
+  --accent-ink: light-dark(#8a5200, #ffc670);
+  --on-accent: #1c1405;
+
+  /* Ice. */
+  --link: light-dark(#0b62a0, #8ccbf2);
+  --focus: light-dark(#0b6cb5, #8ccbf2);
+  --ice: light-dark(#0b62a0, #8ccbf2);
+  --on-ice: light-dark(#ffffff, #0d1828);
+  --ice-wash: light-dark(#dcebf7, #17324f);
 
   --series-ok: light-dark(#1d6fd6, #4699fe);
   --series-fail: light-dark(#d0393d, #f0565a);
 
-  --good: light-dark(#1f7a3a, #67bb6b);
-  --warn: light-dark(#9a5b00, #f0a532);
-  --bad: light-dark(#b42a2e, #ff6467);
-  --good-wash: light-dark(#e6f3ea, #26382a);
-  --warn-wash: light-dark(#fbefd9, #40321a);
-  --bad-wash: light-dark(#fbe6e6, #45272a);
+  --good: light-dark(#0f6e47, #6fd3a0);
+  --warn: light-dark(#8a5200, #ffb347);
+  --bad: light-dark(#b22d28, #ff8a80);
+  --good-wash: light-dark(#dcf2e7, #12392f);
+  --warn-wash: light-dark(#fbedd3, #3d2f17);
+  --bad-wash: light-dark(#fbe3e0, #47242a);
+  --danger-fill: light-dark(#b22d28, #f0665e);
+  --on-danger: light-dark(#ffffff, #1f0806);
+
+  /* The sky: the rail, the sign-in page, the head of the legal pages. */
+  --sky-top: light-dark(#b4cee5, #081120);
+  --sky-bottom: light-dark(#e2ecf5, #14263f);
+  --sky-glow: light-dark(rgb(255 205 130 / 0.5), rgb(111 211 160 / 0.13));
+  --sky-text: light-dark(#10233b, #eaf2fa);
+  --sky-muted: light-dark(#34485f, #a9bdd3);
+  --sky-line: light-dark(rgb(16 35 59 / 0.14), rgb(140 203 242 / 0.14));
+  --sky-hover: light-dark(rgb(255 255 255 / 0.4), rgb(140 203 242 / 0.08));
+  --sky-active: light-dark(rgb(255 255 255 / 0.72), rgb(140 203 242 / 0.14));
+  --flake: light-dark(#ffffff, #dbe8f5);
+  --star: light-dark(transparent, #dbe8f5);
+
+  /* The keep and its hills. */
+  --scene-far: light-dark(#cbdcec, #10203a);
+  --scene-mid: light-dark(#dde8f2, #18304f);
+  --scene-near: light-dark(#f7fafd, #223f64);
+  --scene-stone: light-dark(#7c93ad, #0a1524);
+  --scene-roof: light-dark(#5d7690, #060e19);
+  --scene-gate: light-dark(#405870, #03080f);
+  --scene-pine: light-dark(#5b7a8f, #0b1929);
+  --scene-cap: light-dark(#ffffff, #c5d8ec);
+  --scene-window: light-dark(#f0a532, #ffb347);
+  --scene-glow: light-dark(transparent, rgb(255 179 71 / 0.75));
+
+  /* Snow lies on things: a lit top edge in the dark, a soft blue shadow by day. */
+  --rim-top: light-dark(transparent, rgb(219 232 245 / 0.07));
+  --rim-shade: light-dark(rgb(16 35 59 / 0.06), transparent);
+  --rim: inset 0 1px 0 var(--rim-top), 0 1px 2px var(--rim-shade);
+  --lift-near: light-dark(rgb(16 35 59 / 0.08), rgb(0 0 0 / 0.3));
+  --lift-far: light-dark(rgb(16 35 59 / 0.24), rgb(0 0 0 / 0.6));
+  --lift: 0 1px 2px var(--lift-near), 0 14px 36px -12px var(--lift-far);
+  --scrim: light-dark(rgb(16 35 59 / 0.38), rgb(3 8 15 / 0.62));
 
   --font-ui: "Onest Variable", system-ui, sans-serif;
-  --font-display: "Unbounded Variable", "Onest Variable", system-ui, sans-serif;
+  --font-display: "Cormorant Variable", "Onest Variable", Georgia, serif;
+
+  --radius-panel: 14px;
+  --radius-control: 9px;
+  --radius-tag: 6px;
 
   --bar-height: 56px;
-  --drawer-width: 460px;
-  --page-pad: clamp(16px, 3vw, 32px);
+  --rail-width: 212px;
+  --drawer-width: clamp(380px, 32vw, 460px);
+  --page-pad: clamp(16px, 3vw, 36px);
 }
 
 :root[data-theme="light"] {
@@ -83,6 +140,12 @@ ol {
   list-style: none;
 }
 
+/* The display face draws old-style figures unless told otherwise; in a heading they read
+   as letters ("WINTER2o26"). The `font` shorthand resets this, hence the weight of the selector. */
+:root :is(h1, h2, h3, .figure, .state strong) {
+  font-variant-numeric: lining-nums;
+}
+
 a {
   color: var(--link);
   text-decoration: none;
@@ -94,7 +157,8 @@ a:hover {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -103,6 +167,11 @@ select {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
   border-radius: 4px;
+}
+
+::selection {
+  background: var(--ice-wash);
+  color: var(--text);
 }
 
 .visually-hidden {
@@ -114,89 +183,330 @@ select {
   white-space: nowrap;
 }
 
-/* --- top bar --------------------------------------------------------------------- */
-
-.bar {
-  position: sticky;
-  top: 0;
-  z-index: 30;
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  height: var(--bar-height);
-  padding: 0 var(--page-pad);
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+.dim {
+  color: var(--muted);
 }
 
+/* --- the sky: snowfall and the keep ------------------------------------------------ */
+
+.sky {
+  position: relative;
+  isolation: isolate;
+  color: var(--sky-text);
+  background: linear-gradient(var(--sky-top), var(--sky-bottom));
+}
+
+/* Stars, at night only. Two still tiles of different sizes, so the pattern does not
+   visibly repeat; nothing twinkles. */
+.sky::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    radial-gradient(circle at 75.3% 25.5%, var(--star) 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 24.1% 9.6%, var(--star) 0 0.6px, transparent 1.2px),
+    radial-gradient(circle at 39.6% 36.8%, var(--star) 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 71.7% 93.3%, var(--star) 0 0.9px, transparent 1.5px),
+    radial-gradient(circle at 53.9% 79.4%, var(--star) 0 0.6px, transparent 1.2px),
+    radial-gradient(circle at 4.4% 76.1%, var(--star) 0 0.5px, transparent 1.1px),
+    radial-gradient(circle at 15.2% 88.0%, var(--star) 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 86.9% 25.0%, var(--star) 0 0.8px, transparent 1.4px),
+    radial-gradient(circle at 48.9% 66.6%, var(--star) 0 1.0px, transparent 1.6px),
+    radial-gradient(circle at 29.2% 37.9%, var(--star) 0 0.9px, transparent 1.5px),
+    radial-gradient(circle at 78.7% 64.7%, var(--star) 0 0.6px, transparent 1.2px),
+    radial-gradient(circle at 39.1% 35.1%, var(--star) 0 0.7px, transparent 1.3px);
+  background-size:
+    370px 310px, 370px 310px, 370px 310px, 370px 310px, 370px 310px, 370px 310px,
+    290px 430px, 290px 430px, 290px 430px, 290px 430px, 290px 430px, 290px 430px;
+  mask-image: linear-gradient(#000 20%, transparent 85%);
+  pointer-events: none;
+}
+
+.snow {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Three depths of flakes. Each is one tiled layer, tilted a little and moved along its
+   own length by transform alone, so the browser repaints nothing while it falls. The
+   layer is one tile taller than its box and comes round to where it began. */
+.snow i {
+  --drop: 560px;
+  position: absolute;
+  inset: calc(var(--drop) * -1 - 12%) -220px -12%;
+  background-size: 420px var(--drop);
+  rotate: 7deg;
+  animation: snowfall 26s linear infinite;
+  will-change: transform;
+}
+
+.snow i:nth-child(1) {
+  background-image:
+    radial-gradient(circle at 15.9% 62.2%, var(--flake) 0 1.8px, transparent 2.4px),
+    radial-gradient(circle at 72.5% 19.9%, var(--flake) 0 2.1px, transparent 2.7px),
+    radial-gradient(circle at 77.5% 72.9%, var(--flake) 0 1.8px, transparent 2.4px),
+    radial-gradient(circle at 61.8% 23.2%, var(--flake) 0 1.6px, transparent 2.2px),
+    radial-gradient(circle at 76.9% 39.9%, var(--flake) 0 1.5px, transparent 2.1px),
+    radial-gradient(circle at 57.5% 75.2%, var(--flake) 0 1.9px, transparent 2.5px),
+    radial-gradient(circle at 15.3% 8.8%, var(--flake) 0 2.1px, transparent 2.7px),
+    radial-gradient(circle at 7.3% 87.0%, var(--flake) 0 1.6px, transparent 2.2px),
+    radial-gradient(circle at 48.0% 42.7%, var(--flake) 0 1.7px, transparent 2.3px);
+}
+
+.snow i:nth-child(2) {
+  --drop: 470px;
+  background-size: 360px var(--drop);
+  rotate: 4deg;
+  opacity: 0.7;
+  animation-duration: 34s;
+  background-image:
+    radial-gradient(circle at 76.1% 43.9%, var(--flake) 0 1.4px, transparent 2.0px),
+    radial-gradient(circle at 79.0% 11.5%, var(--flake) 0 1.0px, transparent 1.6px),
+    radial-gradient(circle at 72.9% 85.4%, var(--flake) 0 1.1px, transparent 1.7px),
+    radial-gradient(circle at 52.6% 80.1%, var(--flake) 0 1.2px, transparent 1.8px),
+    radial-gradient(circle at 28.3% 49.6%, var(--flake) 0 1.3px, transparent 1.9px),
+    radial-gradient(circle at 26.0% 75.3%, var(--flake) 0 1.1px, transparent 1.7px),
+    radial-gradient(circle at 60.3% 24.7%, var(--flake) 0 1.1px, transparent 1.7px),
+    radial-gradient(circle at 8.8% 22.7%, var(--flake) 0 1.5px, transparent 2.1px),
+    radial-gradient(circle at 42.3% 61.4%, var(--flake) 0 1.4px, transparent 2.0px);
+}
+
+.snow i:nth-child(3) {
+  --drop: 390px;
+  background-size: 300px var(--drop);
+  rotate: 0deg;
+  opacity: 0.5;
+  animation-duration: 47s;
+  background-image:
+    radial-gradient(circle at 10.0% 55.2%, var(--flake) 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 91.5% 85.8%, var(--flake) 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 75.1% 22.2%, var(--flake) 0 0.6px, transparent 1.2px),
+    radial-gradient(circle at 43.1% 51.5%, var(--flake) 0 0.9px, transparent 1.5px),
+    radial-gradient(circle at 86.2% 44.4%, var(--flake) 0 1.0px, transparent 1.6px),
+    radial-gradient(circle at 42.5% 71.1%, var(--flake) 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 15.3% 5.5%, var(--flake) 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 13.3% 85.2%, var(--flake) 0 0.7px, transparent 1.3px),
+    radial-gradient(circle at 46.5% 26.6%, var(--flake) 0 1.0px, transparent 1.6px);
+}
+
+@keyframes snowfall {
+  to {
+    transform: translate3d(0, var(--drop), 0);
+  }
+}
+
+.scene {
+  display: block;
+  width: 100%;
+}
+
+.scene .far {
+  fill: var(--scene-far);
+}
+
+.scene .mid {
+  fill: var(--scene-mid);
+}
+
+.scene .near {
+  fill: var(--scene-near);
+}
+
+.scene .stone {
+  fill: var(--scene-stone);
+}
+
+.scene .roof {
+  fill: var(--scene-roof);
+}
+
+.scene .gate {
+  fill: var(--scene-gate);
+}
+
+.scene .pine {
+  fill: var(--scene-pine);
+}
+
+.scene .cap {
+  fill: var(--scene-cap);
+}
+
+.scene .window,
+.scene .pennant {
+  fill: var(--scene-window);
+}
+
+/* Lantern light around each window: only the night shows it. */
+.scene .window {
+  filter: drop-shadow(0 0 5px var(--scene-glow));
+}
+
+.scene .pole {
+  stroke: var(--scene-stone);
+  stroke-width: 1.5;
+}
+
+/* --- brand ------------------------------------------------------------------------ */
+
 .brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 9px;
-  font: 700 17px/1 var(--font-display);
-  letter-spacing: 0.02em;
-  color: var(--text);
+  font: 700 24px/1 var(--font-display);
+  letter-spacing: 0.08em;
+  color: inherit;
 }
 
 .brand:hover {
   text-decoration: none;
 }
 
-/* The mark: three stacked bars, a tally of the alliance's three letters. */
+/* The mark: three bars for the alliance's three letters, crossed into a snow crystal,
+   with the lantern at its heart. */
 .brand-mark {
+  flex: none;
+}
+
+.brand-mark .ray {
+  stroke: var(--ice);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.brand-mark .ember {
+  fill: var(--accent);
+}
+
+/* --- shell: rail, top bar ----------------------------------------------------------- */
+
+.app {
   display: grid;
-  gap: 3px;
-  width: 16px;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  min-height: 100dvh;
 }
 
-.brand-mark i {
-  height: 3px;
-  background: var(--accent);
-  border-radius: 1px;
+.rail {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  border-right: 1px solid var(--sky-line);
 }
 
-.brand-mark i:nth-child(2) {
-  width: 70%;
-}
-
-.brand-mark i:nth-child(3) {
-  width: 40%;
+.rail > .brand {
+  height: var(--bar-height);
+  padding: 0 20px;
+  flex: none;
 }
 
 .nav {
-  display: flex;
-  align-self: stretch;
+  display: grid;
   gap: 2px;
+  padding: 10px 10px 0;
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 
 .nav a {
   display: flex;
   align-items: center;
-  padding: 0 11px;
-  color: var(--muted);
+  gap: 11px;
+  height: 38px;
+  padding: 0 12px;
+  color: var(--sky-muted);
   font-weight: 500;
   white-space: nowrap;
-  border-bottom: 2px solid transparent;
-  border-top: 2px solid transparent;
+  border-radius: 10px;
+}
+
+/* The lantern: lit where you are. */
+.nav a::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.35;
 }
 
 .nav a:hover {
-  color: var(--text);
+  color: var(--sky-text);
+  background: var(--sky-hover);
   text-decoration: none;
 }
 
 .nav a[aria-current="page"] {
-  color: var(--text);
-  border-bottom-color: var(--accent);
+  color: var(--sky-text);
+  background: var(--sky-active);
+  font-weight: 600;
+}
+
+.nav a[aria-current="page"]::before {
+  background: var(--accent);
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgb(240 165 50 / 0.2), 0 0 12px rgb(240 165 50 / 0.7);
+}
+
+/* Between a server's sections and what is the visitor's own. */
+.nav-sep {
+  height: 1px;
+  margin: 8px 12px;
+  background: var(--sky-line);
+}
+
+.rail-scene {
+  margin-top: auto;
+  flex: none;
+}
+
+/* Thin over the menu, thick over the keep. */
+.rail > .snow {
+  mask-image: linear-gradient(rgb(0 0 0 / 0.25), #000 70%);
+}
+
+.bar {
+  grid-column: 2;
+  grid-row: 1;
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: var(--bar-height);
+  padding: 0 var(--page-pad);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+
+/* The bar is the sky, with the brand, only when there is no rail (narrow screens). */
+.bar > .brand,
+.bar > .snow,
+.bar > .bar-drift {
+  display: none;
+}
+
+.content {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
 }
 
 .bar-tools {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-left: auto;
 }
 
@@ -204,13 +514,14 @@ select {
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 34px;
+  height: 36px;
   padding: 0 8px 0 12px;
-  min-width: 220px;
+  min-width: min(100%, 300px);
   color: var(--muted);
-  background: var(--bg);
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
+  box-shadow: var(--rim);
   cursor: pointer;
 }
 
@@ -227,7 +538,7 @@ kbd {
   padding: 1px 6px;
   font: 500 11.5px/1.5 var(--font-ui);
   color: var(--muted);
-  background: var(--surface);
+  background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 5px;
 }
@@ -235,11 +546,12 @@ kbd {
 .icon-button {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
+  flex: none;
   background: none;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   color: var(--muted);
   cursor: pointer;
 }
@@ -252,8 +564,9 @@ kbd {
 .who {
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 200px;
+  gap: 7px;
+  max-width: 220px;
+  margin-left: 6px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -261,100 +574,164 @@ kbd {
   font-size: 13px;
 }
 
-.who .role {
-  padding: 1px 7px;
-  color: var(--accent-ink);
-  background: var(--warn-wash);
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
+.who .avatar {
+  flex: none;
 }
 
-.link-button.lang {
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
+.who-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.link-button.lang:hover {
-  color: var(--text);
+.who .role-badge {
+  flex: none;
 }
 
-.bar-tools .lang {
-  padding: 0 4px;
+.link-button {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--link);
+  cursor: pointer;
 }
 
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.link-button.lang,
 .link-button.sign-out {
+  min-height: 36px;
+  padding: 0 8px;
   color: var(--muted);
   font-size: 13px;
+  font-weight: 500;
   white-space: nowrap;
+  border-radius: var(--radius-control);
 }
 
+.link-button.lang:hover,
 .link-button.sign-out:hover {
   color: var(--text);
+  background: var(--raised);
+  text-decoration: none;
 }
 
-/* --- sign-in --------------------------------------------------------------------- */
-
-.signin-language {
-  position: absolute;
-  top: 18px;
-  right: var(--page-pad);
+.sign-out svg {
+  display: none;
 }
+
+/* --- sign-in ---------------------------------------------------------------------- */
 
 .signin {
-  position: relative;
   display: grid;
-  align-items: center;
+  grid-template-rows: auto 1fr auto auto;
   min-height: 100dvh;
-  padding: 48px var(--page-pad);
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 55% 42% at 78% 64%, var(--sky-glow), transparent 70%),
+    linear-gradient(var(--sky-top), var(--sky-bottom) 78%);
+}
+
+/* Thin where the words are, thick over the keep. */
+.signin > .snow {
+  mask-image: linear-gradient(100deg, rgb(0 0 0 / 0.3) 0 38%, #000 64%);
+}
+
+.signin-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--bar-height);
+  padding: 0 clamp(20px, 6vw, 88px);
+}
+
+.signin .link-button.lang,
+.legal-head .link-button.lang {
+  color: var(--sky-muted);
+}
+
+.signin .link-button.lang:hover,
+.legal-head .link-button.lang:hover {
+  color: var(--sky-text);
+  background: var(--sky-hover);
 }
 
 .signin-card {
+  align-self: center;
   display: grid;
   justify-items: start;
-  gap: 18px;
-  width: min(100%, 560px);
-  margin-left: clamp(0px, 12vw, 200px);
-  padding-left: 28px;
-  border-left: 3px solid var(--accent);
+  gap: 20px;
+  width: min(100%, 680px);
+  padding: 12px clamp(20px, 6vw, 88px) 32px;
 }
 
 .signin h1 {
-  margin-top: 14px;
-  font: 600 clamp(24px, 3.4vw, 34px) / 1.2 var(--font-display);
-  letter-spacing: -0.015em;
+  font: 600 clamp(36px, 5.2vw, 60px) / 1.02 var(--font-display);
+  letter-spacing: -0.012em;
   text-wrap: balance;
 }
 
 .signin p {
-  max-width: 58ch;
-  color: var(--muted);
-  font-size: 15px;
+  max-width: 56ch;
+  color: var(--sky-muted);
+  font-size: 16px;
   line-height: 1.55;
 }
 
-.signin .button {
+.signin .button.primary {
   display: inline-flex;
   align-items: center;
-  height: 44px;
-  padding: 0 22px;
-  font-size: 15px;
+  height: 48px;
+  padding: 0 26px;
+  font-size: 16px;
+  box-shadow: 0 0 0 1px rgb(28 20 5 / 0.08), 0 10px 30px -8px rgb(240 165 50 / 0.65);
 }
 
 .signin .signin-problem {
-  padding: 10px 14px;
+  padding: 11px 14px;
   color: var(--text);
   background: var(--bad-wash);
-  border-radius: 8px;
+  border-left: 3px solid var(--bad);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
+  font-size: 15px;
 }
 
 .signin .signin-note {
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
-/* --- page ------------------------------------------------------------------------ */
+/* The keep stands to the right, so on a wide screen the hills run up behind the text. */
+.signin-scene {
+  --scene-height: clamp(170px, max(34dvh, 22vw), 600px);
+  z-index: -1;
+  height: var(--scene-height);
+  margin-top: calc(var(--scene-height) * -0.42);
+}
+
+.signin-scene .scene {
+  height: 100%;
+}
+
+.signin .legal-links {
+  justify-content: start;
+  max-width: none;
+  margin: -1px 0 0;
+  padding: 6px clamp(20px, 6vw, 88px) 18px;
+  background: var(--scene-near);
+  border-top: 0;
+}
+
+.signin .legal-links a {
+  color: var(--sky-muted);
+}
+
+.signin .legal-links a:hover {
+  color: var(--sky-text);
+}
+
+/* --- page ------------------------------------------------------------------------- */
 
 .layout {
   display: grid;
@@ -368,7 +745,7 @@ kbd {
 
 .page {
   min-width: 0;
-  padding: 28px var(--page-pad) 64px;
+  padding: 30px var(--page-pad) 64px;
 }
 
 .page-head {
@@ -377,16 +754,16 @@ kbd {
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px 24px;
-  margin-bottom: 20px;
+  margin-bottom: 22px;
 }
 
 .page-head h1 {
-  font: 600 22px/1.2 var(--font-display);
-  letter-spacing: -0.01em;
+  font: 600 36px/1.05 var(--font-display);
+  letter-spacing: -0.005em;
 }
 
 .page-head p {
-  margin-top: 6px;
+  margin-top: 8px;
   color: var(--muted);
   max-width: 70ch;
 }
@@ -396,8 +773,10 @@ kbd {
 }
 
 .section > h2,
-.panel > h2 {
-  font: 600 15px/1.3 var(--font-ui);
+.panel > h2,
+.section-head h2,
+.chart-head h2 {
+  font: 600 22px/1.2 var(--font-display);
 }
 
 .section-head {
@@ -405,16 +784,14 @@ kbd {
   align-items: baseline;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 10px;
-}
-
-.section-head h2 {
-  font: 600 15px/1.3 var(--font-ui);
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
 }
 
 .columns {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
   gap: 32px 40px;
   margin-top: 32px;
 }
@@ -426,11 +803,12 @@ kbd {
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 18px 20px 16px;
+  border-radius: var(--radius-panel);
+  box-shadow: var(--rim);
+  padding: 20px 22px 16px;
 }
 
-/* --- toolbar and form controls --------------------------------------------------- */
+/* --- toolbar and form controls ---------------------------------------------------- */
 
 .toolbar {
   display: flex;
@@ -444,44 +822,89 @@ kbd {
   flex: 1;
 }
 
+/* A long server name in a filter must not push the other filters to the next line. */
+.toolbar select.field {
+  max-width: 260px;
+  text-overflow: ellipsis;
+}
+
 .field {
-  height: 34px;
+  height: 36px;
   padding: 0 11px;
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-control);
 }
 
 .field:hover {
-  border-color: var(--line-strong);
+  border-color: var(--text);
+}
+
+.field:focus-visible {
+  border-color: var(--focus);
+  outline-offset: 0;
+  border-radius: var(--radius-control);
 }
 
 .field::placeholder {
   color: var(--muted);
+  opacity: 1;
+}
+
+.field:disabled {
+  color: var(--muted);
+  background: var(--raised);
+  border-color: var(--line-strong);
+  cursor: not-allowed;
+}
+
+.field[aria-invalid="true"] {
+  border-color: var(--bad);
 }
 
 input.field {
   width: min(100%, 260px);
 }
 
+textarea.field {
+  width: 100%;
+  height: auto;
+  min-height: 84px;
+  padding: 8px 11px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
 select.field {
-  padding-right: 6px;
+  appearance: none;
+  max-width: 100%;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%237f95ab' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
   cursor: pointer;
+  text-overflow: ellipsis;
 }
 
 .button {
-  height: 34px;
-  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
   font-weight: 500;
   white-space: nowrap;
+  color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  box-shadow: var(--rim);
   cursor: pointer;
 }
 
 .button:hover:not(:disabled) {
-  border-color: var(--line-strong);
+  border-color: var(--control-line);
   background: var(--raised);
 }
 
@@ -489,25 +912,31 @@ select.field {
   color: var(--muted);
   cursor: default;
   opacity: 0.6;
+  box-shadow: none;
 }
 
 a.button:hover {
   text-decoration: none;
 }
 
-/* The one thing to do on a page. Dark ink on amber in both themes. */
+/* The one thing to do on a page: the lantern. Dark ink on amber in both themes. */
 .button.primary {
-  color: #221f1d;
+  color: var(--on-accent);
   font-weight: 600;
   background: var(--accent);
   border-color: var(--accent);
 }
 
 .button.primary:hover:not(:disabled) {
-  background: #f5b95a;
-  border-color: #f5b95a;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
+.button.primary:disabled {
+  color: var(--on-accent);
+}
+
+/* A change that can be taken back, or the first press of one that can't. */
 .button.danger {
   color: var(--bad);
   border-color: var(--bad);
@@ -516,6 +945,47 @@ a.button:hover {
 .button.danger:hover:not(:disabled) {
   background: var(--bad-wash);
   border-color: var(--bad);
+}
+
+/* The press that destroys. */
+.button.destructive {
+  color: var(--on-danger);
+  font-weight: 600;
+  background: var(--danger-fill);
+  border-color: var(--danger-fill);
+}
+
+.button.destructive:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--danger-fill);
+  border-color: var(--danger-fill);
+}
+
+.button.destructive:disabled {
+  color: var(--on-danger);
+}
+
+.button.small {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+/* Busy: the label stays (so the width holds) and a crystal turns beside it. */
+.button[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.85;
+}
+
+.spinner {
+  flex: none;
+  animation: turn 1.4s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 /* An admin's change, with a line saying what it does or why it failed. */
@@ -553,41 +1023,32 @@ a.button:hover {
   font-size: 13px;
 }
 
-.link-button {
-  padding: 0;
-  background: none;
-  border: 0;
-  color: var(--link);
-  cursor: pointer;
-}
-
-.link-button:hover {
-  text-decoration: underline;
-}
-
 .count {
   color: var(--muted);
   font-size: 13px;
 }
 
-/* --- table ----------------------------------------------------------------------- */
+/* --- table ------------------------------------------------------------------------ */
 
 .table-wrap {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-panel);
+  box-shadow: var(--rim);
   overflow-x: auto;
 }
 
+/* Separate borders: a cell that sticks while the table scrolls sideways keeps its line. */
 table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
 }
 
 th,
 td {
   padding: 0 14px;
-  height: 42px;
+  height: 44px;
   text-align: left;
   white-space: nowrap;
   border-bottom: 1px solid var(--line);
@@ -598,11 +1059,12 @@ tbody tr:last-child td {
 }
 
 th {
-  height: 38px;
+  height: 40px;
   font-weight: 500;
   font-size: 12.5px;
   color: var(--muted);
   background: var(--surface);
+  border-bottom-color: var(--line-strong);
 }
 
 th.num,
@@ -628,6 +1090,22 @@ td.wrap {
 
 td.dim {
   color: var(--muted);
+}
+
+/* What can be done to a row stays in view while a wide table scrolls sideways. */
+th.act,
+td.act {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: -1px 0 0 var(--line);
+}
+
+th.pick,
+td.pick {
+  width: 44px;
+  padding-right: 0;
 }
 
 .sort {
@@ -663,6 +1141,10 @@ tbody tr.clickable:hover td {
   background: var(--raised);
 }
 
+tbody tr.clickable:focus-visible {
+  outline-offset: -2px;
+}
+
 tbody tr.selected td {
   background: var(--raised);
 }
@@ -671,9 +1153,17 @@ tbody tr.selected td:first-child {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 
+tbody tr.picked td {
+  background: var(--ice-wash);
+}
+
 .primary {
   font-weight: 500;
   color: var(--text);
+}
+
+a.primary {
+  color: var(--link);
 }
 
 .sub {
@@ -696,7 +1186,7 @@ tbody tr.selected td:first-child {
   gap: 8px;
 }
 
-/* --- small pieces ---------------------------------------------------------------- */
+/* --- small pieces ----------------------------------------------------------------- */
 
 .tag {
   display: inline-flex;
@@ -706,7 +1196,7 @@ tbody tr.selected td:first-child {
   padding: 0 8px;
   font-size: 12.5px;
   font-weight: 500;
-  border-radius: 6px;
+  border-radius: var(--radius-tag);
   background: var(--raised);
   color: var(--text);
   white-space: nowrap;
@@ -786,21 +1276,41 @@ td .tags {
   gap: 12px;
 }
 
+/* Nothing here, or it didn't load: a still moment with a way on. */
 .state {
-  padding: 40px 20px;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 44px 20px;
   text-align: center;
   color: var(--muted);
+  text-wrap: balance;
+}
+
+.state-mark {
+  margin-bottom: 10px;
+  color: var(--line-strong);
+}
+
+.state.failed .state-mark {
+  color: var(--bad);
 }
 
 .state strong {
   display: block;
-  margin-bottom: 4px;
   color: var(--text);
-  font-weight: 600;
+  font: 600 22px/1.2 var(--font-display);
 }
 
 .state .button {
   margin-top: 14px;
+}
+
+.state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 .skeleton {
@@ -813,6 +1323,7 @@ td .tags {
   height: 14px;
   border-radius: 4px;
   background: var(--raised);
+  animation: breathe 1.8s ease-in-out infinite;
 }
 
 .skeleton i:nth-child(3n + 1) {
@@ -821,10 +1332,18 @@ td .tags {
 
 .skeleton i:nth-child(3n + 2) {
   width: 84%;
+  animation-delay: 0.15s;
 }
 
 .skeleton i:nth-child(3n) {
   width: 45%;
+  animation-delay: 0.3s;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .stale {
@@ -832,20 +1351,21 @@ td .tags {
   transition: opacity 120ms;
 }
 
-/* --- overview -------------------------------------------------------------------- */
+/* --- overview --------------------------------------------------------------------- */
 
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-panel);
+  box-shadow: var(--rim);
   overflow: hidden;
 }
 
 .facts a {
   display: block;
-  padding: 16px 20px 14px;
+  padding: 16px 22px 16px;
   color: inherit;
   box-shadow: 1px 0 0 var(--line), 0 1px 0 var(--line);
 }
@@ -855,19 +1375,23 @@ td .tags {
   text-decoration: none;
 }
 
+.facts a:focus-visible {
+  outline-offset: -2px;
+}
+
 .facts dt {
   color: var(--muted);
   font-size: 13px;
 }
 
 .facts dd {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .facts .figure {
   display: block;
-  font: 500 24px/1.1 var(--font-display);
-  letter-spacing: -0.02em;
+  font: 600 40px/1 var(--font-display);
+  font-variant-numeric: lining-nums;
 }
 
 .facts .note {
@@ -886,11 +1410,8 @@ td .tags {
   margin-bottom: 14px;
 }
 
-.chart-head h2 {
-  font: 600 15px/1.3 var(--font-ui);
-}
-
 .chart-head p {
+  margin-top: 2px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -950,8 +1471,8 @@ td .tags {
   min-width: 150px;
   background: var(--surface);
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  box-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
+  border-radius: var(--radius-control);
+  box-shadow: var(--lift);
   font-size: 12.5px;
   pointer-events: none;
 }
@@ -994,6 +1515,7 @@ details.as-table .table-wrap {
   margin-top: 10px;
   max-height: 300px;
   overflow-y: auto;
+  box-shadow: none;
 }
 
 .hbars {
@@ -1024,7 +1546,7 @@ details.as-table .table-wrap {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 9px 0;
+  padding: 10px 0;
   border-bottom: 1px solid var(--line);
 }
 
@@ -1050,7 +1572,8 @@ details.as-table .table-wrap {
   padding: 12px 16px;
   margin-top: 16px;
   background: var(--warn-wash);
-  border-radius: 10px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-control) var(--radius-control) 0;
   color: var(--text);
 }
 
@@ -1058,7 +1581,7 @@ details.as-table .table-wrap {
   color: var(--warn);
 }
 
-/* --- drawer ---------------------------------------------------------------------- */
+/* --- drawer ----------------------------------------------------------------------- */
 
 .drawer {
   position: sticky;
@@ -1082,7 +1605,7 @@ details.as-table .table-wrap {
 }
 
 .drawer-head h2 {
-  font: 600 17px/1.25 var(--font-display);
+  font: 600 28px/1.1 var(--font-display);
   overflow-wrap: anywhere;
 }
 
@@ -1102,14 +1625,14 @@ details.as-table .table-wrap {
 }
 
 .drawer-body h3 {
-  margin: 24px 0 8px;
-  font: 600 13.5px/1.3 var(--font-ui);
+  margin: 26px 0 8px;
+  font: 600 19px/1.25 var(--font-display);
 }
 
 .props {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: 8px 20px;
+  gap: 9px 20px;
   margin-top: 16px;
 }
 
@@ -1161,7 +1684,7 @@ details.as-table .table-wrap {
   border-left-color: var(--accent);
 }
 
-/* --- search palette -------------------------------------------------------------- */
+/* --- search palette --------------------------------------------------------------- */
 
 .scrim {
   position: fixed;
@@ -1171,27 +1694,50 @@ details.as-table .table-wrap {
   justify-items: center;
   align-content: start;
   padding: 12vh 16px 0;
-  background: rgb(20 18 16 / 0.45);
+  background: var(--scrim);
 }
 
 .palette {
-  width: min(100%, 560px);
+  width: min(100%, 580px);
   background: var(--surface);
   border: 1px solid var(--line-strong);
-  border-radius: 12px;
-  box-shadow: 0 24px 60px rgb(0 0 0 / 0.3);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--lift);
   overflow: hidden;
+  animation: settle 140ms ease-out;
+}
+
+@keyframes settle {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.palette-input {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
 }
 
 .palette input {
-  width: 100%;
-  height: 52px;
-  padding: 0 18px;
+  flex: 1;
+  min-width: 0;
+  height: 54px;
+  padding: 0;
   font-size: 16px;
+  color: var(--text);
   background: none;
   border: 0;
-  border-bottom: 1px solid var(--line);
   outline: none;
+}
+
+.palette input::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 .palette-results {
@@ -1201,7 +1747,7 @@ details.as-table .table-wrap {
 }
 
 .palette-group {
-  padding: 8px 12px 4px;
+  padding: 10px 12px 4px;
   color: var(--muted);
   font-size: 12.5px;
 }
@@ -1211,15 +1757,23 @@ details.as-table .table-wrap {
   align-items: baseline;
   gap: 10px;
   width: 100%;
-  padding: 8px 12px;
+  padding: 9px 12px;
   text-align: left;
   background: none;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   cursor: pointer;
 }
 
+.palette-item span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .palette-item span:last-child {
+  flex: none;
   margin-left: auto;
   color: var(--muted);
   font-size: 12.5px;
@@ -1227,6 +1781,7 @@ details.as-table .table-wrap {
 
 .palette-item[aria-selected="true"] {
   background: var(--raised);
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 .palette-hint {
@@ -1234,72 +1789,7 @@ details.as-table .table-wrap {
   color: var(--muted);
 }
 
-/* --- narrow screens -------------------------------------------------------------- */
-
-@media (max-width: 1180px) {
-  .bar {
-    flex-wrap: wrap;
-    height: auto;
-    gap: 0 12px;
-    padding-top: 10px;
-  }
-
-  .nav {
-    order: 3;
-    flex: 0 0 100%;
-    height: 42px;
-    margin: 4px calc(var(--page-pad) * -1) 0;
-    padding: 0 calc(var(--page-pad) - 11px);
-  }
-
-  .layout.with-drawer {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .drawer {
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    height: auto;
-    border-left: 0;
-  }
-}
-
-@media (max-width: 640px) {
-  .search-open {
-    min-width: 0;
-  }
-
-  .search-open span,
-  .search-open kbd,
-  .who {
-    display: none;
-  }
-
-  .signin-card {
-    margin-left: 0;
-    padding-left: 18px;
-  }
-
-  .search-open {
-    padding: 0 9px;
-    border-color: transparent;
-    background: none;
-  }
-
-  th,
-  td {
-    padding: 0 10px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
-  }
-}
-
-/* --- pictures ---------------------------------------------------------------------- */
+/* --- pictures --------------------------------------------------------------------- */
 
 .avatar {
   display: inline-grid;
@@ -1307,8 +1797,8 @@ details.as-table .table-wrap {
   flex: none;
   overflow: hidden;
   border-radius: 50%;
-  background: var(--raised);
-  color: var(--muted);
+  background: var(--ice-wash);
+  color: var(--ice);
   font-weight: 600;
   line-height: 1;
   user-select: none;
@@ -1348,21 +1838,26 @@ details.as-table .table-wrap {
 .channel-group {
   margin-bottom: 4px;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
 }
 
 .channels .tags {
   display: flex;
 }
 
-/* --- terms and privacy (pages/Legal.tsx) ------------------------------------------- */
+/* --- terms and privacy (pages/Legal.tsx) ------------------------------------------ */
 
 .legal {
+  /* About 80 characters of the reading face to a line. */
+  --legal-width: 660px;
   min-height: 100dvh;
-  padding: 0 var(--page-pad) 32px;
+  padding-bottom: 32px;
+}
+
+.legal-head {
+  overflow: hidden;
+  padding: 0 var(--page-pad);
 }
 
 .legal-bar {
@@ -1370,34 +1865,56 @@ details.as-table .table-wrap {
   align-items: center;
   justify-content: space-between;
   height: var(--bar-height);
-  max-width: 760px;
+  max-width: var(--legal-width);
   margin: 0 auto;
 }
 
-.legal-body {
-  max-width: 760px;
-  margin: 24px auto 0;
-  line-height: 1.6;
+.legal-title {
+  max-width: var(--legal-width);
+  margin: 0 auto;
+  padding: clamp(28px, 6vw, 64px) 0 clamp(72px, 11vw, 120px);
 }
 
-.legal-body h1 {
-  font: 600 clamp(26px, 3.6vw, 36px) / 1.2 var(--font-display);
-  letter-spacing: -0.015em;
+.legal-title h1 {
+  font: 600 clamp(38px, 6vw, 60px) / 1.02 var(--font-display);
+  letter-spacing: -0.012em;
 }
 
 .legal-updated {
-  margin-top: 8px;
-  color: var(--muted);
+  margin-top: 10px;
+  color: var(--sky-muted);
   font-size: 14px;
 }
 
+/* The drift the text rests on. */
+.legal-drift {
+  position: absolute;
+  inset: auto 0 -1px 0;
+  display: block;
+  width: 100%;
+  height: clamp(36px, 6vw, 72px);
+  fill: var(--bg);
+}
+
+.legal-body {
+  max-width: calc(var(--legal-width) + var(--page-pad) * 2);
+  margin: 8px auto 0;
+  padding: 0 var(--page-pad);
+  font-size: 15.5px;
+  line-height: 1.65;
+}
+
 .legal-body section {
-  margin-top: 28px;
+  margin-top: 30px;
+}
+
+.legal-body section:first-child {
+  margin-top: 0;
 }
 
 .legal-body h2 {
   margin-bottom: 8px;
-  font: 600 18px / 1.3 var(--font-display);
+  font: 600 26px / 1.2 var(--font-display);
 }
 
 .legal-body p + p,
@@ -1413,9 +1930,14 @@ details.as-table .table-wrap {
   list-style: disc;
 }
 
-.legal-body a,
-.legal-links a {
+.legal-body li::marker {
+  color: var(--line-strong);
+}
+
+.legal-body a {
   color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .legal-links {
@@ -1423,7 +1945,7 @@ details.as-table .table-wrap {
   flex-wrap: wrap;
   gap: 6px 20px;
   justify-content: center;
-  max-width: 760px;
+  max-width: 660px;
   margin: 40px auto 0;
   padding: 20px var(--page-pad) 24px;
   color: var(--muted);
@@ -1439,9 +1961,1375 @@ details.as-table .table-wrap {
   color: var(--text);
 }
 
-.signin-card .legal-links {
-  justify-content: start;
+/* --- pieces for changing things (components/ui.tsx) ------------------------------- */
+
+/* A labelled control: label above, hint or error below. */
+.form-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.form-field > label,
+.form-label {
+  font-weight: 500;
+}
+
+.form-field .field {
+  width: 100%;
+}
+
+.form-hint {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.form-error {
+  color: var(--bad);
+  font-size: 13px;
+}
+
+.form {
+  display: grid;
+  gap: 16px;
+}
+
+/* A checkbox drawn by the page: the real input sits on top, unseen, and takes the clicks. */
+.check {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+}
+
+.check input {
+  position: absolute;
+  inset: -7px;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.check input:disabled {
+  cursor: not-allowed;
+}
+
+.check i {
+  position: absolute;
+  inset: 0;
+  background: var(--surface);
+  border: 1.5px solid var(--control-line);
+  border-radius: 5px;
+}
+
+.check svg {
+  position: relative;
+  stroke: var(--on-ice);
+  pointer-events: none;
+}
+
+.check svg path {
+  display: none;
+}
+
+.check input:hover:not(:disabled) + i {
+  border-color: var(--text);
+}
+
+.check input:checked + i,
+.check input:indeterminate + i {
+  background: var(--ice);
+  border-color: var(--ice);
+}
+
+.check input:checked:not(:indeterminate) ~ svg .tick,
+.check input:indeterminate ~ svg .dash {
+  display: inline;
+}
+
+.check input:focus-visible + i {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.check input:disabled + i {
+  opacity: 0.5;
+}
+
+/* A checkbox or switch with its words. */
+.choice {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 24px;
+  cursor: pointer;
+}
+
+.choice > .check {
+  margin-top: 1px;
+}
+
+.choice > .switch {
+  margin-top: -1px;
+}
+
+.choice.disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.choice .form-hint {
+  display: block;
+}
+
+/* On or off, at once: the lantern lights when it is on. */
+.switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  background: var(--raised);
+  border: 1.5px solid var(--control-line);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 120ms, border-color 120ms;
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--control-line);
+  transition: transform 120ms, background 120ms;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  background: var(--on-accent);
+  transform: translateX(16px);
+}
+
+.switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* A dialog over the page (<dialog>, opened with showModal: the browser keeps focus inside,
+   closes it on Escape and makes the page behind inert). */
+.modal {
+  width: min(calc(100vw - 32px), 480px);
+  max-height: min(calc(100dvh - 32px), 720px);
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--lift);
+  overflow: hidden;
+}
+
+.modal.wide {
+  width: min(calc(100vw - 32px), 640px);
+}
+
+/* Only opacity moves: a transform would make the dialog the frame of the toasts shown in it. */
+.modal[open] {
+  display: flex;
+  flex-direction: column;
+  animation: appear 140ms ease-out;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.modal::backdrop {
+  background: var(--scrim);
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 20px 14px 0 24px;
+}
+
+.modal-head h2 {
+  padding-top: 4px;
+  font: 600 26px/1.15 var(--font-display);
+  overflow-wrap: anywhere;
+}
+
+.modal-head .icon-button {
+  margin-left: auto;
+}
+
+.modal-body {
+  padding: 12px 24px 4px;
+  overflow-y: auto;
+}
+
+.modal-body > p {
+  color: var(--muted);
+  max-width: 60ch;
+}
+
+.modal-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 18px 24px 22px;
+}
+
+.modal-error {
+  flex: 1 1 100%;
+  color: var(--bad);
+  font-size: 13px;
+}
+
+/* A note inside a form or a dialog: what the limits allow, what will happen. */
+.form-notice {
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  background: var(--raised);
+  border-radius: var(--radius-control);
+}
+
+.form-notice.warn {
+  color: var(--text);
+  background: var(--warn-wash);
+}
+
+/* The bot is doing something for the page, or could not. */
+.job {
+  display: flex;
+  gap: 14px;
+  padding: 14px 0 10px;
+}
+
+.job > svg,
+.job > .spinner {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ice);
+}
+
+.job.failed > svg {
+  color: var(--bad);
+}
+
+.job strong {
+  display: block;
+  font-weight: 600;
+}
+
+.job p {
+  margin-top: 6px;
+  color: var(--muted);
+  max-width: 56ch;
+}
+
+/* What became of each ID that was sent: one block per answer. */
+.outcome {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 6px;
+}
+
+.outcome-group {
+  padding: 12px 14px;
+  background: var(--raised);
+  border-radius: var(--radius-control);
+  border-left: 3px solid var(--line-strong);
+}
+
+.outcome-group.good {
+  background: var(--good-wash);
+  border-left-color: var(--good);
+}
+
+.outcome-group.warn {
+  background: var(--warn-wash);
+  border-left-color: var(--warn);
+}
+
+.outcome-group.bad {
+  background: var(--bad-wash);
+  border-left-color: var(--bad);
+}
+
+.outcome-group h3 {
+  margin: 0;
+  font: 600 14px/1.4 var(--font-ui);
+}
+
+.outcome-group ul {
+  display: grid;
+  gap: 4px;
   margin: 8px 0 0;
   padding: 0;
-  border-top: 0;
+  list-style: none;
+}
+
+.outcome-group li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+
+.outcome-group .sub,
+.outcome-group p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.outcome-group p {
+  margin-top: 6px;
+  max-width: 62ch;
+}
+
+.outcome-group .outcome-ids {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* How much of the limits is used, over a list where accounts are added. */
+.limits {
+  margin: -8px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.limits.full {
+  color: var(--accent-ink);
+}
+
+/* What the visitor may do to the account in the drawer. */
+.manage {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  margin-top: 18px;
+  padding: 14px;
+  background: var(--raised);
+  border-radius: var(--radius-control);
+}
+
+.manage-note {
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.link-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+
+/* --- a server's managers: settings, reminders, alliance import, running a code again --- */
+
+/* Something to know about a chosen value that does not stop it from being saved. */
+.form-warning {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+/* The buttons at the head of a page, the main one last. */
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* A block of an outcome that is a sentence, not a list. */
+.outcome-group > strong {
+  display: block;
+  font: 600 14px/1.4 var(--font-ui);
+}
+
+.outcome-lead {
+  color: var(--muted);
+}
+
+.outcome-lead strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* A long list inside an outcome scrolls in place, so the groups after it stay in reach. */
+.outcome-group .outcome-list {
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* The settings: one panel per subject, its explanation beside the controls on a wide screen. */
+.settings-page {
+  max-width: 1040px;
+}
+
+.settings-outcome:not(:empty) {
+  margin-bottom: 18px;
+  scroll-margin-top: calc(var(--bar-height) + 16px);
+}
+
+.settings {
+  display: grid;
+  gap: 14px;
+}
+
+.settings-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 16px 36px;
+  padding: 22px 24px;
+}
+
+.settings-panel-head h2 {
+  font: 600 22px/1.2 var(--font-display);
+}
+
+.settings-panel-head p {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13.5px;
+  max-width: 44ch;
+}
+
+/* A value the visitor can read here but not change. */
+.settings-fixed {
+  padding: 8px 12px;
+  background: var(--raised);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
+
+.languages,
+.when {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.languages legend,
+.when legend {
+  padding: 0;
+  margin-bottom: 8px;
+}
+
+.languages legend .dim {
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.languages-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px 16px;
+}
+
+/* What is not saved yet, and the button that saves it: stays in view under a long form. */
+.save-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 25;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-top: 4px;
+  padding: 12px 14px 12px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--lift);
+}
+
+/* Nothing to save: the bar waits at the end of the form instead of covering it. */
+.save-bar.idle {
+  position: static;
+  box-shadow: var(--rim);
+  border-color: var(--line);
+}
+
+.save-bar-state {
+  flex: 1 1 280px;
+  min-width: 0;
+  font-size: 13.5px;
+}
+
+.save-bar-state .job {
+  padding: 0;
+}
+
+.save-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Reminders. */
+.zone-note {
+  margin: -8px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.zone-note strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* A long text in a table cell: three lines, the rest in the drawer. */
+.clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+/* The text of a reminder, as the bot will post it. */
+.reminder-text {
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--raised);
+  border-left: 3px solid var(--ice);
+  border-radius: var(--radius-control);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.props dd .sub {
+  display: block;
+}
+
+.bad-text {
+  color: var(--bad);
+}
+
+.manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.manage.rerun {
+  margin-top: 8px;
+}
+
+/* The drawer is narrow: each label above its value. */
+.manage.rerun .props {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  margin-top: 0;
+}
+
+.manage.rerun .props dt {
+  font-size: 13px;
+}
+
+.manage.rerun .props dd:not(:last-child) {
+  margin-bottom: 8px;
+}
+
+.manage.rerun .job {
+  padding: 0;
+}
+
+.when-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 8px;
+}
+
+.when-fields .field {
+  width: 100%;
+  min-width: 0;
+}
+
+.repeat-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+/* The alliances of a kingdom to choose one from. */
+.alliances {
+  display: grid;
+  max-height: min(46vh, 380px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+
+.alliance {
+  display: grid;
+  grid-template-columns: auto 3.2em minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.alliance:last-child {
+  border-bottom: 0;
+}
+
+.alliance:hover {
+  background: var(--raised);
+}
+
+.alliance.picked {
+  background: var(--ice-wash);
+}
+
+.alliance input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ice);
+  align-self: center;
+}
+
+.alliance:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.alliance-tag {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.alliance-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.alliance-facts {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* How far a long job is. Without a count the bar only says that work goes on. */
+.job-wide {
+  flex: 1;
+  min-width: 0;
+}
+
+.meter {
+  height: 8px;
+  margin-top: 10px;
+  max-width: 56ch;
+  background: var(--raised);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.meter i {
+  display: block;
+  height: 100%;
+  background: var(--ice);
+  border-radius: 999px;
+  transition: width 400ms ease-out;
+}
+
+.meter.running i {
+  width: 30%;
+  animation: meter-run 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes meter-run {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(233%);
+  }
+}
+
+@media (max-width: 860px) {
+  .settings-panel {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 18px 16px;
+  }
+
+  .settings-panel-head p {
+    max-width: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .page-actions,
+  .page-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .save-bar {
+    bottom: 10px;
+    padding: 12px;
+  }
+
+  .save-bar-actions,
+  .save-bar-actions .button {
+    flex: 1 1 auto;
+  }
+
+  .alliance {
+    grid-template-columns: auto 3.2em minmax(0, 1fr);
+  }
+
+  .alliance-facts {
+    grid-column: 2 / -1;
+    white-space: normal;
+  }
+
+  .languages-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Still, but not empty: the bar stays visible as "work goes on". */
+  .meter.running i {
+    width: 100%;
+    opacity: 0.45;
+  }
+}
+
+/* What an action came to: bottom corner, above everything, gone by itself. */
+.toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 70;
+  display: grid;
+  gap: 8px;
+  width: min(calc(100vw - 32px), 380px);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 8px 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--ice);
+  border-radius: var(--radius-control);
+  box-shadow: var(--lift);
+  pointer-events: auto;
+  animation: settle 160ms ease-out;
+}
+
+.toast.good {
+  border-left-color: var(--good);
+}
+
+.toast.bad {
+  border-left-color: var(--bad);
+}
+
+.toast-mark {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ice);
+}
+
+.toast.good .toast-mark {
+  color: var(--good);
+}
+
+.toast.bad .toast-mark {
+  color: var(--bad);
+}
+
+.toast-text {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+  overflow-wrap: anywhere;
+}
+
+.toast-text .link-button {
+  margin-left: 8px;
+  font-weight: 500;
+}
+
+.toast .icon-button {
+  width: 28px;
+  height: 28px;
+  margin: -3px 0;
+}
+
+/* Rows are ticked: what to do with them, pinned to the foot of the screen. */
+.bulk-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 25;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  padding: 10px 12px 10px 16px;
+  background: var(--surface);
+  border: 1px solid var(--ice);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--lift);
+}
+
+.bulk-bar .bulk-count {
+  font-weight: 600;
+}
+
+.bulk-bar .bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Who someone is on a server. Told by the word and the mark, not by colour alone. */
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px 0 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border-radius: 999px;
+  white-space: nowrap;
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.role-badge.owner {
+  background: var(--warn-wash);
+  color: var(--accent-ink);
+}
+
+.role-badge.manager {
+  background: var(--ice-wash);
+  color: var(--ice);
+}
+
+/* Which server the page is about: its icon and name, and a list to pick another. */
+.switcher {
+  position: relative;
+  min-width: 0;
+}
+
+.switcher-button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  max-width: 260px;
+  height: 36px;
+  padding: 0 10px 0 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  box-shadow: var(--rim);
+  cursor: pointer;
+}
+
+.switcher-button:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.switcher-button:disabled {
+  cursor: default;
+}
+
+.switcher-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.switcher-button > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.switcher-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 45;
+  width: max(100%, 280px);
+  max-width: calc(100vw - 32px);
+  max-height: min(60dvh, 420px);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--lift);
+  animation: settle 120ms ease-out;
+}
+
+.switcher-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.switcher-option .named-text {
+  flex: 1;
+}
+
+.switcher-option .primary,
+.switcher-option .sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switcher-option .primary {
+  display: block;
+}
+
+.switcher-option:hover,
+.switcher-option.active {
+  background: var(--raised);
+}
+
+.switcher-option[aria-selected="true"] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.switcher-option > svg {
+  flex: none;
+  color: var(--accent-ink);
+}
+
+.switcher-empty {
+  padding: 14px 12px;
+  color: var(--muted);
+}
+
+/* --- narrow screens --------------------------------------------------------------- */
+
+/* A laptop gives the rail and the margins less, so the tables keep their columns in view. */
+@media (min-width: 1024px) and (max-width: 1439px) {
+  :root {
+    --rail-width: 184px;
+    --page-pad: 24px;
+  }
+}
+
+/* A drawer beside the list needs room for both; below that it lies over the page's right side. */
+@media (max-width: 1279px) {
+  .layout.with-drawer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .drawer {
+    position: fixed;
+    inset: 0 0 0 auto;
+    z-index: 40;
+    width: min(100%, 480px);
+    height: auto;
+    box-shadow: var(--lift);
+  }
+}
+
+/* No room for the rail: the bar becomes the sky and the sections a strip under it. */
+@media (max-width: 1023px) {
+  :root {
+    --bar-height: 52px;
+  }
+
+  /* The bar first, then the sections, whatever their order in the page. */
+  .app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .bar {
+    grid-column: 1;
+    grid-row: 1;
+    isolation: isolate;
+    gap: 6px;
+    color: var(--sky-text);
+    background: linear-gradient(var(--sky-top), var(--sky-bottom) 180%);
+    border-bottom: 0;
+  }
+
+  .bar > .brand {
+    display: inline-flex;
+    margin-right: 6px;
+  }
+
+  .bar > .snow {
+    display: block;
+  }
+
+  /* Only the far, fine flakes: bigger ones read as stray marks between the buttons. */
+  .bar > .snow i:nth-child(1) {
+    display: none;
+  }
+
+  .bar > .snow i {
+    --drop: 170px;
+    background-size: 260px var(--drop);
+    opacity: 0.45;
+    animation-duration: 14s;
+  }
+
+  /* Snow lying along the foot of the sky, on the strip of sections. */
+  .bar > .bar-drift {
+    position: absolute;
+    inset: auto 0 -1px 0;
+    z-index: -1;
+    display: block;
+    width: 100%;
+    height: 9px;
+    fill: var(--surface);
+  }
+
+  .bar .icon-button,
+  .bar .link-button.lang,
+  .bar .link-button.sign-out,
+  .bar .who {
+    color: var(--sky-muted);
+  }
+
+  .bar .icon-button:hover,
+  .bar .link-button.lang:hover,
+  .bar .link-button.sign-out:hover {
+    color: var(--sky-text);
+    background: var(--sky-hover);
+  }
+
+  .bar :focus-visible {
+    outline-color: var(--sky-text);
+  }
+
+  .rail {
+    grid-column: 1;
+    grid-row: 2;
+    position: sticky;
+    top: var(--bar-height);
+    z-index: 29;
+    display: block;
+    height: auto;
+    background: var(--surface);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .content {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  .rail::before,
+  .rail > .brand,
+  .rail > .snow,
+  .rail-scene {
+    display: none;
+  }
+
+  /* The strip fades out at its right edge: there is more to scroll to. */
+  .nav {
+    display: flex;
+    gap: 0;
+    height: 44px;
+    padding: 0 28px 0 calc(var(--page-pad) - 10px);
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-padding-inline: 28px;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
+  }
+
+  .nav a {
+    height: auto;
+    padding: 0 10px;
+    color: var(--muted);
+    border-radius: 0;
+    border-bottom: 2px solid transparent;
+    border-top: 2px solid transparent;
+  }
+
+  .nav a::before {
+    display: none;
+  }
+
+  .nav-sep {
+    flex: none;
+    align-self: center;
+    width: 1px;
+    height: 18px;
+    margin: 0 8px;
+    background: var(--line-strong);
+  }
+
+  .nav a:hover {
+    color: var(--text);
+    background: none;
+  }
+
+  .nav a[aria-current="page"] {
+    color: var(--text);
+    background: none;
+    border-bottom-color: var(--accent);
+  }
+
+  .nav a:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .drawer {
+    top: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .search-open {
+    min-width: 0;
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+    color: var(--sky-muted);
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+  }
+
+  .search-open:hover {
+    color: var(--sky-text);
+    border-color: transparent;
+    background: var(--sky-hover);
+  }
+
+  .search-open span,
+  .search-open kbd,
+  .who {
+    display: none;
+  }
+
+  .signin-scene {
+    --scene-height: clamp(150px, 26dvh, 240px);
+    margin-top: 0;
+  }
+
+  .signin > .snow {
+    mask-image: linear-gradient(rgb(0 0 0 / 0.3) 0 50%, #000 78%);
+  }
+
+  .bar-tools {
+    flex: none;
+    gap: 0;
+  }
+
+  .sign-out {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-width: 36px;
+  }
+
+  .sign-out svg {
+    display: block;
+  }
+
+  .sign-out span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* With a server switcher in the bar the crystal alone stands for the brand. */
+  .bar:has(.switcher) > .brand span {
+    display: none;
+  }
+
+  .bar > .switcher {
+    flex: 0 1 auto;
+  }
+
+  .bar > .search-open {
+    flex: none;
+  }
+
+  .drawer {
+    width: 100%;
+  }
+
+  .page {
+    padding-top: 22px;
+  }
+
+  .page-head h1 {
+    font-size: 32px;
+  }
+
+  th,
+  td {
+    padding: 0 10px;
+  }
+
+  /* Two columns that stay would leave no room to scroll the rest. */
+  th.act,
+  td.act {
+    position: static;
+    box-shadow: none;
+  }
+
+  /* A wide table scrolls sideways under its first column, so a row keeps its name. */
+  .table-wrap th:first-child,
+  .table-wrap td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    max-width: 52vw;
+    background: var(--surface);
+    box-shadow: 1px 0 0 var(--line);
+  }
+
+  .table-wrap tbody tr.clickable:hover td:first-child,
+  .table-wrap tbody tr.selected td:first-child {
+    background: var(--raised);
+  }
+
+  .table-wrap tbody tr.selected td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent), 1px 0 0 var(--line);
+  }
+
+  .table-wrap tbody tr.picked td:first-child {
+    background: var(--ice-wash);
+  }
+
+  .table-wrap td:first-child {
+    overflow: hidden;
+  }
+
+  .table-wrap td:first-child .named {
+    max-width: calc(52vw - 20px);
+  }
+
+  .table-wrap td:first-child .named-text > * {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .table-wrap td.wrap:first-child {
+    min-width: 0;
+  }
+
+  /* Under 16px, phones zoom the page when a field takes focus. */
+  .field,
+  .palette input {
+    font-size: 16px;
+  }
+
+  .toolbar input.field {
+    width: 100%;
+  }
+
+  .toolbar select.field {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  .scrim {
+    padding-top: 8px;
+  }
+
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .facts a {
+    padding: 14px 16px;
+  }
+
+  .facts a:last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+
+  .facts .figure {
+    font-size: 34px;
+  }
+
+  .toasts {
+    right: 12px;
+    left: 12px;
+    bottom: 12px;
+    width: auto;
+  }
+
+  .modal-foot .button {
+    flex: 1 1 auto;
+  }
+
+  .switcher-button {
+    max-width: 100%;
+  }
+
+  .bulk-bar .bulk-actions {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }

@@ -5,6 +5,7 @@ from .discord_repositories import (
     GiftCodeAnnouncementRepository,
     GiftCodeRedemptionRepository,
     GiftCodeRepository,
+    GiftCodeRerunRepository,
     GuildConfigurationRepository,
     RegisteredPlayerRepository,
     TranslationLogRepository,
@@ -19,5 +20,6 @@ __all__ = [
     "GiftCodeRepository",
     "GiftCodeRedemptionRepository",
     "GiftCodeAnnouncementRepository",
+    "GiftCodeRerunRepository",
     "CommandUsageRepository",
 ]

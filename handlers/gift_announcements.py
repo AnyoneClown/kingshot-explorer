@@ -1,14 +1,16 @@
 """Gift codes: the summaries of automatic redemption runs posted in the servers' channels.
 
-A run is announced once per channel; later passes and the live progress edit that
-message. Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
+A code is redeemed for every account on the list, but a server is told about its own
+accounts only (the ones added from it): its summary, the live progress and the result
+card count nobody else's. A run is announced once per channel; later passes and the live
+progress edit that message. Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 """
 
 import asyncio
 import logging
 from datetime import datetime, timezone
 from io import BytesIO
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 import discord
 
@@ -23,7 +25,6 @@ from services.gift_redemption_service import (
     is_global_code_rejection,
     is_retryable_result,
 )
-from services.player_registry_service import kingdom_key
 from handlers.gift_common import (
     REDEEM_HOW_TO,
     RERUN_NOTE,
@@ -37,23 +38,22 @@ class GiftAnnouncementsMixin:
 
     # -------------------------------------------------------- announcements
 
-    @staticmethod
-    def _server_scope(settings: Any) -> tuple[Optional[str], str]:
-        """Which accounts a server's summaries cover, and how that is worded.
-
-        A server follows the kingdom chosen in its settings; a server without one
-        follows the whole list.
-        """
-        kingdom = kingdom_key(getattr(settings, "kingdom_id", None))
-        return kingdom, (f"kingdom {kingdom}" if kingdom else "every registered player")
+    # How a server's summary names the accounts it covers.
+    SERVER_SCOPE = "this server's accounts"
 
     @staticmethod
-    def _in_scope(kingdom: Optional[str], player_kingdom: Any) -> bool:
-        return kingdom is None or kingdom_key(player_kingdom) == kingdom
+    def _servers_of(players: Sequence[Any] | None) -> dict[str, Any]:
+        """The server each account belongs to (None: no server), by Governor ID."""
+        return {str(player.player_id): getattr(player, "added_in_guild_id", None) for player in players or ()}
+
+    @staticmethod
+    def _of_server(results: Sequence[dict[str, Any]], servers: dict[str, Any], guild_id: int) -> list[dict[str, Any]]:
+        """The results of the accounts that belong to ``guild_id``."""
+        return [result for result in results if servers.get(str(result.get("player_id"))) == guild_id]
 
     @staticmethod
     def _kingdoms_of(players: Sequence[Any] | None) -> dict[str, Any]:
-        """Stored kingdom of each account, by Governor ID."""
+        """Stored kingdom of each account, by Governor ID (the result card's breakdown)."""
         return {str(player.player_id): getattr(player, "kingdom", None) for player in players or ()}
 
     @staticmethod
@@ -248,21 +248,17 @@ class GiftAnnouncementsMixin:
                 await self._post_or_update_announcement(gift_code, channel_id, channel, embed)
             except Exception as e:
                 logger.error("Failed to post live gift code announcement to channel %s: %s", channel_id, e)
-        kingdoms = self._kingdoms_of(targets)
+        servers = self._servers_of(targets)
         for settings in guild_settings:
-            kingdom, scope = self._server_scope(settings)
-            guild_targets = sum(1 for player_kingdom in kingdoms.values() if self._in_scope(kingdom, player_kingdom))
+            guild_targets = sum(1 for guild_id in servers.values() if guild_id == settings.guild_id)
             if not guild_targets:
                 continue
             channel = self._guild_gift_channel(settings)
             if channel is None:
                 continue
-            subset = [
-                result for result in results
-                if self._in_scope(kingdom, kingdoms.get(str(result.get("player_id"))))
-            ]
             embed = self._build_auto_progress_embed(
-                gift_code, guild_targets, subset, scope=scope, finish=finish, expires_at=expires_at
+                gift_code, guild_targets, self._of_server(results, servers, settings.guild_id),
+                scope=self.SERVER_SCOPE, finish=finish, expires_at=expires_at,
             )
             try:
                 await self._post_or_update_announcement(gift_code, settings.gift_code_channel_id, channel, embed)
@@ -280,7 +276,8 @@ class GiftAnnouncementsMixin:
         players: Sequence[Any] | None = None,
         rerun: bool = False,
     ) -> None:
-        """Global summary for legacy channels, a summary of its kingdom for each configured server.
+        """Global summary for the operators' legacy channels, a summary of its own accounts for
+        each configured server.
 
         A summary is posted where it contains a new success, and wherever a live
         announcement of this code already stands (it must not stay "redeeming"). A
@@ -288,8 +285,8 @@ class GiftAnnouncementsMixin:
         away; later passes of the same code edit that message instead of posting
         another one. Message IDs are stored, so this also holds across restarts.
 
-        ``players`` (the run's targets) supply the stored kingdom of each account for
-        the result card's breakdown.
+        ``players`` (the run's targets) say which server each account belongs to, and
+        its stored kingdom for the result card's breakdown.
 
         A ``rerun`` (a finished code run again for accounts added later) only updates
         the summaries that already exist; the servers of a manager who asked for the
@@ -311,7 +308,8 @@ class GiftAnnouncementsMixin:
             logger.exception("Could not post the global gift-code announcement for '%s'", gift_code)
         try:
             await self._announce_to_guild_channels(
-                gift_code, results, final=final, expires_at=expires_at, note=note, kingdoms=kingdoms, rerun=rerun
+                gift_code, results, final=final, expires_at=expires_at, note=note, kingdoms=kingdoms,
+                servers=self._servers_of(players) if players is not None else None, rerun=rerun,
             )
         except Exception:
             logger.exception("Could not post the servers' gift-code announcements for '%s'", gift_code)
@@ -455,9 +453,10 @@ class GiftAnnouncementsMixin:
         expires_at: Any = None,
         note: str | None = None,
         kingdoms: dict[str, Any] | None = None,
+        servers: dict[str, Any] | None = None,
         rerun: bool = False,
     ) -> None:
-        """Post each configured server a summary of its kingdom's results."""
+        """Post each configured server a summary of its own accounts' results."""
         settings_list = await self._guild_gift_settings()
         if not settings_list:
             return
@@ -467,18 +466,15 @@ class GiftAnnouncementsMixin:
         announce_new = has_success(results) and not rerun
         if not announce_new and not existing and not fresh_guilds:
             return
-        if not kingdoms:
-            # A caller without the run's targets: read the accounts' kingdoms from the list.
+        if servers is None:
+            # A caller without the run's targets: read the accounts from the list.
             entries = await self._player_registry_service.get_entries(
                 [str(result["player_id"]) for result in results if result.get("player_id") is not None]
             )
-            kingdoms = {player_id: entry.kingdom for player_id, entry in entries.items()}
+            servers = self._servers_of(entries.values())
+            kingdoms = kingdoms or self._kingdoms_of(entries.values())
         for settings in settings_list:
-            kingdom, scope = self._server_scope(settings)
-            subset = [
-                result for result in results
-                if self._in_scope(kingdom, kingdoms.get(str(result.get("player_id"))))
-            ]
+            subset = self._of_server(results, servers, settings.guild_id)
             fresh = settings.guild_id in fresh_guilds
             if (
                 not fresh
@@ -490,7 +486,7 @@ class GiftAnnouncementsMixin:
             if channel is None:
                 continue
             embed = self._build_auto_redemption_embed(
-                gift_code, len(subset), subset, scope=scope, final=final, expires_at=expires_at,
+                gift_code, len(subset), subset, scope=self.SERVER_SCOPE, final=final, expires_at=expires_at,
                 note=note or (RERUN_NOTE if fresh else None),
             )
             card = await self._render_auto_card(gift_code, subset, kingdoms, final=final, expires_at=expires_at)

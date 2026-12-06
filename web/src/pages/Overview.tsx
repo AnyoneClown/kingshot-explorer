@@ -1,17 +1,15 @@
 import { Link } from "react-router";
 
-import type { Overview } from "../types";
+import type { CodeRow, Overview } from "../types";
 import { useApi } from "../api";
 import { Avatar, Failure, Loading, Named, Ratio, When } from "../components/bits";
 import { CommandBars, DailyRedemptions, RedemptionLegend } from "../components/charts";
 import { CodeStatus, reminderSchedule } from "../components/domain";
 import { num, percent, plural } from "../format";
 import { t } from "../i18n";
-import { useIsAdmin } from "../me";
 
 export function OverviewPage() {
   const { data, error, reload } = useApi<Overview>("/overview");
-  const admin = useIsAdmin();
 
   return (
     <main className="page">
@@ -19,15 +17,10 @@ export function OverviewPage() {
         <div>
           <h1>{t("Overview", "Огляд")}</h1>
           <p>
-            {admin
-              ? t(
-                "What the bot did over the last month and what needs attention now.",
-                "Що бот зробив за останній місяць і що зараз потребує уваги.",
-              )
-              : t(
-                "KingShot gift codes: what the bot found and redeemed over the last month.",
-                "Подарункові коди KingShot: що бот знайшов і кому активував за останній місяць.",
-              )}
+            {t(
+              "Every server at once: what the bot did over the last month and what needs attention now.",
+              "Усі сервери разом: що бот зробив за останній місяць і що зараз потребує уваги.",
+            )}
           </p>
         </div>
       </div>
@@ -38,7 +31,6 @@ export function OverviewPage() {
 
 function Content({ data }: { data: Overview }) {
   const { totals } = data;
-  const admin = useIsAdmin();
   const failed30d = totals.redemptions30d - totals.redemptionsOk30d;
 
   return (
@@ -126,79 +118,82 @@ function Content({ data }: { data: Overview }) {
       </section>
 
       <div className="columns">
+        <LatestCodes codes={data.recentCodes} base="" />
+
         <section className="section">
           <div className="section-head">
-            <h2>{t("Latest codes", "Останні коди")}</h2>
-            <Link to="/codes">{t("All codes", "Усі коди")}</Link>
+            <h2>{t("Commands in 30 days", "Команди за 30 днів")}</h2>
+          </div>
+          {data.commands.length > 0 ? (
+            <CommandBars commands={data.commands} />
+          ) : (
+            <p className="count">{t("No commands were used in this time.", "За цей час командами не користувалися.")}</p>
+          )}
+        </section>
+
+        <section className="section">
+          <div className="section-head">
+            <h2>{t("Recently active in the bot", "Нещодавно були в боті")}</h2>
+            <Link to="/users">{t("All users", "Усі користувачі")}</Link>
           </div>
           <ul className="rows">
-            {data.recentCodes.map((code) => (
-              <li key={code.code}>
+            {data.recentUsers.map((user) => (
+              <li key={user.id}>
                 <div className="grow">
-                  <Link className="primary" to={`/codes/${encodeURIComponent(code.code)}`}>
-                    {code.code}
-                  </Link>
-                  <span className="sub">
-                    {t("found", "знайдено")} <When iso={code.discoveredAt} />
-                  </span>
+                  <Named picture={<Avatar src={user.avatar} name={user.displayName ?? user.username} />}>
+                    <Link className="primary" to={`/users/${user.id}`}>
+                      {user.displayName ?? user.username}
+                    </Link>
+                    <span className="sub">@{user.username}</span>
+                  </Named>
                 </div>
-                <CodeStatus code={code} />
                 <div className="right">
-                  <Ratio ok={code.ok} failed={code.failed} />
-                  <div style={{ marginTop: 4 }}>
-                    {num(code.ok)} {t("of", "з")} {num(code.ok + code.failed)}
-                  </div>
+                  <When iso={user.lastSeen} />
+                  <div>{plural(user.players, ["player", "players"], ["гравець", "гравці", "гравців"])}</div>
                 </div>
               </li>
             ))}
           </ul>
         </section>
-
-        {admin && (
-          <section className="section">
-            <div className="section-head">
-              <h2>{t("Commands in 30 days", "Команди за 30 днів")}</h2>
-            </div>
-            {data.commands.length > 0 ? (
-              <CommandBars commands={data.commands} />
-            ) : (
-              <p className="count">{t("No commands were used in this time.", "За цей час командами не користувалися.")}</p>
-            )}
-          </section>
-        )}
-
-        {admin && (
-          <section className="section">
-            <div className="section-head">
-              <h2>{t("Recently active in the bot", "Нещодавно були в боті")}</h2>
-              <Link to="/users">{t("All users", "Усі користувачі")}</Link>
-            </div>
-            <ul className="rows">
-              {data.recentUsers.map((user) => (
-                <li key={user.id}>
-                  <div className="grow">
-                    <Named picture={<Avatar src={user.avatar} name={user.displayName ?? user.username} />}>
-                      <Link className="primary" to={`/users/${user.id}`}>
-                        {user.displayName ?? user.username}
-                      </Link>
-                      <span className="sub">@{user.username}</span>
-                    </Named>
-                  </div>
-                  <div className="right">
-                    <When iso={user.lastSeen} />
-                    <div>{plural(user.players, ["player", "players"], ["гравець", "гравці", "гравців"])}</div>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
       </div>
     </>
   );
 }
 
-function Fact({ to, label, figure, note }: { to: string; label: string; figure: number; note: string }) {
+/** The newest codes with their results; `base` is the start of the page addresses ("" or "/s/<id>"). */
+export function LatestCodes({ codes, base }: { codes: CodeRow[]; base: string }) {
+  return (
+    <section className="section">
+      <div className="section-head">
+        <h2>{t("Latest codes", "Останні коди")}</h2>
+        <Link to={`${base}/codes`}>{t("All codes", "Усі коди")}</Link>
+      </div>
+      <ul className="rows">
+        {codes.map((code) => (
+          <li key={code.code}>
+            <div className="grow">
+              <Link className="primary" to={`${base}/codes/${encodeURIComponent(code.code)}`}>
+                {code.code}
+              </Link>
+              <span className="sub">
+                {t("found", "знайдено")} <When iso={code.discoveredAt} />
+              </span>
+            </div>
+            <CodeStatus code={code} />
+            <div className="right">
+              <Ratio ok={code.ok} failed={code.failed} />
+              <div style={{ marginTop: 4 }}>
+                {num(code.ok)} {t("of", "з")} {num(code.ok + code.failed)}
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export function Fact({ to, label, figure, note }: { to: string; label: string; figure: number; note: string }) {
   return (
     <Link to={to}>
       <dt>{label}</dt>

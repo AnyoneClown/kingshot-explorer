@@ -7,7 +7,7 @@ fit a JavaScript number. ``web/src/types.ts`` mirrors this file.
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
@@ -56,10 +56,40 @@ def _picture_from(data: Any, source: str, make, key: str) -> Any:
     return data
 
 
+class ServerRef(ApiModel):
+    """A server the visitor may open, and as what."""
+
+    id: str
+    name: str | None = None
+    icon: str | None = None
+    role: Literal["owner", "manager", "member"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _icon(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "icon_hash" in data:
+            data = dict(data)
+            data["icon"] = server_icon(data.get("id"), data.pop("icon_hash"))
+        return data
+
+
+class Limits(ApiModel):
+    # Accounts a member may add themselves, over all servers; 0: members cannot add any.
+    # Managers and owners have no personal limit.
+    max_owned: int
+    # Accounts the members of one server may add together; null: no limit.
+    server_limit: int | None
+
+
 class Me(ApiModel):
     id: str
     name: str
-    role: str  # "admin" or "user"
+    avatar: str | None = None
+    # A bot operator: every address answers them, in every server.
+    is_owner: bool
+    # The servers the bot is in and the visitor is in (for an owner: all the bot is in).
+    servers: list[ServerRef]
+    limits: Limits
 
 
 class DayCount(ApiModel):
@@ -129,16 +159,28 @@ class PlayerRow(ApiModel):
     enabled: bool
     created_at: Timestamp
     updated_at: Timestamp
-    # Who added the player: for admins only.
-    added_by_id: str | None
-    added_by_name: str | None
+    # The server the account belongs to (it was added from it); null: none.
+    server_id: str | None = None
+    server_name: str | None = None
+    # The visitor added this account.
+    mine: bool = False
+    # The visitor may switch it on and off and remove it.
+    can_manage: bool = False
+    # Who added the account: for the server's managers and for owners; null for a member.
+    added_by_id: str | None = None
+    added_by_name: str | None = None
+    added_by_avatar: str | None = None
     # The photo uploaded in the game; null for the game's own portraits.
     avatar: str | None = None
 
     @model_validator(mode="before")
     @classmethod
     def _avatar(cls, data: Any) -> Any:
-        return _picture_from(data, "avatar_url", player_photo, "player_id")
+        data = _picture_from(data, "avatar_url", player_photo, "player_id")
+        if isinstance(data, dict) and "added_by_avatar_hash" in data:
+            data = dict(data)
+            data["added_by_avatar"] = user_avatar(data.get("added_by_id"), data.pop("added_by_avatar_hash"))
+        return data
 
 
 class TranslationRow(ApiModel):
@@ -161,7 +203,7 @@ class RedemptionRow(ApiModel):
     code: str
     player_id: str
     player_name: str | None
-    # Who asked for the redemption and where: for admins only.
+    # Who asked for the redemption and where: for owners only.
     user_id: str | None
     guild_id: str | None
     success: bool
@@ -176,7 +218,6 @@ class Totals(ApiModel):
     codes: int
     codes_active: int
     codes_pending: int
-    # The rest is for admins; a user gets null.
     users: int | None = None
     users_active_7d: int | None = Field(default=None, alias="usersActive7d")
     guilds: int | None = None
@@ -245,11 +286,27 @@ class ChannelRow(ApiModel):
     kind: str
     category_id: str | None
     position: int
+    # Whether the bot may post there; null for a category and until the bot has recorded it.
+    bot_can_post: bool | None = None
+
+
+class RoleRow(ApiModel):
+    id: str
+    name: str
+    position: int
+    color: int
+    mentionable: bool
+    # Owned by a bot or an integration: nobody can be given it by hand.
+    managed: bool
 
 
 class GuildDetail(ApiModel):
     guild: GuildRow
     channels: list[ChannelRow] = []
+    roles: list[RoleRow] = []
+    # People in the server the bot knows of (bots left out), and how many manage the bot.
+    members: int = 0
+    managers: int = 0
     commands: list[CommandUse]
     usage_by_day: list[DayUses]
     reminders: list[ReminderRow]
@@ -261,10 +318,22 @@ class KingdomCount(ApiModel):
     players: int
 
 
+class ServerCount(ApiModel):
+    # null: the accounts that belong to no server.
+    id: str | None
+    name: str | None = None
+    players: int
+
+
 class PlayerList(ApiModel):
     rows: list[PlayerRow]
     total: int
     kingdoms: list[KingdomCount]
+    # Accounts per server, for the owner's list of everything; empty elsewhere.
+    servers: list[ServerCount] = []
+    # In a server's list: the server and the visitor's role in it now, so a page that
+    # stays open notices a role that changed. Null in the lists that are not a server's.
+    server: ServerRef | None = None
 
 
 class PlayerDetail(ApiModel):
@@ -338,3 +407,416 @@ class SearchResults(ApiModel):
     players: list[SearchPlayer]
     codes: list[SearchCode]
     guilds: list[SearchGuild]
+
+
+# --- a server as its members see it ----------------------------------------------------
+
+
+class ServerTotals(ApiModel):
+    # Accounts that belong to this server, and how many of them codes are redeemed for.
+    players: int
+    players_enabled: int
+    # Of them, the ones the visitor added.
+    my_players: int
+    # Everything the visitor added, in any server or none: what ``limits.maxOwned`` counts.
+    my_owned: int
+    # Accounts members added here: what ``limits.serverLimit`` counts (owners' additions do not count).
+    limit_used: int
+    # Gift codes are the game's, the same for every server.
+    codes: int
+    codes_active: int
+    codes_pending: int
+    # Redemptions for this server's accounts.
+    redemptions_30d: int = Field(alias="redemptions30d")
+    redemptions_ok_30d: int = Field(alias="redemptionsOk30d")
+
+
+class ServerOverview(ApiModel):
+    server: ServerRef
+    limits: Limits
+    totals: ServerTotals
+    redemptions_by_day: list[DayCount]
+    recent_codes: list[CodeRow]
+
+
+# --- changes ---------------------------------------------------------------------------
+
+# Governor IDs taken by one change of several accounts.
+MAX_BULK = 500
+PlayerIds = Annotated[list[Annotated[str, Field(min_length=1, max_length=32)]], Field(min_length=1, max_length=MAX_BULK)]
+
+
+class PlayerChange(ApiModel):
+    enabled: bool
+
+
+class AddPlayers(ApiModel):
+    """Governor IDs to add to a server's list. The bot takes the first 50 of one request."""
+
+    player_ids: PlayerIds
+
+
+class BulkChange(ApiModel):
+    action: Literal["enable", "disable", "remove"]
+    player_ids: PlayerIds
+
+
+class BulkResult(ApiModel):
+    """What became of each Governor ID of a bulk change."""
+
+    changed: list[str]
+    # The visitor may see these accounts but not change them.
+    refused: list[str]
+    # Not on the list, or not among the accounts this address covers.
+    not_found: list[str]
+
+
+class MovePlayers(ApiModel):
+    player_ids: PlayerIds
+    # The server to move the accounts to; null: to no server.
+    server_id: str | None
+
+
+class MoveResult(ApiModel):
+    moved: list[str]
+    not_found: list[str]
+
+
+class Queued(ApiModel):
+    queued: bool
+
+
+# --- jobs: what the bot does for the site ----------------------------------------------
+
+
+class AddedPlayer(ApiModel):
+    player_id: str
+    name: str | None
+    kingdom: str | None
+
+
+class AddPlayersResult(ApiModel):
+    """``result`` of a finished ``players.add`` job: what became of each Governor ID."""
+
+    added: list[AddedPlayer]
+    already_here: list[str]
+    # On another list. Nothing more is said about them.
+    already_elsewhere: list[str]
+    # Over the visitor's own limit, and over the server's.
+    over_limit: list[str]
+    over_server_limit: list[str]
+    # The game knows no such player.
+    not_found: list[str]
+    # The game's lookup did not answer: try these again later.
+    unchecked: list[str]
+    # Not a number, and more IDs than one request takes.
+    invalid: list[str]
+    ignored: list[str]
+    # How many accounts the visitor owns now and may own; null for managers and owners.
+    owned_after: int | None
+    max_owned: int | None
+    server_limit: int | None
+    # Members cannot add accounts on this bot; nothing was added.
+    self_registration_off: bool
+    # The codes active now are being redeemed for the new accounts.
+    catching_up: bool
+
+
+class JobView(ApiModel):
+    id: str
+    kind: str
+    status: Literal["pending", "running", "done", "failed"]
+    # While a long job runs: how far it is (``alliances.import``: JobProgress); else null.
+    progress: dict[str, Any] | None = None
+    # When done: an object whose shape depends on ``kind`` (``players.add``: AddPlayersResult,
+    # ``settings.update``: SettingsResult, ``reminders.save``: ReminderResult,
+    # ``reminders.cancel``: ReminderCancelled, ``alliances.list``: AllianceList,
+    # ``alliances.import``: AllianceImportResult, ``codes.rerun``: RerunResult).
+    result: dict[str, Any] | None = None
+    # When failed: a short code and a sentence to show.
+    error: str | None = None
+    message: str | None = None
+    created_at: Timestamp
+    started_at: Timestamp | None = None
+    finished_at: Timestamp | None = None
+
+
+class JobProgress(ApiModel):
+    """``progress`` of a running ``alliances.import`` job."""
+
+    # ``roster``: reading the alliance's members; ``ids``: finding their Governor IDs
+    # (``done`` of ``total`` members); ``saving``: writing them to the list.
+    step: Literal["roster", "ids", "saving"]
+    done: int
+    total: int
+
+
+# --- a server's settings, for its managers -----------------------------------------------
+
+
+class SettingsValues(ApiModel):
+    """What ``/settings`` shows and changes."""
+
+    kingdom: int | None
+    gift_code_channel_id: str | None
+    calendar_channel_id: str | None
+    # Where update news goes; null: the server's general channel.
+    update_news_channel_id: str | None
+    update_news_enabled: bool
+    # Codes of the languages chat is translated between; empty: translation is off.
+    translation_languages: list[str]
+    time_zone: str
+    # The role whose holders manage the bot; null: only members with Manage Server.
+    manager_role_id: str | None
+    ai_replies: bool
+
+
+class LanguageChoice(ApiModel):
+    code: str
+    name: str
+    native: str
+    flag: str
+
+
+class RoleChoice(RoleRow):
+    # Whether the role can be the manager role (not a bot's or an integration's).
+    assignable: bool
+
+
+class ServerSettings(ApiModel):
+    """A server's settings and everything its settings page offers to choose from."""
+
+    settings: SettingsValues
+    # Only a manager with Manage Server in Discord, or an owner, may change ``managerRoleId``.
+    can_change_manager_role: bool
+    # Every channel of the server (categories too, for grouping); a setting takes one of
+    # kind ``text`` or ``news``.
+    channels: list[ChannelRow]
+    roles: list[RoleChoice]
+    languages: list[LanguageChoice]
+    max_languages: int
+    # Every timezone name the bot accepts, sorted.
+    time_zones: list[str]
+
+
+class SettingsChange(ApiModel):
+    """The settings to change: only the fields that are sent. Unchanged values may be sent too."""
+
+    kingdom: int | None = None
+    gift_code_channel_id: str | None = None
+    calendar_channel_id: str | None = None
+    update_news_channel_id: str | None = None
+    update_news_enabled: bool | None = None
+    translation_languages: Annotated[list[Annotated[str, Field(max_length=10)]], Field(max_length=30)] | None = None
+    time_zone: Annotated[str, Field(max_length=64)] | None = None
+    manager_role_id: str | None = None
+    ai_replies: bool | None = None
+
+
+class SettingsProblem(ApiModel):
+    # The setting it is about, by its name in ``SettingsValues``.
+    field: str
+    code: str
+    message: str
+
+
+class SettingsWarning(ApiModel):
+    code: str
+    message: str
+    field: str | None = None
+
+
+class CalendarPost(ApiModel):
+    posted: bool
+    message: str | None
+
+
+class SettingsResult(ApiModel):
+    """``result`` of a finished ``settings.update`` job."""
+
+    # False: nothing was saved, ``problems`` says why.
+    saved: bool
+    problems: list[SettingsProblem]
+    # Names of the settings that changed.
+    changed: list[str]
+    # The settings as they are now.
+    settings: SettingsValues
+    # Saved, but worth a look (the bot cannot post in the chosen channel, the kingdom
+    # could not be checked).
+    warnings: list[SettingsWarning]
+    # Today's calendar after a new kingdom or calendar channel; null when none was due.
+    calendar: CalendarPost | None
+
+
+# --- a server's reminders, for its managers ----------------------------------------------
+
+
+class ServerReminder(ReminderRow):
+    # ``reminderTime`` on the server's clock, as the form takes it: ``YYYY-MM-DD HH:MM``.
+    local_time: str
+    time_zone: str
+
+
+class ServerReminders(ApiModel):
+    time_zone: str
+    reminders: list[ServerReminder]
+    # Where a reminder can be created: the server's text and announcement channels.
+    channels: list[ChannelRow]
+
+
+ReminderText = Annotated[str, Field(min_length=1, max_length=4000)]
+ReminderWhen = Annotated[str, Field(min_length=1, max_length=40)]
+
+
+class NewReminder(ApiModel):
+    channel_id: str
+    # ``YYYY-MM-DD HH:MM`` on the server's clock (``ServerReminders.timeZone``).
+    when: ReminderWhen
+    message: ReminderText
+    repeat_every_days: int | None = None
+    # True: check everything and answer what would be saved, without saving.
+    preview: bool = False
+
+
+class ReminderEdit(ApiModel):
+    # Null keeps the reminder's time.
+    when: ReminderWhen | None = None
+    message: ReminderText
+    repeat_every_days: int | None = None
+    preview: bool = False
+
+
+class ReminderWarning(ApiModel):
+    code: str
+    message: str
+
+
+class ReminderResult(ApiModel):
+    """``result`` of a finished ``reminders.save`` job."""
+
+    # False for a preview.
+    saved: bool
+    # Null for a preview of a new reminder.
+    reminder_id: str | None
+    channel_id: str
+    time: Timestamp
+    local_time: str
+    time_zone: str
+    message: str
+    repeat_every_days: int | None
+    # Who the reminder mentions (``@everyone``); empty: nobody.
+    pings: list[str]
+    # Mentions the author may not use in this channel: left out.
+    dropped_pings: list[str]
+    warnings: list[ReminderWarning]
+
+
+class ReminderCancelled(ApiModel):
+    """``result`` of a finished ``reminders.cancel`` job."""
+
+    cancelled: bool
+    reminder_id: str
+    channel_id: str
+
+
+# --- alliance import ---------------------------------------------------------------------
+
+
+class AllianceLookup(ApiModel):
+    kingdom: Annotated[int, Field(ge=1)]
+
+
+class AllianceImport(ApiModel):
+    kingdom: Annotated[int, Field(ge=1)]
+    # ``aid`` of an alliance from the kingdom's list, or its exact 3-character tag.
+    alliance: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class AllianceChoice(ApiModel):
+    aid: str
+    tag: str | None
+    name: str | None
+    power: int | None
+    rank: int | None
+    member_count: int | None
+    # One line for a menu, as Discord's autocomplete shows it.
+    label: str
+
+
+class AllianceList(ApiModel):
+    """``result`` of a finished ``alliances.list`` job."""
+
+    kingdom: int
+    alliances: list[AllianceChoice]
+
+
+class ImportedAlliance(ApiModel):
+    aid: str
+    tag: str | None
+    name: str
+    kingdom: int
+
+
+class ImportedPlayer(ApiModel):
+    player_id: str
+    name: str | None
+
+
+class ImportSources(ApiModel):
+    """Where the members' Governor IDs came from."""
+
+    cache: int
+    lookup: int
+    roster_source: int
+
+
+class AllianceImportResult(ApiModel):
+    """``result`` of a finished ``alliances.import`` job: what became of each member."""
+
+    alliance: ImportedAlliance
+    added: list[ImportedPlayer]
+    already_here: list[str]
+    # On another list. Nothing more is said about them.
+    already_elsewhere: list[str]
+    # Were switched off on this server's list: on again.
+    reenabled: list[str]
+    over_server_limit: list[str]
+    # Members no source gave a Governor ID for, by their in-game name.
+    skipped: list[str]
+    server_limit: int | None
+    # The codes active now are being redeemed for the new accounts.
+    catching_up: bool
+    sources: ImportSources
+
+
+# --- running a code again ----------------------------------------------------------------
+
+
+class RerunState(ApiModel):
+    """Whether this server's managers may run a code again now."""
+
+    code: str
+    # ``pending``: the code is being redeemed right now.
+    status: str
+    # When a manager of this server last ran it again. Another server's runs are not here.
+    last_rerun_at: Timestamp | None
+    # Null: now. A server has one run an hour per code; owners never wait.
+    next_rerun_at: Timestamp | None
+    can_rerun: bool
+
+
+class RerunResult(ApiModel):
+    """``result`` of a finished ``codes.rerun`` job."""
+
+    # queued: the code is running again. not_needed: every enabled account has it.
+    # too_soon: see ``nextRerunAt``. running / busy: the code is being redeemed already.
+    # unavailable: the bot is shutting down or could not reopen the code.
+    status: Literal["queued", "not_needed", "too_soon", "unavailable", "running", "busy"]
+    # Enabled accounts of the server (an owner: of every server) without the code, and all of them.
+    missing: int
+    total: int
+    # About how long the run takes, when queued.
+    minutes: int | None
+    next_rerun_at: Timestamp | None
+    # The channel the summary is posted in; null: the server has no gift-code channel.
+    summary_channel_id: str | None

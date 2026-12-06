@@ -151,7 +151,7 @@ async def test_loading_the_roster_health_is_acknowledged_first(db):  # noqa: F81
 
     # The report reads the server's whole roster and its redemption history.
     click = interaction(MANAGER, manage=True)
-    seen = record_ack_state(registry, "list_server_roster", click)
+    seen = record_ack_state(registry, "list_guild_roster", click)
     await view.health_button.callback(click)
 
     assert seen == [True]

@@ -132,7 +132,8 @@ export function Loading({ lines = 6 }: { lines?: number }) {
 
 export function Failure({ message, retry }: { message: string; retry: () => void }) {
   return (
-    <div className="state" role="alert">
+    <div className="state failed" role="alert">
+      <StateMark failed />
       <strong>{t("Couldn't load", "Не вдалося завантажити")}</strong>
       {message}
       <div>
@@ -144,12 +145,34 @@ export function Failure({ message, retry }: { message: string; retry: () => void
   );
 }
 
-export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+/** Nothing to show. `actions` are the ways on: buttons or links, the main one first. */
+export function Empty({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="state">
+      <StateMark />
       <strong>{title}</strong>
       {children}
+      {actions && <div className="state-actions">{actions}</div>}
     </div>
+  );
+}
+
+/** A lone crystal for an empty place; cracked through when something failed. */
+function StateMark({ failed = false }: { failed?: boolean }) {
+  return (
+    <svg className="state-mark" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {failed ? (
+        <>
+          <path d="M12 2.5v6.2M12 15.3v6.2M3.8 7.25l5.4 3.1M14.8 13.65l5.4 3.1M3.8 16.75l5.4-3.1M14.8 10.35l5.4-3.1" />
+          <path d="M9.4 9.6l5.2 4.8M14.6 9.6l-5.2 4.8" />
+        </>
+      ) : (
+        <>
+          <path d="M12 2.5v19M3.8 7.25l16.4 9.5M3.8 16.75l16.4-9.5" />
+          <path d="M9.6 3.9 12 6.2l2.4-2.3M9.6 20.1 12 17.8l2.4 2.3M4.2 10.6l3.2-.9-.8-3.2M19.8 13.4l-3.2.9.8 3.2M4.2 13.4l3.2.9-.8 3.2M19.8 10.6l-3.2-.9.8-3.2" />
+        </>
+      )}
+    </svg>
   );
 }
 
@@ -214,6 +237,14 @@ export function SearchIcon() {
     <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
       <circle cx="7" cy="7" r="4.5" />
       <path d="M10.5 10.5L14 14" />
+    </svg>
+  );
+}
+
+export function SignOutIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6.5 2.5h-3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3M10.5 5l3 3-3 3M13.5 8h-7" />
     </svg>
   );
 }

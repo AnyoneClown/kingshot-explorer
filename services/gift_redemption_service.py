@@ -357,9 +357,9 @@ def summarize_roster_health(
     *,
     min_failures: int = 2,
 ) -> RosterHealthReport:
-    """Summarize recent redemptions for one kingdom roster.
+    """Summarize recent redemptions for one roster.
 
-    ``codes`` is ``(gift_code, still_pending)`` newest first, ``roster`` the kingdom's
+    ``codes`` is ``(gift_code, still_pending)`` newest first, ``roster`` the server's
     entries (``player_id``, ``player_name``, ``enabled``) and ``rows`` the attempt
     rows (``gift_code``, ``player_id``, ``success``, ``error_code``). A player is
     flagged when its account failed as invalid on at least ``min_failures`` of
@@ -908,6 +908,7 @@ class GiftRedemptionService:
         progress: ProgressCallback | None = None,
         stop_event: asyncio.Event | None = None,
         use_recorded_outcomes: bool = False,
+        retry_failed_for: Iterable[str] = (),
         stop_on_transient_probe: bool = False,
     ) -> list[dict[str, Any]]:
         """Redeem one code for ``players`` (each once) and return their results in order.
@@ -923,8 +924,10 @@ class GiftRedemptionService:
         players never started are left out of the results.
 
         ``use_recorded_outcomes`` (automatic runs) skips players whose outcome for this
-        code is already stored, including final failures; a manager's re-run only skips
-        players who already have the code.
+        code is already stored, including final failures. The players in
+        ``retry_failed_for`` (the accounts of a server whose manager ran the code again)
+        are skipped only when they already have the code; without
+        ``use_recorded_outcomes`` (an operator's re-run) that goes for everyone.
         """
         seen_ids: set[str] = set()
         unique_players: list[Any] = []
@@ -934,6 +937,13 @@ class GiftRedemptionService:
                 unique_players.append(player)
         if use_recorded_outcomes:
             recorded = await self.load_recorded_outcomes(gift_code)
+            retry = {str(player_id) for player_id in retry_failed_for}
+            if retry:
+                recorded = {
+                    player_id: row
+                    for player_id, row in recorded.items()
+                    if player_id not in retry or row.success or row.error_code in ALREADY_REDEEMED_ERROR_CODES
+                }
             already_redeemed: set[str] = set()
         else:
             recorded = {}
