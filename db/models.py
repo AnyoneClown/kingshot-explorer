@@ -49,6 +49,8 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(255), nullable=False)
     discriminator: Mapped[str] = mapped_column(String(10), nullable=True)
     display_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Discord's avatar hash (cdn.discordapp.com/avatars/{id}/{hash}); None means the default avatar.
+    avatar_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -117,6 +119,10 @@ class RegisteredPlayer(Base):
     player_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     kingdom: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     castle_level: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # The photo the player uploaded in the game (KingShot Data API ``avatar_url``); None for
+    # the game's own portraits. ``avatar_checked_at`` is when the bot last asked.
+    avatar_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    avatar_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(default=True, nullable=False, index=True)
     added_by_user_id: Mapped[int] = mapped_column(
         BigInteger,
@@ -299,6 +305,40 @@ class GuildConfiguration(Base):
             f"<GuildConfiguration(guild_id={self.guild_id}, "
             f"use_random_replies={self.use_random_replies})>"
         )
+
+
+class DiscordGuild(Base):
+    """A server the bot is or was in, by the name Discord gives it. Written by the bot."""
+
+    __tablename__ = "discord_guilds"
+
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # cdn.discordapp.com/icons/{guild_id}/{hash}; None when the server has no icon.
+    icon_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    member_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # False once the bot is removed; the row stays so old logs keep a name.
+    bot_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class DiscordChannel(Base):
+    """A channel of a server the bot is in (no threads). Written by the bot."""
+
+    __tablename__ = "discord_channels"
+
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    guild_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # text, voice, category, news, stage, forum, media
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    category_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
 
 
 class KingshotEntity(Base):

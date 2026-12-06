@@ -6,7 +6,7 @@ import { send, useApi } from "../api";
 import { ConfirmButton, Empty, Failure, Loading, Tag, When } from "../components/bits";
 import { ReminderState, ServerLink, reminderSchedule } from "../components/domain";
 import { type Column, Table } from "../components/Table";
-import { plural } from "../format";
+import { channelLabel, plural } from "../format";
 import { t } from "../i18n";
 
 const COLUMNS: Column<ReminderRow>[] = [
@@ -39,9 +39,14 @@ const COLUMNS: Column<ReminderRow>[] = [
   },
   {
     key: "server",
-    header: t("Server", "Сервер"),
+    header: t("Where", "Де"),
     kind: "dim",
-    render: (reminder) => (reminder.guildId ? <ServerLink id={reminder.guildId} /> : t("none", "немає")),
+    render: (reminder) => (
+      <>
+        <span title={`ID ${reminder.channelId}`}>{reminder.channelName ? channelLabel(reminder.channelName) : t("channel", "канал") + ` ${reminder.channelId}`}</span>
+        <span className="sub">{reminder.guildId ? <ServerLink id={reminder.guildId} /> : t("no server", "без сервера")}</span>
+      </>
+    ),
   },
   {
     key: "by",

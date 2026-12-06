@@ -5,7 +5,7 @@ import type { TranslationRow } from "../types";
 import { useApi } from "../api";
 import { Empty, Failure, Loading, Tag } from "../components/bits";
 import { type Column, Table } from "../components/Table";
-import { dateTime, plural } from "../format";
+import { channelLabel, dateTime, plural } from "../format";
 import { t } from "../i18n";
 
 const TYPES: Record<string, string> = {
@@ -29,6 +29,13 @@ const COLUMNS: Column<TranslationRow>[] = [
     ),
   },
   { key: "type", header: t("How", "Як"), kind: "dim", sort: (row) => row.type, render: (row) => TYPES[row.type] ?? row.type },
+  {
+    key: "channel",
+    header: t("Channel", "Канал"),
+    kind: "dim",
+    render: (row) =>
+      row.channelName ? <span title={`ID ${row.channelId}`}>{channelLabel(row.channelName)}</span> : (row.channelId ?? t("direct message", "особисте")),
+  },
   { key: "original", header: t("Original", "Оригінал"), kind: "wrap", render: (row) => row.original },
   { key: "translated", header: t("Translation", "Переклад"), kind: "wrap", render: (row) => row.translated },
 ];

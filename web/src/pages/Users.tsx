@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router";
 
 import type { UserDetail, UserRow } from "../types";
 import { useApi } from "../api";
-import { CopyId, Empty, Failure, Loading, Tag, When } from "../components/bits";
+import { Avatar, CopyId, Empty, Failure, Loading, Named, Tag, When } from "../components/bits";
 import { ServerLink } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
@@ -16,10 +16,10 @@ const COLUMNS: Column<UserRow>[] = [
     header: t("User", "Користувач"),
     sort: (user) => (user.displayName ?? user.username).toLowerCase(),
     render: (user) => (
-      <>
+      <Named picture={<Avatar src={user.avatar} name={user.displayName ?? user.username} />}>
         <span className="primary">{user.displayName ?? user.username}</span>
         <span className="sub">@{user.username}</span>
-      </>
+      </Named>
     ),
   },
   { key: "id", header: "Discord ID", kind: "dim", render: (user) => <CopyId value={user.id} /> },
@@ -101,7 +101,12 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const user = data?.user.id === id ? data.user : undefined;
 
   return (
-    <Drawer title={user ? (user.displayName ?? user.username) : t("User", "Користувач")} subtitle={user && `@${user.username}`} onClose={onClose}>
+    <Drawer
+      title={user ? (user.displayName ?? user.username) : t("User", "Користувач")}
+      picture={user && <Avatar src={user.avatar} name={user.displayName ?? user.username} size={44} />}
+      subtitle={user && `@${user.username}`}
+      onClose={onClose}
+    >
       {error && !user ? (
         <Failure message={error} retry={reload} />
       ) : !user || !data ? (

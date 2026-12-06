@@ -77,9 +77,19 @@ const ERROR_NOTES: Record<string, string> = {
 
 export const errorNote = (code: string | null): string | undefined => (code ? ERROR_NOTES[code] : undefined);
 
-/** How the owner recognises a server: by its kingdom, since the database keeps no server names. */
+/** A server by its kingdom, for a server whose Discord name the bot has not saved. */
 export function serverName(kingdomId: number | null): string {
   return kingdomId == null ? t("Server without a kingdom", "Сервер без королівства") : t(`Kingdom ${kingdomId}`, `Королівство ${kingdomId}`);
+}
+
+/** A server by its Discord name, else by its kingdom. */
+export function serverTitle(guild: { name: string | null; kingdomId: number | null }): string {
+  return guild.name ?? serverName(guild.kingdomId);
+}
+
+/** A channel as Discord shows it: "#name" for text channels. */
+export function channelLabel(name: string, kind = "text"): string {
+  return ["voice", "stage_voice", "category"].includes(kind) ? name : `#${name}`;
 }
 
 /** The last days ending today (UTC), oldest first, as YYYY-MM-DD. */

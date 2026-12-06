@@ -24,7 +24,7 @@ Every visitor signs in with Discord and gets one of two roles (see "Sign-in and 
 | Codes (`gift_codes`, `gift_code_redemptions`) | Result per code, failures by error code | Channels where the bot announced the code |
 | Redemptions (`gift_code_redemptions`) | The full log with filters by code, player, result and error code | The same |
 | Users (`users`) | Nothing | Everyone who used the bot; detail: added players, last translations, servers seen |
-| Servers (`guild_configurations`, `command_usage_daily`) | Nothing | Settings of each server and its command usage |
+| Servers (`discord_guilds`, `discord_channels`, `guild_configurations`, `command_usage_daily`) | Nothing | Every server the bot is in, by name and icon; its settings, channels and command usage |
 | Reminders (`scheduled_reminders`) | Nothing | Schedule, state and last error; **cancel a reminder** |
 | Translations (`translation_logs`) | Nothing | The newest 500 entries with the original and translated text |
 
@@ -37,9 +37,76 @@ Discord accounts and servers (names, ids, who added what, settings, reminders, m
 text) is for admins.
 
 The UI is in English by default. A switch in the top bar (and on the sign-in page) changes
-it to Ukrainian; the choice is remembered in the browser. The database stores no server
-names, so a server is shown as the kingdom chosen in `/settings` plus its Discord id; two
-servers of one kingdom differ only by id.
+it to Ukrainian; the choice is remembered in the browser.
+
+## Names and pictures
+
+The site shows servers and channels by their Discord names, users with their Discord
+avatars, servers with their icons and players with the photo they uploaded in the game. The
+site never asks Discord or the game for any of it: the bot writes names into the database
+and downloads pictures into a folder on the Pi (the `pictures` volume), and the API serves
+them from there at the site's own address.
+
+| What | Stored in | Written by |
+|---|---|---|
+| Server name, icon hash, member count, whether the bot is still there | `discord_guilds` | The bot (`services/discord_directory_service.py`): a full pass when it is ready and every 6 hours, plus `on_guild_join`/`remove`/`update` |
+| Channels (no threads): name, kind, category, position | `discord_channels` | The same pass, plus `on_guild_channel_create`/`update`/`delete` |
+| A user's avatar hash | `users.avatar_hash` | The same pass for users in `users` the bot can see, plus `on_user_update` |
+| A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every 30 minutes 40 players never checked or checked over 7 days ago, one request each, 1.5 s apart, stopping at the first 429/5xx |
+
+- A server the bot leaves keeps its row (`bot_present` false) so old logs keep a name; its
+  channels are dropped. Servers are listed when the bot is in them, even before any setting
+  or command.
+- Saving an avatar does not change `users.last_seen`, and saving a photo does not change
+  `registered_players.updated_at`: neither is activity.
+- The KingShot Data API's profile has `avatar_url` (on `got-global-avatar.akamaized.net`)
+  only for a player who uploaded a photo. Everyone else has the game's own portrait, given
+  only as a number (`image`); the site has no pictures for those numbers and shows the
+  first letter of the name.
+### The picture folder
+
+`services/picture_store.py` keeps the current version of every picture and nothing older:
+
+```
+pictures/users/{discord user id}/{avatar hash}.png
+pictures/servers/{discord server id}/{icon hash}.png
+pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
+```
+
+- **The bot writes, the site reads.** In `compose.yaml` the `pictures` volume is mounted
+  at `/app/pictures` in the bot and read-only in `web`; `PICTURES_DIR` changes the place
+  (default `pictures`, relative to the working directory).
+- **When the bot downloads.** Avatars and icons: with each full pass (every 6 hours, which
+  also fetches whatever is missing) and right after an avatar, icon or server change.
+  Players' photos: every 30-minute run of the photo job, which first checks a batch with
+  the Data API and then makes the folder match `registered_players.avatar_url`, so a photo
+  saved by `/player` or an import appears within half an hour. Downloads go one at a time,
+  0.2 s apart; a picture that does not download (404, not an image, over 2 MB) is tried
+  again a day later.
+- **A new version replaces the old file**; a user back to Discord's default avatar, a
+  server without an icon, a player without a photo or a row that is gone loses its folder.
+  A file is written under a temporary name and renamed, so the site never serves half of
+  one.
+- **Addresses come only from the database**: a Discord hash that must look like one, a
+  photo URL on the game's host over https. Folder and file names must be letters, digits,
+  `_` or `-`.
+- **The site asks no one.** `/api/users/{id}/avatar?v={hash}`, `/api/servers/{id}/icon?v=`
+  and `/api/players/{id}/photo?v=` name a file; the API answers from disk with no database
+  query and no outgoing request. The browser keeps a picture for 30 days
+  (`private, immutable`), since a new version is a new address. A file not yet downloaded
+  is a 404 and the page shows the first letter of the name.
+- **Size.** About 20 KB a picture (a game photo measured 22 KB; Discord serves avatars at
+  128 px), so 10,000 pictures are about 200 MB. The folder can be deleted at any time: the
+  next passes download everything again.
+
+Discord avatars and server icons are for admins, like names; a player's photo is game data,
+open to every signed-in visitor.
+
+Names and pictures appear only after the bot runs with migration `20261206120000`
+applied: deploying only the `web` service shows the old ids (and its new queries fail until
+the migration runs). The first full pass downloads every avatar and icon; photos of
+existing players fill in over hours (about 1,900 players a day are checked with the Data
+API).
 
 ## Layout
 
@@ -50,6 +117,7 @@ servers of one kingdom differ only by id.
 | `api/queries.py` | Every database read, as SQLAlchemy expressions; `private=True` adds what only an admin is told |
 | `api/actions.py` | What an admin can change, through the bot's own repositories and services |
 | `api/schemas.py` | Response shapes (Pydantic); camelCase on the wire |
+| `api/images.py` | Serves pictures from the folder the bot fills (read-only) |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
 | `web/src/i18n.ts` | The two languages of the page: which one is active, `t(en, uk)`, the switch |
 | `web/src/` | Pages, components, styles; `components/SignIn.tsx` is the page before sign-in |
@@ -120,9 +188,10 @@ came to another browser), `declined`, `discord` (Discord did not confirm).
   `api/queries.py`; the only writes are the two actions in `api/actions.py`, each logged
   with the admin's id and name.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY` and
-  `no-store` (hashed files under `/assets/` may be cached). Fonts are bundled, with no
-  third-party requests, so Discord avatars are not shown; Vite must not inline fonts as
-  `data:` URLs (`assetsInlineLimit: 0`), or the policy blocks them.
+  `no-store` (hashed files under `/assets/` and pictures may be cached). Fonts are bundled
+  and pictures go through the API (see "Names and pictures"), so the page makes no
+  third-party requests; Vite must not inline fonts as `data:` URLs (`assetsInlineLimit: 0`),
+  or the policy blocks them.
 - In `compose.yaml` the port is published on `127.0.0.1` only: the tunnel connects on the
   machine itself, nothing on the network can.
 - The translation log contains message text written by members, and the admin lists contain
@@ -140,6 +209,7 @@ came to another browser), `declined`, `discord` (Discord did not confirm).
 | `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot's operators (same variables as the bot): they are the site's admins |
 | `WEB_SESSION_DAYS` | Optional, 30 by default |
 | `WEB_DEV_USER_ID` | Development only, see below |
+| `PICTURES_DIR` | Optional: the picture folder, `pictures` by default (`/app/pictures` in the container, the `pictures` volume) |
 
 ## Run locally
 
@@ -170,7 +240,7 @@ After `npm run build --prefix web` the API serves the built site itself at
 
 | Task | Command |
 |---|---|
-| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py` |
+| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py` |
 | Type-check and build the site | `npm run build --prefix web` |
 | Build the image (bot + site) | `docker compose build web` |
 
@@ -210,7 +280,10 @@ A schema change in `db/models.py` that renames or drops a column the site reads 
   site, and a user is not limited to their own alliance's players.
 - Nothing is open without sign-in.
 - A session cannot be revoked on its own; see "Security".
-- No server, channel or role names (not stored); ids only. No avatars.
+- Role names are not stored: the manager role is shown by id.
+- Players with the game's own portrait have no picture (see "Names and pictures").
+- A server the bot was in only before this was added, and that has no settings, is shown
+  by id until it is seen again.
 - The page starts in English whatever the browser's language is; Ukrainian is chosen by
   hand. Texts that come from the data (reminder messages, the game's answers, error
   messages stored by the bot) are shown as stored.

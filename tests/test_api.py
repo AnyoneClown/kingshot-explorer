@@ -10,6 +10,8 @@ from api.app import create_app
 from api.auth import AuthSettings, DiscordAuth
 from db.models import (
     CommandUsageDaily,
+    DiscordChannel,
+    DiscordGuild,
     GiftCode,
     GiftCodeAnnouncement,
     GiftCodeRedemption,
@@ -67,6 +69,8 @@ def database() -> SqliteDb:
     # The shared helper leaves out the two tables only the site reads in tests.
     ScheduledReminder.__table__.create(db.engine)
     GuildConfiguration.__table__.create(db.engine)
+    DiscordGuild.__table__.create(db.engine)
+    DiscordChannel.__table__.create(db.engine)
     return db
 
 
@@ -360,7 +364,7 @@ async def test_search_finds_people_players_codes_and_servers(api):
     assert [user["username"] for user in (await get(api, "/search", q="ANN"))["users"]] == ["anna"]
     assert [user["id"] for user in (await get(api, "/search", q=str(BORYS)))["users"]] == [str(BORYS)]
     assert (await get(api, "/search", q="fresh"))["codes"] == [{"code": "FRESH2026"}]
-    assert (await get(api, "/search", q="830"))["guilds"] == [{"id": str(FKA_SERVER), "kingdomId": 830}]
+    assert (await get(api, "/search", q="830"))["guilds"] == [{"id": str(FKA_SERVER), "kingdomId": 830, "name": None}]
     assert [player["playerId"] for player in (await get(api, "/search", q="1003"))["players"]] == ["1003"]
     assert await get(api, "/search", q="d") == {"users": [], "players": [], "codes": [], "guilds": []}
 

@@ -1,13 +1,13 @@
 import { useNavigate, useParams } from "react-router";
 
-import type { GuildDetail, GuildRow } from "../types";
+import type { ChannelRow, GuildDetail, GuildRow } from "../types";
 import { useApi } from "../api";
-import { CopyId, Empty, Failure, Loading, Tag, When } from "../components/bits";
+import { Avatar, CopyId, Empty, Failure, Loading, Named, Tag, When } from "../components/bits";
 import { CommandBars } from "../components/charts";
 import { ReminderState, reminderSchedule } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
-import { date, num, plural, serverName, shortDay } from "../format";
+import { channelLabel, date, num, plural, serverName, serverTitle, shortDay } from "../format";
 import { t } from "../i18n";
 
 function Languages({ value }: { value: string | null }) {
@@ -22,17 +22,32 @@ function Languages({ value }: { value: string | null }) {
   );
 }
 
+/** What else tells the server apart: its kingdom when it has a name, whether settings were saved, whether the bot is still there. */
+function serverNote(guild: GuildRow): string {
+  const parts = [guild.name ? serverName(guild.kingdomId) : guild.id];
+  if (!guild.configured) parts.push(t("no settings", "без налаштувань"));
+  if (guild.botPresent === false) parts.push(t("bot removed", "бота видалено"));
+  return parts.join(", ");
+}
+
 const COLUMNS: Column<GuildRow>[] = [
   {
     key: "name",
     header: t("Server", "Сервер"),
-    sort: (guild) => guild.kingdomId,
+    sort: (guild) => serverTitle(guild).toLowerCase(),
     render: (guild) => (
-      <>
-        <span className="primary">{serverName(guild.kingdomId)}</span>
-        <span className="sub">{guild.configured ? guild.id : t(`${guild.id}, no settings`, `${guild.id}, без налаштувань`)}</span>
-      </>
+      <Named picture={<Avatar src={guild.icon} name={serverTitle(guild)} square />}>
+        <span className="primary">{serverTitle(guild)}</span>
+        <span className="sub">{serverNote(guild)}</span>
+      </Named>
     ),
+  },
+  {
+    key: "members",
+    header: t("Members", "Учасників"),
+    kind: "num",
+    sort: (guild) => guild.memberCount,
+    render: (guild) => (guild.memberCount === null ? <span className="dim">?</span> : num(guild.memberCount)),
   },
   { key: "languages", header: t("Chat translation", "Переклад чату"), render: (guild) => <Languages value={guild.translationLanguages} /> },
   {
@@ -74,8 +89,8 @@ export function ServersPage() {
             <h1>{t("Servers", "Сервери")}</h1>
             <p>
               {t(
-                "Discord servers where the bot runs. The database keeps no server names, so a server is shown by the kingdom chosen in /settings and by its ID.",
-                "Discord-сервери, де працює бот. База не зберігає назв серверів, тому їх видно за королівством, обраним у /settings, та за ID.",
+                "Discord servers where the bot runs, by the names Discord gives them, with the kingdom chosen in /settings.",
+                "Discord-сервери, де працює бот, з назвами з Discord і королівством, обраним у /settings.",
               )}
             </p>
           </div>
@@ -104,16 +119,53 @@ export function ServersPage() {
   );
 }
 
-function Channel({ id }: { id: string | null }) {
-  return id ? <CopyId value={id} /> : <span className="dim">{t("not set", "не задано")}</span>;
+function Channel({ id, channels }: { id: string | null; channels: Map<string, ChannelRow> }) {
+  if (!id) return <span className="dim">{t("not set", "не задано")}</span>;
+  const channel = channels.get(id);
+  return channel ? <span title={`ID ${id}`}>{channelLabel(channel.name, channel.kind)}</span> : <CopyId value={id} />;
+}
+
+/** The server's channels as Discord lists them: loose ones first, then each category. */
+function ChannelList({ channels }: { channels: ChannelRow[] }) {
+  const categories = channels.filter((channel) => channel.kind === "category");
+  const groups = [
+    { id: "", name: null as string | null, members: channels.filter((channel) => channel.kind !== "category" && !channel.categoryId) },
+    ...categories.map((category) => ({
+      id: category.id,
+      name: category.name,
+      members: channels.filter((channel) => channel.categoryId === category.id),
+    })),
+  ].filter((group) => group.members.length > 0);
+  return (
+    <div className="channels">
+      {groups.map((group) => (
+        <div key={group.id}>
+          {group.name && <div className="channel-group">{group.name}</div>}
+          <span className="tags">
+            {group.members.map((channel) => (
+              <Tag key={channel.id} tone={["voice", "stage_voice"].includes(channel.kind) ? "quiet" : undefined}>
+                <span title={`${channel.kind}, ID ${channel.id}`}>{channelLabel(channel.name, channel.kind)}</span>
+              </Tag>
+            ))}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const { data, error, reload } = useApi<GuildDetail>(`/servers/${id}`);
   const guild = data?.guild.id === id ? data.guild : undefined;
+  const channels = new Map((data?.channels ?? []).map((channel) => [channel.id, channel]));
 
   return (
-    <Drawer title={guild ? serverName(guild.kingdomId) : t("Server", "Сервер")} subtitle={`ID ${id}`} onClose={onClose}>
+    <Drawer
+      title={guild ? serverTitle(guild) : t("Server", "Сервер")}
+      picture={guild && <Avatar src={guild.icon} name={serverTitle(guild)} size={44} square />}
+      subtitle={guild?.name ? `${serverName(guild.kingdomId)}, ID ${id}` : `ID ${id}`}
+      onClose={onClose}
+    >
       {error && !guild ? (
         <Failure message={error} retry={reload} />
       ) : !guild || !data ? (
@@ -144,16 +196,14 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <dt>{t("AI replies", "AI-відповіді")}</dt>
             <dd>{guild.useRandomReplies ? t("on", "увімкнено") : t("off", "вимкнено")}</dd>
             <dt>{t("Manager role", "Роль менеджера")}</dt>
-            <dd>
-              <Channel id={guild.managerRoleId} />
-            </dd>
+            <dd>{guild.managerRoleId ? <CopyId value={guild.managerRoleId} /> : <span className="dim">{t("not set", "не задано")}</span>}</dd>
             <dt>{t("Codes channel", "Канал кодів")}</dt>
             <dd>
-              <Channel id={guild.giftCodeChannelId} />
+              <Channel id={guild.giftCodeChannelId} channels={channels} />
             </dd>
             <dt>{t("Calendar channel", "Канал календаря")}</dt>
             <dd>
-              <Channel id={guild.calendarChannelId} />
+              <Channel id={guild.calendarChannelId} channels={channels} />
               {guild.calendarLastPostedOn && <span className="sub">{t("last post", "останній пост")} {shortDay(guild.calendarLastPostedOn)}</span>}
             </dd>
             <dt>{t("Bot news", "Новини бота")}</dt>
@@ -161,7 +211,7 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               {guild.updateNewsEnabled ? t("on", "увімкнено") : t("off", "вимкнено")}
               {guild.updateNewsChannelId && (
                 <span className="sub">
-                  {t("channel", "канал")} <CopyId value={guild.updateNewsChannelId} />
+                  {t("channel", "канал")} <Channel id={guild.updateNewsChannelId} channels={channels} />
                 </span>
               )}
               {guild.updateNewsLastId && <span className="sub">{t("latest:", "остання:")} {guild.updateNewsLastId}</span>}
@@ -171,6 +221,17 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <dt>{t("Translations in the log", "Перекладів у журналі")}</dt>
             <dd>{num(data.translations)}</dd>
           </dl>
+
+          <h3>{t("Channels,", "Канали,")} {num(data.channels.filter((channel) => channel.kind !== "category").length)}</h3>
+          {data.channels.length === 0 ? (
+            <p className="count">
+              {guild.botPresent === false
+                ? t("The bot is no longer on this server.", "Бота більше немає на цьому сервері.")
+                : t("The bot hasn't saved this server's channels yet.", "Бот ще не зберіг канали цього сервера.")}
+            </p>
+          ) : (
+            <ChannelList channels={data.channels} />
+          )}
 
           <h3>{t("Commands, all time,", "Команди за весь час,")} {num(guild.usesTotal)}</h3>
           {data.commands.length === 0 ? (

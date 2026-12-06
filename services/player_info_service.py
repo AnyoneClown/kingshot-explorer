@@ -5,6 +5,18 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 
+def uploaded_photo(profile: Any) -> Optional[str]:
+    """The photo a player uploaded in the game, from a KingShot Data API profile.
+
+    A URL, or ``""`` when the profile has none (the player uses one of the game's own
+    portraits); ``None`` when there is no profile to tell, so stored data is kept.
+    """
+    if not isinstance(profile, dict):
+        return None
+    url = profile.get("avatar_url") or profile.get("avatar_image")
+    return url if isinstance(url, str) and url.startswith("https://") else ""
+
+
 class PlayerLookupUnavailable(RuntimeError):
     """The player lookup service could not answer (outage, auth, bad payload).
 

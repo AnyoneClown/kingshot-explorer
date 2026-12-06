@@ -57,8 +57,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY . .
 COPY --from=site /site/dist ./web/dist
 
-# Create logs directory and set permissions before switching user
-RUN mkdir -p /app/logs && chown -R appuser:appuser /app/logs
+# Create the logs and pictures directories and set permissions before switching user (a new
+# named volume takes the owner of the directory it is mounted on).
+RUN mkdir -p /app/logs /app/pictures && chown -R appuser:appuser /app/logs /app/pictures
 
 # Switch to the non-privileged user to run the application.
 USER appuser

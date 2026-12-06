@@ -2,7 +2,7 @@ import { Link } from "react-router";
 
 import type { Overview } from "../types";
 import { useApi } from "../api";
-import { Failure, Loading, Ratio, When } from "../components/bits";
+import { Avatar, Failure, Loading, Named, Ratio, When } from "../components/bits";
 import { CommandBars, DailyRedemptions, RedemptionLegend } from "../components/charts";
 import { CodeStatus, reminderSchedule } from "../components/domain";
 import { num, percent, plural } from "../format";
@@ -177,10 +177,12 @@ function Content({ data }: { data: Overview }) {
               {data.recentUsers.map((user) => (
                 <li key={user.id}>
                   <div className="grow">
-                    <Link className="primary" to={`/users/${user.id}`}>
-                      {user.displayName ?? user.username}
-                    </Link>
-                    <span className="sub">@{user.username}</span>
+                    <Named picture={<Avatar src={user.avatar} name={user.displayName ?? user.username} />}>
+                      <Link className="primary" to={`/users/${user.id}`}>
+                        {user.displayName ?? user.username}
+                      </Link>
+                      <span className="sub">@{user.username}</span>
+                    </Named>
                   </div>
                   <div className="right">
                     <When iso={user.lastSeen} />

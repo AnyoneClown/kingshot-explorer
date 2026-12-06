@@ -5,13 +5,14 @@ import { t } from "../i18n";
 
 interface Props {
   title: ReactNode;
+  picture?: ReactNode;
   subtitle?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }
 
 /** The detail of one row, beside the list on wide screens and over it on narrow ones. */
-export function Drawer({ title, subtitle, onClose, children }: Props) {
+export function Drawer({ title, picture, subtitle, onClose, children }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -25,6 +26,7 @@ export function Drawer({ title, subtitle, onClose, children }: Props) {
   return (
     <aside className="drawer" aria-label={t("Details", "Деталі")}>
       <div className="drawer-head">
+        {picture}
         <div>
           <h2 ref={heading} tabIndex={-1}>
             {title}

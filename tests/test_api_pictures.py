@@ -1,0 +1,209 @@
+"""Server and channel names, and pictures served from the folder the bot fills."""
+
+import httpx
+import pytest
+import pytest_asyncio
+from sqlalchemy import update
+
+from api import images
+from api.app import create_app
+from db.models import DiscordChannel, DiscordGuild, RegisteredPlayer, User
+from services.picture_store import photo_version
+from tests.test_api import (
+    ANNA,
+    ANNOUNCE_CHANNEL,
+    AUTH,
+    BORYS,
+    FKA_SERVER,
+    SITE,
+    database,
+    get,
+    seed,
+)
+
+ANNA_AVATAR = "0123456789abcdef0123456789abcdef"
+FKA_ICON = "a_fedcba9876543210fedcba9876543210"
+NEW_SERVER, LEFT_SERVER = 900000000000000003, 900000000000000004
+PHOTO = "https://got-global-avatar.akamaized.net/avatar/2026/03/25/1qAkl0_1774421068.png"
+PNG = b"\x89PNG\r\n\x1a\n picture"
+JPEG = b"\xff\xd8\xff jpeg"
+
+
+async def seed_names(db) -> None:
+    async with db.session() as session:
+        session.add_all(
+            [
+                DiscordGuild(guild_id=FKA_SERVER, name="FKA Kingdom", icon_hash=FKA_ICON, member_count=120),
+                DiscordGuild(guild_id=NEW_SERVER, name="New Place", member_count=4),
+                DiscordGuild(guild_id=LEFT_SERVER, name="Gone Server", bot_present=False),
+                DiscordChannel(channel_id=555, guild_id=FKA_SERVER, name="gift-codes", kind="text", position=2),
+                DiscordChannel(channel_id=42, guild_id=FKA_SERVER, name="reminders", kind="text", position=1),
+                DiscordChannel(channel_id=7, guild_id=FKA_SERVER, name="Info", kind="category", position=0),
+                DiscordChannel(
+                    channel_id=ANNOUNCE_CHANNEL, guild_id=NEW_SERVER, name="announcements", kind="news", position=0
+                ),
+            ]
+        )
+        await session.execute(update(User).where(User.id == ANNA).values(avatar_hash=ANNA_AVATAR))
+        await session.execute(
+            update(RegisteredPlayer).where(RegisteredPlayer.player_id == "1001").values(avatar_url=PHOTO)
+        )
+        # A stored address on another host is never downloaded, so it gets no picture address.
+        await session.execute(
+            update(RegisteredPlayer)
+            .where(RegisteredPlayer.player_id == "1003")
+            .values(avatar_url="https://evil.example/x.png")
+        )
+
+
+def fill(root) -> None:
+    """The folder as the bot leaves it."""
+    for relative, content in {
+        f"users/{ANNA}/{ANNA_AVATAR}.png": PNG,
+        f"servers/{FKA_SERVER}/{FKA_ICON}.png": PNG,
+        f"players/1001/{photo_version(PHOTO)}.jpg": JPEG,
+    }.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+
+@pytest_asyncio.fixture
+async def db():
+    db = database()
+    await seed(db)
+    await seed_names(db)
+    return db
+
+
+@pytest.fixture
+def folder(tmp_path):
+    fill(tmp_path)
+    return tmp_path
+
+
+def browser(db, folder, who):
+    app = create_app(db=db, auth=AUTH, site_dir=None, pictures=images.PictureFiles(folder))
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=SITE)
+    client.cookies.set(AUTH.session_cookie, AUTH.issue_session(AUTH.user(who, "someone")))
+    return client
+
+
+@pytest_asyncio.fixture
+async def api(db, folder):
+    async with browser(db, folder, ANNA) as client:
+        yield client
+
+
+@pytest_asyncio.fixture
+async def as_user(db, folder):
+    async with browser(db, folder, BORYS) as client:
+        yield client
+
+
+@pytest.mark.asyncio
+async def test_servers_carry_their_discord_names_and_icons(api):
+    servers = {server["id"]: server for server in await get(api, "/servers")}
+
+    fka = servers[str(FKA_SERVER)]
+    assert (fka["name"], fka["botPresent"], fka["memberCount"]) == ("FKA Kingdom", True, 120)
+    assert fka["icon"] == f"/api/servers/{FKA_SERVER}/icon?v={FKA_ICON}"
+    # A server the bot is in is listed even before any setting or command.
+    assert servers[str(NEW_SERVER)]["name"] == "New Place" and servers[str(NEW_SERVER)]["icon"] is None
+    # A server the bot left is not, and one never named has no name.
+    assert str(LEFT_SERVER) not in servers
+    assert [s["name"] for s in servers.values() if s["name"] is None] == [None]
+
+
+@pytest.mark.asyncio
+async def test_server_page_lists_its_channels(api):
+    detail = await get(api, f"/servers/{FKA_SERVER}")
+
+    assert [(c["name"], c["kind"]) for c in detail["channels"]] == [
+        ("Info", "category"),
+        ("reminders", "text"),
+        ("gift-codes", "text"),
+    ]
+    assert detail["channels"][2]["id"] == "555"
+
+
+@pytest.mark.asyncio
+async def test_channels_are_named_where_they_are_mentioned(api):
+    reminders = await get(api, "/reminders")
+    assert {reminder["channelName"] for reminder in reminders} == {"reminders"}
+
+    code = await get(api, "/codes/FRESH2026")
+    assert code["announcements"][0]["channelName"] == "announcements"
+    assert code["announcements"][0]["guildId"] == str(NEW_SERVER)
+
+    # The translation's channel was never saved: no name.
+    assert [entry["channelName"] for entry in await get(api, "/translations")] == [None]
+
+
+@pytest.mark.asyncio
+async def test_search_finds_a_server_by_its_name(api):
+    found = (await get(api, "/search", q="kingdom"))["guilds"]
+    assert found == [{"id": str(FKA_SERVER), "kingdomId": 830, "name": "FKA Kingdom"}]
+
+
+@pytest.mark.asyncio
+async def test_rows_carry_the_sites_own_picture_addresses(api, as_user):
+    users = {user["username"]: user for user in await get(api, "/users")}
+    assert users["anna"]["avatar"] == f"/api/users/{ANNA}/avatar?v={ANNA_AVATAR}"
+    assert users["borys"]["avatar"] is None
+
+    players = {player["playerId"]: player for player in (await get(as_user, "/players"))["rows"]}
+    assert players["1001"]["avatar"].startswith("/api/players/1001/photo?v=")
+    assert players["1002"]["avatar"] is None
+    # A photo on another host gets no address: the site would not fetch it.
+    assert players["1003"]["avatar"] is None
+
+
+@pytest.mark.asyncio
+async def test_pictures_are_served_from_the_folder_by_their_address(api):
+    users = {user["username"]: user for user in await get(api, "/users")}
+    avatar = await api.get(users["anna"]["avatar"])
+
+    assert avatar.status_code == 200 and avatar.content == PNG
+    assert avatar.headers["content-type"] == "image/png"
+    assert avatar.headers["cache-control"] == images.BROWSER_CACHE
+    assert "img-src 'self' data:" in avatar.headers["content-security-policy"]
+
+    servers = {server["id"]: server for server in await get(api, "/servers")}
+    icon = await api.get(servers[str(FKA_SERVER)]["icon"])
+    assert icon.status_code == 200 and icon.content == PNG
+
+
+@pytest.mark.asyncio
+async def test_a_player_photo_is_for_every_signed_in_visitor(as_user):
+    players = {player["playerId"]: player for player in (await get(as_user, "/players"))["rows"]}
+    photo = await as_user.get(players["1001"]["avatar"])
+
+    assert photo.status_code == 200 and photo.content == JPEG
+    assert photo.headers["content-type"] == "image/jpeg"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"/api/users/{ANNA}/avatar",  # no version
+        f"/api/users/{ANNA}/avatar?v=ffffffffffffffffffffffffffffffff",  # an old or unknown version
+        f"/api/users/{BORYS}/avatar?v={ANNA_AVATAR}",
+        f"/api/users/{ANNA}/avatar?v=../../servers",
+        "/api/users/abc/avatar?v=x",
+        "/api/players/1002/photo?v=abc",
+        "/api/players/..%2F..%2Fusers/photo?v=x",
+        f"/api/servers/{NEW_SERVER}/icon?v={FKA_ICON}",
+    ],
+)
+async def test_no_file_is_a_404_that_is_not_cached(api, path):
+    response = await api.get(path)
+    assert response.status_code == 404, path
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.asyncio
+async def test_discord_pictures_are_for_admins(as_user):
+    for path in (f"/api/users/{ANNA}/avatar?v={ANNA_AVATAR}", f"/api/servers/{FKA_SERVER}/icon?v={FKA_ICON}"):
+        assert (await as_user.get(path)).status_code == 403

@@ -17,7 +17,7 @@ from services.gift_redemption_service import (
     STATUS_LABELS,
     RosterHealthReport,
 )
-from services.player_info_service import PlayerLookupUnavailable
+from services.player_info_service import PlayerLookupUnavailable, uploaded_photo
 from services.player_registry_service import RegistrationOutcome, kingdom_key
 from handlers.gift_common import (
     EMBED_FIELD_LIMIT,
@@ -281,6 +281,7 @@ class GiftRosterMixin:
             "player_name": player_info.get("name"),
             "kingdom": str(player_info["kingdom"]) if player_info.get("kingdom") is not None else None,
             "castle_level": str(level) if level is not None else None,
+            "avatar_url": uploaded_photo(player_info.get("_profile")),
         }
 
     @staticmethod

@@ -189,6 +189,8 @@ def test_addalliance_resolves_uncached_uid_and_stores_uid_mapping():
             "player_name": "Resolved Name",
             "kingdom": "830",
             "castle_level": "30",
+            # Looked up, and the profile has no uploaded photo.
+            "avatar_url": "",
         }
     ]
     embed = interaction.followup.sent_embed
@@ -239,6 +241,7 @@ def test_addalliance_only_resolves_cache_misses():
         "player_name": "Missing Cache Name",
         "kingdom": "830",
         "castle_level": "29",
+        "avatar_url": "",
     }
     embed = interaction.followup.sent_embed
     assert "Added 1 Alliance Member" in embed.title

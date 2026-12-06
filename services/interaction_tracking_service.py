@@ -128,6 +128,7 @@ class InteractionTrackingService:
         player_name: Optional[str] = None,
         kingdom: Optional[str] = None,
         castle_level: Optional[str] = None,
+        avatar_url: Optional[str] = None,
         success: bool = True,
         guild_id: Optional[int] = None,
         channel_id: Optional[int] = None,
@@ -165,6 +166,7 @@ class InteractionTrackingService:
                 player_name=player_name,
                 kingdom=kingdom,
                 castle_level=castle_level,
+                avatar_url=avatar_url,
                 # Without an owner the profile is only refreshed, never created.
                 added_by_user_id=None,
             )

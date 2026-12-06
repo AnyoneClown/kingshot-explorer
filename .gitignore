@@ -215,3 +215,6 @@ marimo/_lsp/
 __marimo__/
 
 *.json
+
+# Pictures the bot downloads for the web site (services/picture_store.py).
+/pictures/

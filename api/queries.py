@@ -21,6 +21,7 @@ from sqlalchemy.sql.functions import FunctionElement
 
 from api.schemas import (
     Announcement,
+    ChannelRow,
     CodeDetail,
     CodeRow,
     CommandUse,
@@ -47,9 +48,12 @@ from api.schemas import (
     TranslationRow,
     UserDetail,
     UserRow,
+    server_icon,
 )
 from db.models import (
     CommandUsageDaily,
+    DiscordChannel,
+    DiscordGuild,
     GiftCode,
     GiftCodeAnnouncement,
     GiftCodeRedemption,
@@ -135,6 +139,7 @@ def _user_select():
             User.id,
             User.username,
             User.display_name,
+            User.avatar_hash,
             User.joined_at,
             User.last_seen,
             User.is_active,
@@ -208,6 +213,7 @@ def _player_select(*, private: bool = False):
             RegisteredPlayer.enabled,
             RegisteredPlayer.created_at,
             RegisteredPlayer.updated_at,
+            RegisteredPlayer.avatar_url,
             added_by_id.label("added_by_id"),
             added_by_name.label("added_by_name"),
         )
@@ -376,8 +382,13 @@ async def get_code(session, code: str, *, private: bool = False) -> CodeDetail |
             Announcement,
             await session.execute(
                 select(
-                    GiftCodeAnnouncement.channel_id, GiftCodeAnnouncement.message_id, GiftCodeAnnouncement.created_at
+                    GiftCodeAnnouncement.channel_id,
+                    DiscordChannel.name.label("channel_name"),
+                    DiscordChannel.guild_id,
+                    GiftCodeAnnouncement.message_id,
+                    GiftCodeAnnouncement.created_at,
                 )
+                .outerjoin(DiscordChannel, DiscordChannel.channel_id == GiftCodeAnnouncement.channel_id)
                 .where(GiftCodeAnnouncement.gift_code == code)
                 .order_by(GiftCodeAnnouncement.created_at)
             ),
@@ -471,6 +482,7 @@ def _reminder_select():
             ScheduledReminder.id,
             ScheduledReminder.guild_id,
             ScheduledReminder.channel_id,
+            DiscordChannel.name.label("channel_name"),
             ScheduledReminder.reminder_time,
             ScheduledReminder.role_names_json,
             ScheduledReminder.message,
@@ -484,6 +496,7 @@ def _reminder_select():
         )
         .select_from(ScheduledReminder)
         .outerjoin(User, User.id == ScheduledReminder.created_by_user_id)
+        .outerjoin(DiscordChannel, DiscordChannel.channel_id == ScheduledReminder.channel_id)
     )
 
 
@@ -524,6 +537,7 @@ def _translation_select():
             func.coalesce(User.display_name, User.username).label("user_name"),
             TranslationLog.guild_id,
             TranslationLog.channel_id,
+            DiscordChannel.name.label("channel_name"),
             TranslationLog.source_language,
             TranslationLog.target_language,
             TranslationLog.original_text.label("original"),
@@ -533,6 +547,7 @@ def _translation_select():
         )
         .select_from(TranslationLog)
         .outerjoin(User, User.id == TranslationLog.user_id)
+        .outerjoin(DiscordChannel, DiscordChannel.channel_id == TranslationLog.channel_id)
     )
 
 
@@ -545,9 +560,10 @@ async def list_translations(session) -> list[TranslationRow]:
 
 
 async def _guild_rows(session, guild_id: int | None = None) -> list[GuildRow]:
-    """Servers known by their saved settings or only by the commands used in them."""
+    """Servers the bot is in, or known by their saved settings or the commands used in them."""
     today = _now().date()
     settings_query = select(GuildConfiguration)
+    names_query = select(DiscordGuild)
     usage_query = (
         select(
             CommandUsageDaily.guild_id,
@@ -563,10 +579,12 @@ async def _guild_rows(session, guild_id: int | None = None) -> list[GuildRow]:
     if guild_id is not None:
         settings_query = settings_query.where(GuildConfiguration.guild_id == guild_id)
         usage_query = usage_query.where(CommandUsageDaily.guild_id == guild_id)
+        names_query = names_query.where(DiscordGuild.guild_id == guild_id)
 
     settings = {entry.guild_id: entry for entry in (await session.execute(settings_query)).scalars()}
     usage = {row.guild_id: row for row in await session.execute(usage_query)}
-    ids = set(settings) | set(usage)
+    names = {entry.guild_id: entry for entry in (await session.execute(names_query)).scalars()}
+    ids = set(settings) | set(usage) | {key for key, entry in names.items() if entry.bot_present}
     if not ids:
         return []
 
@@ -594,9 +612,14 @@ async def _guild_rows(session, guild_id: int | None = None) -> list[GuildRow]:
     for identifier in ids:
         saved = settings.get(identifier)
         used = usage.get(identifier)
+        known = names.get(identifier)
         rows.append(
             GuildRow(
                 id=identifier,
+                name=known.name if known else None,
+                icon=server_icon(identifier, known.icon_hash) if known else None,
+                bot_present=known.bot_present if known else None,
+                member_count=known.member_count if known else None,
                 configured=saved is not None,
                 kingdom_id=saved.kingdom_id if saved else None,
                 time_zone=saved.time_zone if saved else None,
@@ -652,8 +675,20 @@ async def get_guild(session, guild_id: int) -> GuildDetail | None:
             select(func.count()).select_from(TranslationLog).where(TranslationLog.guild_id == guild_id)
         )
     ).scalar_one()
+    channels = await session.execute(
+        select(
+            DiscordChannel.channel_id.label("id"),
+            DiscordChannel.name,
+            DiscordChannel.kind,
+            DiscordChannel.category_id,
+            DiscordChannel.position,
+        )
+        .where(DiscordChannel.guild_id == guild_id)
+        .order_by(DiscordChannel.position, DiscordChannel.channel_id)
+    )
     return GuildDetail(
         guild=rows[0],
+        channels=_rows(ChannelRow, channels),
         commands=_rows(CommandUse, commands),
         usage_by_day=_rows(DayUses, usage_by_day),
         reminders=_reminders(reminders),
@@ -739,6 +774,30 @@ async def get_overview(session, *, private: bool = False) -> Overview:
     )
 
 
+async def _search_guilds(session, term: str, number: int | None) -> list[SearchGuild]:
+    """Servers by name, by id, or by the kingdom chosen in their settings."""
+    found: dict[int, SearchGuild] = {}
+    by_name = (
+        select(DiscordGuild.guild_id.label("id"), DiscordGuild.name, GuildConfiguration.kingdom_id)
+        .outerjoin(GuildConfiguration, GuildConfiguration.guild_id == DiscordGuild.guild_id)
+        .where(_contains(DiscordGuild.name, term))
+        .order_by(DiscordGuild.bot_present.desc(), func.lower(DiscordGuild.name))
+        .limit(5)
+    )
+    for row in _rows(SearchGuild, await session.execute(by_name)):
+        found[int(row.id)] = row
+    if number is not None:
+        by_number = (
+            select(GuildConfiguration.guild_id.label("id"), DiscordGuild.name, GuildConfiguration.kingdom_id)
+            .outerjoin(DiscordGuild, DiscordGuild.guild_id == GuildConfiguration.guild_id)
+            .where(or_(GuildConfiguration.guild_id == number, GuildConfiguration.kingdom_id == number))
+            .limit(5)
+        )
+        for row in _rows(SearchGuild, await session.execute(by_number)):
+            found.setdefault(int(row.id), row)
+    return list(found.values())[:5]
+
+
 def _first(condition):
     """Order rows that meet the condition before the rest."""
     return case((condition, 0), else_=1)
@@ -769,24 +828,18 @@ async def search(session, term: str, *, private: bool = False) -> SearchResults:
         users = _rows(
             SearchUser,
             await session.execute(
-                select(User.id, User.username, User.display_name)
+                select(User.id, User.username, User.display_name, User.avatar_hash)
                 .where(user_match)
                 .order_by(User.last_seen.desc())
                 .limit(6)
             ),
         )
-    if private and number is not None:
-        guilds = _rows(
-            SearchGuild,
-            await session.execute(
-                select(GuildConfiguration.guild_id.label("id"), GuildConfiguration.kingdom_id)
-                .where(or_(GuildConfiguration.guild_id == number, GuildConfiguration.kingdom_id == number))
-                .limit(5)
-            ),
-        )
+    if private:
+        guilds = await _search_guilds(session, term, number)
     return SearchResults(
         users=users,
         players=_rows(SearchPlayer, players),
         codes=_rows(SearchCode, codes),
         guilds=guilds,
     )
+

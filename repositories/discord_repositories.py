@@ -165,6 +165,14 @@ class GuildConfigurationRepository:
         return result.rowcount == 1
 
 
+def _set_avatar(player: RegisteredPlayer, avatar_url: Optional[str]) -> None:
+    """Store a fresh look at the player's photo: a URL, ``""`` for none, ``None`` for not looked."""
+    if avatar_url is None:
+        return
+    player.avatar_url = avatar_url[:512] or None
+    player.avatar_checked_at = datetime.now(timezone.utc)
+
+
 class RegisteredPlayerRepository:
     """Repository for registered players used in gift code workflow."""
 
@@ -241,7 +249,9 @@ class RegisteredPlayerRepository:
         enabled: Optional[bool],
         added_by_user_id: Optional[int],
         overwrite_owner: bool,
+        avatar_url: Optional[str] = None,
     ) -> None:
+        _set_avatar(player, avatar_url)
         if player_name:
             player.player_name = player_name
         if kingdom is not None:
@@ -263,6 +273,7 @@ class RegisteredPlayerRepository:
         enabled: Optional[bool] = None,
         added_by_user_id: Optional[int] = None,
         overwrite_owner: bool = False,
+        avatar_url: Optional[str] = None,
     ) -> Optional[RegisteredPlayer]:
         player = await self._get(player_id)
         if player is None and player_uid not in (None, "", "0", 0):
@@ -273,6 +284,7 @@ class RegisteredPlayerRepository:
 
         if player:
             await self._assign_uid_if_available(player, player_uid)
+            _set_avatar(player, avatar_url)
             if player_name:
                 player.player_name = player_name
             if kingdom is not None:
@@ -299,6 +311,7 @@ class RegisteredPlayerRepository:
             enabled=(enabled if enabled is not None else False),
             added_by_user_id=added_by_user_id,
         )
+        _set_avatar(player, avatar_url)
         self._session.add(player)
         await self._session.flush()
         return player
@@ -419,6 +432,7 @@ class RegisteredPlayerRepository:
                     enabled=row.get("enabled") is not False,
                     added_by_user_id=row["added_by_user_id"],
                 )
+                _set_avatar(player, row.get("avatar_url"))
                 self._session.add(player)
                 player_id_map[player_id] = player
                 if normalized_uid:
@@ -434,6 +448,7 @@ class RegisteredPlayerRepository:
                     enabled=row.get("enabled", True),
                     added_by_user_id=row.get("added_by_user_id"),
                     overwrite_owner=overwrite_owner,
+                    avatar_url=row.get("avatar_url"),
                 )
                 updated_count += 1
 
@@ -604,6 +619,7 @@ class RegisteredPlayerRepository:
                     enabled=False,
                     added_by_user_id=added_by_user_id,
                 )
+                _set_avatar(player, row.get("avatar_url"))
                 self._session.add(player)
                 player_id_map[player_id] = player
                 if normalized_uid:
@@ -618,6 +634,7 @@ class RegisteredPlayerRepository:
                     enabled=None,
                     added_by_user_id=row.get("added_by_user_id"),
                     overwrite_owner=False,
+                    avatar_url=row.get("avatar_url"),
                 )
 
             synced_count += 1

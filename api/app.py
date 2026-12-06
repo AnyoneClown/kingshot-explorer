@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from api import actions, queries
+from api import actions, images, queries
 from api.auth import AuthSettings, DiscordAuth, SignInFailed, SiteUser
 from api.schemas import (
     CodeDetail,
@@ -38,6 +38,7 @@ from api.schemas import (
     UserRow,
 )
 from db.session import DatabaseManager
+from services.picture_store import PLAYERS, SERVERS, USERS
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,15 @@ def _private(request: Request) -> bool:
     return signed_in(request).is_admin
 
 
+def _picture(request: Request, kind: str, owner: str, version: str) -> FileResponse:
+    """A picture from the folder the bot fills; 404 until it is there."""
+    found = request.app.state.pictures.find(kind, owner, version)
+    if found is None:
+        raise HTTPException(status_code=404, detail="No picture")
+    path, media_type = found
+    return FileResponse(path, media_type=media_type, headers={"Cache-Control": images.BROWSER_CACHE})
+
+
 # --- for every signed-in visitor: game data only ----------------------------------------
 
 router = APIRouter(prefix="/api", dependencies=[Depends(signed_in)])
@@ -171,6 +181,11 @@ async def players(
 async def player(player_id: str, request: Request):
     private = _private(request)
     return await _read(request, lambda session: queries.get_player(session, player_id, private=private))
+
+
+@router.get("/players/{player_id}/photo", include_in_schema=False)
+async def player_photo(player_id: str, request: Request, v: str = ""):
+    return _picture(request, PLAYERS, player_id, v)
 
 
 @router.get("/codes", response_model=list[CodeRow])
@@ -235,6 +250,16 @@ async def user(user_id: str, request: Request):
     return await _read(request, lambda session: queries.get_user(session, number))
 
 
+@admin_router.get("/users/{user_id}/avatar", include_in_schema=False)
+async def user_avatar(user_id: str, request: Request, v: str = ""):
+    return _picture(request, USERS, str(_id(user_id)), v)
+
+
+@admin_router.get("/servers/{guild_id}/icon", include_in_schema=False)
+async def server_icon(guild_id: str, request: Request, v: str = ""):
+    return _picture(request, SERVERS, str(_id(guild_id)), v)
+
+
 @admin_router.get("/servers", response_model=list[GuildRow])
 async def servers(request: Request):
     return await _read(request, queries.list_guilds)
@@ -287,10 +312,11 @@ def create_app(
     db=None,
     auth: DiscordAuth | None = None,
     site_dir: Path | None = DEFAULT_SITE_DIR,
+    pictures: images.PictureFiles | None = None,
 ) -> FastAPI:
     """Build the application.
 
-    ``db`` and ``auth`` are given by tests; left out, they come from the environment
+    ``db``, ``auth`` and ``pictures`` are given by tests; left out, they come from the environment
     (``COCKROACHDB_URL`` and the settings in docs/web.md).
     """
     load_dotenv()
@@ -315,6 +341,8 @@ def create_app(
 
     app = FastAPI(title="KingShot site", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db = db
+    # The folder the bot fills (PICTURES_DIR); the site only reads it.
+    app.state.pictures = pictures or images.PictureFiles()
     auth = auth or DiscordAuth(AuthSettings.from_env(dict(os.environ)))
     settings = auth.settings
     if not settings.configured:
@@ -346,6 +374,8 @@ def create_app(
         if path.startswith("/assets/") and response.status_code == 200:
             # File names carry a hash of their content.
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif response.headers.get("Cache-Control") == images.BROWSER_CACHE and response.status_code == 200:
+            pass  # a picture: its address changes with it (api/images.py)
         else:
             response.headers["Cache-Control"] = "no-store"
         return response

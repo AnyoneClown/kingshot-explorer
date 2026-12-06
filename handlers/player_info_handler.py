@@ -11,7 +11,7 @@ from services import player_card_renderer as card_renderer
 from services import scout_card_renderer
 from services.card_drawing import as_number, compact_number
 from services.leaderboard_service import town_center_label
-from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError
+from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError, uploaded_photo
 from services.interaction_tracking_service import InteractionTrackingService
 from services.kingshot_data_service import KingshotDataService
 from handlers.kingdom_default import defer_for_kingdom
@@ -206,6 +206,7 @@ class PlayerInfoHandler:
                     player_name=player_name,
                     kingdom=resolved_kingdom,
                     castle_level=resolved_castle_level,
+                    avatar_url=uploaded_photo(player_data.get("_profile")),
                     success=True,
                     username=interaction.user.name,
                     discriminator=interaction.user.discriminator,
