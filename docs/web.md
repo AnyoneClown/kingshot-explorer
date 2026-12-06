@@ -36,6 +36,12 @@ game answered), which the bot already shows to any member in Discord. Everything
 Discord accounts and servers (names, ids, who added what, settings, reminders, message
 text) is for admins.
 
+`/terms` and `/privacy` (`web/src/pages/Legal.tsx`) are open without sign-in: the Discord
+application's page links to them. Their contact address `kingshot@anyoneclown.com` is a
+Cloudflare Email Routing rule on the `anyoneclown.com` zone that forwards to the operator's
+mailbox. The privacy text describes what `db/models.py` stores and which providers receive
+data (docs/ai-providers.md): change it when that changes.
+
 The UI is in English by default. A switch in the top bar (and on the sign-in page) changes
 it to Ukrainian; the choice is remembered in the browser.
 

@@ -9,6 +9,7 @@ import { Shell } from "./components/Shell";
 import { SignIn } from "./components/SignIn";
 import { MeContext } from "./me";
 import { CodesPage } from "./pages/Codes";
+import { LegalLinks, LegalPage } from "./pages/Legal";
 import { OverviewPage } from "./pages/Overview";
 import { PlayersPage } from "./pages/Players";
 import { RedemptionsPage } from "./pages/Redemptions";
@@ -18,6 +19,17 @@ import { TranslationsPage } from "./pages/Translations";
 import { UsersPage } from "./pages/Users";
 
 export function App() {
+  // Open to anyone, signed in or not: Discord's application page links to these two.
+  return (
+    <Routes>
+      <Route path="/terms" element={<LegalPage doc="terms" />} />
+      <Route path="/privacy" element={<LegalPage doc="privacy" />} />
+      <Route path="*" element={<Site />} />
+    </Routes>
+  );
+}
+
+function Site() {
   const signedOut = useSyncExternalStore(session.subscribe, session.ended);
   const me = useApi<Me>("/me");
 
@@ -51,6 +63,7 @@ export function App() {
             }
           />
         </Routes>
+        <LegalLinks />
       </Shell>
     </MeContext.Provider>
   );
