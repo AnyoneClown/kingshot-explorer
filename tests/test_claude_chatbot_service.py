@@ -110,7 +110,7 @@ def test_direct_reply_is_plain_text_from_the_chat_model():
     (system,) = call["system"]
     assert system["cache_control"] == {"type": "ephemeral"}
     assert "Write only the reply itself." in system["text"] and "JSON" not in system["text"]
-    assert "read-only tools" not in system["text"]
+    assert "You have tools for this server" not in system["text"]
     assert call["messages"] == [
         {
             "role": "user",
@@ -164,7 +164,7 @@ def test_tool_loop_runs_the_tool_and_answers_from_its_result():
     assert asked["tools"] == answered["tools"] == expected_tools
     assert asked["system"] == answered["system"]
     assert asked["cache_control"] == answered["cache_control"] == {"type": "ephemeral"}
-    assert "read-only tools" in asked["system"][0]["text"]
+    assert "You have tools for this server" in asked["system"][0]["text"]
     assert "tool_choice" not in asked and "tool_choice" not in answered
     # The assistant turn goes back exactly as it came, thinking block included.
     user, assistant, results = answered["messages"]
@@ -228,7 +228,7 @@ def test_no_tools_without_a_server_context():
     reply_to(service, content="hi bot")
 
     assert "tools" not in messages.calls[0]
-    assert "read-only tools" not in messages.calls[0]["system"][0]["text"]
+    assert "You have tools for this server" not in messages.calls[0]["system"][0]["text"]
 
 
 def test_refusal_and_empty_reply_are_raised_for_the_fallback_model():

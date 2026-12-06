@@ -6,7 +6,7 @@ The bot uses language models for chat translation and for chat replies. Since
 | Job | With `ANTHROPIC_API_KEY` | Fallback, and the only provider without a key |
 | --- | --- | --- |
 | Chat translation, `!t`, `!en`, Translate menu, update-news translation | `ANTHROPIC_MODEL` (`claude-haiku-5-5`) | `NVIDIA_MODEL` |
-| Replies to mentions, with read-only tools | `ANTHROPIC_CHAT_MODEL` (`claude-sonnet-5-5`) | `NVIDIA_MODEL` (tools), `NVIDIA_CHAT_MODEL` (plain reply) |
+| Replies to mentions, with tools | `ANTHROPIC_CHAT_MODEL` (`claude-sonnet-5-5`) | `NVIDIA_MODEL` (tools), `NVIDIA_CHAT_MODEL` (plain reply) |
 | Yes/no check before a random reply | `ANTHROPIC_MODEL` | `NVIDIA_MODEL` |
 | Random reply itself | `ANTHROPIC_CHAT_MODEL` | `NVIDIA_CHAT_MODEL` |
 | Knowledge-base embeddings | NVIDIA only (`NVIDIA_EMBEDDING_MODEL`) | NVIDIA |
@@ -138,6 +138,66 @@ from the conversation: image attachments, GIFs, and PNG, APNG or GIF stickers.
 - **Not covered:** videos, audio, Lottie stickers, custom emoji, and text inside pictures
   for chat translation (translation still reads message text only). A random-reply
   candidate is told that a picture was posted but does not see it.
+
+## Tools that do what a command does
+
+Since 2026-12-06 a mention can ask the bot to do what a slash command does, in any
+language, and the bot posts the command's card under its reply. The tools are in
+`handlers/chat_actions.py`; the read-only lookups stay in `services/chat_tools.py`.
+
+| Tool | Same as | Who | What is posted |
+| --- | --- | --- | --- |
+| `show_player_profile` | `/player` | everyone | the player card; the lookup is recorded like `/player` (site listing, photo) |
+| `create_reminder` | `/reminders` → Create | server managers | a preview with **Save reminder** and **Discard**; only the member who asked can press them |
+| `show_event_calendar` | `/calendar` | everyone | today's calendar card with the week buttons of the daily post |
+
+How it works: a tool builds the same embed, picture and buttons as the command
+(`PlayerInfoHandler.build_player_card`, `EventHandler.build_preview`,
+`CalendarHandler.build_message`) and adds them to the request's `ChatOutbox`. The
+chat handler replies with the model's text and the first card in one message; more
+cards follow as further replies. The model is told to keep its text to one line next
+to a card.
+
+Decisions:
+
+- **A reminder is never saved by the model.** The tool only posts the preview the
+  `/reminders` form shows; the reminder is saved when the member presses Save, with
+  the same permission checks as the form (manager, may post here, may ping
+  @everyone). A misread time or a request planted in someone else's message cannot
+  schedule a post. Times are in the server's timezone (`/settings`): `time` with an
+  optional `date` (without one, the next time that clock time comes), or `in_minutes`.
+- **Nothing is posted twice.** A card is keyed by what it shows, so the NVIDIA
+  fallback repeating a call after Claude failed adds nothing. One reply carries at
+  most three cards.
+- **Errors post nothing.** An unknown player, a member who is not a manager or a time
+  in the past comes back to the model as an error it explains.
+- If Discord refuses a card (for example no Attach Files permission), the text is
+  still sent. A card next to the "I couldn't generate a reply" fallback is sent
+  without that sentence.
+- `show_player_profile` may take 30 seconds and `show_event_calendar` 25 (other tools
+  15): they draw a picture.
+
+To add another command, give its handler a method that returns the message without
+an interaction, and write a tool in `handlers/chat_actions.py` that puts it in the
+outbox; register it in `register_chat_actions`.
+
+Not covered yet: `/kvk`, `/leaderboard`, `/scout`, `/gift`, editing or cancelling
+reminders from chat.
+
+Verification (2026-12-06): `tests/test_chat_actions.py` with fake Discord objects, and
+ten Ukrainian and English requests sent to the live `claude-sonnet-5-5` and
+`nvidia/nemotron-3.5-super-vl-120b-a12b` from the bot container with stand-in tools
+(nothing posted or saved). Both picked the card for "show player", "set a reminder" and
+"what's on the calendar", the plain lookup for "how much power" and "when is KvK", and
+no tool for thanks; a non-manager's reminder was refused and explained. NVIDIA
+sometimes answers "find player N" with the plain lookup instead of the card.
+
+Found on the live run: asked for "20:00" when it was already 20:14 server time, both
+models first sent today's date, and NVIDIA then "fixed" the error with an `in_minutes`
+it counted from UTC, so the preview said 22:00 while the reply said 20:00. The
+past-time error now gives the server's clock and says to leave out the date; after
+that both sent `time: 20:00` without a date (tomorrow). The reminder text is now asked
+for as read at the moment it is posted ("starts now!"), not "tomorrow at 13:30".
 
 ## Reactions
 

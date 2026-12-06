@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from dataclasses import dataclass
 from io import BytesIO
 from typing import Any, Optional
 
@@ -28,6 +29,17 @@ SCOUT_CARD_LEGEND = (
     "Under each player is the Arena defense: hero level and stars, exclusive weapon, hero gear "
     "(`+` is enhancement, red once past +100; the corner number is mastery)."
 )
+
+
+@dataclass
+class PlayerCard:
+    """The ``/player`` message of one player, and what was looked up for it."""
+
+    embed: discord.Embed
+    file: Optional[discord.File]
+    player_name: str
+    player_data: dict[str, Any]
+    ks_data: Optional[dict[str, Any]]
 
 
 class PlayerInfoHandler:
@@ -132,9 +144,9 @@ class PlayerInfoHandler:
         try:
             # Governor IDs first, then internal player UIDs. Outages raise
             # PlayerInfoUnavailableError, handled below without "not found" tracking.
-            player_data = await self._get_stats_player_data(player_id)
+            card = await self.build_player_card(player_id)
 
-            if player_data is None:
+            if card is None:
                 logger.warning(f"Player {player_id} not found for request by {user_info}")
                 not_found_embed = discord.Embed(
                     title="❌ Player Not Found",
@@ -145,94 +157,15 @@ class PlayerInfoHandler:
                     color=EmbedColors.ERROR,
                 )
                 await interaction.followup.send(embed=not_found_embed)
-
-                # Track failed lookup in database
-                try:
-                    await self._interaction_tracking_service.track_player_lookup(
-                        user_id=interaction.user.id,
-                        player_id=player_id,
-                        success=False,
-                        username=interaction.user.name,
-                        discriminator=interaction.user.discriminator,
-                        display_name=interaction.user.display_name,
-                    )
-                except Exception as db_error:
-                    logger.error(f"Database tracking error: {db_error}", exc_info=True)
-
+                await self.track_player_card(interaction.user, player_id, None)
                 return
 
-            player_name = player_data.get("name") or f"Player {player_id}"
-            uid = self._extract_player_uid(player_data, None)
-            # The lookup already returns the full profile (gear included); only fetch it
-            # again when a lookup source did not provide it.
-            known_profile = player_data.get("_profile")
-            profile_lookup = (
-                self._return_profile(known_profile)
-                if isinstance(known_profile, dict)
-                else self._get_kingshot_data_player(player_id, uid=uid)
-            )
-            # The profile (gear), Mystic Trial rank and Arena team are independent lookups.
-            ks_data, mystic_trial, heroes = await asyncio.gather(
-                profile_lookup,
-                self._get_mystic_trial(player_data, None),
-                self._fetch_arena_heroes(uid),
-            )
-            embed = self._build_stats_embed(
-                player_id=player_id,
-                player_name=player_name,
-                player_data=player_data,
-                ks_data=ks_data,
-                mystic_trial=mystic_trial,
-                description=None,
-            )
-
-            card_file = await self._attach_player_card(embed, heroes, ks_data)
-            if card_file:
-                await interaction.followup.send(embed=embed, file=card_file)
+            if card.file:
+                await interaction.followup.send(embed=card.embed, file=card.file)
             else:
-                await interaction.followup.send(embed=embed)
-            logger.info(f"Successfully displayed stats for {player_name} (ID: {player_id}) to {user_info}")
-
-            try:
-                resolved_player_id = str(player_data.get("playerId") or player_id)
-                resolved_kingdom = str(player_data.get("kingdom")) if player_data.get("kingdom") is not None else None
-                resolved_castle_level = (
-                    str(player_data.get("levelRenderedDetailed") or player_data.get("level"))
-                    if (player_data.get("levelRenderedDetailed") or player_data.get("level") is not None)
-                    else None
-                )
-
-                photo = uploaded_photo(player_data.get("_profile"))
-                listed = await self._interaction_tracking_service.track_player_lookup(
-                    user_id=interaction.user.id,
-                    player_id=resolved_player_id,
-                    player_uid=self._extract_player_uid(player_data, ks_data),
-                    player_name=player_name,
-                    kingdom=resolved_kingdom,
-                    castle_level=resolved_castle_level,
-                    avatar_url=photo,
-                    success=True,
-                    username=interaction.user.name,
-                    discriminator=interaction.user.discriminator,
-                    display_name=interaction.user.display_name,
-                )
-
-                # Only a listed player has a photo on the site.
-                if listed is not None and self._player_avatar_service is not None:
-                    await self._player_avatar_service.save_photo(resolved_player_id, photo)
-
-                # Update legacy non-canonical records only if they already exist.
-                if resolved_player_id != str(player_id):
-                    await self._interaction_tracking_service.sync_player_metadata(
-                        player_id=str(player_id),
-                        player_name=player_name,
-                        kingdom=resolved_kingdom,
-                        castle_level=resolved_castle_level,
-                    )
-
-                logger.debug(f"Tracked player stats request by user {interaction.user.id}")
-            except Exception as db_error:
-                logger.error(f"Database tracking error: {db_error}", exc_info=True)
+                await interaction.followup.send(embed=card.embed)
+            logger.info(f"Successfully displayed stats for {card.player_name} (ID: {player_id}) to {user_info}")
+            await self.track_player_card(interaction.user, player_id, card)
 
         except PlayerInfoUnavailableError as e:
             logger.warning("Player lookup unavailable for ID %s requested by %s: %s", player_id, user_info, e)
@@ -258,6 +191,96 @@ class PlayerInfoHandler:
                     color=EmbedColors.ERROR,
                 )
             )
+
+    async def build_player_card(self, player_id: str) -> "PlayerCard | None":
+        """The ``/player`` message of a Governor ID or player UID; ``None`` when nobody has it.
+
+        Raises ``PlayerInfoUnavailableError`` when the lookup service is down.
+        """
+        player_data = await self._get_stats_player_data(player_id)
+        if player_data is None:
+            return None
+        player_name = player_data.get("name") or f"Player {player_id}"
+        uid = self._extract_player_uid(player_data, None)
+        # The lookup already returns the full profile (gear included); only fetch it
+        # again when a lookup source did not provide it.
+        known_profile = player_data.get("_profile")
+        profile_lookup = (
+            self._return_profile(known_profile)
+            if isinstance(known_profile, dict)
+            else self._get_kingshot_data_player(player_id, uid=uid)
+        )
+        # The profile (gear), Mystic Trial rank and Arena team are independent lookups.
+        ks_data, mystic_trial, heroes = await asyncio.gather(
+            profile_lookup,
+            self._get_mystic_trial(player_data, None),
+            self._fetch_arena_heroes(uid),
+        )
+        embed = self._build_stats_embed(
+            player_id=player_id,
+            player_name=player_name,
+            player_data=player_data,
+            ks_data=ks_data,
+            mystic_trial=mystic_trial,
+            description=None,
+        )
+        file = await self._attach_player_card(embed, heroes, ks_data)
+        return PlayerCard(embed, file, player_name, player_data, ks_data)
+
+    async def track_player_card(self, user: Any, player_id: str, card: "PlayerCard | None") -> None:
+        """Record a lookup by ``user`` (``card`` is ``None`` when the player was not found).
+
+        A found player is listed for the web site and gets its photo. Never raises.
+        """
+        identity = {
+            "user_id": user.id,
+            "username": user.name,
+            "discriminator": getattr(user, "discriminator", "0"),
+            "display_name": getattr(user, "display_name", user.name),
+        }
+        try:
+            if card is None:
+                await self._interaction_tracking_service.track_player_lookup(
+                    player_id=player_id, success=False, **identity
+                )
+                return
+            player_data, ks_data = card.player_data, card.ks_data
+            resolved_player_id = str(player_data.get("playerId") or player_id)
+            resolved_kingdom = str(player_data.get("kingdom")) if player_data.get("kingdom") is not None else None
+            resolved_castle_level = (
+                str(player_data.get("levelRenderedDetailed") or player_data.get("level"))
+                if (player_data.get("levelRenderedDetailed") or player_data.get("level") is not None)
+                else None
+            )
+
+            photo = uploaded_photo(player_data.get("_profile"))
+            listed = await self._interaction_tracking_service.track_player_lookup(
+                player_id=resolved_player_id,
+                player_uid=self._extract_player_uid(player_data, ks_data),
+                player_name=card.player_name,
+                kingdom=resolved_kingdom,
+                castle_level=resolved_castle_level,
+                avatar_url=photo,
+                success=True,
+                **identity,
+            )
+
+            # Only a listed player has a photo on the site.
+            if listed is not None and self._player_avatar_service is not None:
+                await self._player_avatar_service.save_photo(resolved_player_id, photo)
+
+            # Update legacy non-canonical records only if they already exist.
+            if resolved_player_id != str(player_id):
+                await self._interaction_tracking_service.sync_player_metadata(
+                    player_id=str(player_id),
+                    player_name=card.player_name,
+                    kingdom=resolved_kingdom,
+                    castle_level=resolved_castle_level,
+                )
+
+            logger.debug(f"Tracked player stats request by user {user.id}")
+        except Exception as db_error:
+            logger.error(f"Database tracking error: {db_error}", exc_info=True)
 
     async def _handle_scout_slash(
         self,
