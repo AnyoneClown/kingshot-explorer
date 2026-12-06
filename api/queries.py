@@ -154,6 +154,11 @@ def _user_select():
     )
 
 
+async def is_known_user(session, user_id: int) -> bool:
+    """True once the bot has met this Discord account (it used a command or the translator)."""
+    return (await session.execute(select(User.id).where(User.id == user_id))).first() is not None
+
+
 async def list_users(session) -> list[UserRow]:
     result = await session.execute(_user_select().order_by(User.last_seen.desc()).limit(2000))
     return _rows(UserRow, result)
@@ -505,7 +510,10 @@ def _roles(value: str | None) -> list[str]:
         parsed = json.loads(value or "[]")
     except ValueError:
         return []
-    return [str(role) for role in parsed] if isinstance(parsed, list) else []
+    if not isinstance(parsed, list):
+        return []
+    # "nobody" marks a reminder posted without a ping (handlers.event_handler.NO_PING).
+    return [str(role) for role in parsed if str(role).strip().casefold() != "nobody"]
 
 
 def _reminders(result) -> list[ReminderRow]:

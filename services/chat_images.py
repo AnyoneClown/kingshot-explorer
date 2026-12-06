@@ -25,9 +25,15 @@ from PIL import Image
 
 logger = logging.getLogger(__name__)
 
-# Decoded size above which a picture is not opened at all (a 50-megapixel RGB image
-# needs about 150 MB of memory; the bot has 512 MB).
-MAX_PIXELS = 50_000_000
+# Decoded size above which a picture is not opened at all. A 16-megapixel frame takes
+# 64 MB as RGBA; the bot has 512 MB, and a small PNG can claim to be far larger.
+MAX_PIXELS = 16_000_000
+# Pillow refuses (DecompressionBombError) anything over twice this, wherever the bot
+# decodes a picture it did not draw itself.
+Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+# Frames x pixels above which only the first frame of an animation is shown: reaching
+# the last frame of a GIF means decoding every frame before it.
+MAX_ANIMATION_PIXELS = 200_000_000
 ANIMATION_FRAMES = 3
 # Transparent areas are shown on Discord's dark background, as members see them.
 _BACKGROUND = (49, 51, 56)
@@ -70,6 +76,21 @@ def _flatten(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
+def _shrunk_frame(image: Image.Image, side: int) -> Image.Image:
+    """The current frame at most ``side`` pixels wide and high, flattened to RGB.
+
+    It is made small before it is flattened, so only the decoded frame is ever held at
+    full size, not two or three full-size copies of it.
+    """
+    if image.mode in ("RGB", "RGBA", "L", "LA"):
+        frame = image.copy()
+    else:
+        # Palette and other modes would be shrunk pixel by pixel (nearest neighbour).
+        frame = image.convert("RGBA")
+    frame.thumbnail((side, side))
+    return _flatten(frame)
+
+
 def render_image(raw: bytes, *, key: str, max_side: int) -> Optional[ChatImage]:
     """Shrink a downloaded picture to ``max_side`` pixels and encode it as JPEG.
 
@@ -81,6 +102,8 @@ def render_image(raw: bytes, *, key: str, max_side: int) -> Optional[ChatImage]:
                 logger.info("Chat image skipped: %sx%s pixels is too large", image.width, image.height)
                 return None
             count = int(getattr(image, "n_frames", 1) or 1)
+            if count > 1 and image.width * image.height * count > MAX_ANIMATION_PIXELS:
+                count = 1
             if count > 1:
                 # First, middle and last frame say more about a GIF than its first frame.
                 indexes = sorted({0, count // 2, count - 1})[:ANIMATION_FRAMES]
@@ -88,9 +111,7 @@ def render_image(raw: bytes, *, key: str, max_side: int) -> Optional[ChatImage]:
                 tiles = []
                 for index in indexes:
                     image.seek(index)
-                    tile = _flatten(image)
-                    tile.thumbnail((side, side))
-                    tiles.append(tile)
+                    tiles.append(_shrunk_frame(image, side))
                 width = sum(tile.width for tile in tiles) + _FRAME_GAP * (len(tiles) - 1)
                 result = Image.new("RGB", (width, max(tile.height for tile in tiles)), _BACKGROUND)
                 left = 0
@@ -99,10 +120,10 @@ def render_image(raw: bytes, *, key: str, max_side: int) -> Optional[ChatImage]:
                     left += tile.width + _FRAME_GAP
                 frames = len(tiles)
             else:
+                image.seek(0)
                 # Lets the JPEG decoder skip pixels that would be thrown away anyway.
                 image.draft("RGB", (max_side, max_side))
-                result = _flatten(image)
-                result.thumbnail((max_side, max_side))
+                result = _shrunk_frame(image, max_side)
                 frames = 1
             buffer = io.BytesIO()
             result.save(buffer, "JPEG", quality=85)
@@ -131,6 +152,9 @@ class ChatImageLoader:
         # The same picture stays in the chat history of the next replies in a channel.
         self._cache: "OrderedDict[tuple[str, int], ChatImage]" = OrderedDict()
         self._cache_size = cache_size
+        # One picture is decoded at a time: a reply may carry four, and each can take
+        # tens of megabytes while it is decoded.
+        self._decode_slot = asyncio.Semaphore(1)
 
     @classmethod
     def is_allowed(cls, url: str) -> bool:
@@ -162,7 +186,8 @@ class ChatImageLoader:
             return None
         if raw is None:
             return None
-        image = await asyncio.to_thread(render_image, raw, key=ref.key, max_side=max_side)
+        async with self._decode_slot:
+            image = await asyncio.to_thread(render_image, raw, key=ref.key, max_side=max_side)
         if image is not None and self._cache_size > 0:
             self._cache[cache_key] = image
             while len(self._cache) > self._cache_size:

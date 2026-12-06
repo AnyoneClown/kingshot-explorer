@@ -1,4 +1,5 @@
-"""The shared gift-code list, kingdom rosters, permissions, resumable auto-redemption and job guards via the handler."""
+"""The shared gift-code list, server rosters and limits, permissions, resumable auto-redemption and job guards
+via the handler."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -23,8 +24,8 @@ from tests.sqlite_helpers import SqliteDb
 
 GUILD, OTHER_GUILD, NO_KINGDOM_GUILD = 1001, 2002, 3003
 KINGDOM, OTHER_KINGDOM = 830, 795
-# The kingdom each server chose in /settings. It decides which accounts of the shared
-# list the server shows in its roster and gets summaries about.
+# The kingdom each server chose in /settings. Its roster also lists, read-only, the
+# accounts of that kingdom added elsewhere, and it gets summaries about them.
 SERVER_KINGDOMS = {GUILD: KINGDOM, OTHER_GUILD: OTHER_KINGDOM}
 OPERATOR, MEMBER, OTHER_MEMBER, MANAGER = 900, 1, 2, 3
 BOT_ID = 99
@@ -140,6 +141,7 @@ def db():
 
 def make_handler(
     db, *, info=None, responses=None, guild_settings=(), auto_channels=(), channels=None, kingdoms=None,
+    server_limit=None,
 ):
     """``kingdoms`` is ``{guild_id: kingdom}`` (default ``SERVER_KINGDOMS``); it is read on
     every lookup, so a test can change a server's kingdom by changing the dict."""
@@ -173,7 +175,7 @@ def make_handler(
         bot=bot,
         config=config,
         interaction_tracking_service=InteractionTrackingService(db),
-        player_registry_service=PlayerRegistryService(db),
+        player_registry_service=PlayerRegistryService(db, operator_ids={OPERATOR}, server_limit=server_limit),
         guild_configuration_service=guild_config,
     )
 
@@ -182,10 +184,9 @@ _SERVER_KINGDOM = object()
 
 
 async def register(handler, guild_id, owner, *player_ids, kingdom=_SERVER_KINGDOM):
-    """Put accounts on the shared list as accounts of ``guild_id``'s kingdom.
+    """Put accounts on the shared list as added in ``guild_id``, of that server's kingdom.
 
-    The list has no server column: the server only picks the stored kingdom, which is
-    what puts an account on that server's roster. ``kingdom=None`` stores none.
+    ``kingdom`` overrides the stored kingdom (``None`` stores none).
     """
     if kingdom is _SERVER_KINGDOM:
         kingdom = SERVER_KINGDOMS.get(guild_id)
@@ -193,6 +194,7 @@ async def register(handler, guild_id, owner, *player_ids, kingdom=_SERVER_KINGDO
     return await handler._player_registry_service.register_players(
         [{"player_id": pid, "player_name": f"Gov {pid}", "kingdom": stored} for pid in player_ids],
         added_by_user_id=owner,
+        added_in_guild_id=guild_id,
     )
 
 
@@ -243,11 +245,15 @@ async def test_member_self_registration_cap_and_lookup_results(db):
     over = field(embed, "Not added — limit reached (1)").value
     assert "up to 2 players yourself" in over and "`103`" in over
     assert "`abc`" in field(embed, "Invalid (1)").value
-    assert "Managers of servers set to kingdom `830` see them in their roster." in embed.description
+    assert "This server's managers can manage them in `/giftadmin roster`." in embed.description
+    assert "Servers set to kingdom `830` see them in their roster, read-only." in embed.description
     assert "You have added 1/2 players." in embed.description
-    # One list for every server: the account is redeemed for, and shows in its kingdom's roster.
+    # One list for every server: the account is redeemed for, belongs to the server it was
+    # added from and shows in its kingdom's roster.
     roster = await handler._player_registry_service.list_kingdom_roster(KINGDOM)
-    assert [(e.player_id, e.added_by_user_id, e.enabled) for e in roster] == [("101", MEMBER, True)]
+    assert [(e.player_id, e.added_by_user_id, e.added_in_guild_id, e.enabled) for e in roster] == [
+        ("101", MEMBER, GUILD, True)
+    ]
     assert await roster_ids(handler, OTHER_KINGDOM) == []
     assert await enabled_ids(handler) == ["101"]
 
@@ -357,26 +363,28 @@ async def test_addplayer_outside_a_server_is_denied(db):
 
 
 @pytest.mark.asyncio
-async def test_remove_is_denied_to_strangers_and_to_managers_of_other_kingdoms(db):
-    handler = make_handler(db)
+async def test_remove_is_denied_to_strangers_and_to_managers_of_other_servers(db):
+    # The third server typed the same kingdom in /settings: that is not enough.
+    handler = make_handler(db, kingdoms={GUILD: KINGDOM, OTHER_GUILD: OTHER_KINGDOM, NO_KINGDOM_GUILD: KINGDOM})
     await register(handler, GUILD, MEMBER, "301")
     await register(handler, GUILD, MEMBER, "302", kingdom=None)
 
     refused = [
-        (interaction(OTHER_MEMBER), "301"),  # a member of the account's kingdom who did not add it
-        (interaction(MANAGER, guild_id=OTHER_GUILD, manage=True), "301"),  # manages another kingdom's server
-        (interaction(MANAGER, guild_id=NO_KINGDOM_GUILD, manage=True), "301"),  # its server chose no kingdom
-        # An account without a stored kingdom belongs to no server's roster, and "no
-        # kingdom" on both sides is not a match.
-        (interaction(MANAGER, manage=True), "302"),
+        (interaction(OTHER_MEMBER), "301"),  # a member of the account's server who did not add it
+        (interaction(MANAGER, guild_id=OTHER_GUILD, manage=True), "301"),  # manages another server
+        (interaction(MANAGER, guild_id=NO_KINGDOM_GUILD, manage=True), "301"),  # same kingdom, other server
         (interaction(MANAGER, guild_id=NO_KINGDOM_GUILD, manage=True), "302"),
     ]
     for action, player_id in refused:
         reply = await ask_remove(handler, action, player_id)
         assert reply["embed"].title == "🔒 Not allowed" and reply["ephemeral"] is True
-        assert "that server's kingdom" in reply["embed"].description
+        assert "added in that server" in reply["embed"].description
         assert "view" not in reply
     assert await enabled_ids(handler) == ["301", "302"]
+
+    # The server it was added from manages it, with or without a stored kingdom.
+    prompt = await ask_remove(handler, interaction(MANAGER, manage=True), "302")
+    assert isinstance(prompt["view"], RemovePlayerConfirmView)
 
 
 @pytest.mark.asyncio
@@ -412,9 +420,8 @@ async def test_owner_removes_an_account_from_any_server_and_it_leaves_the_shared
 
 
 @pytest.mark.asyncio
-async def test_kingdom_managers_and_operators_remove_accounts_they_did_not_add(db):
-    kingdoms = dict(SERVER_KINGDOMS)
-    handler = make_handler(db, kingdoms=kingdoms)
+async def test_server_managers_and_operators_remove_accounts_they_did_not_add(db):
+    handler = make_handler(db)
     await register(handler, GUILD, MEMBER, "321", "322", "323")
 
     manager = interaction(MANAGER, manage=True)
@@ -424,7 +431,7 @@ async def test_kingdom_managers_and_operators_remove_accounts_they_did_not_add(d
     assert click.edit_original_response.call_args.kwargs["embed"].title == "✅ Player Removed"
     assert await enabled_ids(handler) == ["322", "323"]
 
-    # An operator needs neither Manage Server nor a server of the account's kingdom.
+    # An operator needs neither Manage Server nor the account's server.
     operator = interaction(OPERATOR, guild_id=OTHER_GUILD)
     prompt = await ask_remove(handler, operator, "322")
     click = interaction(OPERATOR, guild_id=OTHER_GUILD)
@@ -432,11 +439,10 @@ async def test_kingdom_managers_and_operators_remove_accounts_they_did_not_add(d
     assert click.edit_original_response.call_args.kwargs["embed"].title == "✅ Player Removed"
     assert await enabled_ids(handler) == ["323"]
 
-    # The confirm click checks again: the server moved to another kingdom in between.
+    # The confirm click checks again: the manager lost Manage Server in between.
     manager = interaction(MANAGER, manage=True)
     prompt = await ask_remove(handler, manager, "323")
-    kingdoms[GUILD] = OTHER_KINGDOM
-    click = interaction(MANAGER, manage=True)
+    click = interaction(MANAGER, manage=False)
     await prompt["view"].confirm_button.callback(click)
     assert click.response.sent[0]["embed"].title == "🔒 Not allowed"
     click.edit_original_response.assert_not_called()
@@ -447,7 +453,7 @@ async def test_kingdom_managers_and_operators_remove_accounts_they_did_not_add(d
 
 
 @pytest.mark.asyncio
-async def test_roster_is_for_managers_who_switch_any_account_of_their_kingdom(db):
+async def test_roster_is_for_managers_who_switch_the_accounts_of_their_server(db):
     handler = make_handler(db)
     await register(handler, GUILD, MEMBER, "401")
     await register(handler, GUILD, OTHER_MEMBER, "402")
@@ -463,7 +469,7 @@ async def test_roster_is_for_managers_who_switch_any_account_of_their_kingdom(db
     reply = manager.followup.sent[0]
     view = reply["view"]
     assert reply["ephemeral"] is True and isinstance(view, PlayerListPaginationView)
-    assert [e.player_id for e in view.roster] == ["401", "402"]  # this server's kingdom only
+    assert [e.player_id for e in view.roster] == ["401", "402"]  # this server's accounts only
     assert view.health_button in view.children and view.remove_button in view.children
     assert [o.value for o in view.status_select.options] == ["all", "enabled", "disabled"]
 
@@ -485,7 +491,7 @@ async def test_roster_is_for_managers_who_switch_any_account_of_their_kingdom(db
 
 
 @pytest.mark.asyncio
-async def test_an_open_roster_stops_managing_a_kingdom_the_server_no_longer_has(db):
+async def test_an_open_roster_checks_the_managers_rights_on_every_click(db):
     kingdoms = {GUILD: KINGDOM}
     handler = make_handler(db, kingdoms=kingdoms)
     await register(handler, GUILD, MEMBER, "421", "422")
@@ -493,15 +499,16 @@ async def test_an_open_roster_stops_managing_a_kingdom_the_server_no_longer_has(
     manager = interaction(MANAGER, manage=True)
     await handler._handle_list_players_slash(manager)
     view = manager.followup.sent[0]["view"]
+    # The server's kingdom does not decide who manages an account: its server does.
     kingdoms[GUILD] = OTHER_KINGDOM
 
-    # The panel still shows kingdom 830, but this server manages 795 now.
-    denied = interaction(MANAGER, manage=True)
+    # The manager lost Manage Server after opening the panel.
+    denied = interaction(MANAGER, manage=False)
     await view.toggle_button.callback(denied)
     assert denied.response.sent[0]["embed"].title == "🔒 Not allowed"
 
     health = RosterHealthView(handler, MANAGER, [SimpleNamespace(player_id="421"), SimpleNamespace(player_id="422")])
-    await health.disable_button.callback(interaction(MANAGER, manage=True))
+    await health.disable_button.callback(interaction(MANAGER, guild_id=OTHER_GUILD, manage=True))
     assert await enabled_ids(handler) == ["421", "422"]
 
     # The owner of an account may always switch it.
@@ -510,7 +517,7 @@ async def test_an_open_roster_stops_managing_a_kingdom_the_server_no_longer_has(
 
 
 @pytest.mark.asyncio
-async def test_roster_lists_the_accounts_of_the_servers_kingdom_whoever_added_them(db):
+async def test_roster_lists_the_servers_accounts_and_its_kingdoms_others_read_only(db):
     handler = make_handler(db, kingdoms={GUILD: KINGDOM, OTHER_GUILD: OTHER_KINGDOM, NO_KINGDOM_GUILD: KINGDOM})
     await register(handler, GUILD, MEMBER, "411")
     await register(handler, GUILD, MANAGER, "412")
@@ -528,29 +535,42 @@ async def test_roster_lists_the_accounts_of_the_servers_kingdom_whoever_added_th
     assert view.kingdom == "830"
     assert [(e.player_id, e.added_by_user_id) for e in view.roster] == [("411", MEMBER), ("412", MANAGER)]
     embed = view.build_embed()
-    assert embed.title == "📋 Kingdom 830 Gift-Code Roster"
+    assert embed.title == "📋 Server Gift-Code Roster"
     assert "2 total · 2 enabled · 0 disabled" in embed.description
-    assert "whoever added it" in embed.description
+    assert "added in this server" in embed.description
+    assert f"<@{MEMBER}>" in embed.description
 
-    # Every server set to the kingdom shows the same roster; another kingdom's server its own.
-    assert [e.player_id for e in (await roster_of(NO_KINGDOM_GUILD)).roster] == ["411", "412"]
+    # Another server set to the same kingdom sees these accounts, but cannot switch them
+    # and is not told who added them.
+    same_kingdom = await roster_of(NO_KINGDOM_GUILD)
+    assert [e.player_id for e in same_kingdom.roster] == ["411", "412"]
+    assert same_kingdom.selected_player.player_id == "411"
+    assert same_kingdom.toggle_button.disabled and same_kingdom.remove_button.disabled
+    embed = same_kingdom.build_embed()
+    # (412 is the viewing manager's own account, so it stays theirs to manage.)
+    assert "added in another server" in embed.description and f"<@{MEMBER}>" not in embed.description
     other = await roster_of(OTHER_GUILD)
     assert other.kingdom == "795"
     assert [(e.player_id, e.added_by_user_id) for e in other.roster] == [("413", MEMBER), ("414", OTHER_MEMBER)]
 
 
 @pytest.mark.asyncio
-async def test_roster_of_a_server_without_a_kingdom_asks_which_kingdom(db):
+async def test_roster_of_a_server_without_a_kingdom_lists_its_own_accounts(db):
     handler = make_handler(db)
     await register(handler, GUILD, MEMBER, "421")
 
     manager = interaction(MANAGER, guild_id=NO_KINGDOM_GUILD, manage=True)
     await handler._handle_list_players_slash(manager)
     reply = manager.followup.sent[0]
-    assert reply["embed"].title == "📋 Which Kingdom?"
+    assert reply["embed"].title == "📋 No Players Yet"
     assert reply["ephemeral"] is True and "view" not in reply
-    assert "Set it in `/settings`." in reply["embed"].description
-    assert "**My accounts** in `/gift`" in reply["embed"].description  # where one's own accounts are
+    assert "added in this server" in reply["embed"].description
+    assert "Set this server's kingdom in `/settings`" in reply["embed"].description
+
+    await register(handler, NO_KINGDOM_GUILD, MEMBER, "422", kingdom=KINGDOM)
+    again = interaction(MANAGER, guild_id=NO_KINGDOM_GUILD, manage=True)
+    await handler._handle_list_players_slash(again)
+    assert [e.player_id for e in again.followup.sent[0]["view"].roster] == ["422"]
 
     # A kingdom nobody registered an account of is a different, empty state.
     empty = interaction(MANAGER, guild_id=OTHER_GUILD, manage=True)
@@ -593,7 +613,7 @@ async def test_roster_kingdom_parameter_is_for_bot_operators_only(db):
 
 @pytest.mark.asyncio
 async def test_profiles_need_no_assignment_and_the_status_filter_narrows_the_roster(db):
-    # Rows as an older bot left them: nothing ties them to a server but the stored kingdom.
+    # Rows as an older bot left them: no server recorded, only the stored kingdom.
     with Session(db.engine) as session, session.begin():
         session.add_all([
             RegisteredPlayer(player_id="501", player_name="Legacy", kingdom="830", enabled=True, added_by_user_id=MEMBER),
@@ -607,6 +627,8 @@ async def test_profiles_need_no_assignment_and_the_status_filter_narrows_the_ros
     view = action.followup.sent[0]["view"]
     assert [e.player_id for e in view.roster] == ["501", "502"]
     assert "2 total · 1 enabled · 1 disabled" in view.build_embed().description
+    # No server recorded: only operators and the owner manage them.
+    assert view.toggle_button.disabled
     assert [o.value for o in view.status_select.options] == ["all", "enabled", "disabled"]
 
     view.status_select._values = ["disabled"]
@@ -616,8 +638,8 @@ async def test_profiles_need_no_assignment_and_the_status_filter_narrows_the_ros
     assert "**1 matches** · 2 total" in view.build_embed().description
     assert "Filter: **Disabled**" in view.build_embed().description
 
-    # An account without a stored kingdom is on no roster, but codes are redeemed for it
-    # and its owner still has it.
+    # An account without a stored kingdom or server is on no roster, but codes are
+    # redeemed for it and its owner still has it.
     assert await roster_ids(handler, None) == []
     assert await enabled_ids(handler) == ["501", "503"]
     owned = await handler._player_registry_service.list_owned_entries(MEMBER)
@@ -1159,3 +1181,108 @@ async def test_a_queued_re_run_whose_code_expired_is_closed_without_touching_its
     assert handler._gift_code_service.calls == [(981, "SHORT")]
     assert len(channel.sent) == 1
     channel.posted.edit.assert_not_awaited()
+
+
+# ------------------------------------------------------------ server limit
+
+
+@pytest.mark.asyncio
+async def test_a_server_holds_a_limited_number_of_accounts_its_members_add(db):
+    info = FakePlayerInfo()
+    handler = make_handler(db, info=info, server_limit=3)
+
+    manager = interaction(MANAGER, manage=True)
+    await handler._handle_add_player_slash(manager, "1001 1002 1003 1004 1005")
+
+    embed = manager.followup.sent[0]["embed"]
+    assert embed.title == "✅ Added 3 Player(s)"
+    over = field(embed, "Not added — server limit reached (2)").value
+    assert "`1004`" in over and "`1005`" in over and "3 accounts added by its members" in over
+    assert info.calls == ["1001", "1002", "1003"]  # no lookups for accounts that cannot be added
+    assert await handler._player_registry_service.count_server_accounts(GUILD) == 3
+
+    # Another server has its own room; the bot operator is not limited and not counted.
+    elsewhere = interaction(MANAGER, guild_id=OTHER_GUILD, manage=True)
+    await handler._handle_add_player_slash(elsewhere, "2001")
+    assert elsewhere.followup.sent[0]["embed"].title == "✅ Added 1 Player(s)"
+    operator = interaction(OPERATOR)
+    await handler._handle_add_player_slash(operator, "1006 1007")
+    assert operator.followup.sent[0]["embed"].title == "✅ Added 2 Player(s)"
+    assert await handler._player_registry_service.count_server_accounts(GUILD) == 3
+
+    # The roster shows how full the server is.
+    roster = interaction(MANAGER, manage=True)
+    await handler._handle_list_players_slash(roster)
+    assert "**3/3** accounts added by members" in roster.followup.sent[0]["view"].build_embed().description
+
+
+@pytest.mark.asyncio
+async def test_accounts_over_their_servers_limit_are_not_redeemed(db):
+    # Rows from before the limit: four members' accounts in one server, the earliest first.
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with Session(db.engine) as session, session.begin():
+        for index, player_id in enumerate(("504", "501", "503", "502")):
+            session.add(RegisteredPlayer(
+                player_id=player_id, enabled=True, added_by_user_id=MEMBER, added_in_guild_id=GUILD,
+                created_at=start + timedelta(days=index),
+            ))
+        session.add_all([
+            # Disabled accounts are not redeemed, so they take no place.
+            RegisteredPlayer(player_id="505", enabled=False, added_by_user_id=MEMBER, added_in_guild_id=GUILD,
+                             created_at=start - timedelta(days=1)),
+            RegisteredPlayer(player_id="600", enabled=True, added_by_user_id=OPERATOR, added_in_guild_id=GUILD,
+                             created_at=start + timedelta(days=9)),
+            RegisteredPlayer(player_id="700", enabled=True, added_by_user_id=MEMBER, added_in_guild_id=OTHER_GUILD,
+                             created_at=start + timedelta(days=9)),
+            RegisteredPlayer(player_id="800", enabled=True, added_by_user_id=MEMBER, created_at=start),
+        ])
+    handler = make_handler(db, server_limit=2)
+
+    # The two earliest enabled accounts fill GUILD's places; the operator's account,
+    # another server's and one without a recorded server are not limited.
+    assert sorted(await enabled_ids(handler)) == ["501", "504", "600", "700", "800"]
+    assert await enabled_ids(make_handler(db)) == ["501", "502", "503", "504", "600", "700", "800"]
+
+
+@pytest.mark.asyncio
+async def test_an_alliance_import_switches_back_on_only_the_accounts_its_server_manages(db):
+    handler = make_handler(db)
+    await register(handler, GUILD, MEMBER, "1101")
+    await register(handler, OTHER_GUILD, OTHER_MEMBER, "1102")
+    await handler._player_registry_service.set_players_enabled(["1101", "1102"], False)
+
+    outcome = await handler._player_registry_service.register_players(
+        [{"player_id": "1101"}, {"player_id": "1102"}],
+        added_by_user_id=MANAGER,
+        added_in_guild_id=GUILD,
+        enable_existing=True,
+    )
+
+    assert outcome.reenabled == ["1101"]
+    assert await enabled_ids(handler) == ["1101"]
+    assert (await handler._player_registry_service.get_entry("1102")).added_in_guild_id == OTHER_GUILD
+
+
+@pytest.mark.asyncio
+async def test_a_manager_runs_a_finished_code_again_at_most_once_an_hour(db):
+    handler = make_handler(db)
+    handler._ensure_pending_worker = lambda: None
+    await register(handler, GUILD, MEMBER, "1201")
+    add_code(db, 21, "AGAIN", status="completed")
+    await handler._gift_code_service.mark_gift_code_completed(21)
+
+    first = interaction(MANAGER, manage=True)
+    await handler._handle_enter_code(first, "AGAIN")
+    assert first.followup.sent[0]["embed"].title == "🎁 Running the Code Again"
+    await handler._gift_code_service.mark_gift_code_completed(21)
+
+    second = interaction(MANAGER, guild_id=OTHER_GUILD, manage=True)
+    await handler._handle_enter_code(second, "AGAIN")
+    reply = second.followup.sent[0]["embed"]
+    assert reply.title == "⏳ Ran Recently" and "less than an hour ago" in reply.description
+    assert pending_codes(db) == []
+
+    # Operators are not limited.
+    operator = interaction(OPERATOR)
+    await handler._handle_enter_code(operator, "AGAIN")
+    assert operator.followup.sent[0]["embed"].title == "🎁 Running the Code Again"

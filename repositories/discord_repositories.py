@@ -431,6 +431,7 @@ class RegisteredPlayerRepository:
                     castle_level=row.get("castle_level"),
                     enabled=row.get("enabled") is not False,
                     added_by_user_id=row["added_by_user_id"],
+                    added_in_guild_id=row.get("added_in_guild_id"),
                 )
                 _set_avatar(player, row.get("avatar_url"))
                 self._session.add(player)
@@ -488,6 +489,32 @@ class RegisteredPlayerRepository:
             .order_by(RegisteredPlayer.player_id)
         )
         return list(result.scalars().all())
+
+    async def list_server_roster(self, kingdom: Optional[str], guild_id: Optional[int]) -> list[RegisteredPlayer]:
+        """A server's roster: the profiles added in it plus every profile of its kingdom."""
+        conditions = []
+        if kingdom is not None:
+            conditions.append(RegisteredPlayer.kingdom == str(kingdom))
+        if guild_id is not None:
+            conditions.append(RegisteredPlayer.added_in_guild_id == guild_id)
+        if not conditions:
+            return []
+        result = await self._session.execute(
+            select(RegisteredPlayer).where(or_(*conditions)).order_by(RegisteredPlayer.player_id)
+        )
+        return list(result.scalars().all())
+
+    async def count_added_in_guild(self, guild_id: int, *, excluding_owners: Sequence[int] = ()) -> int:
+        """Profiles added in one server, leaving out those ``excluding_owners`` added."""
+        query = (
+            select(func.count())
+            .select_from(RegisteredPlayer)
+            .where(RegisteredPlayer.added_in_guild_id == guild_id)
+        )
+        if excluding_owners:
+            query = query.where(RegisteredPlayer.added_by_user_id.not_in(list(excluding_owners)))
+        result = await self._session.execute(query)
+        return int(result.scalar_one())
 
     async def list_owned(self, added_by_user_id: int) -> list[RegisteredPlayer]:
         """The profiles one Discord user added."""

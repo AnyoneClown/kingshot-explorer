@@ -8,8 +8,10 @@ import httpx
 import jwt
 import pytest
 
-from api.app import create_app
+from api.app import RateLimiter, create_app
 from api.auth import ADMIN, USER, AuthSettings, DiscordAuth, SignInFailed
+from db.models import User
+from tests.sqlite_helpers import SqliteDb
 
 SITE = "https://kingshot.anyoneclown.com"
 OWNER, MEMBER = 284700000000000001, 284700000000000002
@@ -217,8 +219,10 @@ async def test_a_refusal_or_a_strange_answer_from_discord_does_not_sign_in():
 # --- the same through HTTP --------------------------------------------------------------
 
 
-def client_for(auth: DiscordAuth, *, host="kingshot.anyoneclown.com", address="172.18.0.2", site_dir=None):
-    app = create_app(db=object(), auth=auth, site_dir=site_dir)
+def client_for(
+    auth: DiscordAuth, *, host="kingshot.anyoneclown.com", address="172.18.0.2", site_dir=None, db=None, limiter=None
+):
+    app = create_app(db=db or object(), auth=auth, site_dir=site_dir, limiter=limiter)
     transport = httpx.ASGITransport(app=app, client=(address, 50000))
     scheme = "http" if host in ("localhost", "127.0.0.1") else "https"
     return httpx.AsyncClient(transport=transport, base_url=f"{scheme}://{host}")
@@ -341,3 +345,79 @@ async def test_the_development_user_is_off_once_discord_sign_in_is_configured():
         response = await client.get("/api/me")
 
     assert response.status_code == 401
+
+
+# --- who may come in, and how often -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_only_accounts_the_bot_knows_can_sign_in_and_operators_always_can():
+    db = SqliteDb()
+
+    async def sign_in(identity):
+        async with client_for(auth_with(Discord(identity=identity)), db=db) as client:
+            start = await client.get("/auth/login")
+            back = await client.get("/auth/callback", params={"code": "c", "state": state_of(start.headers["location"])})
+            return back.headers["location"], (await client.get("/api/me")).status_code
+
+    member = {"id": str(MEMBER), "username": "member"}
+    assert await sign_in(member) == ("/?signin=unknown", 401)
+    async with db.session() as session:
+        session.add(User(id=MEMBER, username="member"))
+    assert await sign_in(member) == ("/", 200)
+    # An operator needs no history with the bot.
+    assert await sign_in({"id": str(OWNER), "username": "owner"}) == ("/", 200)
+
+
+@pytest.mark.asyncio
+async def test_a_banned_account_cannot_sign_in_and_its_session_stops_working():
+    assert AuthSettings.from_env({"BANNED_PLAYERS": f"{MEMBER}, x"}).banned_ids == {MEMBER}
+    before = auth_with()
+    session = before.issue_session(before.user(MEMBER, "Member"))
+    banned = auth_with(banned_ids=frozenset({MEMBER}))
+    address, waiting = banned.begin("/")
+
+    with pytest.raises(SignInFailed, match="refused"):
+        await banned.finish(code="c", state=state_of(address), cookie=waiting)
+    assert before.read_session(session) is not None and banned.read_session(session) is None
+
+
+@pytest.mark.asyncio
+async def test_a_visitor_who_asks_too_fast_waits_but_pictures_and_others_are_not_held_up():
+    clock = [0.0]
+    limiter = RateLimiter(burst=3, per_second=1.0, clock=lambda: clock[0])
+    auth = auth_with()
+    async with client_for(auth, limiter=limiter) as client:
+        client.cookies.set("__Host-session", auth.issue_session(auth.user(MEMBER, "Member")))
+        answers = [(await client.get("/api/me")).status_code for _ in range(4)]
+        held = await client.get("/api/me")
+        pictures = {(await client.get(f"/api/players/{n}/photo")).status_code for n in range(10)}
+        client.cookies.clear()
+        stranger = await client.get("/api/me")
+        clock[0] = 2.0
+        client.cookies.set("__Host-session", auth.issue_session(auth.user(MEMBER, "Member")))
+        later = await client.get("/api/me")
+
+    assert answers == [200, 200, 200, 429]
+    assert held.status_code == 429 and held.headers["retry-after"] == "1"
+    assert held.json() == {"error": "Too many requests. Wait a few seconds."}
+    assert 429 not in pictures
+    assert stranger.status_code == 401
+    assert later.status_code == 200
+
+
+def test_the_rate_limiter_forgets_the_least_recent_visitors():
+    limiter = RateLimiter(burst=1, per_second=0.001, max_visitors=2, clock=lambda: 0.0)
+    assert limiter.wait("a") == 0 and limiter.wait("b") == 0 and limiter.wait("c") == 0
+    assert limiter.wait("c") > 0
+    # "a" was forgotten, so it starts with a full bucket again.
+    assert limiter.wait("a") == 0
+
+
+@pytest.mark.asyncio
+async def test_https_responses_tell_browsers_to_stay_on_https():
+    async with client_for(auth_with()) as client:
+        response = await client.get("/healthz")
+    assert response.headers["strict-transport-security"] == "max-age=31536000"
+    async with client_for(auth_with(public_url="http://localhost:8100"), host="localhost") as client:
+        assert "strict-transport-security" not in (await client.get("/healthz")).headers

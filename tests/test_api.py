@@ -1,5 +1,6 @@
 """What the web API answers, over a small database with known contents."""
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -385,7 +386,7 @@ async def test_answers_are_never_cached_and_unknown_changes_are_refused(api):
 @pytest.mark.asyncio
 async def test_a_database_failure_is_reported_without_details():
     class Broken:
-        def session(self):
+        def read_session(self):
             from sqlalchemy.exc import OperationalError
 
             raise OperationalError("SELECT secret", {}, Exception("password=hunter2"))
@@ -613,3 +614,32 @@ async def test_unknown_api_addresses_do_not_fall_through_to_the_page(site):
     assert response.status_code == 404
     assert response.json() == {"error": "Not found"}
     assert (await site.get("/api/players")).status_code == 401
+
+
+def test_a_reminder_posted_without_a_ping_lists_no_mentions():
+    from api.queries import _roles
+
+    assert _roles('["nobody"]') == []
+    assert _roles('["R4", "everyone"]') == ["R4", "everyone"]
+
+
+@pytest.mark.asyncio
+async def test_a_read_on_a_dead_connection_is_tried_once_more():
+    from sqlalchemy.exc import DBAPIError
+
+    db = database()
+    await seed(db)
+    tries = []
+
+    @asynccontextmanager
+    async def flaky():
+        tries.append(1)
+        if len(tries) == 1:
+            raise DBAPIError("SELECT 1", None, ConnectionResetError("gone"), connection_invalidated=True)
+        async with db.session() as session:
+            yield session
+
+    db.read_session = flaky
+    async with client(db, ANNA) as browser:
+        response = await browser.get("/api/codes")
+    assert response.status_code == 200 and len(tries) == 2

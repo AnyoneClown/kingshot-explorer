@@ -96,3 +96,85 @@ async def test_asyncpg_connections_get_connect_and_statement_timeouts(monkeypatc
     # A half-open connection must fail the statement, not stall its caller for ~15 minutes.
     assert captured["timeout"] == DB_CONNECT_TIMEOUT_SECONDS
     assert captured["command_timeout"] == DB_COMMAND_TIMEOUT_SECONDS
+
+
+def test_cloud_connections_verify_the_certificate_and_local_ones_stay_plain():
+    import ssl
+
+    from db.session import tls_context
+
+    cloud = tls_context("cockroachdb+asyncpg://bot:pw@free-tier.aws-eu-central-1.cockroachlabs.cloud:26257/db")
+    assert cloud.verify_mode == ssl.CERT_REQUIRED and cloud.check_hostname
+    assert tls_context("cockroachdb+asyncpg://bot:pw@localhost:26257/db") is None
+    # A URL that says how to connect is left alone.
+    assert tls_context("cockroachdb+asyncpg://bot:pw@db.example:26257/db?ssl=disable") is None
+
+
+@pytest.mark.asyncio
+async def test_asyncpg_gets_the_verifying_tls_context_for_a_cloud_database(monkeypatch):
+    import asyncpg
+
+    captured = {}
+
+    async def fake_connect(*args, **kwargs):
+        captured.update(kwargs)
+        raise _ConnectCaptured()
+
+    monkeypatch.setattr(asyncpg, "connect", fake_connect)
+    manager = DatabaseManager("cockroachdb+asyncpg://bot:pw@cluster.cockroachlabs.cloud:26257/db")
+    try:
+        for engine in (manager.engine, manager.read_engine):
+            captured.clear()
+            with pytest.raises(_ConnectCaptured):
+                async with engine.connect():
+                    pass
+            assert captured["ssl"].check_hostname
+    finally:
+        await manager.close()
+
+
+def _dead_connection():
+    from sqlalchemy.exc import DBAPIError
+
+    return DBAPIError("SELECT 1", None, ConnectionResetError("gone"), connection_invalidated=True)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_found_dead_is_retried_but_a_lost_commit_is_not(monkeypatch):
+    from sqlalchemy.exc import DBAPIError
+
+    monkeypatch.setattr("db.session.asyncio.sleep", lambda delay: _no_wait())
+    manager = DatabaseManager("postgresql+asyncpg://user:pass@localhost/db")
+    calls = []
+
+    async def operation(session):
+        calls.append("run")
+        if len(calls) == 1:
+            raise _dead_connection()
+        return "saved"
+
+    @asynccontextmanager
+    async def session():
+        yield RecordingSession([])
+
+    manager.session = session
+    assert await manager.run_in_transaction(operation) == "saved" and calls == ["run", "run"]
+
+    @asynccontextmanager
+    async def commit_fails():
+        yield RecordingSession([])
+        raise _dead_connection()
+
+    manager.session = commit_fails
+    calls.clear()
+    with pytest.raises(DBAPIError):
+        await manager.run_in_transaction(lambda session: _record(calls))
+    assert calls == ["run"]
+
+
+async def _no_wait():
+    return None
+
+
+async def _record(calls):
+    calls.append("run")

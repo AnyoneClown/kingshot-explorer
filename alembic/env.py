@@ -14,7 +14,10 @@ load_dotenv()
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 # Import models for autogenerate support
+import certifi  # noqa: E402
+
 from db.models import Base  # noqa: E402
+from db.session import verifies_tls  # noqa: E402
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -79,10 +82,14 @@ def run_migrations_online() -> None:
         url = url.replace("cockroachdb+asyncpg://", "cockroachdb://")
         config.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
 
+    # Verify the server's certificate and name, as the bot does (db.session.tls_context);
+    # libpq's default only encrypts.
+    connect_args = {"sslmode": "verify-full", "sslrootcert": certifi.where()} if url and verifies_tls(url) else {}
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
 
     with connectable.connect() as connection:

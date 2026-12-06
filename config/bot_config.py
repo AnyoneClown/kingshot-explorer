@@ -62,8 +62,10 @@ class BotConfig:
     # Legacy global announcement channels for gift-code summaries. Servers can set
     # their own channel in /settings; these remain as a fallback for operators.
     auto_redeem_channels: set = None
-    # Gift-code roster limits per Discord server.
+    # Gift-code roster limits: accounts one member may add, and accounts members may add
+    # per Discord server (the bot operators' own additions are not counted; 0: no limit).
     max_self_registered_players: int = 3
+    max_players_per_server: int = 500
     llm_timeout_seconds: float = 30.0
     # Stored translation text is deleted after this many days (0 keeps it forever).
     translation_log_retention_days: int = 30
@@ -107,6 +109,8 @@ class BotConfig:
         self.max_chat_response_chars = min(self.max_chat_response_chars, 2000)
         if self.max_self_registered_players < 0:
             raise ValueError("MAX_SELF_REGISTERED_PLAYERS must be >= 0")
+        if self.max_players_per_server < 0:
+            raise ValueError("MAX_PLAYERS_PER_SERVER must be >= 0")
         if self.llm_timeout_seconds <= 0:
             raise ValueError("LLM_TIMEOUT_SECONDS must be > 0")
         if self.translation_log_retention_days < 0:
@@ -212,6 +216,7 @@ class BotConfig:
             banned_players=banned_players,
             auto_redeem_channels=auto_redeem_channels,
             max_self_registered_players=_env_int("MAX_SELF_REGISTERED_PLAYERS", 3),
+            max_players_per_server=_env_int("MAX_PLAYERS_PER_SERVER", 500),
             llm_timeout_seconds=_env_float("LLM_TIMEOUT_SECONDS", 30),
             translation_log_retention_days=_env_int("TRANSLATION_LOG_RETENTION_DAYS", 30),
             chat_user_cooldown_seconds=_env_float("CHAT_USER_COOLDOWN_SECONDS", 10),

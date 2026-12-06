@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,7 +17,7 @@ from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from pydantic import BaseModel
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api import actions, images, queries
@@ -68,6 +70,47 @@ LOCAL_ADDRESSES = frozenset({"127.0.0.1", "::1"})
 # Open to anyone: says only that the process is up, for the container's health check.
 HEALTH_PATH = "/healthz"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Browsers keep to HTTPS for a year once they have seen the site over it.
+STRICT_TRANSPORT = "max-age=31536000"
+# The deepest page of a list: past it, narrow the list with a filter instead.
+MAX_OFFSET = 10_000
+# Pictures are files a page asks for by the dozen and the browser caches: not rate limited.
+PICTURE_PATH = re.compile(r"^/api/(players/[^/]+/photo|users/[^/]+/avatar|servers/[^/]+/icon)$")
+
+
+class RateLimiter:
+    """A token bucket per visitor: ``burst`` requests at once, then ``per_second`` on average.
+
+    Enough for anyone reading the site, too little to copy it out page by page. Buckets are
+    kept in memory (one process serves the site) for the ``max_visitors`` most recent visitors.
+    """
+
+    def __init__(self, burst: int = 60, per_second: float = 2.0, max_visitors: int = 10_000, clock=time.monotonic):
+        self.burst, self.per_second, self.max_visitors, self._clock = burst, per_second, max_visitors, clock
+        self._buckets: dict[str, tuple[float, float]] = {}
+
+    def wait(self, visitor: str) -> float:
+        """0 when the request may go ahead; otherwise the seconds until it may."""
+        now = self._clock()
+        tokens, last = self._buckets.pop(visitor, (float(self.burst), now))
+        tokens = min(float(self.burst), tokens + (now - last) * self.per_second)
+        allowed = tokens >= 1
+        self._buckets[visitor] = (tokens - 1 if allowed else tokens, now)
+        while len(self._buckets) > self.max_visitors:
+            # The least recently seen visitor; a dict keeps the order of insertion.
+            self._buckets.pop(next(iter(self._buckets)))
+        return 0.0 if allowed else (1 - tokens) / self.per_second
+
+
+def _visitor(request: Request) -> str:
+    """Who a request counts against: a signed-in account, or the address it came from."""
+    user = getattr(request.state, "user", None)
+    if user is not None:
+        return f"user:{user.id}"
+    # Behind the Cloudflare tunnel every request comes from cloudflared on this machine;
+    # Cloudflare names the real address (only the tunnel can reach the port).
+    address = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "")
+    return f"address:{address}"
 
 
 def _made_on_this_machine(request: Request) -> bool:
@@ -101,9 +144,20 @@ def admin_only(request: Request) -> SiteUser:
 
 
 async def _read(request: Request, load):
-    """Run one read against the database; what it does not find is a 404."""
-    async with request.app.state.db.session() as session:
-        value = await load(session)
+    """Run one read against the database; what it does not find is a 404.
+
+    Reads use the autocommit pool (``DatabaseManager.read_session``) and are tried once more
+    when the connection they got turns out to be dead.
+    """
+    db = request.app.state.db
+    for last_try in (False, True):
+        try:
+            async with db.read_session() as session:
+                value = await load(session)
+            break
+        except DBAPIError as error:
+            if last_try or not error.connection_invalidated:
+                raise
     return _found(value)
 
 
@@ -119,6 +173,10 @@ def _id(value: str) -> int:
 
 def _page_size(limit: int) -> int:
     return min(max(limit, 1), 200)
+
+
+def _offset(offset: int) -> int:
+    return min(max(offset, 0), MAX_OFFSET)
 
 
 def _private(request: Request) -> bool:
@@ -171,7 +229,7 @@ async def players(
             state=state,
             sort=sort,
             limit=_page_size(limit),
-            offset=max(offset, 0),
+            offset=_offset(offset),
             private=private,
         ),
     )
@@ -219,7 +277,7 @@ async def redemptions(
             result=result,
             error=error[:100],
             limit=_page_size(limit),
-            offset=max(offset, 0),
+            offset=_offset(offset),
             private=private,
         ),
     )
@@ -313,11 +371,12 @@ def create_app(
     auth: DiscordAuth | None = None,
     site_dir: Path | None = DEFAULT_SITE_DIR,
     pictures: images.PictureFiles | None = None,
+    limiter: RateLimiter | None = None,
 ) -> FastAPI:
     """Build the application.
 
-    ``db``, ``auth`` and ``pictures`` are given by tests; left out, they come from the environment
-    (``COCKROACHDB_URL`` and the settings in docs/web.md).
+    ``db``, ``auth``, ``pictures`` and ``limiter`` are given by tests; left out, they come from the
+    environment (``COCKROACHDB_URL`` and the settings in docs/web.md) or the defaults.
     """
     load_dotenv()
     # Does nothing when logging is already set up (the bot's process, tests).
@@ -344,6 +403,7 @@ def create_app(
     # The folder the bot fills (PICTURES_DIR); the site only reads it.
     app.state.pictures = pictures or images.PictureFiles()
     auth = auth or DiscordAuth(AuthSettings.from_env(dict(os.environ)))
+    limiter = limiter or RateLimiter()
     settings = auth.settings
     if not settings.configured:
         logger.warning(
@@ -369,8 +429,21 @@ def create_app(
         if request.state.user is None and _made_on_this_machine(request):
             request.state.user = auth.dev_user()
 
-        response = await call_next(request)
+        if path.startswith(("/api/", "/auth/")) and not PICTURE_PATH.match(path):
+            wait = limiter.wait(_visitor(request))
+            if wait:
+                response = JSONResponse(
+                    {"error": "Too many requests. Wait a few seconds."},
+                    429,
+                    headers={"Retry-After": str(max(1, round(wait)))},
+                )
+            else:
+                response = await call_next(request)
+        else:
+            response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
+        if settings.secure:
+            response.headers["Strict-Transport-Security"] = STRICT_TRANSPORT
         if path.startswith("/assets/") and response.status_code == 200:
             # File names carry a hash of their content.
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
@@ -418,6 +491,17 @@ def create_app(
         except SignInFailed as failure:
             # The page explains the code in words (web/src/components/SignIn.tsx).
             return back_to_site(f"/?signin={failure}")
+        if not user.is_admin:
+            # The site is for people who use the bot: an account it has never met stays out.
+            try:
+                async with request.app.state.db.read_session() as session:
+                    known = await queries.is_known_user(session, user.id)
+            except SQLAlchemyError as error:
+                logger.error("Could not check a sign-in against the database: %s", type(error).__name__)
+                return back_to_site("/?signin=busy")
+            if not known:
+                logger.info("Sign-in refused, unknown to the bot: %s (%s)", user.id, user.name)
+                return back_to_site("/?signin=unknown")
         logger.info("Signed in: %s (%s) as %s", user.id, user.name, user.role)
         response = back_to_site(landing)
         cookie(response, auth.session_cookie, auth.issue_session(user), max_age=settings.session_days * 86400)

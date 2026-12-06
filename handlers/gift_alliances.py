@@ -870,12 +870,20 @@ class GiftAlliancesMixin:
                 outcome = await self._player_registry_service.register_players(
                     roster.profiles,
                     added_by_user_id=interaction.user.id,
+                    added_in_guild_id=interaction_guild_id(interaction),
                     enable_existing=True,
                 )
             name = alliance_name(payload) or roster.alliance_name or alliance_label or f"Alliance {aid}"
             catching_up = bool(outcome.added) and await self._catch_up_new_accounts() > 0
             await interaction.followup.send(
-                embed=self._build_alliance_import_embed(roster, outcome, name=name, kid=kid, catching_up=catching_up)
+                embed=self._build_alliance_import_embed(
+                    roster,
+                    outcome,
+                    name=name,
+                    kid=kid,
+                    catching_up=catching_up,
+                    server_limit=getattr(self._player_registry_service, "server_limit", None),
+                )
             )
 
         except Exception as e:
@@ -1002,13 +1010,20 @@ class GiftAlliancesMixin:
 
     @staticmethod
     def _build_alliance_import_embed(
-        roster: AllianceRoster, outcome: RegistrationOutcome, *, name: str, kid: int, catching_up: bool
+        roster: AllianceRoster,
+        outcome: RegistrationOutcome,
+        *,
+        name: str,
+        kid: int,
+        catching_up: bool,
+        server_limit: int | None = None,
     ) -> discord.Embed:
         """The result of ``/giftadmin import``: who was added, who was there, who was skipped."""
         safe_name = discord.utils.escape_markdown(str(name))[:100]
         description = (
             f"Roster imported from **{safe_name}** in kingdom `{kid}`.\n"
-            f"Managers of servers set to kingdom `{kid}` see these players in `/giftadmin roster`."
+            "This server's managers manage the new players in `/giftadmin roster`; "
+            f"servers set to kingdom `{kid}` see them there read-only."
         )
         if catching_up:
             description += "\nThe codes active right now are being redeemed for the new accounts too."
@@ -1040,6 +1055,16 @@ class GiftAlliancesMixin:
             embed.add_field(
                 name=f"Already on the list ({len(outcome.already_registered)})",
                 value=f"Kept as they are{reenabled}.",
+                inline=False,
+            )
+        over_server_limit = getattr(outcome, "over_server_limit", None) or []
+        if over_server_limit:
+            embed.add_field(
+                name=f"Not added — server limit reached ({len(over_server_limit)})",
+                value=(
+                    f"A server can hold {server_limit} accounts added by its members. "
+                    "Remove accounts in `/giftadmin roster` to make room, then import again."
+                ),
                 inline=False,
             )
         if roster.skipped:

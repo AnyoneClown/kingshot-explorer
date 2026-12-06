@@ -7,7 +7,7 @@ Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 import logging
 import time
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, List, Sequence
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Sequence
 
 import discord
 
@@ -137,6 +137,8 @@ class GiftMembersMixin:
     SUBMIT_MAX_PER_HOUR = 40
     # An entered code is checked with at most this many accounts before it is queued.
     PROBE_ACCOUNTS = 3
+    # How often a server manager may run a finished code again (operators: any time).
+    MANAGER_RERUN_INTERVAL_SECONDS = 3600
     MY_ACCOUNTS_CODES = 3
     MY_ACCOUNTS_LISTED = 10
     ACTIVE_CODES_LISTED = 20
@@ -623,6 +625,22 @@ class GiftMembersMixin:
                 EmbedColors.SUCCESS,
             )
             return
+        key = CodeJobGuard.key(gift_code)
+        is_operator = self._access.is_super_admin(interaction.user.id)
+        last_rerun = self._last_manager_rerun.get(key)
+        if not is_operator and last_rerun is not None:
+            wait = self.MANAGER_RERUN_INTERVAL_SECONDS - (time.monotonic() - last_rerun)
+            if wait > 0:
+                # Every server shares one queue: one manager re-running codes over and
+                # over would hold up new codes for everyone else.
+                await reply(
+                    "⏳ Ran Recently",
+                    f"`{safe_code}` was run again less than an hour ago. "
+                    f"Try again in about {max(1, round(wait / 60))} minute(s).",
+                    EmbedColors.WARNING,
+                )
+                return
+
         if self._closing or not await self._reopen_code(code_row):
             await reply(
                 "⚠️ Could Not Run the Code Again",
@@ -630,10 +648,11 @@ class GiftMembersMixin:
                 EmbedColors.WARNING,
             )
             return
-        key = CodeJobGuard.key(gift_code)
         # The first pass also retries accounts whose earlier failure looked final (a
         # fixed Governor ID, a Town Center that has grown since).
         self._retry_failed.add(key)
+        if not is_operator:
+            self._last_manager_rerun[key] = time.monotonic()
         self._rerun_guilds.setdefault(key, set()).add(guild_id)
         channel_id = await self._gift_channel_id(guild_id)
         if channel_id:
@@ -663,8 +682,14 @@ class GiftMembersMixin:
 
     # --------------------------------------------------------------- rosters
 
-    def _build_player_lines(self, players: Sequence[Any]) -> List[str]:
-        """Format bounded, labeled player rows; missing data stays unavailable."""
+    def _build_player_lines(
+        self, players: Sequence[Any], *, show_owner: Optional[Callable[[Any], bool]] = None
+    ) -> List[str]:
+        """Format bounded, labeled player rows; missing data stays unavailable.
+
+        ``show_owner`` decides per row whether the member who added it is named; the
+        other rows are marked as added in another server (the roster's read-only rows).
+        """
         lines = []
         for player in players:
             status = "Enabled" if player.enabled else "Disabled"
@@ -673,7 +698,10 @@ class GiftMembersMixin:
             castle = getattr(player, "castle_level", None)
             castle = "Unavailable" if castle in (None, "") else castle
             owner = getattr(player, "added_by_user_id", None)
-            owner_text = f" · added by <@{owner}>" if owner else ""
+            if show_owner is not None and not show_owner(player):
+                owner_text = " · added in another server"
+            else:
+                owner_text = f" · added by <@{owner}>" if owner else ""
             lines.append(
                 f"**{name}** · `{player.player_id}` · {status}\nKingdom: {kingdom} · Castle: {castle}{owner_text}"
             )

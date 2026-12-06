@@ -2,17 +2,23 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import discord
 import pytest
 
-from handlers.event_handler import EventHandler, EventListView, parse_event_time, when_label
+from handlers.event_handler import NO_PING, EventHandler, EventListView, format_targets, parse_event_time, when_label
 from handlers.permissions import AccessPolicy
 from services.event_scheduler_service import EventSchedulerService
 
 
-def interaction(user_id=7, channel_id=123, custom_id=""):
+# What a member who may ping everyone has in the channel; Discord sends it with every interaction.
+CAN_PING = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
+
+
+def interaction(user_id=7, channel_id=123, custom_id="", permissions=CAN_PING):
     return SimpleNamespace(
         user=SimpleNamespace(id=user_id),
         channel_id=channel_id,
+        permissions=permissions,
         data={"custom_id": custom_id},
         response=SimpleNamespace(
             is_done=Mock(return_value=False),
@@ -489,3 +495,77 @@ async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(m
     assert edited["attachments"] == [] and edited["embed"].image.url is None
     assert edited["embed"].title == "Reminder #3"
     assert [field.inline for field in edited["embed"].fields[:3]] == [False, False, False]
+
+
+async def _preview(handler, author, *, event=None):
+    """Submit the reminder form as ``author``; return the preview's view and embed."""
+    await handler._show_preview(author, "2099-01-01", "18:30", "Bear Trap", None, "UTC", event=event)
+    sent = author.response.send_message.call_args.kwargs
+    return sent.get("view"), sent["embed"]
+
+
+@pytest.mark.asyncio
+async def test_a_manager_who_cannot_ping_everyone_saves_a_reminder_without_a_ping():
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    quiet = discord.Permissions(view_channel=True, send_messages=True)
+    preview, embed = await _preview(handler, interaction(permissions=quiet))
+    assert preview.event.role_names == [NO_PING]
+    assert "without a ping" in embed.description
+    assert "can't mention @everyone" in next(field.value for field in embed.fields if field.name == "⚠️ No ping")
+
+    await preview.save.callback(interaction(permissions=quiet))
+    (saved,) = await service.get_events_for_channel(123)
+    assert saved.role_names == [NO_PING] and format_targets(saved.role_names) == "nobody (posted without a ping)"
+    mentions, allowed, missing = handler._resolve_mentions(None, saved.role_names)
+    assert (mentions, allowed.everyone, allowed.roles, missing) == ("", False, False, [])
+
+    # Who may ping everyone gets the usual @everyone reminder.
+    preview, embed = await _preview(handler, interaction())
+    assert preview.event.role_names == ["everyone"] and "will ping @everyone" in embed.description
+
+
+@pytest.mark.asyncio
+async def test_a_manager_cannot_schedule_posts_where_they_cannot_write():
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    read_only = interaction(permissions=discord.Permissions(view_channel=True, mention_everyone=True))
+    preview, embed = await _preview(handler, read_only)
+    assert preview is None and "can't post in this channel" in embed.description
+
+    # Losing the right between the preview and Save stops the save.
+    preview, _ = await _preview(handler, interaction())
+    demoted = interaction(permissions=discord.Permissions(view_channel=True, send_messages=True))
+    await preview.save.callback(demoted)
+    assert "permissions in this channel changed" in demoted.response.send_message.call_args.kwargs["embed"].description
+    assert await service.get_events_for_channel(123) == []
+
+
+@pytest.mark.asyncio
+async def test_an_editor_who_cannot_ping_turns_the_ping_off_only_after_seeing_it():
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    await service.schedule_event(123, datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc), ["everyone"], "Old")
+    (event,) = await service.get_events_for_channel(123)
+    quiet = discord.Permissions(view_channel=True, send_messages=True)
+    preview, embed = await _preview(handler, interaction(permissions=quiet), event=event)
+    assert preview.event.role_names == [NO_PING]
+    assert "saving turns that ping off" in next(field.value for field in embed.fields if field.name == "⚠️ No ping")
+
+    await preview.save.callback(interaction(permissions=quiet))
+    (edited,) = await service.get_events_for_channel(123)
+    assert edited.id == event.id and edited.message == "Bear Trap" and edited.role_names == [NO_PING]
+
+
+@pytest.mark.asyncio
+async def test_mentionable_roles_stay_pinged_for_editors_without_the_everyone_right():
+    handler = EventHandler(EventSchedulerService(), Mock(), {7})
+    guild = SimpleNamespace(roles=[
+        SimpleNamespace(id=1, name="R4", mentionable=True, is_default=lambda: False),
+        SimpleNamespace(id=2, name="Officers", mentionable=False, is_default=lambda: False),
+    ])
+    editor = interaction(permissions=discord.Permissions(view_channel=True, send_messages=True))
+    editor.guild = guild
+    assert handler._author_targets(editor, ["R4", "Officers", "@here"]) == (None, ["R4"], ["Officers", "@here"])
+    editor.permissions = CAN_PING
+    assert handler._author_targets(editor, ["R4", "Officers", "@here"]) == (None, ["R4", "Officers", "@here"], [])

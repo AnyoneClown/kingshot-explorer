@@ -59,8 +59,10 @@ class FakeRegistryService:
         }
 
     async def register_players(self, profiles, **kwargs):
-        # An import has no cap: neither a server's nor the importing manager's own.
-        assert kwargs == {"added_by_user_id": 111, "enable_existing": True}
+        # An import has no personal cap; the accounts belong to the server it ran in,
+        # whose limit the registry applies.
+        assert set(kwargs) == {"added_by_user_id", "added_in_guild_id", "enable_existing"}
+        assert kwargs["added_by_user_id"] == 111 and kwargs["enable_existing"] is True
         self.added_player_batches.append(profiles)
         self.added_players.extend(profiles)
         # The UID cache is the gift-code list itself, so a cached account is already on it.
@@ -154,7 +156,7 @@ def test_addalliance_uses_cached_uid_without_resolving_profile():
     ]
     embed = interaction.followup.sent_embed
     assert embed.title == "ℹ️ Alliance Already on the Gift-Code List"
-    assert "Managers of servers set to kingdom `830` see these players in `/giftadmin roster`" in embed.description
+    assert "This server's managers manage the new players in `/giftadmin roster`" in embed.description
     assert [(field.name, field.value) for field in embed.fields] == [
         ("Already on the list (1)", "Kept as they are."),
     ]
@@ -195,7 +197,7 @@ def test_addalliance_resolves_uncached_uid_and_stores_uid_mapping():
     ]
     embed = interaction.followup.sent_embed
     assert "Added 1 Alliance Member" in embed.title
-    assert "Managers of servers set to kingdom `830` see these players in `/giftadmin roster`" in embed.description
+    assert "This server's managers manage the new players in `/giftadmin roster`" in embed.description
     assert [field.name for field in embed.fields] == ["Added (1)"]
 
 
