@@ -1350,6 +1350,7 @@ names the file's version and the browser may keep the picture for 30 days.
 | Address | What it does |
 |---|---|
 | `GET /auth/login?next=<path>` | Redirects to Discord; afterwards to `next` (a path of this site) or `/` |
+| `GET /auth/invite` | Redirects to Discord's page that adds the bot to a server (scopes `bot applications.commands`, the permissions in `BOT_PERMISSIONS` of `api/auth.py`); needs only `WEB_DISCORD_CLIENT_ID`, which must be the bot's own application |
 | `GET /auth/callback` | Discord's return. On failure redirects to `/?signin=<code>` ("Sign-in and roles") |
 | `POST /auth/logout` | `204`; removes the session |
 | `GET /healthz` | `ok`, without a session |
