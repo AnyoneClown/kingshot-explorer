@@ -79,9 +79,14 @@ export function SignIn() {
             {reason}
           </p>
         )}
-        <a className="button primary" href={`/auth/login?next=${encodeURIComponent(landing())}`}>
-          {t("Sign in with Discord", "Увійти через Discord")}
-        </a>
+        <div className="signin-actions">
+          <a className="button primary" href={`/auth/login?next=${encodeURIComponent(landing())}`}>
+            {t("Sign in with Discord", "Увійти через Discord")}
+          </a>
+          <a className="button" href="/auth/invite">
+            {t("Add the bot to a server", "Додати бота на сервер")}
+          </a>
+        </div>
         <p className="signin-note">
           {t(
             "Discord tells the site only your ID and name. The site doesn't ask Discord for your servers or messages and can't post anything on your behalf; which servers you share with the bot it knows from the bot.",

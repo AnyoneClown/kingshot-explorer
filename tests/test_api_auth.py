@@ -534,3 +534,20 @@ async def test_https_responses_tell_browsers_to_stay_on_https():
     assert response.headers["strict-transport-security"] == "max-age=31536000"
     async with client_for(auth_with(public_url="http://localhost:8100"), host="localhost") as client:
         assert "strict-transport-security" not in (await client.get("/healthz")).headers
+
+
+@pytest.mark.asyncio
+async def test_the_invite_address_adds_the_bot_of_the_sites_own_application():
+    async with client_for(auth_with()) as client:
+        invite = await client.get("/auth/invite")
+    async with client_for(auth_with(client_id="")) as client:
+        unset = await client.get("/auth/invite")
+
+    assert invite.status_code == 303
+    address = urlsplit(invite.headers["location"])
+    query = parse_qs(address.query)
+    assert f"{address.scheme}://{address.netloc}{address.path}" == "https://discord.com/oauth2/authorize"
+    assert query["client_id"] == [auth_with().settings.client_id]
+    assert query["scope"] == ["bot applications.commands"]
+    assert int(query["permissions"][0]) & 2048
+    assert unset.headers["location"] == "/?signin=unavailable"

@@ -33,6 +33,11 @@ IDENTITY_URL = "https://discord.com/api/users/@me"
 
 SIGN_IN_SECONDS = 600  # how long a visitor has to come back from Discord
 
+# What the bot asks for when someone adds it to a server: view channels, send messages,
+# send messages in threads, embed links, attach files, read message history, add reactions.
+# Managers' commands check their own rights; the bot needs no admin role.
+BOT_PERMISSIONS = 1024 | 2048 | 274877906944 | 16384 | 32768 | 65536 | 64
+
 
 class SignInFailed(Exception):
     """Sign-in did not complete; the message is a short code for the page to explain."""
@@ -168,6 +173,17 @@ class DiscordAuth:
         except jwt.PyJWTError:
             return None
         return claims if claims.get("typ") == kind else None
+
+    def invite_address(self) -> str:
+        """Discord's page that adds the bot to a server (the site and the bot are one application)."""
+        query = urlencode(
+            {
+                "client_id": self.settings.client_id,
+                "scope": "bot applications.commands",
+                "permissions": str(BOT_PERMISSIONS),
+            }
+        )
+        return f"{AUTHORIZE_URL}?{query}"
 
     # --- the sign-in round trip ---------------------------------------------------------
 

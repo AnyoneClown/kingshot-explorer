@@ -1081,6 +1081,13 @@ def create_app(
         cookie(response, auth.sign_in_cookie, waiting, max_age=600)
         return response
 
+    @app.get("/auth/invite", include_in_schema=False)
+    async def invite():
+        # Only the client ID is needed: the bot's application is the site's.
+        if not settings.client_id:
+            return back_to_site("/?signin=unavailable")
+        return RedirectResponse(auth.invite_address(), status_code=303)
+
     @app.get("/auth/callback", include_in_schema=False)
     async def callback(request: Request, code: str | None = None, state: str | None = None):
         try:
