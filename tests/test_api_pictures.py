@@ -1,5 +1,7 @@
 """Server and channel names, and pictures served from the folder the bot fills."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -199,6 +201,43 @@ async def test_a_player_photo_is_for_whoever_sees_the_player(as_user, db, folder
         refused = await outsider.get(players["1001"]["avatar"])
     assert (refused.status_code, refused.json()) == (404, {"error": "Not found"})
     assert refused.headers["cache-control"] == "no-store"
+
+
+class CountingReads:
+    """The database, counting the reads begun on it."""
+
+    def __init__(self, db):
+        self._db, self.reads = db, 0
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    @asynccontextmanager
+    async def read_session(self):
+        self.reads += 1
+        await asyncio.sleep(0.01)  # a database far away: requests arrive while it answers
+        async with self._db.read_session() as session:
+            yield session
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_photos_costs_one_read_not_one_each(db, folder):
+    """A page asks for dozens of photos at once; the cloud database answers each read in a
+    tenth of a second, so one read each held pictures back for seconds."""
+    counting = CountingReads(db)
+    app = create_app(
+        db=counting, auth=AUTH, site_dir=None, pictures=images.PictureFiles(folder), access=Access(ttl_seconds=30)
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=SITE) as client:
+        client.cookies.set(AUTH.session_cookie, AUTH.issue_session(AUTH.user(BORYS, "someone")))
+        photo = f"/api/players/1001/photo?v={photo_version(PHOTO)}"
+        answers = await asyncio.gather(*[client.get(photo) for _ in range(30)])
+        assert {answer.status_code for answer in answers} == {200}
+        assert counting.reads == 2  # the visitor's servers, then whose pictures they may have
+        # The next page within the half minute reads nothing.
+        assert (await client.get(photo)).status_code == 200
+        assert (await client.get(f"/api/users/{ANNA}/avatar?v={ANNA_AVATAR}")).status_code == 404
+        assert counting.reads == 2
 
 
 @pytest.mark.asyncio
