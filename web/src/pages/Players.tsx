@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { BulkResult, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
@@ -13,6 +13,10 @@ import { t } from "../i18n";
 import { serverLabel, useMe, useRoleCheck, useScope } from "../me";
 import { AddAccounts } from "./AddAccounts";
 import { ImportAlliance } from "./ImportAlliance";
+import defaultPortrait from "../assets/default-player.webp";
+
+// After the bot is asked to check a photo (it looks every minute), the open player is read again at these moments.
+const PHOTO_RECHECK_SECONDS = [30, 70, 120, 180];
 
 const PAGE = 50;
 /** The most accounts one change of several takes (api/schemas.py: MAX_BULK). */
@@ -26,7 +30,7 @@ const NAME: Column<PlayerRow> = {
   key: "name",
   header: t("Player", "Гравець"),
   render: (player) => (
-    <Named picture={<Avatar src={player.avatar} name={player.name ?? player.playerId} square />}>
+    <Named picture={<Avatar src={player.avatar} name={player.name ?? player.playerId} square fallback={defaultPortrait} />}>
       <span className="primary">{player.name ?? t("No name", "Без імені")}</span>
       <span className="sub">ID {player.playerId}</span>
     </Named>
@@ -560,10 +564,30 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
 
-  // The bot checks the player's in-game photo within minutes (at most once a day per player).
+  // The bot checks the player's in-game photo within a minute or two (at most once a day per
+  // player); the player is read again meanwhile, so a new photo shows without a reload.
   useEffect(() => {
-    notify(`/players/${encodeURIComponent(id)}/photo-check`);
-  }, [id]);
+    let gone = false;
+    const timers: number[] = [];
+    notify<{ queued: boolean }>(`/players/${encodeURIComponent(id)}/photo-check`).then((answer) => {
+      if (gone || !answer?.queued) return;
+      for (const seconds of PHOTO_RECHECK_SECONDS) timers.push(window.setTimeout(reload, seconds * 1000));
+    });
+    return () => {
+      gone = true;
+      timers.forEach((timer) => window.clearTimeout(timer));
+    };
+  }, [id, reload]);
+
+  // A new photo is shown in the list behind the drawer too.
+  const shownPhoto = useRef<{ id: string; avatar: string | null } | null>(null);
+  const photo = player?.avatar;
+  useEffect(() => {
+    if (photo === undefined) return;
+    const before = shownPhoto.current;
+    shownPhoto.current = { id, avatar: photo };
+    if (before?.id === id && before.avatar !== photo) onChanged();
+  }, [id, photo, onChanged]);
 
   const flip = (enabled: boolean) => {
     setSaving(true);
@@ -599,7 +623,7 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
   return (
     <Drawer
       title={player ? (player.name ?? t("No name", "Без імені")) : t("Player", "Гравець")}
-      picture={player && <Avatar src={player.avatar} name={player.name ?? player.playerId} size={44} square />}
+      picture={player && <Avatar src={player.avatar} name={player.name ?? player.playerId} size={44} square fallback={defaultPortrait} />}
       subtitle={`ID ${id}`}
       onClose={onClose}
     >

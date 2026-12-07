@@ -476,7 +476,7 @@ class TranslatorBot:
         self._directory_loop = tasks.loop(hours=6)(self._sync_directory)
         self._player_avatar_loop = tasks.loop(minutes=30)(self.player_avatar_service.run)
         # Players opened on the web site.
-        self._wanted_photo_loop = tasks.loop(minutes=5)(self.player_avatar_service.run_wanted)
+        self._wanted_photo_loop = tasks.loop(minutes=1)(self.player_avatar_service.run_wanted)
         self._usage_flush_loop = tasks.loop(minutes=5)(self.usage_stats_service.flush)
         # A visitor waits for these, so the table is read often; one small indexed query.
         self._site_job_loop = tasks.loop(seconds=3)(self.site_job_runner.run_once)

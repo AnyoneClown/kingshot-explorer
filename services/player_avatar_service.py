@@ -9,7 +9,7 @@ folder hold the current photo of every player and nothing else
 
 Two ways are faster: ``/player`` hands the photo of the profile it just fetched to
 ``save_photo``, and a player opened on the web site (``avatar_wanted_at``) is checked by
-``refresh_wanted`` within five minutes. A checked photo is downloaded at once.
+``refresh_wanted`` within a minute. A checked photo is downloaded at once.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ class PlayerAvatarService:
             logger.exception("Could not update the player photos")
 
     async def run_wanted(self) -> None:
-        """The five-minute run for players opened on the site. Never raises."""
+        """The one-minute run for players opened on the site. Never raises."""
         try:
             await self.refresh_wanted()
         except Exception:
