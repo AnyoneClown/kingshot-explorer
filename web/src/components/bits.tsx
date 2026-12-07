@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { dateTime, num, relative } from "../format";
 import { OTHER_LANG, switchLanguage, t } from "../i18n";
@@ -13,13 +13,58 @@ export function When({ iso }: { iso: string | null }) {
   return <time dateTime={iso} title={dateTime(iso)}>{relative(iso)}</time>;
 }
 
-/** A picture served by the site, or the first letter of the name when there is none. */
-export function Avatar({ src, name, size = 32, square = false }: { src: string | null; name: string; size?: number; square?: boolean }) {
-  const [failed, setFailed] = useState<string | null>(null);
+// A picture the bot has not downloaded yet is a 404: asked again after these waits, then left.
+const RETRY_SECONDS = [15, 30, 60, 120, 240];
+
+/**
+ * A picture served by the site. Without one (or while it is missing) the `fallback`
+ * picture, else the first letter of the name.
+ */
+export function Avatar({
+  src,
+  name,
+  size = 32,
+  square = false,
+  fallback,
+}: {
+  src: string | null;
+  name: string;
+  size?: number;
+  square?: boolean;
+  fallback?: string;
+}) {
+  const [miss, setMiss] = useState({ src: "", tries: 0, failed: false });
+  // A new address starts afresh.
+  const current = miss.src === src ? miss : { src: src ?? "", tries: 0, failed: false };
+
+  useEffect(() => {
+    if (!src || !current.failed || current.tries >= RETRY_SECONDS.length) return;
+    const timer = window.setTimeout(
+      () => setMiss({ src, tries: current.tries + 1, failed: false }),
+      RETRY_SECONDS[current.tries] * 1000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [src, current.failed, current.tries]);
+
   const letter = Array.from(name.trim())[0]?.toUpperCase() ?? "?";
+  // A retry has an address of its own, so the browser asks the server again.
+  const address = src && current.tries ? `${src}${src.includes("?") ? "&" : "?"}retry=${current.tries}` : src;
   return (
     <span className={square ? "avatar square" : "avatar"} style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
-      {src && failed !== src ? <img src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} /> : letter}
+      {address && !current.failed ? (
+        <img
+          key={address}
+          src={address}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setMiss({ src: src ?? "", tries: current.tries, failed: true })}
+        />
+      ) : fallback ? (
+        <img src={fallback} alt="" decoding="async" />
+      ) : (
+        letter
+      )}
     </span>
   );
 }
