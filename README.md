@@ -227,6 +227,12 @@ ignores), `MAX_SELF_REGISTERED_PLAYERS` (3), `MAX_PLAYERS_PER_SERVER` (500),
 `KINGSHOT_RAG_MAX_DISTANCE` (0.7) and `TRANSLATION_LOG_RETENTION_DAYS` (30; `0` keeps
 stored translation text forever). See `.env.local.example`.
 
+Gift-code redemption can also go through HTTP proxies, each with its own budget of 30
+requests per minute: `GIFT_PROXY_URLS` (comma-separated `http://user:pass@host:port`)
+and/or `GIFT_PROXY_LIST_URL` (a downloadable `ip:port:user:pass` list such as Webshare's,
+read again every hour). The bot's own address is always used as well. See
+[docs/kingshot-data-api.md](docs/kingshot-data-api.md#gift-code-proxies).
+
 `BOT_THEME` (`christmas`) is the look of the picture cards and embeds: `christmas` puts
 snow, a string of lights, baubles and candy stripes on every card and switches embeds to
 holly green, berry red, gold and frost blue; `classic` is the everyday dark look. It is
