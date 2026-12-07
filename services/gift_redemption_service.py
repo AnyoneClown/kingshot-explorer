@@ -494,9 +494,9 @@ class GiftRedemptionService:
     REDEEM_RATE_LIMIT_DELAY_SECONDS = 60.0
     REDEEM_RATE_LIMIT_MAX_DELAY_SECONDS = 60.0
     REDEEM_CONCURRENCY = 3
-    # Upper bound of a batch however many proxies there are: every player in a batch
-    # also takes a Jeab lookup (not proxied) and a database connection to save the
-    # result (the pool has 15, shared with everything else).
+    # Upper bound of players in flight however many proxies there are: every one also
+    # takes a Jeab lookup when no kingdom is stored (not proxied) and a database
+    # connection to save its result (the pool has 15, shared with everything else).
     MAX_REDEEM_CONCURRENCY = 8
     # Automatic passes end after this many temporary failures in a row.
     TRANSIENT_ABORT_AFTER = 6
@@ -1032,8 +1032,9 @@ class GiftRedemptionService:
         sending the whole roster into a failing API; the caller retries later.
 
         One usable player is probed first, so an expired/unknown/exhausted code costs
-        one request; then players run in batches of ``effective_concurrency``
-        (scales with the proxy pool size, up to ``MAX_REDEEM_CONCURRENCY``). Every
+        one request; then up to ``effective_concurrency`` players run at once (scales
+        with the proxy pool size, up to ``MAX_REDEEM_CONCURRENCY``), the next one
+        starting as soon as one finishes. Every
         result is saved as soon as it is known. When ``stop_event`` is set, no new
         players start; in-flight ones finish (retry waits are cut short) and the
         players never started are left out of the results.
@@ -1175,43 +1176,61 @@ class GiftRedemptionService:
 
         if global_error is None and not transient_probe:
             consecutive_transient = 0
-            while next_pending_index < len(pending) and not stopped():
-                batch = pending[
-                    next_pending_index : next_pending_index + self.effective_concurrency
-                ]
-                batch_results = await asyncio.gather(
-                    *(redeem_and_report(item) for item in batch)
-                )
-                next_pending_index += len(batch)
-                global_error = next(
-                    (
-                        result
-                        for _, result in batch_results
-                        if is_global_code_rejection(result)
-                    ),
-                    None,
-                )
-                if global_error is not None:
-                    break
-                if all(is_retryable_result(result) for _, result in batch_results):
-                    consecutive_transient += len(batch_results)
-                else:
-                    consecutive_transient = 0
-                if (
-                    stop_on_transient_probe
-                    and consecutive_transient >= self.TRANSIENT_ABORT_AFTER
-                ):
-                    # An outage or rate-limit storm began mid-run. Each further player
-                    # would wait through every retry (about a minute each), so end the
-                    # pass; the caller retries the unreached players later.
-                    logger.warning(
-                        "Ending the pass for code '%s' after %s temporary failures in a row; %s players stay "
-                        "unattempted",
-                        gift_code,
-                        consecutive_transient,
-                        len(pending) - next_pending_index,
+            # A sliding window: a new player starts as soon as one finishes, so a player
+            # stuck in timeouts or a rate-limit wait holds up only its own slot.
+            in_flight: set[asyncio.Task[tuple[int, dict[str, Any]]]] = set()
+            ending = False
+            try:
+                while True:
+                    while (
+                        not ending
+                        and not stopped()
+                        and next_pending_index < len(pending)
+                        and len(in_flight) < self.effective_concurrency
+                    ):
+                        in_flight.add(
+                            asyncio.create_task(
+                                redeem_and_report(pending[next_pending_index])
+                            )
+                        )
+                        next_pending_index += 1
+                    if not in_flight:
+                        break
+                    done, in_flight = await asyncio.wait(
+                        in_flight, return_when=asyncio.FIRST_COMPLETED
                     )
-                    break
+                    for task in done:
+                        _, result = task.result()
+                        if global_error is None and is_global_code_rejection(result):
+                            global_error = result
+                            ending = True
+                        if is_retryable_result(result):
+                            consecutive_transient += 1
+                        else:
+                            consecutive_transient = 0
+                    if (
+                        not ending
+                        and stop_on_transient_probe
+                        and consecutive_transient >= self.TRANSIENT_ABORT_AFTER
+                    ):
+                        # An outage or rate-limit storm began mid-run. Each further
+                        # player would wait through every retry (about a minute each),
+                        # so end the pass once the players in flight finish; the caller
+                        # retries the unreached players later.
+                        ending = True
+                        logger.warning(
+                            "Ending the pass for code '%s' after %s temporary failures in a row; %s players stay "
+                            "unattempted",
+                            gift_code,
+                            consecutive_transient,
+                            len(pending) - next_pending_index,
+                        )
+            finally:
+                # Cancelled (shutdown) or a crash: do not leave players running alone.
+                for task in in_flight:
+                    task.cancel()
+                if in_flight:
+                    await asyncio.gather(*in_flight, return_exceptions=True)
 
         if global_error is not None and next_pending_index < len(pending):
             logger.warning(
