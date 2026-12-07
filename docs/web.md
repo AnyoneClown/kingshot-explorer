@@ -111,7 +111,7 @@ and the API serves them from there at the site's own address.
 | Roles (not `@everyone`): name, position, colour, mentionable, managed by an integration | `discord_roles` | The same pass, plus `on_guild_role_create`/`update`/`delete` |
 | Who is in each server (bots left out), whether they manage the bot there (`is_manager`) and whether they have Discord's **Manage Server** or **Administrator** themselves (`manages_server`: only they may change the manager role) | `discord_members` | The same pass, plus `on_member_join`, `on_raw_member_remove`, `on_member_update` (roles changed), a role's permissions changed or a role deleted, the server's owner changed, `on_guild_available`, and at once when a manager picks another manager role in `/settings` |
 | A user's avatar hash | `users.avatar_hash` | The same pass for users in `users` the bot can see, plus `on_user_update` |
-| A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at`, `avatar_wanted_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every 5 minutes up to 20 players opened on the site (see "Fresh photos on demand"), and every 30 minutes 40 players never checked or checked over 7 days ago; one request each, 1.5 s apart, stopping at the first 429/5xx |
+| A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at`, `avatar_wanted_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every minute up to 20 players opened on the site (see "Fresh photos on demand"), and every 30 minutes 40 players never checked or checked over 7 days ago; one request each, 1.5 s apart, stopping at the first 429/5xx |
 
 - A server the bot leaves keeps its row (`bot_present` false) so old logs keep a name; its
   channels are dropped. Servers are listed when the bot is in them, even before any setting
@@ -154,8 +154,15 @@ and the API serves them from there at the site's own address.
   Such a pass marks nothing as left and logs a warning.
 - The KingShot Data API's profile has `avatar_url` (on `got-global-avatar.akamaized.net`)
   only for a player who uploaded a photo. Everyone else has the game's own portrait, given
-  only as a number (`image`); the site has no pictures for those numbers and shows the
-  first letter of the name.
+  only as a number (`image`, 1001 and up); neither the Data API nor the game's gift-code
+  page serves pictures for those numbers (the gift-code page shows one default portrait
+  too). The site shows the game's default portrait for every player without an uploaded
+  photo (`web/src/assets/default-player.webp`, built into the page with a hashed name).
+- **A picture not downloaded yet** is a 404: the page shows the default portrait (a
+  player) or the first letter of the name (a Discord account or a server) and asks again
+  after 15, 30, 60, 120 and 240 seconds (`Avatar` in `web/src/components/bits.tsx`, with
+  `&retry=N` so the browser asks the server rather than its memory). A 404 is never kept
+  by the browser (`no-store`).
 ### The picture folder
 
 `services/picture_store.py` keeps the current version of every picture and nothing older:
@@ -187,10 +194,15 @@ pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
 - **The site asks no one.** `/api/users/{id}/avatar?v={hash}`, `/api/servers/{id}/icon?v=`
   and `/api/players/{id}/photo?v=` name a file; the API answers from disk with no outgoing
   request. Who may have a picture follows who may see its row ("API reference",
-  "Pictures"): that check is one small database read for a visitor who is not an owner,
-  once per picture, because the browser then keeps it for 30 days (`private, immutable`;
-  a new version is a new address). A file not yet downloaded is a 404 and the page shows
-  the first letter of the name.
+  "Pictures"). For a visitor who is not an owner that check is answered from memory:
+  `Access.pictures` (`api/access.py`) reads once which accounts they see and, for a
+  manager, who added accounts in their servers, and keeps it for 30 seconds like their
+  roles; the dozens of pictures a page asks for at once wait for that one read instead of
+  making one each (each read to the database in the cloud takes about 0.1 s, and the
+  read pool holds 8 connections, so a page of 50 photos used to wait about 3 s). The
+  browser then keeps a picture for 30 days (`private, immutable`; a new version is a new
+  address). A file not yet downloaded is a 404 and the page shows a stand-in
+  until it is there (see "A picture not downloaded yet" above).
 - **Size.** About 20 KB a picture (a game photo measured 22 KB; Discord serves avatars at
   128 px), so 10,000 pictures are about 200 MB. The folder can be deleted at any time: the
   next passes download everything again.
@@ -210,9 +222,11 @@ show the old one for days. So a player someone looks at is checked sooner:
   nowhere else (the page still makes no request outside the site). The API only sets
   `registered_players.avatar_wanted_at`, and only when the player was not checked in the
   last day and is not queued already; it answers `{"queued": true|false}` and 404 for a
-  player not on the list. The bot's 5-minute job checks up to 20 queued players with the
-  Data API, oldest request first, stores the photo, downloads it and clears the flag. The
-  next time the drawer opens it shows the new photo.
+  player not on the list. The bot's one-minute job checks up to 20 queued players with
+  the Data API, oldest request first, stores the photo, downloads it and clears the flag.
+  The open drawer reads the player again 30, 70, 120 and 180 seconds after a `true`, and
+  when the photo changed it reloads the list behind it too, so the new photo shows
+  without a reload of the page.
 - Anyone who sees the account may ask (a member of its server, whoever added it, an
   owner): it changes no data anyone sees, and the one-day rule keeps it to one Data API
   request per player a day however often the page is opened. Like every change, it needs
@@ -333,7 +347,7 @@ A new feature of this kind is a job kind in `handlers/site_jobs.py` and an addre
 |---|---|
 | `api/app.py` | The application: sessions, the four groups of addresses (any visitor, a server's people, a server's managers, owners), the built site, security headers |
 | `api/auth.py` | Sign-in with Discord, the session cookie, who is an owner |
-| `api/access.py` | A visitor's servers and role in each, read from `discord_members` (kept in memory for 30 s); `View`, which says what one read may return |
+| `api/access.py` | A visitor's servers and role in each, read from `discord_members`, and whose pictures they may have (both kept in memory for 30 s); `View`, which says what one read may return |
 | `api/queries.py` | Every database read, as SQLAlchemy expressions; each takes a `View` |
 | `api/actions.py` | What a visitor can change, through the bot's own repositories and services; queues jobs |
 | `api/schemas.py` | Request and response shapes (Pydantic); camelCase on the wire |

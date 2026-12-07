@@ -393,31 +393,6 @@ async def get_player(session, view: View, player_id: str) -> PlayerDetail | None
     )
 
 
-async def may_see_player(session, player_id: str, *, user_id: int, server_ids: list[int]) -> bool:
-    """Whether a visitor who is not an owner sees this account anywhere: it is their own, or
-    it belongs to one of their servers. For the addresses of a player's photo."""
-    allowed = [RegisteredPlayer.added_by_user_id == user_id]
-    if server_ids:
-        allowed.append(RegisteredPlayer.added_in_guild_id.in_(server_ids))
-    found = await session.execute(
-        select(RegisteredPlayer.id).where(RegisteredPlayer.player_id == player_id, or_(*allowed)).limit(1)
-    )
-    return found.first() is not None
-
-
-async def added_an_account_in(session, user_id: int, server_ids: list[int]) -> bool:
-    """Whether ``user_id`` added an account in one of these servers: what lets their
-    managers see that Discord account's name and picture."""
-    if not server_ids:
-        return False
-    found = await session.execute(
-        select(RegisteredPlayer.id)
-        .where(RegisteredPlayer.added_by_user_id == user_id, RegisteredPlayer.added_in_guild_id.in_(server_ids))
-        .limit(1)
-    )
-    return found.first() is not None
-
-
 # --- gift codes and redemptions --------------------------------------------------------
 
 _SUCCEEDED = GiftCodeRedemption.success.is_(True)

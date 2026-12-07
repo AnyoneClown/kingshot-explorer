@@ -9,25 +9,33 @@ Nothing of this is kept in the session: it is read again for a request, with ans
 in memory for a few seconds (``ttl_seconds``) because one page makes several requests. So
 a member who left a server, or lost the manager role, loses the access within that time.
 
+The same holds for whose pictures a visitor may have (``Access.pictures``): a page asks for
+dozens at once, so they are answered from one read per visitor, not one read each.
+Requests that find nothing kept share a single read rather than each starting their own.
+
 ``View`` then says what a database read may return (``api/queries.py``): only rows of one
 server, or only the visitor's own, unless the visitor is an owner.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
+from typing import Awaitable, Callable, TypeVar
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from api.auth import SiteUser
-from db.models import DiscordGuild, DiscordMember
+from db.models import DiscordGuild, DiscordMember, RegisteredPlayer
 from services.server_roles import MANAGER, MEMBER, OWNER
 
 # How long a visitor's servers and roles are kept in memory.
 ROLE_CACHE_SECONDS = 30.0
 # Visitors remembered at once; the least recently asked about goes first.
 MAX_CACHED_VISITORS = 2000
+
+T = TypeVar("T")
 
 
 @dataclass(frozen=True)
@@ -80,11 +88,61 @@ class View:
         return self.guild_id if self.level in (OWNER, MANAGER) else None
 
 
+@dataclass(frozen=True)
+class Pictures:
+    """Whose pictures a visitor who is not an owner may have, besides their own avatar.
+
+    ``players``: the accounts they added or that belong to one of their servers (the
+    in-game photos). ``users``: who added an account in a server they manage (that
+    Discord account's avatar).
+    """
+
+    players: frozenset[str] = frozenset()
+    users: frozenset[int] = frozenset()
+
+
 class Access:
     def __init__(self, ttl_seconds: float = ROLE_CACHE_SECONDS, *, clock=time.monotonic):
         self._ttl = ttl_seconds
         self._clock = clock
-        self._cache: dict[int, tuple[float, bool, tuple[ServerAccess, ...]]] = {}
+        # kind ("servers" or "pictures") -> visitor -> (when, as an owner, answer)
+        self._cache: dict[str, dict[int, tuple[float, bool, object]]] = {"servers": {}, "pictures": {}}
+        self._loading: dict[tuple[str, int, bool], asyncio.Future] = {}
+        self._forgotten = 0  # how many times ``forget`` ran: a read begun before it is not kept
+
+    async def _kept(self, kind: str, user: SiteUser, load: Callable[[], Awaitable[T]]) -> T:
+        """``load()``'s answer for this visitor, kept for ``ttl_seconds``; one load at a time."""
+        cache = self._cache[kind]
+        cached = cache.get(user.id)
+        # An answer worked out for an owner is not one for a plain visitor, and back.
+        if cached is not None and cached[1] == user.is_owner and self._clock() - cached[0] < self._ttl:
+            return cached[2]  # type: ignore[return-value]
+
+        key = (kind, user.id, user.is_owner)
+        running = self._loading.get(key)
+        if running is None:
+            started, forgotten = self._clock(), self._forgotten
+
+            async def work():
+                found = await load()
+                if self._ttl > 0 and forgotten == self._forgotten:
+                    cache.pop(user.id, None)
+                    cache[user.id] = (started, user.is_owner, found)
+                    while len(cache) > MAX_CACHED_VISITORS:
+                        cache.pop(next(iter(cache)))
+                return found
+
+            running = self._loading[key] = asyncio.ensure_future(work())
+
+            def done(task: asyncio.Future) -> None:
+                if self._loading.get(key) is task:
+                    del self._loading[key]
+                if not task.cancelled():
+                    task.exception()  # read, so a failure nobody waits for is not reported as lost
+
+            running.add_done_callback(done)
+        # A request that goes away does not cancel the read the others wait for.
+        return await asyncio.shield(running)
 
     @staticmethod
     async def _load(session, user: SiteUser) -> tuple[ServerAccess, ...]:
@@ -120,26 +178,53 @@ class Access:
 
     async def servers(self, db, user: SiteUser) -> tuple[ServerAccess, ...]:
         """The servers this visitor may open, by name."""
-        now = self._clock()
-        cached = self._cache.get(user.id)
-        # An answer worked out for an owner is not one for a plain visitor, and back.
-        if cached is not None and cached[1] == user.is_owner and now - cached[0] < self._ttl:
-            return cached[2]
-        async with db.read_session() as session:
-            found = await self._load(session, user)
-        if self._ttl > 0:
-            self._cache.pop(user.id, None)
-            self._cache[user.id] = (now, user.is_owner, found)
-            while len(self._cache) > MAX_CACHED_VISITORS:
-                self._cache.pop(next(iter(self._cache)))
-        return found
+
+        async def load():
+            async with db.read_session() as session:
+                return await self._load(session, user)
+
+        return await self._kept("servers", user, load)
+
+    async def pictures(self, db, user: SiteUser) -> Pictures:
+        """Whose pictures this visitor may have; an owner may have everyone's (not listed)."""
+        if user.is_owner:
+            return Pictures()
+        servers = await self.servers(db, user)
+
+        async def load():
+            server_ids = [server.id for server in servers]
+            managed = [server.id for server in servers if server.manages]
+            allowed = [RegisteredPlayer.added_by_user_id == user.id]
+            if server_ids:
+                allowed.append(RegisteredPlayer.added_in_guild_id.in_(server_ids))
+            async with db.read_session() as session:
+                players = await session.execute(select(RegisteredPlayer.player_id).where(or_(*allowed)).distinct())
+                users = (
+                    await session.execute(
+                        select(RegisteredPlayer.added_by_user_id)
+                        .where(RegisteredPlayer.added_in_guild_id.in_(managed))
+                        .distinct()
+                    )
+                    if managed
+                    else ()
+                )
+                return Pictures(
+                    frozenset(row[0] for row in players),
+                    frozenset(row[0] for row in users if row[0] is not None),
+                )
+
+        return await self._kept("pictures", user, load)
 
     async def server(self, db, user: SiteUser, guild_id: int) -> ServerAccess | None:
         """This visitor in one server; None when they may not open it (or there is no such server)."""
         return next((server for server in await self.servers(db, user) if server.id == guild_id), None)
 
     def forget(self, user_id: int | None = None) -> None:
-        if user_id is None:
-            self._cache.clear()
-        else:
-            self._cache.pop(user_id, None)
+        self._forgotten += 1
+        for key in [key for key in self._loading if user_id is None or key[1] == user_id]:
+            del self._loading[key]  # the next request reads again
+        for cache in self._cache.values():
+            if user_id is None:
+                cache.clear()
+            else:
+                cache.pop(user_id, None)

@@ -425,17 +425,12 @@ async def remove_my_player(player_id: str, request: Request):
 
 async def _sees_player(request: Request, player_id: str) -> None:
     """A player's pictures are not under a server: any server of the visitor that has the
-    account, or the account being their own, lets them have it. Otherwise it is a 404."""
+    account, or the account being their own, lets them have it. Otherwise it is a 404.
+    Answered from ``Access.pictures``: a page asks for dozens of photos at once."""
     user = signed_in(request)
     if user.is_owner:
         return
-    servers = await request.app.state.access.servers(request.app.state.db, user)
-    server_ids = [server.id for server in servers]
-    seen = await _read(
-        request,
-        lambda session: queries.may_see_player(session, player_id, user_id=user.id, server_ids=server_ids),
-    )
-    if not seen:
+    if player_id not in (await request.app.state.access.pictures(request.app.state.db, user)).players:
         raise HTTPException(status_code=404, detail="Not found")
 
 
@@ -459,9 +454,7 @@ async def user_avatar_picture(user_id: str, request: Request, v: str = ""):
     an account in a server they manage, for an owner everyone's."""
     user, number = signed_in(request), _id(user_id)
     if not user.is_owner and number != user.id:
-        servers = await request.app.state.access.servers(request.app.state.db, user)
-        managed = [server.id for server in servers if server.manages]
-        if not await _read(request, lambda session: queries.added_an_account_in(session, number, managed)):
+        if number not in (await request.app.state.access.pictures(request.app.state.db, user)).users:
             raise HTTPException(status_code=404, detail="Not found")
     return _picture(request, USERS, str(number), v)
 
