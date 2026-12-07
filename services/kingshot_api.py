@@ -8,9 +8,15 @@ import aiohttp
 
 SALT = "mN4!pQs6JrYwV9"
 HOSTNAME = "https://kingshot-giftcode.centurygame.com"
-# The endpoint advertises X-RateLimit-Limit: 30 for its 60-second window.
+# The endpoint advertises X-RateLimit-Limit: 30 per IP and answers the 31st request
+# with 429. The window is fixed: 60 s from the first request of the window, so
+# requests exactly 2 s apart put the 31st on the window's edge, where network
+# jitter can land it inside. The margin keeps it out.
 MAX_REQUESTS_PER_MINUTE = 30
-MIN_REQUEST_INTERVAL_SECONDS = 60.0 / MAX_REQUESTS_PER_MINUTE
+REQUEST_INTERVAL_MARGIN_SECONDS = 0.1
+MIN_REQUEST_INTERVAL_SECONDS = (
+    60.0 / MAX_REQUESTS_PER_MINUTE + REQUEST_INTERVAL_MARGIN_SECONDS
+)
 
 
 class KingshotAPIClient:

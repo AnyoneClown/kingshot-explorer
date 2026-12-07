@@ -2,7 +2,7 @@
 
 Retry policy (the only retry layer)
     ``KingshotAPIClient`` makes exactly one paced HTTP attempt per call (global
-    pacing: one request start every 2 s, the advertised 30/minute limit).
+    pacing: one request start every 2.1 s, under the advertised 30/minute limit).
     ``GiftRedemptionService.redeem_with_retries`` decides retries from the mapped
     result: transient errors get ``REDEEM_MAX_RETRIES`` retries with exponential
     backoff, explicit rate limits get ``REDEEM_RATE_LIMIT_MAX_RETRIES`` retries with

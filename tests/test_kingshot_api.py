@@ -51,9 +51,9 @@ async def test_century_requests_are_paced_to_advertised_minute_limit(monkeypatch
     await client._wait_for_request_slot()
 
     assert MAX_REQUESTS_PER_MINUTE == 30
-    assert MIN_REQUEST_INTERVAL_SECONDS == 2.0
-    assert sleeps == [2.0]
-    assert client._last_request_started_at == 102.0
+    assert MIN_REQUEST_INTERVAL_SECONDS == pytest.approx(2.1)
+    assert sleeps == [pytest.approx(2.1)]
+    assert client._last_request_started_at == pytest.approx(102.1)
 
 
 class _FakeResponse:
