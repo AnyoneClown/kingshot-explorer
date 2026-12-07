@@ -57,7 +57,9 @@ STATUS_LABELS: dict[str, str] = {
     STATUS_SKIPPED: "⏭️ Skipped",
 }
 
-ALREADY_REDEEMED_ERROR_CODES = frozenset({"ALREADY_REDEEMED", "ALREADY_REDEEMED_BY_API"})
+ALREADY_REDEEMED_ERROR_CODES = frozenset(
+    {"ALREADY_REDEEMED", "ALREADY_REDEEMED_BY_API"}
+)
 INVALID_ID_ERROR_CODES = frozenset(
     {
         "INVALID_ID",
@@ -82,11 +84,16 @@ FINAL_PLAYER_ERROR_CODES = frozenset(
     }
 )
 # Failures that mean the in-game account itself is unusable (roster health report).
-BROKEN_ACCOUNT_ERROR_CODES = frozenset({"INVALID_PLAYER_ID", "INVALID_USER_ID", "KINGDOM_MISMATCH"})
+BROKEN_ACCOUNT_ERROR_CODES = frozenset(
+    {"INVALID_PLAYER_ID", "INVALID_USER_ID", "KINGDOM_MISMATCH"}
+)
 
 _RETRYABLE_ERROR_CODES = frozenset(
     {
         "API_ERROR",
+        # A proxy (or a firewall that blocks its address) answered instead of the API;
+        # the next attempt goes through another client.
+        "PROXY_ERROR",
         "UNEXPECTED_ERROR",
         "UNKNOWN_ERROR",
         "TIMEOUT_RETRY",
@@ -117,7 +124,9 @@ _RETRYABLE_PHRASES = (
 )
 
 # KingShot Data API failures that mean the service itself is unreachable.
-_LOOKUP_OUTAGE_ERROR_CODES = frozenset({"NETWORK_ERROR", "GATEWAY_ERROR", "MAX_RETRIES_EXCEEDED"})
+_LOOKUP_OUTAGE_ERROR_CODES = frozenset(
+    {"NETWORK_ERROR", "GATEWAY_ERROR", "MAX_RETRIES_EXCEEDED"}
+)
 
 JOB_AUTO = "auto"
 STOP_CANCELLED = "cancelled"
@@ -173,7 +182,10 @@ def categorize_result(result: dict) -> str:
 
 def is_global_code_rejection(result: dict) -> bool:
     """Return whether one response proves the code is unusable for every player."""
-    return result.get("global_code_error") is True or result.get("error_code") in GLOBAL_CODE_ERROR_CODES
+    return (
+        result.get("global_code_error") is True
+        or result.get("error_code") in GLOBAL_CODE_ERROR_CODES
+    )
 
 
 def is_rate_limited_result(result: dict) -> bool:
@@ -211,9 +223,13 @@ def is_retryable_result(result: dict) -> bool:
 def is_kingdom_mismatch_result(result: dict) -> bool:
     """Return whether CenturyGame rejected the supplied player/kingdom pair."""
     upstream_code = (
-        result["error_details"].get("err_code") if isinstance(result.get("error_details"), dict) else None
+        result["error_details"].get("err_code")
+        if isinstance(result.get("error_details"), dict)
+        else None
     )
-    api_status = " ".join(str(result.get("api_status") or "").strip().rstrip(".").upper().split())
+    api_status = " ".join(
+        str(result.get("api_status") or "").strip().rstrip(".").upper().split()
+    )
     return (
         str(result.get("error_code") or "").upper() == "KINGDOM_MISMATCH"
         or str(upstream_code or "") == "40020"
@@ -265,7 +281,9 @@ class RedemptionJob:
     def stop_requested(self) -> bool:
         return self.stop_event.is_set()
 
-    def request_stop(self, *, reason: str = STOP_CANCELLED, user_id: int | None = None) -> bool:
+    def request_stop(
+        self, *, reason: str = STOP_CANCELLED, user_id: int | None = None
+    ) -> bool:
         """Ask the job to stop after the players in flight; False if already stopping."""
         if self.stop_event.is_set():
             return False
@@ -308,12 +326,16 @@ class CodeJobGuard:
     def active_jobs(self) -> list[RedemptionJob]:
         return list(self._jobs.values())
 
-    async def shutdown(self, *, grace_seconds: float = 8.0, cancel_wait_seconds: float = 2.0) -> None:
+    async def shutdown(
+        self, *, grace_seconds: float = 8.0, cancel_wait_seconds: float = 2.0
+    ) -> None:
         """Stop every job: let in-flight players finish (results are saved), then cancel."""
         jobs = self.active_jobs()
         for job in jobs:
             job.request_stop(reason=STOP_SHUTDOWN)
-        tasks = [job.task for job in jobs if job.task is not None and not job.task.done()]
+        tasks = [
+            job.task for job in jobs if job.task is not None and not job.task.done()
+        ]
         if not tasks:
             return
         logger.info("Stopping %s gift-code redemption job(s) for shutdown", len(tasks))
@@ -386,7 +408,10 @@ def summarize_roster_health(
         CodeReach(
             gift_code=code,
             reached=sum((code, player_id) in reached for player_id in enabled_ids),
-            failed=sum((code, player_id) in failed and (code, player_id) not in reached for player_id in enabled_ids),
+            failed=sum(
+                (code, player_id) in failed and (code, player_id) not in reached
+                for player_id in enabled_ids
+            ),
             pending=pending,
         )
         for code, pending in codes
@@ -395,10 +420,18 @@ def summarize_roster_health(
     for player_id in sorted(enabled_ids):
         if any((code, player_id) in reached for code, _ in codes):
             continue
-        errors = [broken[(code, player_id)] for code, _ in codes if (code, player_id) in broken]
+        errors = [
+            broken[(code, player_id)]
+            for code, _ in codes
+            if (code, player_id) in broken
+        ]
         if len(errors) >= min_failures:
-            failing.append(FailingPlayer(player_id, names.get(player_id), len(errors), errors[0]))
-    return RosterHealthReport(enabled_players=len(enabled_ids), codes=code_reach, failing_players=failing)
+            failing.append(
+                FailingPlayer(player_id, names.get(player_id), len(errors), errors[0])
+            )
+    return RosterHealthReport(
+        enabled_players=len(enabled_ids), codes=code_reach, failing_players=failing
+    )
 
 
 def find_broken_players(
@@ -419,7 +452,10 @@ def find_broken_players(
     if not codes:
         return []
     current = current_code or codes[0]
-    names = {str(player.player_id): getattr(player, "player_name", None) for player in players}
+    names = {
+        str(player.player_id): getattr(player, "player_name", None)
+        for player in players
+    }
     code_names = set(codes)
     reached: set[str] = set()
     broken: dict[tuple[str, str], str] = {}
@@ -435,9 +471,13 @@ def find_broken_players(
     for player_id in sorted(names):
         if player_id in reached or (current, player_id) not in broken:
             continue
-        errors = [broken[(code, player_id)] for code in codes if (code, player_id) in broken]
+        errors = [
+            broken[(code, player_id)] for code in codes if (code, player_id) in broken
+        ]
         if len(errors) >= min_failures:
-            failing.append(FailingPlayer(player_id, names[player_id], len(errors), errors[0]))
+            failing.append(
+                FailingPlayer(player_id, names[player_id], len(errors), errors[0])
+            )
     return failing
 
 
@@ -454,10 +494,28 @@ class GiftRedemptionService:
     REDEEM_RATE_LIMIT_DELAY_SECONDS = 60.0
     REDEEM_RATE_LIMIT_MAX_DELAY_SECONDS = 60.0
     REDEEM_CONCURRENCY = 3
+    # Upper bound of a batch however many proxies there are: every player in a batch
+    # also takes a Jeab lookup (not proxied) and a database connection to save the
+    # result (the pool has 15, shared with everything else).
+    MAX_REDEEM_CONCURRENCY = 8
     # Automatic passes end after this many temporary failures in a row.
     TRANSIENT_ABORT_AFTER = 6
 
-    def __init__(self, gift_code_service: Any, tracking_service: Any, kingshot_data_service: Any = None):
+    @property
+    def effective_concurrency(self) -> int:
+        """Concurrency scaled to the API clients in the proxy pool, within a cap."""
+        pool_size = getattr(self._gift_code_service, "pool_size", 1)
+        return min(
+            max(self.REDEEM_CONCURRENCY, pool_size),
+            max(self.REDEEM_CONCURRENCY, self.MAX_REDEEM_CONCURRENCY),
+        )
+
+    def __init__(
+        self,
+        gift_code_service: Any,
+        tracking_service: Any,
+        kingshot_data_service: Any = None,
+    ):
         self._gift_code_service = gift_code_service
         self._tracking_service = tracking_service
         self._kingshot_data_service = kingshot_data_service
@@ -490,7 +548,9 @@ class GiftRedemptionService:
         }
 
     @staticmethod
-    def player_lookup_failure_result(player: Any, message: str, *, unavailable: bool = False) -> dict[str, Any]:
+    def player_lookup_failure_result(
+        player: Any, message: str, *, unavailable: bool = False
+    ) -> dict[str, Any]:
         """A failed profile lookup.
 
         ``unavailable`` means the lookup service itself failed (timeout, outage): that
@@ -501,14 +561,20 @@ class GiftRedemptionService:
             "player_name": getattr(player, "player_name", None),
             "success": False,
             "message": message,
-            "error_code": "PLAYER_LOOKUP_UNAVAILABLE" if unavailable else "PLAYER_LOOKUP_FAILED",
-            "status_category": STATUS_API_REJECTED if unavailable else STATUS_INVALID_ID,
+            "error_code": "PLAYER_LOOKUP_UNAVAILABLE"
+            if unavailable
+            else "PLAYER_LOOKUP_FAILED",
+            "status_category": STATUS_API_REJECTED
+            if unavailable
+            else STATUS_INVALID_ID,
             "lookup_unavailable": unavailable,
             "should_log": False,
         }
 
     @staticmethod
-    def skipped_after_global_error_result(player: Any, global_error: dict[str, Any]) -> dict[str, Any]:
+    def skipped_after_global_error_result(
+        player: Any, global_error: dict[str, Any]
+    ) -> dict[str, Any]:
         reason = str(global_error.get("message") or "The gift code was rejected.")
         return {
             "player_id": str(player.player_id),
@@ -522,7 +588,9 @@ class GiftRedemptionService:
         }
 
     @staticmethod
-    def recorded_outcome_result(player: Any, row: Any, actor_user_id: int) -> dict[str, Any]:
+    def recorded_outcome_result(
+        player: Any, row: Any, actor_user_id: int
+    ) -> dict[str, Any]:
         """Result for a player whose outcome for this code is already stored.
 
         A success recorded by the same actor (the automatic run before a restart)
@@ -530,7 +598,11 @@ class GiftRedemptionService:
         redeemed.
         """
         if row.success:
-            status = STATUS_SUCCESS if row.user_id == actor_user_id else STATUS_ALREADY_REDEEMED
+            status = (
+                STATUS_SUCCESS
+                if row.user_id == actor_user_id
+                else STATUS_ALREADY_REDEEMED
+            )
         elif row.error_code in ALREADY_REDEEMED_ERROR_CODES:
             status = STATUS_ALREADY_REDEEMED
         else:
@@ -568,13 +640,19 @@ class GiftRedemptionService:
         """Fetch the current player profile from the KingShot Data API."""
         player_id = str(player.player_id)
         if self._kingshot_data_service is None:
-            return None, self.player_lookup_failure_result(player, "Jeab player lookup is unavailable.")
+            return None, self.player_lookup_failure_result(
+                player, "Jeab player lookup is unavailable."
+            )
 
         unavailable = False
         try:
             response = await self._kingshot_data_service.get_player_by_fid(player_id)
             data = response.get("data") if isinstance(response, dict) else None
-            if isinstance(response, dict) and response.get("success") is True and isinstance(data, dict):
+            if (
+                isinstance(response, dict)
+                and response.get("success") is True
+                and isinstance(data, dict)
+            ):
                 if data.get("error"):
                     return None, self.player_lookup_failure_result(
                         player, f"Jeab could not resolve this player: {data['error']}"
@@ -583,8 +661,11 @@ class GiftRedemptionService:
                 if kingdom not in (None, "", 0, "0"):
                     return {
                         "playerId": str(data.get("fid") or player_id),
-                        "playerUid": str(data["uid"]) if data.get("uid") is not None else None,
-                        "name": data.get("name") or getattr(player, "player_name", None),
+                        "playerUid": str(data["uid"])
+                        if data.get("uid") is not None
+                        else None,
+                        "name": data.get("name")
+                        or getattr(player, "player_name", None),
                         "kingdom": str(kingdom),
                         "level": data.get("stove_lv") or data.get("lv"),
                         "avatarUrl": uploaded_photo(data),
@@ -596,16 +677,27 @@ class GiftRedemptionService:
                 # temporary would let one bad account hold up the code for everyone.
                 unavailable = self._lookup_service_failed(response)
                 lookup_error = str(
-                    (response.get("error_message") if isinstance(response, dict) else None)
+                    (
+                        response.get("error_message")
+                        if isinstance(response, dict)
+                        else None
+                    )
                     or (response.get("message") if isinstance(response, dict) else None)
                     or "Jeab player lookup failed."
                 )
         except Exception as exc:
             unavailable = True
             lookup_error = f"Jeab player lookup failed: {exc}"
-            logger.warning("Jeab player lookup crashed for player %s: %s", player_id, exc, exc_info=True)
+            logger.warning(
+                "Jeab player lookup crashed for player %s: %s",
+                player_id,
+                exc,
+                exc_info=True,
+            )
 
-        return None, self.player_lookup_failure_result(player, lookup_error, unavailable=unavailable)
+        return None, self.player_lookup_failure_result(
+            player, lookup_error, unavailable=unavailable
+        )
 
     @staticmethod
     def _lookup_service_failed(response: Any) -> bool:
@@ -629,7 +721,9 @@ class GiftRedemptionService:
     # -------------------------------------------------------------- persistence
 
     @staticmethod
-    def build_metadata_rows(player_id: str, result: dict[str, Any], added_by_user_id: int) -> list[dict[str, Any]]:
+    def build_metadata_rows(
+        player_id: str, result: dict[str, Any], added_by_user_id: int
+    ) -> list[dict[str, Any]]:
         player_profile = result.get("player_profile")
         if not isinstance(player_profile, dict):
             return []
@@ -637,8 +731,16 @@ class GiftRedemptionService:
         resolved_player_id = str(player_profile.get("playerId") or player_id)
         raw_uid = player_profile.get("playerUid") or player_profile.get("uid")
         resolved_name = player_profile.get("name")
-        resolved_kingdom = str(player_profile["kingdom"]) if player_profile.get("kingdom") is not None else None
-        resolved_level = str(player_profile["level"]) if player_profile.get("level") is not None else None
+        resolved_kingdom = (
+            str(player_profile["kingdom"])
+            if player_profile.get("kingdom") is not None
+            else None
+        )
+        resolved_level = (
+            str(player_profile["level"])
+            if player_profile.get("level") is not None
+            else None
+        )
         rows = [
             {
                 "player_id": resolved_player_id,
@@ -676,7 +778,9 @@ class GiftRedemptionService:
         metadata_rows: list[dict[str, Any]] = []
         for result in results:
             player_id = str(result["player_id"])
-            metadata_rows.extend(self.build_metadata_rows(player_id, result, actor_user_id))
+            metadata_rows.extend(
+                self.build_metadata_rows(player_id, result, actor_user_id)
+            )
             if result.get("should_log", True):
                 log_rows.append(
                     {
@@ -752,7 +856,11 @@ class GiftRedemptionService:
                 }
 
             rate_limited = is_rate_limited_result(last_result)
-            max_attempts = self.REDEEM_RATE_LIMIT_MAX_RETRIES + 1 if rate_limited else standard_max_attempts
+            max_attempts = (
+                self.REDEEM_RATE_LIMIT_MAX_RETRIES + 1
+                if rate_limited
+                else standard_max_attempts
+            )
             if (
                 not is_retryable_result(last_result)
                 or attempt >= max_attempts
@@ -826,7 +934,10 @@ class GiftRedemptionService:
         # CenturyGame rejects a cached player/kingdom pair, then retry once with
         # the newly reported kingdom.
         if cached_profile is not None and is_kingdom_mismatch_result(result):
-            refreshed_profile, refresh_failure = await self.fetch_redemption_player_from_jeab(player)
+            (
+                refreshed_profile,
+                refresh_failure,
+            ) = await self.fetch_redemption_player_from_jeab(player)
             if refreshed_profile is not None:
                 cached_kingdom = str(player_profile["kingdom"])
                 refreshed_kingdom = str(refreshed_profile["kingdom"])
@@ -868,7 +979,9 @@ class GiftRedemptionService:
                     "CenturyGame rejected cached kingdom %s for player %s and Jeab refresh failed: %s",
                     player_profile["kingdom"],
                     player.player_id,
-                    refresh_failure.get("message") if refresh_failure else "unknown error",
+                    refresh_failure.get("message")
+                    if refresh_failure
+                    else "unknown error",
                 )
                 if refresh_failure and refresh_failure.get("lookup_unavailable"):
                     # The new kingdom could not be looked up, so this is not final:
@@ -881,7 +994,8 @@ class GiftRedemptionService:
 
         return {
             "player_id": str(player.player_id),
-            "player_name": player_profile.get("name") or getattr(player, "player_name", None),
+            "player_name": player_profile.get("name")
+            or getattr(player, "player_name", None),
             "success": result.get("success", False),
             "message": result.get("message", "Unknown error"),
             "error_code": result.get("error_code"),
@@ -918,7 +1032,8 @@ class GiftRedemptionService:
         sending the whole roster into a failing API; the caller retries later.
 
         One usable player is probed first, so an expired/unknown/exhausted code costs
-        one request; then players run in batches of ``REDEEM_CONCURRENCY``. Every
+        one request; then players run in batches of ``effective_concurrency``
+        (scales with the proxy pool size, up to ``MAX_REDEEM_CONCURRENCY``). Every
         result is saved as soon as it is known. When ``stop_event`` is set, no new
         players start; in-flight ones finish (retry waits are cut short) and the
         players never started are left out of the results.
@@ -942,27 +1057,42 @@ class GiftRedemptionService:
                 recorded = {
                     player_id: row
                     for player_id, row in recorded.items()
-                    if player_id not in retry or row.success or row.error_code in ALREADY_REDEEMED_ERROR_CODES
+                    if player_id not in retry
+                    or row.success
+                    or row.error_code in ALREADY_REDEEMED_ERROR_CODES
                 }
             already_redeemed: set[str] = set()
         else:
             recorded = {}
-            already_redeemed = await self._gift_code_service.get_redeemed_players(None, gift_code)
+            already_redeemed = await self._gift_code_service.get_redeemed_players(
+                None, gift_code
+            )
 
         indexed_results: list[tuple[int, dict[str, Any]]] = []
         pending: list[tuple[int, Any, int]] = []
         for index, player in enumerate(unique_players):
             player_id = str(player.player_id)
             if player_id in recorded:
-                indexed_results.append((index, self.recorded_outcome_result(player, recorded[player_id], actor_user_id)))
+                indexed_results.append(
+                    (
+                        index,
+                        self.recorded_outcome_result(
+                            player, recorded[player_id], actor_user_id
+                        ),
+                    )
+                )
                 continue
             if player_id in already_redeemed:
-                indexed_results.append((index, self.already_redeemed_result(player, gift_code)))
+                indexed_results.append(
+                    (index, self.already_redeemed_result(player, gift_code))
+                )
                 continue
             try:
                 player_id_int = int(player_id)
             except ValueError:
-                logger.error("Invalid player ID format during bulk redeem: %s", player_id)
+                logger.error(
+                    "Invalid player ID format during bulk redeem: %s", player_id
+                )
                 indexed_results.append((index, self.invalid_player_id_result(player)))
                 continue
             pending.append((index, player, player_id_int))
@@ -983,7 +1113,9 @@ class GiftRedemptionService:
                 waiting.pop(player_id, None)
             await report()
 
-        async def redeem_and_report(item: tuple[int, Any, int]) -> tuple[int, dict[str, Any]]:
+        async def redeem_and_report(
+            item: tuple[int, Any, int],
+        ) -> tuple[int, dict[str, Any]]:
             index, player, player_id_int = item
             result = await self._redeem_player(
                 player,
@@ -1001,7 +1133,11 @@ class GiftRedemptionService:
                     channel_id=channel_id,
                 )
             except Exception:
-                logger.exception("Could not save the redemption result of player %s for '%s'", player.player_id, gift_code)
+                logger.exception(
+                    "Could not save the redemption result of player %s for '%s'",
+                    player.player_id,
+                    gift_code,
+                )
             indexed_results.append((index, result))
             await report()
             return index, result
@@ -1040,11 +1176,19 @@ class GiftRedemptionService:
         if global_error is None and not transient_probe:
             consecutive_transient = 0
             while next_pending_index < len(pending) and not stopped():
-                batch = pending[next_pending_index : next_pending_index + self.REDEEM_CONCURRENCY]
-                batch_results = await asyncio.gather(*(redeem_and_report(item) for item in batch))
+                batch = pending[
+                    next_pending_index : next_pending_index + self.effective_concurrency
+                ]
+                batch_results = await asyncio.gather(
+                    *(redeem_and_report(item) for item in batch)
+                )
                 next_pending_index += len(batch)
                 global_error = next(
-                    (result for _, result in batch_results if is_global_code_rejection(result)),
+                    (
+                        result
+                        for _, result in batch_results
+                        if is_global_code_rejection(result)
+                    ),
                     None,
                 )
                 if global_error is not None:
@@ -1053,7 +1197,10 @@ class GiftRedemptionService:
                     consecutive_transient += len(batch_results)
                 else:
                     consecutive_transient = 0
-                if stop_on_transient_probe and consecutive_transient >= self.TRANSIENT_ABORT_AFTER:
+                if (
+                    stop_on_transient_probe
+                    and consecutive_transient >= self.TRANSIENT_ABORT_AFTER
+                ):
                     # An outage or rate-limit storm began mid-run. Each further player
                     # would wait through every retry (about a minute each), so end the
                     # pass; the caller retries the unreached players later.
@@ -1085,7 +1232,9 @@ class GiftRedemptionService:
             )
 
         await report("Finishing")
-        return [result for _, result in sorted(indexed_results, key=lambda item: item[0])]
+        return [
+            result for _, result in sorted(indexed_results, key=lambda item: item[0])
+        ]
 
     async def probe_code(
         self,
@@ -1117,7 +1266,11 @@ class GiftRedemptionService:
                 channel_id=channel_id,
             )
         except Exception:
-            logger.exception("Could not save the probe result of player %s for '%s'", player.player_id, gift_code)
+            logger.exception(
+                "Could not save the probe result of player %s for '%s'",
+                player.player_id,
+                gift_code,
+            )
         return result
 
     async def find_broken_players(
@@ -1131,7 +1284,10 @@ class GiftRedemptionService:
         """Accounts among ``players`` that failed as invalid on the latest codes."""
         if not players:
             return []
-        codes = [str(code.code) for code in await self._gift_code_service.get_recent_gift_codes(code_limit)]
+        codes = [
+            str(code.code)
+            for code in await self._gift_code_service.get_recent_gift_codes(code_limit)
+        ]
         if current_code is not None and current_code not in codes:
             # "The last ``code_limit`` codes, including the current one": the current
             # code takes the place of the oldest, it does not widen the window.
@@ -1139,13 +1295,20 @@ class GiftRedemptionService:
         rows = await self._gift_code_service.get_redemption_rows(
             codes, [str(player.player_id) for player in players]
         )
-        return find_broken_players(codes, players, rows, current_code=current_code, min_failures=min_failures)
+        return find_broken_players(
+            codes, players, rows, current_code=current_code, min_failures=min_failures
+        )
 
     # ----------------------------------------------------------- roster health
 
-    async def build_roster_health(self, roster: Sequence[Any], *, code_limit: int = 5) -> RosterHealthReport:
+    async def build_roster_health(
+        self, roster: Sequence[Any], *, code_limit: int = 5
+    ) -> RosterHealthReport:
         codes = await self._gift_code_service.get_recent_gift_codes(code_limit)
-        code_rows = [(str(code.code), getattr(code, "auto_redeem_status", None) == "pending") for code in codes]
+        code_rows = [
+            (str(code.code), getattr(code, "auto_redeem_status", None) == "pending")
+            for code in codes
+        ]
         rows = await self._gift_code_service.get_redemption_rows(
             [code for code, _ in code_rows],
             [str(entry.player_id) for entry in roster],

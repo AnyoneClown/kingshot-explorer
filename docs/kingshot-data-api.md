@@ -84,8 +84,8 @@ The current Century Games redemption request is a signed form POST to
 `https://kingshot-giftcode.centurygame.com/api/gift_code` with `fid`, `kid`, `cdk`, and a
 10-digit Unix-seconds `time`. The former `/api/player` login call no longer exists, and
 `captcha_code` is no longer part of this request. The endpoint advertises a limit of 30
-requests per 60-second window. A shared client-side limiter therefore keeps the start of
-every Century Games HTTP request at least two seconds after the previous request,
+requests per 60-second window. A client-side limiter therefore keeps the start of every
+Century Games HTTP request of one client at least two seconds after its previous request,
 including requests scheduled by concurrent redemption batches and transport retries.
 
 Bulk redemption first resolves and probes one usable player. These code-wide responses
@@ -101,8 +101,45 @@ Century Games request:
 Other current statuses are handled per player: `SAME TYPE EXCHANGE` is success,
 `RECEIVED` is already claimed, `USER INFO ERROR` is a kingdom mismatch, `ROLE NOT EXIST`
 is an invalid player, and `TOO FREQUENT` is a bounded rate-limit retry. After the probe,
-requests run in batches of three; a global code error found later stops subsequent
-batches.
+requests run in batches of three (more with proxies, see below); a global code error
+found later stops subsequent batches.
+
+### Gift-code proxies
+
+The pool assumes the 30-requests-per-minute limit is counted per address, so redemption
+can be spread over HTTP proxies. `GIFT_PROXY_URLS` lists proxy URLs; `GIFT_PROXY_LIST_URL` points to a
+downloadable list with one `ip:port:user:pass` (or `ip:port`) per line, the format of
+Webshare's download link. The list is read when the bot is ready and again every hour,
+because the provider replaces proxies; when a download fails, the current proxies stay.
+
+- One `KingshotAPIClient` per proxy, plus one direct client that is always in the pool.
+  Each client has its own two-second limiter; requests take the clients in turn.
+- A batch holds as many players as there are usable clients, but never more than
+  `MAX_REDEEM_CONCURRENCY` (8): every player also costs a Jeab lookup, which does not go
+  through the proxies, and a database connection for its result (15 in the pool).
+- A proxied request that gets a non-API HTTP answer (a 403 page of a firewall that blocks
+  the proxy's address, a 407 of the proxy) or a transport error is `PROXY_ERROR`, which is
+  retried, so the next attempt goes through another client. A 429 is the API's own rate
+  limit and is handled as before.
+- A proxy that fails three requests in a row is left out of the rotation for ten
+  minutes. The direct client is never left out.
+- Proxy user names and passwords never reach the logs: lines of the list are logged by
+  number, proxies by `host:port`, and a failed download by the error's type only (the
+  URL holds the list's token).
+
+Known limitations: aiohttp supports `http://` proxies only; a request still running on a
+proxy that a refresh removed fails and is retried on another client.
+
+Verification (2026-12-07): `tests/test_gift_proxy_pool.py` covers list parsing, the
+retry and leave-out rules, refreshes and the batch cap. Timing from the home network with
+10 Webshare proxies plus the direct address, 6 requests per client (a made-up player per
+request, a made-up code): 66 answers in 12 s, about 327 requests per minute (11 x 30);
+median 0.21 s direct and 0.20-0.25 s through a proxy, the first request of a proxy up to
+1 s (connection setup); no `TOO FREQUENT` and no errors. `TOO FREQUENT` seen in earlier
+tests came from sending the same player again and again: that limit is per player, not
+per address. Production before the pool (gift_code_redemptions): a full run of ~1120
+players took ~46 min of requests, plus the 15-minute wait before the pass that retries
+temporary failures.
 
 Every redemption is an automatic run of a `pending` code: a code found by polling, a
 code entered by a member (**Submit a code** on the gift-code panel) or a manager

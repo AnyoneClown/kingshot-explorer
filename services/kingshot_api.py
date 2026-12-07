@@ -16,10 +16,16 @@ MIN_REQUEST_INTERVAL_SECONDS = 60.0 / MAX_REQUESTS_PER_MINUTE
 class KingshotAPIClient:
     """Client for original Kingshot gift code and player API."""
 
-    def __init__(self):
+    def __init__(self, *, proxy_url: str | None = None):
         self._session: Optional[aiohttp.ClientSession] = None
+        self._proxy_url = proxy_url
         self._request_slot_lock = asyncio.Lock()
         self._last_request_started_at: Optional[float] = None
+
+    @property
+    def proxy_url(self) -> str | None:
+        """The HTTP proxy this client sends its requests through (None: direct)."""
+        return self._proxy_url
 
     async def __aenter__(self):
         self._session = aiohttp.ClientSession()
@@ -91,19 +97,36 @@ class KingshotAPIClient:
         try:
             await self._wait_for_request_slot()
             async with session.post(
-                url, data=body, headers=headers, timeout=aiohttp.ClientTimeout(total=10)
+                url,
+                data=body,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=10),
+                proxy=self._proxy_url,
             ) as response:
                 if response.status == 429:
-                    return {"code": 1, "msg": "API rate limit exceeded (429 Too Many Requests).", "err_code": 429}
+                    return {
+                        "code": 1,
+                        "msg": "API rate limit exceeded (429 Too Many Requests).",
+                        "err_code": 429,
+                    }
 
                 try:
                     # E.g. {'code': 1, 'msg': 'role not exist.', 'data': [], 'err_code': 40004}
                     return await response.json()
                 except Exception as e:
                     if response.status != 200:
-                        return {"code": 1, "msg": f"HTTP Error {response.status}", "err_code": response.status}
+                        # Not an answer of the gift-code API: a gateway, a firewall in
+                        # front of it, or the proxy itself.
+                        return {
+                            "code": 1,
+                            "msg": f"HTTP Error {response.status}",
+                            "err_code": response.status,
+                            "http_error": True,
+                        }
                     text = await response.text()
-                    raise ValueError(f"Failed to parse JSON response: {text[:200]}") from e
+                    raise ValueError(
+                        f"Failed to parse JSON response: {text[:200]}"
+                    ) from e
         except ValueError:
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError) as e:
@@ -111,7 +134,9 @@ class KingshotAPIClient:
         except Exception as e:
             raise ValueError(f"Unexpected request error: {e}") from e
 
-    async def redeem_code(self, player_id: str, kingdom_id: str, gift_code: str) -> Dict[str, Any]:
+    async def redeem_code(
+        self, player_id: str, kingdom_id: str, gift_code: str
+    ) -> Dict[str, Any]:
         """Redeem a gift code using the current kingdom-aware API payload."""
         timestamp = str(int(time.time()))
         params = {

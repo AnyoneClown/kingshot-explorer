@@ -58,6 +58,7 @@ from services.discord_directory_service import DiscordDirectoryService
 from services.picture_store import PictureStore
 from services.site_jobs import SiteJobQueue, SiteJobRunner
 from services.player_avatar_service import PlayerAvatarService
+from services.gift_code_service import fetch_proxy_list
 from services import (
     EventSchedulerService,
     GiftCodeService,
@@ -80,7 +81,9 @@ logger = logging.getLogger(__name__)
 
 # Never let user- or model-controlled text ping @everyone, @here or roles. Messages
 # that should ping (event reminders, job completion) opt in explicitly.
-DEFAULT_ALLOWED_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=False)
+DEFAULT_ALLOWED_MENTIONS = discord.AllowedMentions(
+    everyone=False, roles=False, users=True, replied_user=False
+)
 
 
 class BotCommandTree(app_commands.CommandTree):
@@ -93,7 +96,11 @@ class BotCommandTree(app_commands.CommandTree):
         """Count slash and context-menu commands (not autocomplete or buttons)."""
         stats = self.usage_stats
         command = interaction.command
-        if stats is None or command is None or interaction.type is not discord.InteractionType.application_command:
+        if (
+            stats is None
+            or command is None
+            or interaction.type is not discord.InteractionType.application_command
+        ):
             return
         try:
             stats.record(command.qualified_name, interaction.guild_id)
@@ -117,13 +124,22 @@ class BotCommandTree(app_commands.CommandTree):
         self._count_usage(interaction)
         return True
 
-    async def on_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
-        command_name = interaction.command.qualified_name if interaction.command else "unknown"
+    async def on_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ) -> None:
+        command_name = (
+            interaction.command.qualified_name if interaction.command else "unknown"
+        )
         # CommandOnCooldown subclasses CheckFailure, so it must be tested first.
         if isinstance(error, app_commands.CommandOnCooldown):
             message = f"Slow down — try again in {error.retry_after:.0f}s."
         elif isinstance(error, app_commands.CheckFailure):
-            logger.info("Check failed for /%s by %s: %s", command_name, interaction.user.id, error)
+            logger.info(
+                "Check failed for /%s by %s: %s",
+                command_name,
+                interaction.user.id,
+                error,
+            )
             message = "You can't use this command here."
         else:
             original = getattr(error, "original", error)
@@ -160,7 +176,9 @@ class DSBot(commands.Bot):
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:
-                loop.add_signal_handler(sig, lambda s=sig: asyncio.create_task(self._shutdown(s)))
+                loop.add_signal_handler(
+                    sig, lambda s=sig: asyncio.create_task(self._shutdown(s))
+                )
             except (NotImplementedError, RuntimeError):
                 logger.debug("Signal handlers are not supported on this platform")
 
@@ -227,7 +245,9 @@ class TranslatorBot:
         )
         self.bot.add_cleanup("NVIDIA client", self.nvidia_client.close)
         self.llm_usage = LLMUsageTracker()
-        translation_llm: LLMClient = NvidiaLLM(self.nvidia_client, config.nvidia_model, usage=self.llm_usage)
+        translation_llm: LLMClient = NvidiaLLM(
+            self.nvidia_client, config.nvidia_model, usage=self.llm_usage
+        )
         # With an Anthropic key, Claude answers first; NVIDIA takes over while Claude is
         # out of credit or failing (docs/ai-providers.md).
         self.claude_client: AsyncAnthropic | None = None
@@ -240,18 +260,23 @@ class TranslatorBot:
             )
             self.bot.add_cleanup("Claude client", self.claude_client.close)
             self.claude_health = ProviderHealth("Claude")
-            translation_llm = FallbackLLM([
-                ClaudeLLM(
-                    self.claude_client,
-                    config.anthropic_model,
-                    health=self.claude_health,
-                    usage=self.llm_usage,
-                ),
-                translation_llm,
-            ])
+            translation_llm = FallbackLLM(
+                [
+                    ClaudeLLM(
+                        self.claude_client,
+                        config.anthropic_model,
+                        health=self.claude_health,
+                        usage=self.llm_usage,
+                    ),
+                    translation_llm,
+                ]
+            )
         self.translation_service = TranslationService(translation_llm)
         self.event_scheduler_service = EventSchedulerService(self.db_manager)
-        self.gift_code_service = GiftCodeService(self.db_manager)
+        self.gift_code_service = GiftCodeService(
+            self.db_manager, proxy_urls=config.gift_proxy_urls
+        )
+        self.bot.add_cleanup("gift-code API clients", self.gift_code_service.close)
         self.player_registry_service = PlayerRegistryService(
             self.db_manager,
             operator_ids=config.admin_user_ids,
@@ -276,17 +301,24 @@ class TranslatorBot:
         self.kvk_service = KVKService()
         self.bot.add_cleanup("KVK history client", self.kvk_service.close)
         self.kingshot_calendar_service = KingshotCalendarService()
-        self.bot.add_cleanup("event calendar client", self.kingshot_calendar_service.close)
+        self.bot.add_cleanup(
+            "event calendar client", self.kingshot_calendar_service.close
+        )
         self.kingshot_data_service = KingshotDataService(
             api_key=config.ks_data_api_key,
             base_url=config.ks_data_base_url,
             timeout_seconds=config.ks_data_timeout_seconds,
         )
-        self.bot.add_cleanup("KingShot Data API client", self.kingshot_data_service.close)
+        self.bot.add_cleanup(
+            "KingShot Data API client", self.kingshot_data_service.close
+        )
         self.player_info_service = PlayerInfoService(self.kingshot_data_service)
         self.mightpulse_service = (
-            MightPulseService(config.mightpulse_api_key, base_url=config.mightpulse_base_url)
-            if config.mightpulse_api_key else None
+            MightPulseService(
+                config.mightpulse_api_key, base_url=config.mightpulse_base_url
+            )
+            if config.mightpulse_api_key
+            else None
         )
         self.alliance_directory_service = MightPulseAllianceDirectory()
         self.kingshot_rag_service = KingshotRAGService(
@@ -296,7 +328,9 @@ class TranslatorBot:
             chat_model=config.nvidia_model,
             max_distance=config.kingshot_rag_max_distance,
         )
-        self.kvk_dossier_service = KvKDossierService(self.kingshot_data_service, self.kvk_service)
+        self.kvk_dossier_service = KvKDossierService(
+            self.kingshot_data_service, self.kvk_service
+        )
         self.leaderboard_service = LeaderboardService(self.kingshot_data_service)
         # Chat replies use the same OpenAI-compatible NIM client. Direct mentions may call
         # read-only, server-scoped tools through the tool-capable NVIDIA_MODEL.
@@ -364,9 +398,14 @@ class TranslatorBot:
         # Pictures go to PICTURES_DIR, which the web service reads (compose.yaml).
         self.picture_store = PictureStore()
         self.discord_directory_service = DiscordDirectoryService(
-            self.db_manager, self.picture_store, can_post=bot_can_post, find_guild=self.bot.get_guild
+            self.db_manager,
+            self.picture_store,
+            can_post=bot_can_post,
+            find_guild=self.bot.get_guild,
         )
-        self.bot.add_cleanup("names for the web site", self.discord_directory_service.close)
+        self.bot.add_cleanup(
+            "names for the web site", self.discord_directory_service.close
+        )
         # Who manages a server depends on its manager role: the site's member list follows it.
         self.guild_configuration_service.add_listener(self._on_settings_changed)
         self.player_avatar_service = PlayerAvatarService(
@@ -474,10 +513,17 @@ class TranslatorBot:
         self._maintenance_loop = tasks.loop(hours=24)(self._run_maintenance)
         # Names and pictures for the web site (docs/web.md).
         self._directory_loop = tasks.loop(hours=6)(self._sync_directory)
-        self._player_avatar_loop = tasks.loop(minutes=30)(self.player_avatar_service.run)
+        self._player_avatar_loop = tasks.loop(minutes=30)(
+            self.player_avatar_service.run
+        )
         # Players opened on the web site.
-        self._wanted_photo_loop = tasks.loop(minutes=1)(self.player_avatar_service.run_wanted)
+        self._wanted_photo_loop = tasks.loop(minutes=1)(
+            self.player_avatar_service.run_wanted
+        )
         self._usage_flush_loop = tasks.loop(minutes=5)(self.usage_stats_service.flush)
+        # Proxies for gift-code redemption from GIFT_PROXY_LIST_URL: the provider replaces
+        # them now and then, so the list is read again every hour.
+        self._proxy_list_loop = tasks.loop(hours=1)(self._refresh_proxy_list)
         # A visitor waits for these, so the table is read often; one small indexed query.
         self._site_job_loop = tasks.loop(seconds=3)(self.site_job_runner.run_once)
         logger.info("All handlers initialized")
@@ -492,7 +538,9 @@ class TranslatorBot:
 
         @self.bot.event
         async def on_ready():
-            guilds_summary = ", ".join(f"{guild.name}({guild.id})" for guild in self.bot.guilds)
+            guilds_summary = ", ".join(
+                f"{guild.name}({guild.id})" for guild in self.bot.guilds
+            )
             if not self._has_logged_ready:
                 logger.info(
                     "Bot ready: user=%s id=%s prefix=%s guilds=%s [%s]",
@@ -504,7 +552,11 @@ class TranslatorBot:
                 )
                 self._has_logged_ready = True
             else:
-                logger.info("Bot reconnected: user=%s guilds=%s", self.bot.user, len(self.bot.guilds))
+                logger.info(
+                    "Bot reconnected: user=%s guilds=%s",
+                    self.bot.user,
+                    len(self.bot.guilds),
+                )
 
             # Sync slash commands
             if not self._has_synced_commands:
@@ -514,7 +566,9 @@ class TranslatorBot:
                     # /help mentions commands by ID, so they are clickable.
                     self.help_handler.remember_commands(synced)
                     command_names = ", ".join(f"/{cmd.name}" for cmd in synced)
-                    logger.info("Synced %s slash command(s): %s", len(synced), command_names)
+                    logger.info(
+                        "Synced %s slash command(s): %s", len(synced), command_names
+                    )
                     self._has_synced_commands = True
                 except Exception as e:
                     logger.error(f"Failed to sync slash commands: {e}")
@@ -547,6 +601,11 @@ class TranslatorBot:
                 self._usage_flush_loop.start()
             if not self._site_job_loop.is_running():
                 self._site_job_loop.start()
+            if (
+                self.config.gift_proxy_list_url
+                and not self._proxy_list_loop.is_running()
+            ):
+                self._proxy_list_loop.start()
 
         @self.bot.event
         async def on_command_error(ctx, error):
@@ -556,63 +615,90 @@ class TranslatorBot:
             if ctx.command is not None and ctx.command.has_error_handler():
                 return
             if isinstance(error, commands.CommandNotFound):
-                logger.warning(f"Unknown command attempted by {ctx.author}: {ctx.message.content}")
+                logger.warning(
+                    f"Unknown command attempted by {ctx.author}: {ctx.message.content}"
+                )
             elif isinstance(error, commands.MissingRequiredArgument):
-                logger.warning(f"Missing argument for command by {ctx.author}: {ctx.command}")
+                logger.warning(
+                    f"Missing argument for command by {ctx.author}: {ctx.command}"
+                )
                 await ctx.send(
                     f"❌ Missing required argument: `{error.param.name}`. "
                     f"Use `!help {ctx.command}` to see command usage."
                 )
             elif isinstance(error, commands.BadArgument):
-                logger.warning(f"Bad argument for command by {ctx.author}: {ctx.command} - {error}")
-                await ctx.send("❌ Invalid argument provided. Please check command format with `!help`.")
+                logger.warning(
+                    f"Bad argument for command by {ctx.author}: {ctx.command} - {error}"
+                )
+                await ctx.send(
+                    "❌ Invalid argument provided. Please check command format with `!help`."
+                )
             else:
                 logger.error(
                     f"Command error in {ctx.command} by {ctx.author}: {error}",
                     exc_info=error,
                 )
-                await ctx.send("❌ An unexpected error occurred while processing the command.")
+                await ctx.send(
+                    "❌ An unexpected error occurred while processing the command."
+                )
 
         @self.bot.event
         async def on_guild_join(guild):
             """Log the join and post a short setup hint for the server's managers."""
-            logger.info(f"Bot joined new guild: {guild.name} (ID: {guild.id}) - {guild.member_count} members")
+            logger.info(
+                f"Bot joined new guild: {guild.name} (ID: {guild.id}) - {guild.member_count} members"
+            )
             await self.translation_handler.adopt_translator_role(guild)
             # A new server reads the welcome message, not the news of before it joined.
             await self.update_news_handler.mark_seen(guild.id)
             await self._send_welcome(guild)
-            await self._directory("save server", self.discord_directory_service.sync_guild, guild)
+            await self._directory(
+                "save server", self.discord_directory_service.sync_guild, guild
+            )
 
         @self.bot.event
         async def on_guild_remove(guild):
             """Log when bot leaves a guild."""
             logger.info(f"Bot removed from guild: {guild.name} (ID: {guild.id})")
-            await self._directory("forget server", self.discord_directory_service.mark_left, guild.id)
+            await self._directory(
+                "forget server", self.discord_directory_service.mark_left, guild.id
+            )
 
         @self.bot.event
         async def on_guild_available(guild):
             # After an outage on Discord's side the member list may have changed unseen.
-            await self._directory("save server", self.discord_directory_service.sync_guild, guild)
+            await self._directory(
+                "save server", self.discord_directory_service.sync_guild, guild
+            )
 
         @self.bot.event
         async def on_guild_update(before, after):
             if (before.name, before.icon) != (after.name, after.icon):
-                await self._directory("rename server", self.discord_directory_service.save_guild, after)
+                await self._directory(
+                    "rename server", self.discord_directory_service.save_guild, after
+                )
             if before.owner_id != after.owner_id:
                 # The server's owner has every permission, so who manages changed.
-                await self._directory("save members", self.discord_directory_service.sync_members, after)
+                await self._directory(
+                    "save members", self.discord_directory_service.sync_members, after
+                )
 
         # Who is in a server and who manages it: the web site's access rests on these.
 
         @self.bot.event
         async def on_member_join(member):
-            await self._directory("save member", self.discord_directory_service.save_member, member)
+            await self._directory(
+                "save member", self.discord_directory_service.save_member, member
+            )
 
         @self.bot.event
         async def on_raw_member_remove(payload):
             # The raw event also comes for members the bot did not have cached.
             await self._directory(
-                "drop member", self.discord_directory_service.drop_member, payload.guild_id, payload.user.id
+                "drop member",
+                self.discord_directory_service.drop_member,
+                payload.guild_id,
+                payload.user.id,
             )
 
         @self.bot.event
@@ -621,45 +707,70 @@ class TranslatorBot:
                 return
             if self.bot.user is not None and after.id == self.bot.user.id:
                 # The bot's own roles decide where it may post.
-                await self._directory("save server", self.discord_directory_service.sync_guild, after.guild)
+                await self._directory(
+                    "save server",
+                    self.discord_directory_service.sync_guild,
+                    after.guild,
+                )
             else:
-                await self._directory("save member", self.discord_directory_service.save_member, after)
+                await self._directory(
+                    "save member", self.discord_directory_service.save_member, after
+                )
 
         @self.bot.event
         async def on_guild_role_create(role):
-            await self._directory("save role", self.discord_directory_service.save_role, role)
+            await self._directory(
+                "save role", self.discord_directory_service.save_role, role
+            )
 
         @self.bot.event
         async def on_guild_role_update(before, after):
-            await self._directory("save role", self.discord_directory_service.save_role, after)
+            await self._directory(
+                "save role", self.discord_directory_service.save_role, after
+            )
             if before.permissions != after.permissions:
                 # Every holder of the role may have become a manager or stopped being
                 # one, and the bot may post in other channels than before.
-                await self._directory("save server", self.discord_directory_service.sync_guild, after.guild)
+                await self._directory(
+                    "save server",
+                    self.discord_directory_service.sync_guild,
+                    after.guild,
+                )
 
         @self.bot.event
         async def on_guild_role_delete(role):
             # Its holders may have been managers through it, and the bot may have posted through it.
-            await self._directory("save server", self.discord_directory_service.sync_guild, role.guild)
+            await self._directory(
+                "save server", self.discord_directory_service.sync_guild, role.guild
+            )
 
         @self.bot.event
         async def on_guild_channel_create(channel):
-            await self._directory("save channel", self.discord_directory_service.save_channel, channel)
+            await self._directory(
+                "save channel", self.discord_directory_service.save_channel, channel
+            )
 
         @self.bot.event
         async def on_guild_channel_update(before, after):
-            await self._directory("save channel", self.discord_directory_service.save_channel, after)
+            await self._directory(
+                "save channel", self.discord_directory_service.save_channel, after
+            )
 
         @self.bot.event
         async def on_guild_channel_delete(channel):
             await self._directory(
-                "drop channel", self.discord_directory_service.drop_channel, channel.id, channel.guild.id
+                "drop channel",
+                self.discord_directory_service.drop_channel,
+                channel.id,
+                channel.guild.id,
             )
 
         @self.bot.event
         async def on_user_update(before, after):
             if before.avatar != after.avatar:
-                await self._directory("save avatar", self.discord_directory_service.save_avatar, after)
+                await self._directory(
+                    "save avatar", self.discord_directory_service.save_avatar, after
+                )
 
     async def _directory(self, what: str, action, *args) -> None:
         """Names and avatars are for the web site: a failure is logged, never raised into an
@@ -674,7 +785,9 @@ class TranslatorBot:
             return
         guild = self.bot.get_guild(guild_id)
         if guild is not None:
-            await self._directory("save members", self.discord_directory_service.sync_members, guild)
+            await self._directory(
+                "save members", self.discord_directory_service.sync_members, guild
+            )
 
     async def _stop_site_jobs(self) -> None:
         if self._site_job_loop.is_running():
@@ -682,7 +795,12 @@ class TranslatorBot:
         await self.site_job_runner.stop()
 
     async def _sync_directory(self) -> None:
-        await self._directory("save names and avatars", self.discord_directory_service.sync_all, list(self.bot.guilds), self.bot.get_user)
+        await self._directory(
+            "save names and avatars",
+            self.discord_directory_service.sync_all,
+            list(self.bot.guilds),
+            self.bot.get_user,
+        )
 
     async def _stop_event_scheduler(self) -> None:
         await self.event_handler.shutdown_scheduler()
@@ -691,11 +809,26 @@ class TranslatorBot:
         self.calendar_handler.stop_daily_task()
 
     async def _stop_maintenance(self) -> None:
-        for loop in (self._maintenance_loop, self._directory_loop, self._player_avatar_loop, self._wanted_photo_loop):
+        for loop in (
+            self._maintenance_loop,
+            self._directory_loop,
+            self._player_avatar_loop,
+            self._wanted_photo_loop,
+            self._proxy_list_loop,
+        ):
             if loop.is_running():
                 loop.cancel()
         if self._usage_flush_loop.is_running():
             self._usage_flush_loop.cancel()
+
+    async def _refresh_proxy_list(self) -> None:
+        """Read GIFT_PROXY_LIST_URL again; on failure the current proxies stay."""
+        fetched = await fetch_proxy_list(self.config.gift_proxy_list_url)
+        if fetched is None:
+            return
+        await self.gift_code_service.set_proxy_urls(
+            [*self.config.gift_proxy_urls, *fetched]
+        )
 
     async def _run_maintenance(self) -> None:
         """Daily housekeeping: drop stored data past its retention.
@@ -704,7 +837,10 @@ class TranslatorBot:
         the daily loop.
         """
         for name, purge in (
-            ("old gift-code announcement records", self.gift_code_service.purge_announcements),
+            (
+                "old gift-code announcement records",
+                self.gift_code_service.purge_announcements,
+            ),
             ("old gift-code re-run times", self.gift_code_service.purge_manager_reruns),
             ("old command usage counters", self.usage_stats_service.purge_old),
             ("finished jobs of the web site", self.site_job_queue.purge_finished),
@@ -716,21 +852,35 @@ class TranslatorBot:
             except Exception:
                 logger.exception("Purge of %s failed", name)
         retention_days = self.config.translation_log_retention_days
-        purge = getattr(self.interaction_tracking_service, "purge_old_translation_logs", None)
+        purge = getattr(
+            self.interaction_tracking_service, "purge_old_translation_logs", None
+        )
         if retention_days <= 0 or purge is None:
             return
         try:
             deleted = await purge(retention_days)
-            logger.info("Purged %s translation log rows older than %s days", deleted, retention_days)
+            logger.info(
+                "Purged %s translation log rows older than %s days",
+                deleted,
+                retention_days,
+            )
         except Exception:
             logger.exception("Translation log purge failed")
 
     async def _send_welcome(self, guild: discord.Guild) -> None:
         channel = guild.system_channel
         me = guild.me
-        if channel is None or me is None or not channel.permissions_for(me).send_messages:
+        if (
+            channel is None
+            or me is None
+            or not channel.permissions_for(me).send_messages
+        ):
             channel = next(
-                (c for c in guild.text_channels if me is not None and c.permissions_for(me).send_messages),
+                (
+                    c
+                    for c in guild.text_channels
+                    if me is not None and c.permissions_for(me).send_messages
+                ),
                 None,
             )
         if channel is None:
@@ -750,7 +900,9 @@ class TranslatorBot:
         try:
             await channel.send(embed=embed)
         except discord.HTTPException:
-            logger.debug("Could not send welcome message in guild %s", guild.id, exc_info=True)
+            logger.debug(
+                "Could not send welcome message in guild %s", guild.id, exc_info=True
+            )
 
     def _setup_handlers(self):
         """Register all command and event handlers."""

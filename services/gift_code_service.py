@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import urllib.parse
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
@@ -22,6 +24,70 @@ from services.kingshot_api import KingshotAPIClient
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
+
+
+# A proxy that fails this many requests in a row is left out of the rotation for
+# PROXY_BENCH_SECONDS. The direct client is never left out.
+PROXY_MAX_CONSECUTIVE_FAILURES = 3
+PROXY_BENCH_SECONDS = 600.0
+
+
+def proxy_host(proxy_url: str | None) -> str:
+    """``host:port`` of a proxy URL, for logs: never its user name or password."""
+    if not proxy_url:
+        return "direct"
+    parts = urllib.parse.urlsplit(proxy_url)
+    return f"{parts.hostname}:{parts.port}"
+
+
+def parse_proxy_list(text: str) -> list[str]:
+    """Parse a Webshare-style proxy list (``ip:port:user:pass`` per line) into proxy URLs.
+
+    The password may itself contain ``:``; user name and password are percent-encoded
+    so characters such as ``@`` or ``/`` do not break the URL.
+    """
+    urls: list[str] = []
+    for number, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(":", 3)
+        if len(parts) >= 2 and parts[0] and parts[1].isdigit():
+            host, port = parts[0], parts[1]
+            if len(parts) == 4 and parts[2] and parts[3]:
+                user = urllib.parse.quote(parts[2], safe="")
+                password = urllib.parse.quote(parts[3], safe="")
+                urls.append(f"http://{user}:{password}@{host}:{port}")
+                continue
+            if len(parts) == 2:
+                urls.append(f"http://{host}:{port}")
+                continue
+        # The line may hold a password: log only where it is.
+        logger.warning("Skipping unrecognised line %s of the proxy list", number)
+    return urls
+
+
+async def fetch_proxy_list(url: str, *, timeout: float = 15) -> list[str] | None:
+    """Download a proxy list URL and parse it into proxy URLs.
+
+    None when the list could not be read, so the caller keeps the proxies it has.
+    """
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                url, timeout=aiohttp.ClientTimeout(total=timeout)
+            ) as resp:
+                if resp.status != 200:
+                    logger.error("Proxy list URL returned HTTP %s", resp.status)
+                    return None
+                text = await resp.text()
+    except Exception as exc:
+        # The message of some errors holds the URL, and the URL holds the list's token.
+        logger.error("Failed to fetch proxy list: %s", type(exc).__name__)
+        return None
+    urls = parse_proxy_list(text)
+    logger.info("Fetched %s proxies from the proxy list URL", len(urls))
+    return urls
 
 
 # How often a server's managers may run a finished code again for that server (bot
@@ -43,7 +109,9 @@ class IGiftCodeService(ABC):
         """Redeem a gift code for a player through the remote API only (one attempt)."""
 
     @abstractmethod
-    async def get_redeemed_players(self, session: AsyncSession | None, gift_code: str) -> set[str]:
+    async def get_redeemed_players(
+        self, session: AsyncSession | None, gift_code: str
+    ) -> set[str]:
         """Get set of player IDs who have already redeemed this gift code."""
 
     @abstractmethod
@@ -54,18 +122,40 @@ class IGiftCodeService(ABC):
 class GiftCodeService(IGiftCodeService):
     """Service responsible for redeeming gift codes via external API."""
 
-    def __init__(self, db_manager: DatabaseManager | None = None):
+    def __init__(
+        self,
+        db_manager: DatabaseManager | None = None,
+        *,
+        proxy_urls: list[str] | None = None,
+    ):
         """
         Initialize gift code service.
+
+        When *proxy_urls* is given, one ``KingshotAPIClient`` per proxy URL is
+        created (plus one direct client without a proxy). Each client has its own
+        rate limiter, so total throughput scales linearly with the pool size.
         """
         self._db_manager = db_manager
+        self._proxy_urls = list(dict.fromkeys(proxy_urls or []))
+        # Legacy single-client attribute kept for tests that poke _client directly.
         self._client: Optional[KingshotAPIClient] = None
-        logger.info("GiftCodeService initialized using original Kingshot API")
+        self._clients: list[KingshotAPIClient] = []
+        self._next_index = 0
+        # Health of the proxied clients: failures in a row, and when a left-out one
+        # comes back (time.monotonic()).
+        self._proxy_failures: dict[KingshotAPIClient, int] = {}
+        self._benched_until: dict[KingshotAPIClient, float] = {}
+        logger.info(
+            "GiftCodeService initialized using original Kingshot API (%s proxy/proxies + direct)",
+            len(self._proxy_urls),
+        )
 
     async def _get_db_manager(self):
         return self._db_manager or get_db()
 
-    async def _with_session(self, session: AsyncSession | None, fn: Callable[[AsyncSession], Any]) -> Any:
+    async def _with_session(
+        self, session: AsyncSession | None, fn: Callable[[AsyncSession], Any]
+    ) -> Any:
         if session is not None:
             return await fn(session)
 
@@ -73,32 +163,135 @@ class GiftCodeService(IGiftCodeService):
         async with db.session() as db_session:
             return await fn(db_session)
 
+    def _is_benched(self, client: KingshotAPIClient, now: float) -> bool:
+        return self._benched_until.get(client, 0.0) > now
+
+    @property
+    def pool_size(self) -> int:
+        """API clients currently in the rotation (each has its own rate limiter)."""
+        now = time.monotonic()
+        usable = sum(1 for client in self._clients if not self._is_benched(client, now))
+        return usable or 1
+
     async def __aenter__(self):
-        """Enter async context manager - initialize shared client."""
-        client = KingshotAPIClient()
-        self._client = client
-        await client.ensure_session()
+        """Enter async context manager - initialize the client pool."""
+        await self._ensure_pool()
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        """Exit async context manager - cleanup client."""
-        if self._client is not None:
-            await self._client.close()
-            self._client = None
+        """Exit async context manager - cleanup all clients."""
+        await self.close()
+
+    async def _ensure_pool(self) -> None:
+        """Build the client pool if it has not been created yet.
+
+        Clients open their HTTP session on their first request, so proxies that are
+        never used cost nothing.
+        """
+        if self._clients:
+            return
+        # Always include a direct (no-proxy) client as fallback.
+        direct = KingshotAPIClient()
+        self._clients = [direct]
+        self._clients.extend(
+            KingshotAPIClient(proxy_url=proxy_url) for proxy_url in self._proxy_urls
+        )
+        self._next_index = 0
+        # Keep _client pointing at the direct client for backward compatibility.
+        self._client = direct
+
+    def _next_client(self) -> KingshotAPIClient:
+        """Return the next client of the round-robin pool, skipping left-out proxies."""
+        if not self._clients:
+            # Pool not yet built -- fall back to the single lazy client.
+            return self._client  # type: ignore[return-value]
+        now = time.monotonic()
+        for _ in range(len(self._clients)):
+            client = self._clients[self._next_index % len(self._clients)]
+            self._next_index += 1
+            if not self._is_benched(client, now):
+                return client
+        # Only proxies are ever left out, and the direct client is always first.
+        return self._clients[0]
 
     async def ensure_client(self) -> KingshotAPIClient:
-        """Ensure client is initialized. Called if service is used without context manager."""
-        if self._client is None:
-            self._client = KingshotAPIClient()
-        return self._client
+        """Ensure client pool is initialised; return the next client from the pool."""
+        if not self._clients:
+            if self._client is not None:
+                # A client was injected directly (tests). Use it as the sole pool member.
+                self._clients.append(self._client)
+            else:
+                await self._ensure_pool()
+        return self._next_client()
+
+    def _record_proxy_failure(self, client: KingshotAPIClient, reason: str) -> None:
+        """Count a failed request of a proxied client; leave the proxy out after a run."""
+        if client not in self._clients:
+            return  # Removed from the pool while the request ran.
+        failures = self._proxy_failures.get(client, 0) + 1
+        if failures < PROXY_MAX_CONSECUTIVE_FAILURES:
+            self._proxy_failures[client] = failures
+            return
+        self._proxy_failures.pop(client, None)
+        self._benched_until[client] = time.monotonic() + PROXY_BENCH_SECONDS
+        logger.warning(
+            "Proxy %s failed %s requests in a row (last: %s); left out for %.0f minutes",
+            proxy_host(client.proxy_url),
+            failures,
+            reason,
+            PROXY_BENCH_SECONDS / 60,
+        )
+
+    def _record_proxy_success(self, client: KingshotAPIClient) -> None:
+        self._proxy_failures.pop(client, None)
+        self._benched_until.pop(client, None)
+
+    async def set_proxy_urls(self, proxy_urls: list[str]) -> None:
+        """Replace the proxies: clients of proxies still listed are kept, the rest closed.
+
+        A request still running on a removed client fails and is retried by the caller
+        on another client.
+        """
+        self._proxy_urls = list(dict.fromkeys(proxy_urls))
+        if not self._clients:
+            return  # The pool is built from the new list when it is first needed.
+        current = {
+            client.proxy_url: client
+            for client in self._clients
+            if getattr(client, "proxy_url", None) is not None
+        }
+        direct = next(
+            (c for c in self._clients if getattr(c, "proxy_url", None) is None), None
+        )
+        clients = [direct or KingshotAPIClient()]
+        for proxy_url in self._proxy_urls:
+            clients.append(
+                current.pop(proxy_url, None) or KingshotAPIClient(proxy_url=proxy_url)
+            )
+        self._clients = clients
+        for removed in current.values():
+            self._proxy_failures.pop(removed, None)
+            self._benched_until.pop(removed, None)
+            await removed.close()
+        logger.info(
+            "Gift-code proxy pool: %s proxies (%s removed)",
+            len(self._proxy_urls),
+            len(current),
+        )
 
     async def close(self) -> None:
-        """Manually close the client if not using context manager."""
-        if self._client is not None:
-            await self._client.close()
-            self._client = None
+        """Manually close all clients."""
+        for client in self._clients:
+            await client.close()
+        self._clients = []
+        self._next_index = 0
+        self._proxy_failures.clear()
+        self._benched_until.clear()
+        self._client = None
 
-    async def get_redeemed_players(self, session: AsyncSession | None, gift_code: str) -> set[str]:
+    async def get_redeemed_players(
+        self, session: AsyncSession | None, gift_code: str
+    ) -> set[str]:
         """
         Get set of player IDs who have already successfully redeemed this gift code.
         This includes both successful redemptions and failed attempts where the API
@@ -107,7 +300,9 @@ class GiftCodeService(IGiftCodeService):
         """
 
         async def _inner(db_session: AsyncSession) -> set[str]:
-            return await GiftCodeRedemptionRepository(db_session).redeemed_player_ids(gift_code)
+            return await GiftCodeRedemptionRepository(db_session).redeemed_player_ids(
+                gift_code
+            )
 
         return await self._with_session(session, _inner)
 
@@ -135,7 +330,9 @@ class GiftCodeService(IGiftCodeService):
 
         if session is not None:
             return await _inner(session)
-        return await run_db_operation(await self._get_db_manager(), _inner, retry_on_integrity_error=True)
+        return await run_db_operation(
+            await self._get_db_manager(), _inner, retry_on_integrity_error=True
+        )
 
     async def add_submitted_gift_code(self, code: str) -> tuple[bool, Any]:
         """Track a member-submitted code as pending; returns (newly added, row)."""
@@ -143,7 +340,9 @@ class GiftCodeService(IGiftCodeService):
         async def _inner(db_session: AsyncSession):
             return await GiftCodeRepository(db_session).add_submitted(code)
 
-        return await run_db_operation(await self._get_db_manager(), _inner, retry_on_integrity_error=True)
+        return await run_db_operation(
+            await self._get_db_manager(), _inner, retry_on_integrity_error=True
+        )
 
     async def get_gift_code(self, code: str) -> Any:
         async def _inner(db_session: AsyncSession):
@@ -159,18 +358,26 @@ class GiftCodeService(IGiftCodeService):
 
         return await self._with_session(None, _inner)
 
-    async def save_announcement(self, gift_code: str, channel_id: int, message_id: int) -> None:
+    async def save_announcement(
+        self, gift_code: str, channel_id: int, message_id: int
+    ) -> None:
         async def _inner(db_session: AsyncSession):
-            await GiftCodeAnnouncementRepository(db_session).save(gift_code, channel_id, message_id)
+            await GiftCodeAnnouncementRepository(db_session).save(
+                gift_code, channel_id, message_id
+            )
 
-        await run_db_operation(await self._get_db_manager(), _inner, retry_on_integrity_error=True)
+        await run_db_operation(
+            await self._get_db_manager(), _inner, retry_on_integrity_error=True
+        )
 
     async def purge_announcements(self, older_than_days: int = 14) -> int:
         """Forget announcement messages of codes that are long finished."""
         cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
 
         async def _inner(db_session: AsyncSession):
-            return await GiftCodeAnnouncementRepository(db_session).delete_older_than(cutoff)
+            return await GiftCodeAnnouncementRepository(db_session).delete_older_than(
+                cutoff
+            )
 
         return await run_db_operation(await self._get_db_manager(), _inner)
 
@@ -202,7 +409,9 @@ class GiftCodeService(IGiftCodeService):
         async def _inner(db_session: AsyncSession):
             await GiftCodeRerunRepository(db_session).mark(gift_code, guild_id)
 
-        await run_db_operation(await self._get_db_manager(), _inner, retry_on_integrity_error=True)
+        await run_db_operation(
+            await self._get_db_manager(), _inner, retry_on_integrity_error=True
+        )
 
     async def get_manager_rerun(self, gift_code: str, guild_id: int) -> datetime | None:
         """When this server's manager last ran the code again; None: never (or long ago)."""
@@ -227,17 +436,25 @@ class GiftCodeService(IGiftCodeService):
 
         return await self._with_session(None, _inner)
 
-    async def get_recorded_outcomes(self, gift_code: str, final_error_codes) -> list[Any]:
+    async def get_recorded_outcomes(
+        self, gift_code: str, final_error_codes
+    ) -> list[Any]:
         """Successes and final failures already stored for ``gift_code`` (oldest first)."""
 
         async def _inner(db_session: AsyncSession):
-            return await GiftCodeRedemptionRepository(db_session).recorded_outcomes(gift_code, final_error_codes)
+            return await GiftCodeRedemptionRepository(db_session).recorded_outcomes(
+                gift_code, final_error_codes
+            )
 
         return await self._with_session(None, _inner)
 
-    async def get_redemption_rows(self, gift_codes: list[str], player_ids: list[str]) -> list[Any]:
+    async def get_redemption_rows(
+        self, gift_codes: list[str], player_ids: list[str]
+    ) -> list[Any]:
         async def _inner(db_session: AsyncSession):
-            return await GiftCodeRedemptionRepository(db_session).rows_for_codes(gift_codes, player_ids)
+            return await GiftCodeRedemptionRepository(db_session).rows_for_codes(
+                gift_codes, player_ids
+            )
 
         return await self._with_session(None, _inner)
 
@@ -268,14 +485,48 @@ class GiftCodeService(IGiftCodeService):
 
         try:
             api_client = await self.ensure_client()
-            response_data = await api_client.redeem_code(str(player_id), str(kingdom_id), gift_code)
+            proxied = getattr(api_client, "proxy_url", None) is not None
+            try:
+                response_data = await api_client.redeem_code(
+                    str(player_id), str(kingdom_id), gift_code
+                )
+            except ValueError as exc:
+                if proxied:
+                    self._record_proxy_failure(api_client, type(exc).__name__)
+                raise
+            if proxied:
+                if (
+                    response_data.get("http_error")
+                    and response_data.get("err_code") != 429
+                ):
+                    # The proxy, or a firewall that blocks its address, answered instead
+                    # of the gift-code API: says nothing about the player or the code.
+                    status = response_data.get("err_code")
+                    self._record_proxy_failure(api_client, f"HTTP {status}")
+                    logger.warning(
+                        "Gift-code request for player %s through proxy %s got HTTP %s",
+                        player_id,
+                        proxy_host(api_client.proxy_url),
+                        status,
+                    )
+                    return {
+                        "success": False,
+                        "message": f"The proxy request failed (HTTP {status}).",
+                        "error_code": "PROXY_ERROR",
+                        "error_details": {"err_code": str(status)},
+                    }
+                self._record_proxy_success(api_client)
             code = response_data.get("code")
             raw_message = str(response_data.get("msg", "Unknown error occurred"))
             api_status = " ".join(raw_message.strip().rstrip(".").upper().split())
             raw_error_code = str(response_data.get("err_code", ""))
 
             if code == 0 or api_status == "SUCCESS":
-                logger.info("Successfully redeemed gift code '%s' for player %s", gift_code, player_id)
+                logger.info(
+                    "Successfully redeemed gift code '%s' for player %s",
+                    gift_code,
+                    player_id,
+                )
                 return {
                     "success": True,
                     "message": "Gift code redeemed successfully.",
@@ -339,7 +590,11 @@ class GiftCodeService(IGiftCodeService):
                     "The kingdom does not match this player.",
                     False,
                 ),
-                "ROLE NOT EXIST": ("INVALID_PLAYER_ID", "Player ID does not exist.", False),
+                "ROLE NOT EXIST": (
+                    "INVALID_PLAYER_ID",
+                    "Player ID does not exist.",
+                    False,
+                ),
                 "STOVE_LV ERROR": (
                     "CASTLE_LEVEL_TOO_LOW",
                     "The player's Town Center level is too low for this code.",
@@ -438,9 +693,14 @@ class GiftCodeService(IGiftCodeService):
 
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as response:
+                async with session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=10)
+                ) as response:
                     if response.status != 200:
-                        logger.error("Failed to fetch gift codes from kingshot.net, status: %s", response.status)
+                        logger.error(
+                            "Failed to fetch gift codes from kingshot.net, status: %s",
+                            response.status,
+                        )
                         return {
                             "success": False,
                             "message": f"HTTP Error {response.status}",
@@ -449,18 +709,32 @@ class GiftCodeService(IGiftCodeService):
                     data = await response.json()
 
                     if not isinstance(data, dict) or data.get("status") != "success":
-                        status = data.get("status") if isinstance(data, dict) else type(data).__name__
-                        logger.error("kingshot.net API returned non-success status: %s", status)
+                        status = (
+                            data.get("status")
+                            if isinstance(data, dict)
+                            else type(data).__name__
+                        )
+                        logger.error(
+                            "kingshot.net API returned non-success status: %s", status
+                        )
                         return {
                             "success": False,
-                            "message": (data.get("message") if isinstance(data, dict) else None) or "API Error",
+                            "message": (
+                                data.get("message") if isinstance(data, dict) else None
+                            )
+                            or "API Error",
                         }
 
                     payload = data.get("data")
-                    codes = payload.get("giftCodes") if isinstance(payload, dict) else None
+                    codes = (
+                        payload.get("giftCodes") if isinstance(payload, dict) else None
+                    )
                     if not isinstance(codes, list):
                         codes = []
-                    logger.debug("Successfully fetched %s gift codes from kingshot.net", len(codes))
+                    logger.debug(
+                        "Successfully fetched %s gift codes from kingshot.net",
+                        len(codes),
+                    )
 
                     return {
                         "success": True,
@@ -488,7 +762,11 @@ class GiftCodeService(IGiftCodeService):
                 "message": "Gift code API returned an invalid response",
             }
         except Exception as e:
-            logger.error("Unexpected error fetching gift codes from kingshot.net: %s", e, exc_info=True)
+            logger.error(
+                "Unexpected error fetching gift codes from kingshot.net: %s",
+                e,
+                exc_info=True,
+            )
             return {
                 "success": False,
                 "message": "An unexpected error occurred",

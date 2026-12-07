@@ -85,6 +85,11 @@ class BotConfig:
     bot_names: tuple = ("clown", "клоун")
     # Knowledge chunks farther than this cosine distance are ignored (0..2).
     kingshot_rag_max_distance: float = 0.7
+    # HTTP proxy URLs for gift-code redemption (one KingshotAPIClient per proxy).
+    # Parsed from GIFT_PROXY_URLS (comma-separated); GIFT_PROXY_LIST_URL adds the proxies
+    # of a downloadable list, read again every hour (docs/kingshot-data-api.md).
+    gift_proxy_urls: list = None
+    gift_proxy_list_url: str | None = None
 
     def __post_init__(self):
         """Initialize mutable default values."""
@@ -125,6 +130,8 @@ class BotConfig:
             raise ValueError("REACTION_COOLDOWN_SECONDS must be >= 0")
         if not 0 < self.kingshot_rag_max_distance <= 2:
             raise ValueError("KINGSHOT_RAG_MAX_DISTANCE must be in (0, 2]")
+        if self.gift_proxy_urls is None:
+            self.gift_proxy_urls = []
 
     @classmethod
     def from_env(cls) -> "BotConfig":
@@ -145,16 +152,25 @@ class BotConfig:
 
         # Parse bot admin users from env. ADMIN_USER_ID is kept for single-admin setups.
         admin_users_str = ",".join(
-            value for value in [os.getenv("ADMIN_USER_ID", ""), os.getenv("ADMIN_USER_IDS", "")] if value
+            value
+            for value in [
+                os.getenv("ADMIN_USER_ID", ""),
+                os.getenv("ADMIN_USER_IDS", ""),
+            ]
+            if value
         )
         admin_user_ids = set()
         if admin_users_str.strip():
             try:
                 admin_user_ids = set(
-                    int(user_id.strip()) for user_id in admin_users_str.split(",") if user_id.strip()
+                    int(user_id.strip())
+                    for user_id in admin_users_str.split(",")
+                    if user_id.strip()
                 )
             except ValueError:
-                raise ValueError("ADMIN_USER_ID/ADMIN_USER_IDS must contain Discord user IDs (integers)")
+                raise ValueError(
+                    "ADMIN_USER_ID/ADMIN_USER_IDS must contain Discord user IDs (integers)"
+                )
 
         # Parse banned players from environment variable (comma-separated user IDs)
         banned_players_str = os.getenv("BANNED_PLAYERS", "")
@@ -162,10 +178,14 @@ class BotConfig:
         if banned_players_str.strip():
             try:
                 banned_players = set(
-                    int(user_id.strip()) for user_id in banned_players_str.split(",") if user_id.strip()
+                    int(user_id.strip())
+                    for user_id in banned_players_str.split(",")
+                    if user_id.strip()
                 )
             except ValueError:
-                raise ValueError("BANNED_PLAYERS must contain comma-separated user IDs (integers)")
+                raise ValueError(
+                    "BANNED_PLAYERS must contain comma-separated user IDs (integers)"
+                )
 
         # Parse auto redeem announcement channels from environment variable (comma-separated channel IDs)
         auto_redeem_channels_str = os.getenv("AUTO_REDEEM_CHANNELS", "")
@@ -173,10 +193,21 @@ class BotConfig:
         if auto_redeem_channels_str.strip():
             try:
                 auto_redeem_channels = set(
-                    int(channel_id.strip()) for channel_id in auto_redeem_channels_str.split(",") if channel_id.strip()
+                    int(channel_id.strip())
+                    for channel_id in auto_redeem_channels_str.split(",")
+                    if channel_id.strip()
                 )
             except ValueError:
-                raise ValueError("AUTO_REDEEM_CHANNELS must contain comma-separated channel IDs (integers)")
+                raise ValueError(
+                    "AUTO_REDEEM_CHANNELS must contain comma-separated channel IDs (integers)"
+                )
+
+        # Parse gift-code proxy URLs from GIFT_PROXY_URLS (comma-separated
+        # ``http://user:pass@host:port`` values).
+        gift_proxy_urls_str = os.getenv("GIFT_PROXY_URLS", "")
+        gift_proxy_urls = [
+            url.strip() for url in gift_proxy_urls_str.split(",") if url.strip()
+        ]
 
         def parse_bool(value: str | None, default: bool) -> bool:
             if value is None:
@@ -190,8 +221,12 @@ class BotConfig:
             # An empty prefix would make every message look like a command.
             command_prefix=(os.getenv("COMMAND_PREFIX") or "").strip() or "!",
             translator_role_name=os.getenv("TRANSLATOR_ROLE", "Translator"),
-            nvidia_base_url=os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
-            nvidia_model=os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+            nvidia_base_url=os.getenv(
+                "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"
+            ),
+            nvidia_model=os.getenv(
+                "NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"
+            ),
             nvidia_chat_model=os.getenv(
                 "NVIDIA_CHAT_MODEL",
                 "nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -201,31 +236,44 @@ class BotConfig:
                 "nvidia/nemotron-3.5-embed-1b",
             ),
             anthropic_api_key=(os.getenv("ANTHROPIC_API_KEY") or "").strip() or None,
-            anthropic_model=(os.getenv("ANTHROPIC_MODEL") or "").strip() or "claude-haiku-5-5",
-            anthropic_chat_model=(os.getenv("ANTHROPIC_CHAT_MODEL") or "").strip() or "claude-sonnet-5-5",
+            anthropic_model=(os.getenv("ANTHROPIC_MODEL") or "").strip()
+            or "claude-haiku-5-5",
+            anthropic_chat_model=(os.getenv("ANTHROPIC_CHAT_MODEL") or "").strip()
+            or "claude-sonnet-5-5",
             random_reply_chance=_env_float("RANDOM_REPLY_CHANCE", 0),
-            random_reply_cooldown_seconds=_env_int("RANDOM_REPLY_COOLDOWN_SECONDS", 180),
+            random_reply_cooldown_seconds=_env_int(
+                "RANDOM_REPLY_COOLDOWN_SECONDS", 180
+            ),
             chat_history_limit=_env_int("CHAT_HISTORY_LIMIT", 25),
             max_chat_response_chars=_env_int("MAX_CHAT_RESPONSE_CHARS", 500),
             ks_data_api_key=os.getenv("KS_DATA_API_KEY"),
             ks_data_base_url=os.getenv("KS_DATA_API_BASE_URL", "https://ks.jeab.dev"),
             ks_data_timeout_seconds=_env_int("KS_DATA_TIMEOUT_SECONDS", 30),
             mightpulse_api_key=os.getenv("MIGHTPULSE_API_KEY"),
-            mightpulse_base_url=os.getenv("MIGHTPULSE_API_BASE_URL", "https://api.mightpulse.com"),
+            mightpulse_base_url=os.getenv(
+                "MIGHTPULSE_API_BASE_URL", "https://api.mightpulse.com"
+            ),
             admin_user_ids=admin_user_ids,
             banned_players=banned_players,
             auto_redeem_channels=auto_redeem_channels,
             max_self_registered_players=_env_int("MAX_SELF_REGISTERED_PLAYERS", 3),
             max_players_per_server=_env_int("MAX_PLAYERS_PER_SERVER", 500),
             llm_timeout_seconds=_env_float("LLM_TIMEOUT_SECONDS", 30),
-            translation_log_retention_days=_env_int("TRANSLATION_LOG_RETENTION_DAYS", 30),
+            translation_log_retention_days=_env_int(
+                "TRANSLATION_LOG_RETENTION_DAYS", 30
+            ),
             chat_user_cooldown_seconds=_env_float("CHAT_USER_COOLDOWN_SECONDS", 10),
             chat_max_images=_env_int("CHAT_MAX_IMAGES", 4),
             reactions_enabled=parse_bool(os.getenv("REACTIONS_ENABLED"), True),
             reaction_chance=_env_float("REACTION_CHANCE", 0.15),
             reaction_cooldown_seconds=_env_int("REACTION_COOLDOWN_SECONDS", 120),
             bot_names=tuple(
-                name.strip() for name in os.getenv("BOT_NAMES", "clown,клоун").split(",") if name.strip()
+                name.strip()
+                for name in os.getenv("BOT_NAMES", "clown,клоун").split(",")
+                if name.strip()
             ),
             kingshot_rag_max_distance=_env_float("KINGSHOT_RAG_MAX_DISTANCE", 0.7),
+            gift_proxy_urls=gift_proxy_urls,
+            gift_proxy_list_url=(os.getenv("GIFT_PROXY_LIST_URL") or "").strip()
+            or None,
         )
