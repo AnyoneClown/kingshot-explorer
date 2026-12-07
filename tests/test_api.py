@@ -541,6 +541,7 @@ async def site(tmp_path):
     (built / "assets").mkdir(parents=True)
     (built / "index.html").write_text("<!doctype html><title>FKA</title>")
     (built / "assets" / "app-abc123.js").write_text("console.log('fka')")
+    (built / "assets" / "portrait-abc123.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBP")
     (built / "favicon.svg").write_text("<svg/>")
     (tmp_path / "secret.txt").write_text("outside the site")
     async with client(SqliteDb(), None, site_dir=built) as browser:
@@ -571,6 +572,8 @@ async def test_built_files_are_served_and_hashed_ones_are_cached(site):
     assert script.headers["cache-control"] == "public, max-age=31536000, immutable"
     assert icon.text == "<svg/>" and icon.headers["cache-control"] == "no-store"
     assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"
+    # Sent with nosniff, so a picture must say what it is.
+    assert (await site.get("/assets/portrait-abc123.webp")).headers["content-type"] == "image/webp"
 
 
 @pytest.mark.asyncio

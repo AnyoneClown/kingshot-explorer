@@ -6,6 +6,7 @@ Run it with ``uvicorn api.app:create_app --factory --port 8100``.
 from __future__ import annotations
 
 import logging
+import mimetypes
 import os
 import re
 import time
@@ -79,6 +80,9 @@ from services.site_jobs import (
     JobRefused,
     SiteJobQueue,
 )
+
+# Python 3.12's own table has no .webp; with nosniff a picture must be sent as one.
+mimetypes.add_type("image/webp", ".webp")
 
 logger = logging.getLogger(__name__)
 
