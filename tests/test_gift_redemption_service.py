@@ -272,3 +272,81 @@ async def test_transient_probe_failure_does_not_stop_manual_runs():
     )
 
     assert "2" in {str(call) for call in gift.calls}
+
+
+@pytest.mark.asyncio
+async def test_a_slow_player_holds_up_only_its_own_slot():
+    release_slow = asyncio.Event()
+    finished = []
+    gift = FakeGiftCodeService()
+
+    async def redeem(player_id, gift_code, kingdom_id=None):
+        if player_id == 2:
+            await release_slow.wait()
+        finished.append(player_id)
+        if len(finished) == 6:  # the probe and every quick player are done
+            release_slow.set()
+        return {"success": True, "message": "OK"}
+
+    gift.redeem_gift_code_remote = redeem
+    service = GiftRedemptionService(gift, FakeTracking())
+    service.REDEEM_CONCURRENCY = 2
+    results = await asyncio.wait_for(
+        service.run_bulk(gift_code="CODE", players=[player(i) for i in range(1, 8)],
+                         actor_user_id=1, guild_id=None, channel_id=None),
+        timeout=2,
+    )
+    # With fixed batches of two, players 4-7 would have waited for player 2.
+    assert finished == [1, 3, 4, 5, 6, 7, 2]
+    assert [r["player_id"] for r in results] == [str(i) for i in range(1, 8)]
+
+
+@pytest.mark.asyncio
+async def test_temporary_failures_in_a_row_end_an_auto_pass_mid_run():
+    outage = {"success": False, "error_code": "API_ERROR", "message": "Service unavailable"}
+    gift = FakeGiftCodeService(responses={i: outage for i in range(2, 30)})
+    service = GiftRedemptionService(gift, FakeTracking())
+    service.REDEEM_RETRY_DELAY_SECONDS = 0
+    service.REDEEM_RETRY_MAX_DELAY_SECONDS = 0
+    service.REDEEM_CONCURRENCY = 2
+
+    results = await service.run_bulk(
+        gift_code="CODE", players=[player(i) for i in range(1, 30)],
+        actor_user_id=99, guild_id=None, channel_id=None,
+        use_recorded_outcomes=True, stop_on_transient_probe=True,
+    )
+
+    attempted = {str(call) for call in gift.calls}
+    # The probe succeeds; the pass ends after TRANSIENT_ABORT_AFTER failures plus the
+    # player still in flight, and the rest stays for the next pass.
+    assert len(results) == 1 + service.TRANSIENT_ABORT_AFTER + 1
+    assert len(attempted) == len(results)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_run_cancels_the_players_in_flight():
+    started = asyncio.Event()
+    cancelled = []
+    gift = FakeGiftCodeService()
+
+    async def redeem(player_id, gift_code, kingdom_id=None):
+        if player_id == 1:
+            return {"success": True, "message": "OK"}
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(player_id)
+            raise
+
+    gift.redeem_gift_code_remote = redeem
+    service = GiftRedemptionService(gift, FakeTracking())
+    task = asyncio.create_task(
+        service.run_bulk(gift_code="CODE", players=[player(i) for i in range(1, 6)],
+                         actor_user_id=1, guild_id=None, channel_id=None)
+    )
+    await asyncio.wait_for(started.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert sorted(cancelled) == [2, 3, 4]

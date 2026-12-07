@@ -86,7 +86,7 @@ The current Century Games redemption request is a signed form POST to
 `captcha_code` is no longer part of this request. The endpoint advertises a limit of 30
 requests per 60-second window. A client-side limiter therefore keeps the start of every
 Century Games HTTP request of one client at least two seconds after its previous request,
-including requests scheduled by concurrent redemption batches and transport retries.
+including requests of players redeemed at the same time and transport retries.
 
 Bulk redemption first resolves and probes one usable player. These code-wide responses
 stop the run immediately and mark every untouched player as skipped without another
@@ -101,8 +101,10 @@ Century Games request:
 Other current statuses are handled per player: `SAME TYPE EXCHANGE` is success,
 `RECEIVED` is already claimed, `USER INFO ERROR` is a kingdom mismatch, `ROLE NOT EXIST`
 is an invalid player, and `TOO FREQUENT` is a bounded rate-limit retry. After the probe,
-requests run in batches of three (more with proxies, see below); a global code error
-found later stops subsequent batches.
+up to three players are in flight at once (more with proxies, see below) in a sliding
+window: the next player starts as soon as one finishes, so a player stuck in timeouts
+or in a rate-limit wait holds up only its own slot. A global code error found later
+starts no more players; the ones in flight finish and the rest are marked skipped.
 
 ### Gift-code proxies
 
@@ -114,9 +116,10 @@ because the provider replaces proxies; when a download fails, the current proxie
 
 - One `KingshotAPIClient` per proxy, plus one direct client that is always in the pool.
   Each client has its own two-second limiter; requests take the clients in turn.
-- A batch holds as many players as there are usable clients, but never more than
-  `MAX_REDEEM_CONCURRENCY` (8): every player also costs a Jeab lookup, which does not go
-  through the proxies, and a database connection for its result (15 in the pool).
+- As many players are in flight as there are usable clients, but never more than
+  `MAX_REDEEM_CONCURRENCY` (8): a player without a stored kingdom also costs a Jeab
+  lookup, which does not go through the proxies, and every result a database connection
+  (15 in the pool).
 - A proxied request that gets a non-API HTTP answer (a 403 page of a firewall that blocks
   the proxy's address, a 407 of the proxy) or a transport error is `PROXY_ERROR`, which is
   retried, so the next attempt goes through another client. A 429 is the API's own rate
@@ -131,15 +134,33 @@ Known limitations: aiohttp supports `http://` proxies only; a request still runn
 proxy that a refresh removed fails and is retried on another client.
 
 Verification (2026-12-07): `tests/test_gift_proxy_pool.py` covers list parsing, the
-retry and leave-out rules, refreshes and the batch cap. Timing from the home network with
-10 Webshare proxies plus the direct address, 6 requests per client (a made-up player per
-request, a made-up code): 66 answers in 12 s, about 327 requests per minute (11 x 30);
-median 0.21 s direct and 0.20-0.25 s through a proxy, the first request of a proxy up to
-1 s (connection setup); no `TOO FREQUENT` and no errors. `TOO FREQUENT` seen in earlier
-tests came from sending the same player again and again: that limit is per player, not
-per address. Production before the pool (gift_code_redemptions): a full run of ~1120
-players took ~46 min of requests, plus the 15-minute wait before the pass that retries
-temporary failures.
+retry and leave-out rules, refreshes and the cap on players in flight;
+`tests/test_gift_redemption_service.py` covers the sliding window (a slow player holds
+up only its slot, a run of temporary failures ends an automatic pass, cancelling a run
+cancels its players in flight). Timing from the home network with 10 Webshare proxies
+plus the direct address, 6 requests per client (a made-up player per request, a made-up
+code): 66 answers in 12 s, about 327 requests per minute (11 x 30); median 0.21 s direct
+and 0.20-0.25 s through a proxy, the first request of a proxy up to 1 s (connection
+setup); no `TOO FREQUENT` and no errors. The same test from the Pi's bot container:
+350 requests per minute. `TOO FREQUENT` seen in earlier tests came from sending the same
+player again and again: that limit is per player, not per address.
+
+Production before the pool (gift_code_redemptions): a full run of ~1120 players took
+~46 min of requests, plus the 15-minute wait before the pass that retries temporary
+failures (`AUTO_RETRY_AFTER_TRANSIENT_SECONDS`). A simulation of the real `run_bulk`
+and client pool (fake network and database: measured latencies, 10 players that always
+time out, 0.6% `TOO FREQUENT` answers; it gives 56 min for fixed batches without
+proxies, a little slower than production) for 1169 players:
+
+| Clients | Fixed batches | Sliding window |
+|---|---|---|
+| direct only | 56 min | 41 min |
+| 5 proxies + direct | 21 min | 7 min |
+| 10 proxies + direct | 17.5 min | 5 min |
+| 100 proxies + direct | 16 min | 4 min |
+
+With fixed batches every batch waited for its slowest player (a timeout costs ~33 s, a
+rate-limit wait 60 s), which is why more proxies hardly helped.
 
 Every redemption is an automatic run of a `pending` code: a code found by polling, a
 code entered by a member (**Submit a code** on the gift-code panel) or a manager
