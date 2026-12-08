@@ -20,6 +20,10 @@ def test_the_site_log_file_gets_uvicorn_errors_too(tmp_path, monkeypatch):
     saved = (list(root.handlers), root.level, list(uvicorn_error.handlers), uvicorn_error.propagate)
     uvicorn_error.handlers[:] = [logging.StreamHandler()]
     uvicorn_error.propagate = False
+    uvicorn_access = logging.getLogger("uvicorn.access")
+    access_saved = (list(uvicorn_access.handlers), uvicorn_access.propagate)
+    uvicorn_access.handlers[:] = []  # as uvicorn leaves it with --no-access-log
+    uvicorn_access.propagate = False
     try:
         setup_logging("INFO", instance="web")
         uvicorn_error.error("Exception in ASGI application")
@@ -28,11 +32,14 @@ def test_the_site_log_file_gets_uvicorn_errors_too(tmp_path, monkeypatch):
         text = (tmp_path / "logs" / "web.log").read_text()
         assert "| web | uvicorn.error:" in text
         assert "Exception in ASGI application" in text
+        # uvicorn writes its access log only while that logger has a handler up its chain.
+        assert not logging.getLogger("uvicorn.access").hasHandlers()
     finally:
         for handler in root.handlers:
             handler.close()
         root.handlers[:], level, uvicorn_error.handlers[:], uvicorn_error.propagate = saved
         root.setLevel(level)
+        uvicorn_access.handlers[:], uvicorn_access.propagate = access_saved
 
 
 @pytest.mark.asyncio
