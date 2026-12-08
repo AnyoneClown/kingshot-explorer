@@ -54,6 +54,7 @@ from handlers.gift_alliances import GiftAlliancesMixin
 from handlers.gift_announcements import GiftAnnouncementsMixin
 from handlers.gift_members import GiftMembersMixin
 from handlers.gift_roster import GiftRosterMixin
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -205,7 +206,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
     def _mark_poll_backoff(self, error: Exception) -> None:
         self._poll_backoff_until = datetime.now(timezone.utc) + self._poll_backoff_delta
-        logger.warning("Gift code polling will retry after %s because of networking error: %s", self._poll_backoff_delta, error)
+        logger.warning("Gift code polling will retry after %s because of networking error: %s", self._poll_backoff_delta, describe_error(error))
 
     def register_commands(self):
         """Register ``/gift`` (everyone: the gift-code panel) and ``/giftadmin ...`` (managers).

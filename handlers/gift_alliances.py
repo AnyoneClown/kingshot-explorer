@@ -28,6 +28,7 @@ from handlers.gift_common import (
     _player_label,
     bounded_join,
 )
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -966,7 +967,7 @@ class GiftAlliancesMixin:
                 roster.alliance_name = other_roster.get("name")
                 missing_uids.difference_update(uid for uid, member in other_source_by_uid.items() if row_fid(member))
             except MightPulseUnavailableError as exc:
-                logger.warning("Could not resolve Governor IDs for alliance %s: %s", aid, exc)
+                logger.warning("Could not resolve Governor IDs for alliance %s: %s", aid, describe_error(exc))
 
         looked_up_by_uid = await self._look_up_profiles(sorted(missing_uids), progress=progress)
 

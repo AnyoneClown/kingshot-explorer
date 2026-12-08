@@ -66,6 +66,9 @@ services:
       # Only what the site needs (.env.web.example): the bot's token and API keys stay out of
       # this container.
       - .env.web
+    environment:
+      # Its log also goes to logs/web.log in the web-logs volume (rotated, about 60 MB at most).
+      BOT_INSTANCE: web
     command:
       - uvicorn
       - api.app:create_app
@@ -92,7 +95,8 @@ services:
       start_period: 20s
     volumes:
       - pictures:/app/pictures:ro
-    # It writes nothing: a read-only file system, no Linux capabilities, no way to gain any.
+      - web-logs:/app/logs
+    # It writes only its log: a read-only file system, no Linux capabilities, no way to gain any.
     read_only: true
     tmpfs:
       - /tmp
@@ -112,4 +116,5 @@ services:
 
 volumes:
   bot-logs:
+  web-logs:
   pictures:

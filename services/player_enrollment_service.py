@@ -14,6 +14,7 @@ from typing import Any, Iterable, Optional
 
 from services.player_info_service import PlayerLookupUnavailable, uploaded_photo
 from services.player_registry_service import RegistrationOutcome
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +128,7 @@ async def add_players_by_id(
         try:
             player_info = await player_info_service.get_player_info(player_id)
         except PlayerLookupUnavailable as error:
-            logger.warning("Player lookup unavailable while adding %s: %s", player_id, error)
+            logger.warning("Player lookup unavailable while adding %s: %s", player_id, describe_error(error))
             result.unchecked = to_lookup[index:]
             break
         if player_info is None:

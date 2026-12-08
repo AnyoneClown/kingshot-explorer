@@ -1,6 +1,7 @@
 """Regression tests for the fixes and small features of the November 2026 review."""
 
 import asyncio
+import logging
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -71,19 +72,21 @@ def test_usage_counters_survive_a_failed_flush():
     asyncio.run(check())
 
 
-def test_command_tree_counts_commands_but_not_autocomplete():
+def test_command_tree_counts_and_logs_commands_but_not_autocomplete(caplog):
     from main import BotCommandTree
 
     stats = SimpleNamespace(calls=[], record=lambda name, guild_id: stats.calls.append((name, guild_id)))
     tree = SimpleNamespace(usage_stats=stats)
     command = SimpleNamespace(qualified_name="stats")
+    caplog.set_level(logging.INFO, logger="main")
     BotCommandTree._count_usage(tree, SimpleNamespace(
-        command=command, guild_id=5, type=discord.InteractionType.application_command))
+        command=command, guild_id=5, user=SimpleNamespace(id=7), type=discord.InteractionType.application_command))
     BotCommandTree._count_usage(tree, SimpleNamespace(
         command=command, guild_id=5, type=discord.InteractionType.autocomplete))
     BotCommandTree._count_usage(tree, SimpleNamespace(
         command=None, guild_id=5, type=discord.InteractionType.application_command))
     assert stats.calls == [("stats", 5)]
+    assert [record.getMessage() for record in caplog.records] == ["Command /stats by user 7 in guild 5"]
 
 
 def test_status_shows_usage_and_hides_scheduler_errors_from_non_operators():

@@ -882,7 +882,9 @@ class GiftRedemptionService:
                     self.REDEEM_RETRY_DELAY_SECONDS * (2 ** (attempt - 1)),
                 ) + random.uniform(0, 0.5)
 
-            logger.warning(
+            # Expected while the API paces requests; a player still failing after the last
+            # attempt is reported by the pass.
+            logger.info(
                 "Redeem attempt %s/%s failed for player %s and code '%s' with retryable status. "
                 "Retrying in %.1fs (error_code=%s, message=%s)",
                 attempt,

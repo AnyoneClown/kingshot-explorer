@@ -19,7 +19,7 @@ from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 
 from config import BotConfig
-from config.logging_config import setup_logging
+from config.logging_config import describe_error, setup_logging
 from db import init_db
 from handlers import (
     CalendarHandler,
@@ -93,14 +93,19 @@ class BotCommandTree(app_commands.CommandTree):
     usage_stats = None
 
     def _count_usage(self, interaction: discord.Interaction) -> None:
-        """Count slash and context-menu commands (not autocomplete or buttons)."""
+        """Count and log slash and context-menu commands (not autocomplete or buttons)."""
         stats = self.usage_stats
         command = interaction.command
-        if (
-            stats is None
-            or command is None
-            or interaction.type is not discord.InteractionType.application_command
-        ):
+        if command is None or interaction.type is not discord.InteractionType.application_command:
+            return
+        # Says what a user did just before an error; the arguments are left out.
+        logger.info(
+            "Command /%s by user %s in guild %s",
+            command.qualified_name,
+            interaction.user.id,
+            interaction.guild_id,
+        )
+        if stats is None:
             return
         try:
             stats.record(command.qualified_name, interaction.guild_id)
@@ -158,6 +163,10 @@ class BotCommandTree(app_commands.CommandTree):
                 await interaction.response.send_message(message, ephemeral=True)
         except discord.HTTPException:
             logger.debug("Could not report command error to the user", exc_info=True)
+
+
+# The bot never joins voice: no "PyNaCl is not installed" warning on every start.
+discord.VoiceClient.warn_nacl = False
 
 
 class DSBot(commands.Bot):
@@ -571,7 +580,7 @@ class TranslatorBot:
                     )
                     self._has_synced_commands = True
                 except Exception as e:
-                    logger.error(f"Failed to sync slash commands: {e}")
+                    logger.error(f"Failed to sync slash commands: {describe_error(e)}")
 
             # Servers that used the old Translator role keep their translation.
             for guild in self.bot.guilds:

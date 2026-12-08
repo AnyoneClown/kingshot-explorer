@@ -22,6 +22,7 @@ from repositories.discord_repositories import (
 )
 from services.kingshot_api import KingshotAPIClient
 from services.transactions import run_db_operation
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -624,7 +625,9 @@ class GiftCodeService(IGiftCodeService):
             mapped = status_mapping.get(api_status)
             if mapped is not None:
                 error_code, message, global_code_error = mapped
-                logger.warning(
+                # An answer the API gives by design (used, expired, retry later): INFO, so
+                # these lines do not bury real failures. The pass reports what stayed failed.
+                logger.info(
                     "Gift-code API rejected code '%s' for player %s: %s (code: %s)",
                     gift_code,
                     player_id,
@@ -697,7 +700,7 @@ class GiftCodeService(IGiftCodeService):
                     url, timeout=aiohttp.ClientTimeout(total=10)
                 ) as response:
                     if response.status != 200:
-                        logger.error(
+                        logger.warning(
                             "Failed to fetch gift codes from kingshot.net, status: %s",
                             response.status,
                         )
@@ -749,7 +752,7 @@ class GiftCodeService(IGiftCodeService):
                 "message": "Gift code API timed out",
             }
         except aiohttp.ClientError as e:
-            logger.error("Failed to fetch gift codes from kingshot.net: %s", e)
+            logger.error("Failed to fetch gift codes from kingshot.net: %s", describe_error(e))
             return {
                 "success": False,
                 "message": f"Gift code API network error: {e}",
@@ -764,7 +767,7 @@ class GiftCodeService(IGiftCodeService):
         except Exception as e:
             logger.error(
                 "Unexpected error fetching gift codes from kingshot.net: %s",
-                e,
+                describe_error(e),
                 exc_info=True,
             )
             return {

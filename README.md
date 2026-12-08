@@ -300,9 +300,14 @@ Docker uses one Compose file with three services:
   `WEB_PUBLIC_URL` are set, nobody can sign in.
 
 Container logs are rotated by Docker (`json-file`, 10 MB × 3 files per container) and
-start empty whenever the container is recreated. The bot also writes a rotating file
-log (`/app/logs/<instance>.log`, 10 MB × 6 files) to the `bot-logs` volume, which
-survives rebuilds: `docker compose exec translator-bot-local tail -n 200 /app/logs/local.log`.
+start empty whenever the container is recreated. The bot and the site also write a
+rotating file log (`/app/logs/<instance>.log`, 10 MB × 6 files) to the `bot-logs` and
+`web-logs` volumes, which survive rebuilds:
+`docker compose exec translator-bot-local tail -n 200 /app/logs/local.log` and
+`docker compose exec web tail -n 200 /app/logs/web.log`. The bot logs each slash command
+(name, user and server ids, never the arguments). Answers the gift-code API gives by
+design (used, expired, "retry later") and each retry are INFO; what stayed failed after
+a pass is a WARNING.
 
 Create the real env file from the committed example:
 

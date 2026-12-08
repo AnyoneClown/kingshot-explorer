@@ -62,6 +62,7 @@ from api.schemas import (
     UserRow,
     user_avatar,
 )
+from config.logging_config import setup_logging
 from db.session import DatabaseManager
 from services.picture_store import PLAYERS, SERVERS, USERS
 from services.player_registry_service import PlayerRegistryService
@@ -114,6 +115,8 @@ HEALTH_PATH = "/healthz"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Browsers keep to HTTPS for a year once they have seen the site over it.
 STRICT_TRANSPORT = "max-age=31536000"
+# A request slower than this is logged even when it only reads.
+SLOW_REQUEST_SECONDS = 2.0
 # The deepest page of a list: past it, narrow the list with a filter instead.
 MAX_OFFSET = 10_000
 # Pictures are files a page asks for by the dozen and the browser caches: not rate limited.
@@ -948,6 +951,26 @@ async def unknown(rest: str, request: Request):
     raise HTTPException(status_code=404, detail="Not found")
 
 
+def _log_request(request: Request, status: int, seconds: float) -> None:
+    """One line for every change, failure, refusal for speed and slow read; other reads stay
+    out of the log (uvicorn's access log is off). The query string is never logged."""
+    changed = request.method not in SAFE_METHODS
+    failed = status >= 500
+    slow = seconds >= SLOW_REQUEST_SECONDS
+    if not (changed or failed or slow or status == 429):
+        return
+    user = getattr(request.state, "user", None)
+    logger.log(
+        logging.WARNING if failed or slow else logging.INFO,
+        "Site %s %s -> %s in %d ms (user %s)",
+        request.method,
+        request.url.path,
+        status,
+        round(seconds * 1000),
+        user.id if user is not None else "-",
+    )
+
+
 def create_app(
     *,
     db=None,
@@ -965,10 +988,13 @@ def create_app(
     (``COCKROACHDB_URL`` and the settings in docs/web.md) or the defaults.
     """
     load_dotenv()
-    # Does nothing when logging is already set up (the bot's process, tests).
-    logging.basicConfig(
-        level=os.environ.get("LOG_LEVEL", "INFO").upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    log_level = os.environ.get("LOG_LEVEL", "INFO")
+    if os.environ.get("BOT_INSTANCE"):
+        # The site's container (BOT_INSTANCE=web): also to logs/web.log, which a volume keeps.
+        setup_logging(log_level)
+    else:
+        # Does nothing when logging is already set up (tests).
+        logging.basicConfig(level=log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -1020,18 +1046,25 @@ def create_app(
         if request.state.user is None and _made_on_this_machine(request):
             request.state.user = auth.dev_user()
 
-        if path.startswith(("/api/", "/auth/")) and not PICTURE_PATH.match(path):
-            wait = limiter.wait(_visitor(request))
-            if wait:
-                response = JSONResponse(
-                    {"error": "Too many requests. Wait a few seconds."},
-                    429,
-                    headers={"Retry-After": str(max(1, round(wait)))},
-                )
+        started = time.monotonic()
+        try:
+            if path.startswith(("/api/", "/auth/")) and not PICTURE_PATH.match(path):
+                wait = limiter.wait(_visitor(request))
+                if wait:
+                    response = JSONResponse(
+                        {"error": "Too many requests. Wait a few seconds."},
+                        429,
+                        headers={"Retry-After": str(max(1, round(wait)))},
+                    )
+                else:
+                    response = await call_next(request)
             else:
                 response = await call_next(request)
-        else:
-            response = await call_next(request)
+        except Exception:
+            # Uvicorn logs the traceback; this line says whose request it was.
+            _log_request(request, 500, time.monotonic() - started)
+            raise
+        _log_request(request, response.status_code, time.monotonic() - started)
         response.headers.update(SECURITY_HEADERS)
         if settings.secure:
             response.headers["Strict-Transport-Security"] = STRICT_TRANSPORT

@@ -29,6 +29,7 @@ from services.translation_service import (
     looks_clearly_english,
     needs_no_translation,
 )
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -473,7 +474,7 @@ class TranslationHandler:
                 )
             )
         else:
-            logger.error(f"Unhandled error in command: {error}")
+            logger.error("Unhandled error in command", exc_info=(type(error), error, error.__traceback__))
             await ctx.reply(
                 embed=build_status_embed(
                     title="Command Failed",
@@ -524,7 +525,7 @@ class TranslationHandler:
             settings = await service.get_or_create_for_guild(guild.id)
         except Exception as exc:
             # Translation is chosen per server: a database hiccup must not switch it on.
-            logger.error("Guild configuration lookup failed for translation in guild %s: %s", guild.id, exc)
+            logger.error("Guild configuration lookup failed for translation in guild %s: %s", guild.id, describe_error(exc))
             return ()
         return languages_from_setting(getattr(settings, "translation_languages", None))
 
@@ -567,7 +568,7 @@ class TranslationHandler:
                     content, [language.name for language in languages]
                 )
         except TranslationUnavailableError as exc:
-            logger.warning("Auto-translation skipped, service unavailable: %s", exc)
+            logger.warning("Auto-translation skipped, service unavailable: %s", describe_error(exc))
             return
         except Exception as e:
             logger.error(f"Auto-translation error: {e}", exc_info=True)
