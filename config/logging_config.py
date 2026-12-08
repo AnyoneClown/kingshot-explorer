@@ -105,7 +105,9 @@ def setup_logging(log_level: str = "INFO", instance: str | None = None) -> None:
 
     # Uvicorn (the web site) gives its loggers their own console handlers: send their lines,
     # server errors included, through the handlers above so they reach the file too.
-    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    # Not "uvicorn.access": uvicorn writes the access log whenever that logger has a handler
+    # up its chain, so routing it to the root would undo --no-access-log.
+    for name in ("uvicorn", "uvicorn.error"):
         uvicorn_logger = logging.getLogger(name)
         uvicorn_logger.handlers.clear()
         uvicorn_logger.propagate = True
