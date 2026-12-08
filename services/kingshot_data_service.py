@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 import httpx
 
 from services.text_utils import positive_int
+from config.logging_config import describe_error
 
 
 logger = logging.getLogger(__name__)
@@ -574,7 +575,7 @@ class KingshotDataService:
             except httpx.TransportError as exc:
                 if isinstance(exc, httpx.TimeoutException) and not retry_on_timeout:
                     # Only slow, server-paced calls opt out of timeout retries; callers fall back.
-                    logger.warning("Timed out calling %s (not retried): %s", path, exc)
+                    logger.warning("Timed out calling %s (not retried): %s", path, describe_error(exc))
                     return {
                         "success": False,
                         "status_code": None,
@@ -582,7 +583,7 @@ class KingshotDataService:
                         "error_message": f"Timed out: {exc}",
                     }
                 if attempt >= self._max_retries:
-                    logger.error("Network error after retries while calling %s: %s", path, exc)
+                    logger.error("Network error after retries while calling %s: %s", path, describe_error(exc))
                     return {
                         "success": False,
                         "status_code": None,

@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from config.logging_config import describe_error
 
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,7 @@ class DatabaseManager:
                 await session.commit()
             except Exception as e:
                 await session.rollback()
-                logger.error(f"Database session error: {e}")
+                logger.error(f"Database session error: {describe_error(e)}")
                 raise
             finally:
                 await session.close()

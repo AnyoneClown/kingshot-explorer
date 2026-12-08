@@ -29,6 +29,7 @@ from handlers.gift_common import (
     REDEEM_HOW_TO,
     RERUN_NOTE,
 )
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -247,7 +248,7 @@ class GiftAnnouncementsMixin:
             try:
                 await self._post_or_update_announcement(gift_code, channel_id, channel, embed)
             except Exception as e:
-                logger.error("Failed to post live gift code announcement to channel %s: %s", channel_id, e)
+                logger.error("Failed to post live gift code announcement to channel %s: %s", channel_id, describe_error(e))
         servers = self._servers_of(targets)
         for settings in guild_settings:
             guild_targets = sum(1 for guild_id in servers.values() if guild_id == settings.guild_id)
@@ -263,7 +264,7 @@ class GiftAnnouncementsMixin:
             try:
                 await self._post_or_update_announcement(gift_code, settings.gift_code_channel_id, channel, embed)
             except Exception as e:
-                logger.error("Failed to post live gift code announcement to guild %s: %s", settings.guild_id, e)
+                logger.error("Failed to post live gift code announcement to guild %s: %s", settings.guild_id, describe_error(e))
 
     async def _announce_auto_redemption(
         self,
@@ -442,7 +443,7 @@ class GiftAnnouncementsMixin:
                 )
                 logger.info("Announced gift code %s in channel %s (%s)", gift_code, channel_id, action)
             except Exception as e:
-                logger.error("Failed to send gift code announcement to channel %s: %s", channel_id, e)
+                logger.error("Failed to send gift code announcement to channel %s: %s", channel_id, describe_error(e))
 
     async def _announce_to_guild_channels(
         self,
@@ -497,4 +498,4 @@ class GiftAnnouncementsMixin:
                 )
                 logger.info("Announced gift code %s to guild %s (%s)", gift_code, settings.guild_id, action)
             except Exception as e:
-                logger.error("Failed to announce gift code %s to guild %s: %s", gift_code, settings.guild_id, e)
+                logger.error("Failed to announce gift code %s to guild %s: %s", gift_code, settings.guild_id, describe_error(e))

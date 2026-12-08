@@ -1,4 +1,4 @@
-"""Logging configuration for the Discord bot."""
+"""Logging configuration for the Discord bot and the web site."""
 
 import logging
 import os
@@ -9,24 +9,37 @@ from pathlib import Path
 class BotContextFilter(logging.Filter):
     """Attach bot instance metadata to every log record."""
 
-    def __init__(self) -> None:
+    def __init__(self, instance: str | None = None) -> None:
         super().__init__()
-        self.bot_instance = os.getenv("BOT_INSTANCE", "bot")
+        self.bot_instance = instance or os.getenv("BOT_INSTANCE", "bot")
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.bot_instance = self.bot_instance
         return True
 
 
-def setup_logging(log_level: str = "INFO") -> None:
+def describe_error(error: BaseException) -> str:
+    """An exception for a log line: its type, and its text when it has one.
+
+    ``str()`` of many network errors is empty (``TimeoutError()``), which left lines such as
+    "Database session error: " with nothing after the colon.
+    """
+    text = str(error).strip()
+    name = type(error).__name__
+    return f"{name}: {text}" if text else name
+
+
+def setup_logging(log_level: str = "INFO", instance: str | None = None) -> None:
     """
     Configure logging for the application.
 
     Creates both console and file handlers with proper formatting.
-    Logs are saved to logs/ directory with rotation.
+    Logs are saved to logs/<instance>.log with rotation.
 
     Args:
         log_level: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+        instance: Name of the log file and of the process in every line; defaults to
+            ``BOT_INSTANCE``.
     """
     # Create logs directory if it doesn't exist
     log_dir = Path("logs")
@@ -44,7 +57,7 @@ def setup_logging(log_level: str = "INFO") -> None:
     # Remove existing handlers to avoid duplicates
     root_logger.handlers.clear()
 
-    context_filter = BotContextFilter()
+    context_filter = BotContextFilter(instance)
 
     # Create formatters
     detailed_formatter = logging.Formatter(
@@ -89,6 +102,13 @@ def setup_logging(log_level: str = "INFO") -> None:
 
     # Add handlers
     root_logger.addHandler(console_handler)
+
+    # Uvicorn (the web site) gives its loggers their own console handlers: send their lines,
+    # server errors included, through the handlers above so they reach the file too.
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.propagate = True
 
     # Reduce noise from discord.py and aiohttp
     logging.getLogger("discord").setLevel(logging.WARNING)

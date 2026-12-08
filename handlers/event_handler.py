@@ -30,6 +30,7 @@ from services.reminder_rules import (
     find_role,
     ping_labels,
 )
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -1216,7 +1217,7 @@ class EventHandler:
             except Exception as error:
                 # Once the ping went out, a retry would ping everyone again: treat the
                 # reminder as delivered and record the partial post instead.
-                logger.warning("Reminder continuation could not be posted: %s", error)
+                logger.warning("Reminder continuation could not be posted: %s", describe_error(error))
                 warnings.append(f"Only part of the reminder was posted: {error}")
                 break
         if missing:

@@ -17,6 +17,7 @@ from services.interaction_tracking_service import InteractionTrackingService
 from services.kingshot_data_service import KingshotDataService
 from handlers.kingdom_default import defer_for_kingdom
 from handlers.ui import EmbedColors, card_file, render_card
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +169,7 @@ class PlayerInfoHandler:
             await self.track_player_card(interaction.user, player_id, card)
 
         except PlayerInfoUnavailableError as e:
-            logger.warning("Player lookup unavailable for ID %s requested by %s: %s", player_id, user_info, e)
+            logger.warning("Player lookup unavailable for ID %s requested by %s: %s", player_id, user_info, describe_error(e))
             await interaction.followup.send(
                 embed=discord.Embed(
                     title="❌ Player Lookup Unavailable",

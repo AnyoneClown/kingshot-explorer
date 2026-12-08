@@ -47,6 +47,7 @@ from services.chat_reactions import normalize_reaction
 from services.chat_tools import ChatToolRegistry, ToolContext
 from services.llm_client import NVIDIA, LLMRefusalError, LLMUsage, LLMUsageTracker, ProviderHealth
 from services.text_utils import truncate_cleanly
+from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -541,7 +542,7 @@ class ChatbotService(IChatbotService):
                     extra_body={"chat_template_kwargs": {"enable_thinking": False}},
                 )
         except Exception as exc:
-            logger.warning("Random reply gate failed, skipping reply: %s", exc)
+            logger.warning("Random reply gate failed, skipping reply: %s", describe_error(exc))
             return AmbientDecision()
         self._record_usage(self._gate_model, getattr(response, "usage", None))
         choices = getattr(response, "choices", None) or []

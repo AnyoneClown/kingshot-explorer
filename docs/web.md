@@ -633,6 +633,20 @@ goes into both files.
 Until the three sign-in settings are set the site shows the sign-in page and answers
 "sign-in is not configured".
 
+Logs: the container sets `BOT_INSTANCE=web`, so `create_app` calls the bot's
+`setup_logging` and writes `/app/logs/web.log` (10 MB × 6 files) to the `web-logs`
+volume, the one place the read-only container may write; it survives redeploys, unlike
+`docker logs`. Uvicorn's own lines, the traceback of a server error included, go to the
+same file. Uvicorn's access log stays off: the site logs one line per change (any method
+but GET/HEAD/OPTIONS), per `429`, per answer of 500 or more and per request slower than
+2 s (`Site POST /api/... -> 202 in 85 ms (user <id>)`, WARNING for failures and slow
+ones). The query string is never logged. Without `BOT_INSTANCE` (tests, a local run) the
+log goes to the console only.
+
+```bash
+docker compose exec -T web tail -n 200 /app/logs/web.log
+```
+
 A schema change in `db/models.py` that renames or drops a column the site reads fails
 `tests/test_api.py` or `tests/test_api_servers.py`; fix `api/queries.py`, `api/schemas.py`,
 `web/src/types.ts` and the "API reference" above together.
