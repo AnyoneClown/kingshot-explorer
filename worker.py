@@ -65,7 +65,6 @@ from services.llm_client import (
     NvidiaLLM,
     ProviderHealth,
 )
-from services.player_history_service import PlayerHistoryService
 from services.site_jobs import WORKER, SiteJobQueue, SiteJobRunner
 
 logger = logging.getLogger("worker")
@@ -148,8 +147,6 @@ class Worker:
         self._clients.append(("KingShot Data API client", self.kingshot_data_service))
         self.kingshot_calendar_service = KingshotCalendarService()
         self._clients.append(("event calendar client", self.kingshot_calendar_service))
-        # Profiles the worker reads count for the daily power history too.
-        self.kingshot_data_service.add_profile_observer(PlayerHistoryService(db).observe)
         # Pings before calendar events: written as reminders at the start of each pass of
         # the reminder scheduler, which delivers them with the others.
         self.calendar_ping_service = CalendarPingService(db, self.kingshot_calendar_service)

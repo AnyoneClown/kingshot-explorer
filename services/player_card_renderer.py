@@ -116,17 +116,12 @@ def render_player_card(
     heroes: Sequence[Any] | None,
     gear: Sequence[Any] | None,
     assets: AssetDirs | None = None,
-    *,
-    growth: str | None = None,
-    growth_up: bool = True,
 ) -> PlayerCard:
     """Render Arena heroes and governor gear into one PNG.
 
     ``heroes`` is the Arena ``heroes[]`` list and ``gear`` the profile ``gear[]``
-    list, both as returned by the KingShot Data API. ``growth`` ("+1.2M power in
-    7 days") is a line above them, when the player has history
-    (``services/player_history_service.py``). Returns ``PlayerCard(None)`` when there
-    are no heroes and no gear to draw.
+    list, both as returned by the KingShot Data API. Returns ``PlayerCard(None)``
+    when nothing could be drawn.
     """
     assets = assets or AssetDirs()
     sections: list[Image] = []
@@ -141,10 +136,6 @@ def render_player_card(
 
     if not sections:
         return PlayerCard(None)
-    if growth:
-        banner = build_growth_banner(growth, max(section.width for section in sections), up=growth_up)
-        if banner is not None:
-            sections.insert(0, banner)
     image = sections[0] if len(sections) == 1 else _stack_sections(sections)
     return PlayerCard(encode_png(image), heroes_drawn=len(loadouts), gear_drawn=gear_drawn)
 
@@ -502,46 +493,6 @@ def _charm_icon(path: str, level: int | None) -> Image | None:
         scale=2,
     )
     return canvas.freeze()
-
-
-GROWTH_FONT_SIZE = 9.0
-GROWTH_PADDING = 6
-
-
-def build_growth_banner(text: str, width: int, *, up: bool = True) -> Image | None:
-    """One line of text in a rounded pill, centred in ``width``: "+1.2M power in 7 days".
-
-    The bitmap font of the badges has digits only, so this line is drawn with the card
-    font of the other cards (Pillow), green when the power grew and red when it fell.
-    """
-    try:
-        from PIL import Image as PillowImage
-        from PIL import ImageDraw
-
-        from services.card_drawing import RENDER_LOCK, get_font, text_runs
-    except Exception:  # Pillow missing: the card is still drawn, without the line.
-        logger.warning("Could not load the card font for the growth line", exc_info=True)
-        return None
-    with RENDER_LOCK:
-        font = get_font(GROWTH_FONT_SIZE, 650)
-        runs = text_runs(text, font)
-        widths = [run_font.getlength(part) for run_font, part in runs]
-        ascent, descent = font.getmetrics()
-        text_height = ascent + descent
-        pill_width = min(width, round(sum(widths)) + GROWTH_PADDING * 4)
-        height = text_height + GROWTH_PADDING * 2
-        canvas = PillowImage.new("RGBA", (max(width, pill_width), height), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(canvas)
-        left = (canvas.width - pill_width) // 2
-        draw.rounded_rectangle(
-            (left, 0, left + pill_width - 1, height - 1), radius=height // 2, fill=(*THEME.pill, 255)
-        )
-        color = (*(THEME.good if up else THEME.red), 255)
-        x = left + (pill_width - sum(widths)) / 2
-        for (run_font, part), run_width in zip(runs, widths):
-            draw.text((x, GROWTH_PADDING), part, font=run_font, fill=color)
-            x += run_width
-        return Image(canvas.width, canvas.height, canvas.tobytes())
 
 
 def _stack_sections(sections: list[Image]) -> Image:

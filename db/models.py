@@ -337,25 +337,6 @@ class GameDataSnapshot(Base):
     error: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
 
-class PlayerSnapshot(Base):
-    """A player's power and Town Center on one UTC day, for growth charts.
-
-    Saved from profiles the bot fetches anyway (``services/player_history_service.py``):
-    at most one row per player and day, kept for a year.
-    """
-
-    __tablename__ = "player_snapshots"
-    __table_args__ = (PrimaryKeyConstraint("player_id", "day"),)
-
-    player_id: Mapped[str] = mapped_column(String(32), nullable=False)  # Governor ID
-    day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
-    power: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    # stove_lv: the Town Center level (above 30, Truegold levels).
-    town_center: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    kingdom: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-
-
 class GuildConfiguration(Base):
     """Persisted bot configuration for a Discord guild."""
 

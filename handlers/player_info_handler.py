@@ -1,5 +1,4 @@
 import asyncio
-import functools
 import logging
 from dataclasses import dataclass
 from io import BytesIO
@@ -71,7 +70,6 @@ class PlayerInfoHandler:
         kingshot_data_service: KingshotDataService | None = None,
         guild_configuration_service=None,
         player_avatar_service=None,
-        player_history_service=None,
     ):
         """
         Initialize player info handler.
@@ -89,8 +87,6 @@ class PlayerInfoHandler:
         self._guild_configuration_service = guild_configuration_service
         # Downloads the photo of a listed player at once, for the web site.
         self._player_avatar_service = player_avatar_service
-        # Daily power snapshots: the "+X power in 7 days" line of the card.
-        self._player_history_service = player_history_service
         self._render_semaphore = asyncio.Semaphore(self.RENDER_CONCURRENCY)
         logger.info("PlayerInfoHandler initialized")
 
@@ -229,17 +225,8 @@ class PlayerInfoHandler:
             mystic_trial=mystic_trial,
             description=None,
         )
-        growth = await self._growth(player_id, player_data, ks_data)
-        file = await self._attach_player_card(embed, heroes, ks_data, growth=growth)
+        file = await self._attach_player_card(embed, heroes, ks_data)
         return PlayerCard(embed, file, player_name, player_data, ks_data)
-
-    async def _growth(self, player_id: str, player_data: dict[str, Any], ks_data: dict[str, Any] | None) -> Any:
-        """How the player's power changed in the last week, from the bot's daily snapshots."""
-        if self._player_history_service is None:
-            return None
-        governor_id = (ks_data or {}).get("fid") or player_data.get("playerId") or player_id
-        power = (ks_data or {}).get("power") or player_data.get("power")
-        return await self._player_history_service.growth(str(governor_id), power)
 
     async def track_player_card(self, user: Any, player_id: str, card: "PlayerCard | None") -> None:
         """Record a lookup by ``user`` (``card`` is ``None`` when the player was not found).
@@ -737,22 +724,17 @@ class PlayerInfoHandler:
         self,
         heroes: list[Any] | None,
         gear: list[Any] | None,
-        growth: Any = None,
     ) -> card_renderer.PlayerCard:
         """Render off the event loop; decoded artwork is cached by the renderer."""
         if not heroes and not gear:
             return card_renderer.PlayerCard(None)
         async with self._render_semaphore:
             try:
-                extra = {"growth": growth.text, "growth_up": growth.power >= 0} if growth is not None else {}
                 return await asyncio.to_thread(
-                    functools.partial(
-                        card_renderer.render_player_card,
-                        list(heroes or []),
-                        list(gear or []),
-                        self.ASSET_DIRS,
-                        **extra,
-                    )
+                    card_renderer.render_player_card,
+                    list(heroes or []),
+                    list(gear or []),
+                    self.ASSET_DIRS,
                 )
             except Exception as exc:
                 logger.warning("Failed to build player card image: %s", exc, exc_info=True)
@@ -763,19 +745,10 @@ class PlayerInfoHandler:
         embed: discord.Embed,
         heroes: list[Any] | None,
         ks_data: dict[str, Any] | None,
-        *,
-        growth: Any = None,
     ) -> discord.File | None:
-        """Add the gear summary/arena fields and return the card attachment, if any.
-
-        ``growth`` is drawn on the card; without a card it is added to the Power field.
-        """
+        """Add the gear summary/arena fields and return the card attachment, if any."""
         gear = self._extract_gear(ks_data)
-        card = await self._render_player_card(heroes, gear, growth)
-        if growth is not None and card.png is None:
-            for index, field in enumerate(embed.fields):
-                if field.name == "Power":
-                    embed.set_field_at(index, name="Power", value=f"{field.value}\n{growth.text}"[:512], inline=True)
+        card = await self._render_player_card(heroes, gear)
         embed.add_field(name="Governor Gear", value=self._format_gear_summary(ks_data, card.gear_drawn), inline=False)
         if not card.heroes_drawn:
             embed.add_field(name="Arena", value="Loadout unavailable", inline=False)

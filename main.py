@@ -79,7 +79,6 @@ from services.llm_client import (
 )
 from services.picture_store import PictureStore
 from services.player_avatar_service import PlayerAvatarService
-from services.player_history_service import PlayerHistoryService
 from services.site_jobs import SiteJobQueue, SiteJobRunner
 from services.usage_stats_service import UsageStatsService
 
@@ -351,9 +350,6 @@ class TranslatorBot:
             self.kingshot_data_service, self.kvk_service
         )
         self.leaderboard_service = LeaderboardService(self.kingshot_data_service)
-        # A daily snapshot of every player profile the bot fetches anyway, for growth charts.
-        self.player_history_service = PlayerHistoryService(self.db_manager)
-        self.kingshot_data_service.add_profile_observer(self.player_history_service.observe)
         # Pings before calendar events. The bot saves a server's choice and writes its
         # reminders at once; the worker's reminder scheduler keeps them current (worker.py).
         self.calendar_ping_service = CalendarPingService(
@@ -445,7 +441,6 @@ class TranslatorBot:
             kingshot_data_service=self.kingshot_data_service,
             guild_configuration_service=self.guild_configuration_service,
             player_avatar_service=self.player_avatar_service,
-            player_history_service=self.player_history_service,
         )
         self.kvk_handler = KVKHandler(
             self.kvk_service,
