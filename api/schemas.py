@@ -129,6 +129,9 @@ class ReminderRow(ApiModel):
     last_sent_at: Timestamp | None
     last_error: str | None
     created_at: Timestamp
+    # A ping the bot wrote before a calendar event (the server's event pings): it is
+    # cancelled like any reminder, and changed under Event pings, not edited.
+    from_calendar: bool = False
 
 
 class UserRow(ApiModel):
@@ -336,11 +339,21 @@ class PlayerList(ApiModel):
     server: ServerRef | None = None
 
 
+class GrowthPoint(ApiModel):
+    """The account's power and Town Center on one UTC day (from what the bot fetched that day)."""
+
+    day: date
+    power: int | None
+    town_center: int | None
+
+
 class PlayerDetail(ApiModel):
     player: PlayerRow
     ok: int
     failed: int
     redemptions: list[RedemptionRow]
+    # One point a day the bot saw the account, the oldest first, at most a year back.
+    growth: list[GrowthPoint] = []
 
 
 class ErrorBreakdown(ApiModel):
@@ -820,3 +833,71 @@ class RerunResult(ApiModel):
     next_rerun_at: Timestamp | None
     # The channel the summary is posted in; null: the server has no gift-code channel.
     summary_channel_id: str | None
+
+
+# --- game data: the calendar, KvK and rankings (services/game_snapshots.py) ----------------
+
+
+class BoardOption(ApiModel):
+    type: int
+    name: str
+    alliance: bool
+
+
+class GameData(ApiModel):
+    """A copy of game data the bot fetched. The site never asks the game itself: when the
+    copy is missing or old the bot is asked (``refreshing``) and the page asks again."""
+
+    # The server's kingdom; null when it has none (then there is no data either).
+    kingdom: int | None
+    # The server's clock, for the times on the page.
+    time_zone: str
+    # The shape depends on the address: ``/calendar``, ``/kvk``, ``/kvk/{opponent}``, ``/leaderboard``.
+    data: dict[str, Any] | None = None
+    fetched_at: Timestamp | None = None
+    refreshing: bool = False
+    # ``unavailable``: the source did not answer; ``not_tracked``: kingshot.net has no
+    # calendar for the kingdom; ``empty``: an empty ranking; ``busy``: the bot was not asked
+    # (too many requests open). The data, when any, is the last good copy.
+    error: str | None = None
+    # ``/leaderboard`` only: the rankings to choose from.
+    boards: list[BoardOption] | None = None
+
+
+class EventChoiceRow(ApiModel):
+    # ``castle-battle``, or ``kingdom-of-power:battle`` for an event's fighting window.
+    slot: str
+    title: str
+    category: str
+    next_start: Timestamp | None = None
+
+
+class CalendarPings(ApiModel):
+    """The server's pings before calendar events, as ``/calendar`` → Event pings sets them."""
+
+    kingdom: int | None
+    time_zone: str
+    enabled: bool
+    events: list[str]
+    channel_id: str | None
+    lead_minutes: int
+    role_id: str | None
+    # Whom the pings mention: ``@everyone``, ``@Officers``; [] when nobody is pinged.
+    pings: list[str]
+    choices: list[EventChoiceRow]
+    lead_choices: list[int]
+    channels: list[ChannelRow]
+    roles: list[RoleRow]
+    # The next pings the bot will post.
+    upcoming: list[ServerReminder]
+    # The calendar copy is being fetched: the choices fill in when the page asks again.
+    refreshing: bool = False
+
+
+class CalendarPingsChange(ApiModel):
+    channel_id: str
+    lead_minutes: int
+    # Null: @everyone (when the manager may mention it there).
+    role_id: str | None = None
+    # [] turns the pings off.
+    events: list[Annotated[str, Field(max_length=80)]] = Field(max_length=25)

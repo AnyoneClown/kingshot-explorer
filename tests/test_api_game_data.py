@@ -1,0 +1,248 @@
+"""The site's game pages (calendar, KvK, rankings) for every member, the event pings for
+managers, and an account's growth. The site serves the bot's copies and asks the bot for
+new ones; it never asks the game."""
+
+import json
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import delete
+
+from api.schemas import CalendarPings, GameData
+from db.models import CalendarPingSetting, GameDataSnapshot, GuildConfiguration, PlayerSnapshot, ScheduledReminder
+from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, SAVE_REMINDER
+from tests.test_api_manager import A_ROLE, B_ROLE, jobs_of, site  # noqa: F401  (site is the fixture used here)
+from tests.test_api_servers import (  # noqa: F401  (db is the fixture site builds on)
+    A,
+    A_CHANNEL,
+    ALMA,
+    ARNO,
+    B,
+    B_CHANNEL,
+    BELA,
+    BRUNO,
+    OUTSIDER,
+    OWNER,
+    browser,
+    db,
+    get,
+    send,
+)
+
+NOW = datetime.now(timezone.utc)
+
+
+def calendar_copy(start: datetime) -> dict:
+    return {
+        "kingdom": 830, "currentWeek": 1, "includesNextWeek": True, "kvk": None, "transfer": None,
+        "events": [
+            {"key": "castle-battle", "slot": "castle-battle", "name": "Castle Battle", "phase": "event",
+             "title": "Castle Battle", "category": "WAR", "start": start.isoformat(),
+             "end": (start + timedelta(hours=6)).isoformat(), "main": True, "estimated": False, "battle": False,
+             "dayOnly": False},
+            {"key": "growth-pack", "slot": "growth-pack", "name": "Growth Pack", "phase": "event", "title": "Growth Pack",
+             "category": "PACK", "start": start.isoformat(), "end": (start + timedelta(days=1)).isoformat(),
+             "main": False, "estimated": False, "battle": False, "dayOnly": False},
+        ],
+    }
+
+
+async def save_copy(database, key, payload, *, age=timedelta(0), error=None):
+    async with database.session() as session:
+        session.add(
+            GameDataSnapshot(
+                key=key, payload=json.dumps(payload) if payload is not None else None,
+                fetched_at=NOW - age if payload is not None else None, checked_at=NOW - (age if error is None else timedelta(0)),
+                error=error,
+            )
+        )
+
+
+async def game_jobs(database):
+    return [(kind, user, guild, payload) for kind, user, guild, payload in await jobs_of(database) if kind == GAME_REFRESH]
+
+
+@pytest.mark.asyncio
+async def test_a_member_sees_the_calendar_and_the_bot_is_asked_once_for_a_missing_copy(site):  # noqa: F811
+    page = GameData.model_validate(await get(site, ARNO, f"/servers/{A}/calendar"))
+    assert (page.kingdom, page.time_zone, page.data, page.refreshing) == (830, "Europe/Kyiv", None, True)
+    assert await game_jobs(site) == [(GAME_REFRESH, ARNO, A, {"what": "calendar", "kingdom": 830})]
+    # While the bot works on it, other visitors wait for the same job.
+    assert (await get(site, ALMA, f"/servers/{A}/calendar"))["refreshing"] is True
+    assert len(await game_jobs(site)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_copy_is_served_as_it_is_and_an_old_one_while_the_bot_refreshes_it(site):  # noqa: F811
+    await save_copy(site, "calendar:830", calendar_copy(NOW + timedelta(hours=2)), age=timedelta(minutes=2))
+    page = await get(site, ARNO, f"/servers/{A}/calendar")
+    assert page["data"]["events"][0]["key"] == "castle-battle" and page["refreshing"] is False
+    assert page["fetchedAt"] is not None and await game_jobs(site) == []
+
+    await save_copy(site, "kvk:830", {"wins": 3, "history": []}, age=timedelta(hours=2))
+    page = await get(site, ARNO, f"/servers/{A}/kvk")
+    assert page["data"] == {"wins": 3, "history": []} and page["refreshing"] is True
+    assert [payload for *_, payload in await game_jobs(site)] == [{"what": "kvk", "kingdom": 830}]
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_just_failed_is_not_asked_again_at_once(site):  # noqa: F811
+    await save_copy(site, "leaderboard:3:830", None, error="unavailable")
+    page = await get(site, ARNO, f"/servers/{A}/leaderboard")
+    assert (page["error"], page["refreshing"], page["data"]) == ("unavailable", False, None)
+    assert {board["type"] for board in page["boards"]} >= {1, 3, 5}
+    assert await game_jobs(site) == []
+
+
+@pytest.mark.asyncio
+async def test_rankings_of_all_kingdoms_and_a_comparison_are_checked_here_first(site):  # noqa: F811
+    page = await get(site, BRUNO, f"/servers/{B}/leaderboard", board=1, scope="all")
+    assert page["kingdom"] == 795 and page["refreshing"] is True
+    await get(site, BRUNO, f"/servers/{B}/kvk/830")
+    assert [payload for *_, payload in await game_jobs(site)] == [
+        {"what": "leaderboard", "board": 1, "kingdom": None},
+        {"what": "kvk-compare", "kingdom": 795, "opponent": 830},
+    ]
+    for path, code in (
+        (f"/servers/{B}/leaderboard?board=999", "invalid_board"),
+        (f"/servers/{B}/leaderboard?scope=world", "invalid_board"),
+        (f"/servers/{B}/kvk/abc", "invalid_kingdom"),
+        (f"/servers/{B}/kvk/0", "invalid_kingdom"),
+        (f"/servers/{B}/kvk/795", "same_kingdom"),
+    ):
+        async with browser(site, BRUNO) as client:
+            response = await client.get(f"/api{path}")
+        assert (response.status_code, response.json()["code"]) == (422, code), path
+    assert len(await game_jobs(site)) == 2
+
+
+@pytest.mark.asyncio
+async def test_game_pages_are_for_the_servers_people_only(site):  # noqa: F811
+    for who in (OUTSIDER, BRUNO, BELA):
+        async with browser(site, who) as client:
+            for path in ("/calendar", "/kvk", "/kvk/795", "/leaderboard"):
+                assert (await client.get(f"/api/servers/{A}{path}")).status_code == 404, (who, path)
+    async with browser(site, None) as client:
+        assert (await client.get(f"/api/servers/{A}/calendar")).status_code == 401
+    assert await game_jobs(site) == []
+
+
+@pytest.mark.asyncio
+async def test_a_server_without_a_kingdom_has_no_game_data_to_ask_for(site):  # noqa: F811
+    async with site.session() as session:
+        await session.execute(delete(GuildConfiguration).where(GuildConfiguration.guild_id == B))
+    page = await get(site, BRUNO, f"/servers/{B}/calendar")
+    assert (page["kingdom"], page["data"], page["refreshing"]) == (None, None, False)
+    # The rankings of all kingdoms need none.
+    assert (await get(site, BRUNO, f"/servers/{B}/leaderboard", scope="all"))["refreshing"] is True
+    assert [payload["what"] for *_, payload in await game_jobs(site)] == ["leaderboard"]
+
+
+# --- event pings ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_managers_see_the_event_pings_with_the_calendars_events_to_choose_from(site):  # noqa: F811
+    async with browser(site, ARNO) as client:
+        assert (await client.get(f"/api/servers/{A}/calendar-pings")).status_code == 403
+    await save_copy(site, "calendar:830", calendar_copy(NOW + timedelta(hours=2)))
+    page = CalendarPings.model_validate(await get(site, ALMA, f"/servers/{A}/calendar-pings"))
+    assert (page.kingdom, page.enabled, page.events, page.lead_minutes, page.channel_id) == (830, False, [], 10, None)
+    assert [choice.slot for choice in page.choices] == ["castle-battle"]  # packs are left out
+    assert page.lead_choices == [5, 10, 15, 30, 60] and str(A_CHANNEL) in {channel.id for channel in page.channels}
+    assert {role.id for role in page.roles} == {str(A_ROLE), "666000000000000002"}
+
+    async with site.session() as session:
+        session.add(
+            CalendarPingSetting(guild_id=A, channel_id=A_CHANNEL, lead_minutes=30, role_id=A_ROLE,
+                                role_names_json=json.dumps([str(A_ROLE)]), events_json='["castle-battle","bear-trap"]',
+                                created_by_user_id=ALMA, updated_at=NOW)
+        )
+        session.add(
+            ScheduledReminder(id=50, guild_id=A, channel_id=A_CHANNEL, reminder_time=NOW + timedelta(minutes=90),
+                              role_names_json='["Stewards"]', message="⏰ Castle Battle starts at 14:00", is_active=True,
+                              calendar_events='["castle-battle@x"]', expires_at=NOW + timedelta(hours=2))
+        )
+    page = await get(site, ALMA, f"/servers/{A}/calendar-pings")
+    assert (page["enabled"], page["leadMinutes"], page["roleId"], page["pings"]) == (True, 30, str(A_ROLE), ["@Stewards"])
+    # A chosen event the calendar does not show now stays offered, by its id.
+    assert [choice["slot"] for choice in page["choices"]] == ["castle-battle", "bear-trap"]
+    assert [row["id"] for row in page["upcoming"]] == ["50"] and page["upcoming"][0]["fromCalendar"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_manager_saves_event_pings_through_the_bot_after_checks_here(site):  # noqa: F811
+    async def put(who, body):
+        return await send(site, who, "PUT", f"/servers/{A}/calendar-pings", body)
+
+    good = {"channelId": str(A_CHANNEL), "leadMinutes": 15, "roleId": str(A_ROLE), "events": ["castle-battle"]}
+    assert (await put(ARNO, good)).status_code == 403
+    assert (await send(site, ALMA, "PUT", f"/servers/{B}/calendar-pings", good)).status_code == 404
+    for change, code in (
+        ({"leadMinutes": 7}, "invalid_lead"),
+        ({"events": ["Not an id"]}, "invalid_events"),
+        ({"channelId": str(B_CHANNEL)}, "unknown_channel"),
+        ({"roleId": str(B_ROLE)}, "unknown_role"),
+    ):
+        response = await put(ALMA, {**good, **change})
+        assert (response.status_code, response.json()["code"]) == (422, code), change
+    too_many = await put(ALMA, {**good, "events": [f"event-{n}" for n in range(26)]})
+    assert too_many.status_code == 422
+
+    response = await put(ALMA, good)
+    assert response.status_code == 202 and response.json()["kind"] == SAVE_CALENDAR_PINGS
+    off = await put(ALMA, {**good, "roleId": None, "events": []})
+    assert off.status_code == 202
+    queued = [(kind, payload) for kind, _, _, payload in await jobs_of(site) if kind == SAVE_CALENDAR_PINGS]
+    assert queued == [
+        (SAVE_CALENDAR_PINGS, {"channelId": A_CHANNEL, "leadMinutes": 15, "roleId": A_ROLE, "events": ["castle-battle"],
+                               "visitorName": queued[0][1]["visitorName"]}),
+        (SAVE_CALENDAR_PINGS, {"channelId": A_CHANNEL, "leadMinutes": 15, "roleId": None, "events": [],
+                               "visitorName": queued[1][1]["visitorName"]}),
+    ]
+    # Turning off posts nothing, so a channel that is gone does not stand in the way.
+    assert (await put(ALMA, {**good, "channelId": "999", "events": []})).status_code == 202
+    # The job's answer is for managers only, like the other manager jobs.
+    job_id = response.json()["id"]
+    async with browser(site, ARNO) as client:
+        assert (await client.get(f"/api/servers/{A}/jobs/{job_id}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_calendar_ping_is_listed_and_cancelled_but_changed_only_under_event_pings(site):  # noqa: F811
+    async with site.session() as session:
+        session.add(
+            ScheduledReminder(id=60, guild_id=A, channel_id=A_CHANNEL, reminder_time=NOW + timedelta(hours=1),
+                              role_names_json='["everyone"]', message="⏰ Castle Battle", is_active=True,
+                              calendar_events='["castle-battle@x"]', expires_at=NOW + timedelta(hours=2))
+        )
+    listed = await get(site, ALMA, f"/servers/{A}/reminders")
+    assert {row["id"]: row["fromCalendar"] for row in listed["reminders"]}["60"] is True
+    edit = await send(site, ALMA, "PATCH", f"/servers/{A}/reminders/60", {"message": "Changed", "when": None})
+    assert (edit.status_code, edit.json()["code"]) == (409, "calendar_ping")
+    assert (await send(site, ALMA, "POST", f"/servers/{A}/reminders/60/cancel")).status_code == 202
+    assert SAVE_REMINDER not in [kind for kind, *_ in await jobs_of(site)]
+
+
+# --- an account's growth ----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_accounts_page_carries_its_daily_power(site):  # noqa: F811
+    today = NOW.date()
+    async with site.session() as session:
+        session.add_all(
+            [
+                PlayerSnapshot(player_id="a1", day=today - timedelta(days=400), power=1, captured_at=NOW),
+                PlayerSnapshot(player_id="a1", day=today - timedelta(days=3), power=900, town_center=30, captured_at=NOW),
+                PlayerSnapshot(player_id="a1", day=today, power=1000, town_center=31, captured_at=NOW),
+                PlayerSnapshot(player_id="b1", day=today, power=5, captured_at=NOW),
+            ]
+        )
+    page = await get(site, ALMA, f"/servers/{A}/players/a1")
+    assert page["growth"] == [
+        {"day": str(today - timedelta(days=3)), "power": 900, "townCenter": 30},
+        {"day": str(today), "power": 1000, "townCenter": 31},
+    ]
+    assert (await get(site, OWNER, "/players/n1"))["growth"] == []
+    assert isinstance(date.fromisoformat(page["growth"][0]["day"]), date)

@@ -43,10 +43,14 @@ LIST_ALLIANCES = "alliances.list"
 IMPORT_ALLIANCE = "alliances.import"
 RERUN_CODE = "codes.rerun"
 CANCEL_REMINDER = "reminders.cancel"
+# Game data for the site's Calendar, KvK and Leaderboard pages, and the server's pings
+# before calendar events (``handlers/game_site_jobs.py``).
+GAME_REFRESH = "game.refresh"
+SAVE_CALENDAR_PINGS = "calendar_pings.save"
 # Kinds only a server's managers may ask for: their result is for a manager too, so
 # someone who stopped managing the server no longer reads it (``api/app.py``).
 MANAGER_KINDS = frozenset(
-    {UPDATE_SETTINGS, SAVE_REMINDER, CANCEL_REMINDER, LIST_ALLIANCES, IMPORT_ALLIANCE, RERUN_CODE}
+    {UPDATE_SETTINGS, SAVE_REMINDER, CANCEL_REMINDER, LIST_ALLIANCES, IMPORT_ALLIANCE, RERUN_CODE, SAVE_CALENDAR_PINGS}
 )
 
 PENDING, RUNNING, DONE, FAILED = "pending", "running", "done", "failed"

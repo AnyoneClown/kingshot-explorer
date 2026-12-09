@@ -107,3 +107,52 @@ export function lastDays(count: number): string[] {
 export function commandLabel(name: string): string {
   return /^[a-z]/.test(name) ? `/${name}` : `${name} (${t("message menu", "меню повідомлення")})`;
 }
+
+/**
+ * A message as Discord shows it: a timestamp tag (`<t:1765000000:R>`, which event pings
+ * carry) becomes the time it stands for. Everything else stays as stored.
+ */
+export function messageText(message: string): string {
+  return message.replace(/<t:(\d{1,12})(?::([tTdDfFR]))?>/g, (_, seconds: string, style?: string) => {
+    const iso = new Date(Number(seconds) * 1000).toISOString();
+    return style === "R" ? relative(iso) : dateTime(iso);
+  });
+}
+
+// As the game and the bot's cards write it (K, M, B), in both languages.
+const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 });
+
+/** A large number as the game shows it: "772.55M", "1.2K". */
+export const compact = (value: number): string => compactFormat.format(value);
+
+/** A signed change: "+12.5M", "−3K". */
+export const change = (value: number): string => (value > 0 ? `+${compact(value)}` : value < 0 ? `−${compact(-value)}` : compact(0));
+
+/** A Town Center level as the game names it: 28, 30-2, TG3, TG3-4 (services/leaderboard_service.py). */
+export function townCenter(level: number): string {
+  if (level <= 30) return String(level);
+  const truegold = Math.floor((level - 30) / 5);
+  const step = (level - 30) % 5;
+  const base = truegold ? `TG${truegold}` : "30";
+  return step ? `${base}-${step}` : base;
+}
+
+const clockFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** A moment on a server's clock: "Mon 8 Dec, 14:00", or only "14:00". An unknown zone is read as UTC. */
+export function onClock(iso: string, zone: string, withDay = true): string {
+  const key = `${zone}|${withDay}`;
+  let format = clockFormats.get(key);
+  if (!format) {
+    const options: Intl.DateTimeFormatOptions = withDay
+      ? { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+      : { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+    try {
+      format = new Intl.DateTimeFormat(LOCALE, { ...options, timeZone: zone });
+    } catch {
+      format = new Intl.DateTimeFormat(LOCALE, { ...options, timeZone: "UTC" });
+    }
+    clockFormats.set(key, format);
+  }
+  return format.format(new Date(iso));
+}

@@ -275,6 +275,11 @@ class ScheduledReminder(Base):
     created_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     last_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # A ping before calendar events (``services/calendar_ping_service.py``): a JSON list of
+    # the occurrences it announces, "<event>@<start>". None for a reminder someone wrote.
+    calendar_events: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Not posted at or after this moment (a calendar ping: when its events start).
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -285,6 +290,70 @@ class ScheduledReminder(Base):
 
     def __repr__(self) -> str:
         return f"<ScheduledReminder(id={self.id}, channel_id={self.channel_id}, reminder_time={self.reminder_time})>"
+
+
+class CalendarPingSetting(Base):
+    """Which calendar events a server is pinged about, where, how early and whom it pings.
+
+    One row per server, written by ``/calendar`` → **Event pings** or by the web site's job.
+    The reminder scheduler turns it into reminders before each start
+    (``services/calendar_ping_service.py``).
+    """
+
+    __tablename__ = "calendar_ping_settings"
+
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Minutes before an event starts that the ping is posted.
+    lead_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The role asked for (None: @everyone), and the targets the author was allowed to ping,
+    # as a reminder stores them (JSON: a role id, "everyone" or "nobody").
+    role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    role_names_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # JSON list of event ids ("castle-battle", "kingdom-of-power:battle"); [] is off.
+    events_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class GameDataSnapshot(Base):
+    """Game data the bot fetched for the web site: a calendar, KvK history, a ranking.
+
+    The site never asks the game itself (docs/web.md); it reads these rows and asks the bot
+    (a ``game.refresh`` job) when one is missing or old. ``key`` names what it holds, e.g.
+    ``calendar:795`` (``services/game_snapshots.py``).
+    """
+
+    __tablename__ = "game_data_snapshots"
+
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    payload: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON, as the API serves it
+    # When the payload was fetched; when the bot last tried, and why that try failed.
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    error: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
+
+class PlayerSnapshot(Base):
+    """A player's power and Town Center on one UTC day, for growth charts.
+
+    Saved from profiles the bot fetches anyway (``services/player_history_service.py``):
+    at most one row per player and day, kept for a year.
+    """
+
+    __tablename__ = "player_snapshots"
+    __table_args__ = (PrimaryKeyConstraint("player_id", "day"),)
+
+    player_id: Mapped[str] = mapped_column(String(32), nullable=False)  # Governor ID
+    day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    power: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    # stove_lv: the Town Center level (above 30, Truegold levels).
+    town_center: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    kingdom: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class GuildConfiguration(Base):

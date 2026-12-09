@@ -26,6 +26,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from handlers.calendar_pings import PINGS_BUTTON_ID, open_ping_panel
 from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
 from handlers.setup_prompts import bot_can_attach
 from handlers.ui import EmbedColors, OwnedView, build_status_embed, send_ui_error
@@ -488,7 +489,15 @@ def build_digest_view(kingdom: int) -> discord.ui.View:
 class CalendarView(OwnedView):
     """Today / This week / Next week tabs with a category filter."""
 
-    def __init__(self, handler: "CalendarHandler", calendar: KingdomCalendar, author_id: int, tab: str = TAB_TODAY):
+    def __init__(
+        self,
+        handler: "CalendarHandler",
+        calendar: KingdomCalendar,
+        author_id: int,
+        tab: str = TAB_TODAY,
+        *,
+        pings: bool = False,
+    ):
         super().__init__(author_id, timeout=PANEL_TIMEOUT_SECONDS)
         self.handler = handler
         self.kingdom = calendar.kingdom
@@ -504,9 +513,22 @@ class CalendarView(OwnedView):
             for name in CATEGORIES
         ]
         self.category_select.max_values = len(CATEGORIES)
+        if pings:
+            # In a server: the server's pings before calendar events (handlers/calendar_pings.py).
+            button = discord.ui.Button(
+                label="Event pings", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id=PINGS_BUTTON_ID, row=0
+            )
+            button.callback = self._open_pings
+            self.add_item(button)
         self._sync_controls()
 
+    async def _open_pings(self, interaction: discord.Interaction) -> None:
+        await self.handler.open_pings(interaction)
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        # Anyone may look at the server's pings; only a manager gets the controls.
+        if (getattr(interaction, "data", None) or {}).get("custom_id") == PINGS_BUTTON_ID:
+            return True
         # Someone else's panel: give them their own private copy instead of a refusal.
         if interaction.user.id != self.author_id:
             await self.handler.send_private_panel(interaction, self.kingdom, self.tab)
@@ -577,8 +599,11 @@ class CalendarHandler:
         guild_configuration_service=None,
         access_policy: Optional[AccessPolicy] = None,
         now_provider=None,
+        ping_service=None,
     ):
         self.service = calendar_service
+        # Pings before calendar events (services/calendar_ping_service.py); None: no button.
+        self.ping_service = ping_service
         self._bot = bot
         self._guild_configuration_service = guild_configuration_service
         self._access = access_policy or AccessPolicy(guild_configuration_service=guild_configuration_service)
@@ -713,7 +738,7 @@ class CalendarHandler:
             await send_ui_error(interaction, error)
             return
 
-        view = CalendarView(self, calendar, interaction.user.id)
+        view = CalendarView(self, calendar, interaction.user.id, pings=self._offers_pings(guild_id))
         embeds, files = await view.build_message(calendar)
         # Complete the private defer before sending the public calendar.
         await interaction.edit_original_response(content="Calendar ready.")
@@ -734,11 +759,31 @@ class CalendarHandler:
         except CalendarError as error:
             await interaction.followup.send(calendar_error_message(error, kingdom), ephemeral=True)
             return
-        view = CalendarView(self, calendar, interaction.user.id, tab)
+        view = CalendarView(
+            self, calendar, interaction.user.id, tab, pings=self._offers_pings(interaction_guild_id(interaction))
+        )
         embeds, files = await view.build_message(calendar)
         view.message = await interaction.followup.send(
             embeds=embeds, files=files, view=view, ephemeral=True, wait=True
         )
+
+    def _offers_pings(self, guild_id: Optional[int]) -> bool:
+        return self.ping_service is not None and guild_id is not None
+
+    async def open_pings(self, interaction: discord.Interaction) -> None:
+        """**Event pings**: the server's pings before calendar events."""
+        if self._access.is_banned(interaction.user.id):
+            await send_denied(interaction, "You can't use this bot.")
+            return
+        try:
+            await open_ping_panel(
+                interaction,
+                service=self.ping_service,
+                access=self._access,
+                guild_configuration_service=self._guild_configuration_service,
+            )
+        except Exception as error:
+            await send_ui_error(interaction, error)
 
     # ---------------------------------------------------------- daily post
 

@@ -35,6 +35,7 @@ from api.schemas import (
     ErrorBreakdown,
     ErrorCodeCount,
     GuildDetail,
+    GrowthPoint,
     GuildRow,
     KingdomCount,
     Overview,
@@ -64,6 +65,7 @@ from api.schemas import (
     server_icon,
 )
 from db.models import (
+    CalendarPingSetting,
     CommandUsageDaily,
     DiscordChannel,
     DiscordGuild,
@@ -74,13 +76,16 @@ from db.models import (
     GiftCodeRedemption,
     GiftCodeRerun,
     GuildConfiguration,
+    PlayerSnapshot,
     RegisteredPlayer,
     ScheduledReminder,
+    SiteJob,
     TranslationLog,
     User,
 )
 
 from repositories.discord_repositories import AUTO_REDEEM_PENDING
+from services.calendar_ping_service import PingSettings
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
 from services.guild_configuration_service import (
     DEFAULT_TIME_ZONE,
@@ -390,7 +395,23 @@ async def get_player(session, view: View, player_id: str) -> PlayerDetail | None
         ok=ok,
         failed=failed,
         redemptions=_rows(RedemptionRow, redemptions),
+        growth=await get_growth(session, player_id),
     )
+
+
+# How far back the growth chart of an account goes (the bot keeps a year).
+GROWTH_DAYS = 366
+
+
+async def get_growth(session, player_id: str) -> list[GrowthPoint]:
+    """The account's daily snapshots (services/player_history_service.py), the oldest first."""
+    since = _now().date() - timedelta(days=GROWTH_DAYS)
+    rows = await session.execute(
+        select(PlayerSnapshot.day, PlayerSnapshot.power, PlayerSnapshot.town_center)
+        .where(PlayerSnapshot.player_id == player_id, PlayerSnapshot.day >= since)
+        .order_by(PlayerSnapshot.day)
+    )
+    return _rows(GrowthPoint, rows)
 
 
 # --- gift codes and redemptions --------------------------------------------------------
@@ -592,6 +613,7 @@ def _reminder_select():
             ScheduledReminder.last_sent_at,
             ScheduledReminder.last_error,
             ScheduledReminder.created_at,
+            ScheduledReminder.calendar_events.is_not(None).label("from_calendar"),
         )
         .select_from(ScheduledReminder)
         .outerjoin(User, User.id == ScheduledReminder.created_by_user_id)
@@ -1138,6 +1160,63 @@ async def get_server_reminder(session, guild_id: int, reminder_id: int) -> Serve
         await get_time_zone(session, guild_id),
     )
     return found[0] if found else None
+
+
+async def get_kingdom(session, guild_id: int) -> int | None:
+    """The server's kingdom, as ``/settings`` sets it."""
+    return (
+        await session.execute(select(GuildConfiguration.kingdom_id).where(GuildConfiguration.guild_id == guild_id))
+    ).scalar_one_or_none()
+
+
+async def get_calendar_ping_setting(session, guild_id: int) -> PingSettings | None:
+    """The server's event pings (services/calendar_ping_service.py), or None when never set."""
+    row = (
+        await session.execute(select(CalendarPingSetting).where(CalendarPingSetting.guild_id == guild_id))
+    ).scalar_one_or_none()
+    return PingSettings.from_model(row) if row is not None else None
+
+
+async def has_open_job(session, kind: str, payload: str) -> bool:
+    """Whether a job of ``kind`` with exactly this payload is waiting or running (any visitor's)."""
+    found = await session.execute(
+        select(SiteJob.id).where(SiteJob.kind == kind, SiteJob.payload == payload, SiteJob.status.in_(("pending", "running"))).limit(1)
+    )
+    return found.first() is not None
+
+
+async def is_role_of(session, guild_id: int, role_id: int) -> bool:
+    found = await session.execute(
+        select(DiscordRole.role_id).where(DiscordRole.guild_id == guild_id, DiscordRole.role_id == role_id)
+    )
+    return found.first() is not None
+
+
+async def list_text_channels(session, guild_id: int) -> list[ChannelRow]:
+    return _rows(
+        ChannelRow,
+        await session.execute(_channel_select(guild_id).where(DiscordChannel.kind.in_(sorted(TEXT_CHANNEL_KINDS)))),
+    )
+
+
+async def list_roles(session, guild_id: int) -> list[RoleRow]:
+    return _rows(RoleRow, await session.execute(_role_select(guild_id)))
+
+
+async def list_calendar_pings(session, guild_id: int, time_zone: str, now: datetime, limit: int = 10) -> list[ServerReminder]:
+    """The server's next pings before calendar events."""
+    result = await session.execute(
+        _reminder_select()
+        .where(
+            ScheduledReminder.guild_id == guild_id,
+            ScheduledReminder.calendar_events.is_not(None),
+            ScheduledReminder.is_active.is_(True),
+            or_(ScheduledReminder.expires_at.is_(None), ScheduledReminder.expires_at > now),
+        )
+        .order_by(ScheduledReminder.reminder_time)
+        .limit(limit)
+    )
+    return _server_reminders(result, time_zone)
 
 
 async def is_text_channel_of(session, guild_id: int, channel_id: int) -> bool:

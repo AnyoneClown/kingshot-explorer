@@ -12,7 +12,7 @@ import { LanguageButton } from "../components/bits";
 import { BrandMark, Drift, Snowfall } from "../components/Winter";
 
 export const CONTACT = "kingshot@anyoneclown.com";
-const UPDATED = { en: "6 December 2026", uk: "6 грудня 2026" };
+const UPDATED = { en: "9 December 2026", uk: "9 грудня 2026" };
 
 type Doc = "terms" | "privacy";
 
@@ -269,13 +269,24 @@ const PRIVACY_EN: Section[] = [
           player uploaded one, who added it and in which server, and the result of every redemption attempt.
         </li>
         <li>
+          <b>Power history</b>: when the bot looks a player up anyway (for /player, a gift-code account or an
+          alliance import), it notes that player's power, castle level and kingdom, at most once a day. It does not ask
+          the game for this on its own. Each day's note is deleted after one year.
+        </li>
+        <li>
+          <b>Game data copies</b>: the kingdom's event calendar, KvK results and the game's rankings, as the game and
+          kingshot.net publish them, so the site can show them without asking the game on every visit. A copy no one
+          has asked for in 7 days is deleted.
+        </li>
+        <li>
           <b>Gift codes</b>: the codes are the game's own and the same for everyone. When a server manager runs a code
           again, the bot stores when that last happened for that code in that server: a time, not who did it.
         </li>
         <li>
           <b>Servers</b> the bot is in: name, icon, member count, channel names and whether the bot may post in each
           channel, the server's roles (ID, name, position, colour, whether the role can be mentioned and whether an app
-          manages it), the bot's settings there, reminders created there, and daily counts of the commands used.
+          manages it), the bot's settings there, reminders created there, the event pings set up there (the channel,
+          the events, how early, the role, and who set them up), and daily counts of the commands used.
         </li>
         <li>
           <b>What you ask the site to do through the bot</b>, such as adding game accounts. Each request is stored with
@@ -337,7 +348,8 @@ const PRIVACY_EN: Section[] = [
         Data is kept while the service runs and the data is useful for it. When the bot leaves a server, that server's
         channels, roles and list of members are removed, and its name is kept so old records still make sense. When you
         leave a server, the record that you were in it is removed. A request the site handed to the bot is deleted 7
-        days after it finishes. Ask at {mail} and your data will be deleted sooner.
+        days after it finishes. A player's daily power note is deleted after a year, a sent event ping after 30 days,
+        and a copy of game data after 7 days without use. Ask at {mail} and your data will be deleted sooner.
       </p>
     ),
   },
@@ -415,13 +427,24 @@ const PRIVACY_UK: Section[] = [
           якщо гравець його завантажив, хто й на якому сервері його додав, і результат кожної спроби активації.
         </li>
         <li>
+          <b>Історія могутності</b>: коли бот і так шукає гравця (для /player, акаунта для подарункових кодів або
+          імпорту альянсу), він записує його могутність, рівень замку й королівство, не частіше ніж раз на день. Окремо
+          він гру про це не питає. Кожен денний запис видаляється через рік.
+        </li>
+        <li>
+          <b>Копії ігрових даних</b>: календар подій королівства, результати KvK і рейтинги гри, як їх публікують гра й
+          kingshot.net, щоб сайт міг показувати їх, не звертаючись до гри щоразу. Копію, яку ніхто не відкривав 7 днів,
+          видаляють.
+        </li>
+        <li>
           <b>Подарункові коди</b>: самі коди належать грі й однакові для всіх. Коли менеджер сервера запускає код ще
           раз, бот зберігає, коли це востаннє сталося з цим кодом на цьому сервері: час, а не те, хто це зробив.
         </li>
         <li>
           <b>Сервери</b>, де є бот: назва, іконка, кількість учасників, назви каналів і те, чи може бот писати в кожному
           з них, ролі сервера (ID, назва, позиція, колір, чи можна роль згадувати і чи керує нею застосунок),
-          налаштування бота, створені там нагадування і щоденна кількість використаних команд.
+          налаштування бота, створені там нагадування, налаштовані там сповіщення про події (канал, події, за скільки
+          хвилин, роль і хто їх налаштував) і щоденна кількість використаних команд.
         </li>
         <li>
           <b>Те, що ви просите сайт зробити через бота</b>, наприклад додати ігрові акаунти. Кожен такий запит
@@ -483,7 +506,9 @@ const PRIVACY_UK: Section[] = [
         Дані зберігаються, поки працює сервіс і вони йому потрібні. Коли бот виходить із сервера, канали, ролі та
         список учасників цього сервера видаляються, а назва лишається, щоб старі записи були зрозумілими. Коли ви
         виходите із сервера, запис про те, що ви там були, видаляється. Запит, який сайт передав боту, видаляють через
-        7 днів після завершення. Напишіть на {mail} — і ваші дані буде видалено раніше.
+        7 днів після завершення. Денний запис могутності гравця видаляють через рік, надіслане сповіщення про подію —
+        через 30 днів, а копію ігрових даних — після 7 днів без використання. Напишіть на {mail} — і ваші дані буде
+        видалено раніше.
       </p>
     ),
   },

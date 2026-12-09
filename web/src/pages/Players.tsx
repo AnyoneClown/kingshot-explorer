@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import type { BulkResult, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
+import type { BulkResult, GrowthPoint, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
 import { ApiError, notify, send, useApi, useDebounced } from "../api";
 import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When } from "../components/bits";
 import { RedemptionHistory } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { BulkBar, Button, Checkbox, ConfirmDialog, Modal, SelectField, Spinner, Switch, useToast } from "../components/ui";
-import { date, num, plural } from "../format";
+import { change, compact, date, num, plural, townCenter } from "../format";
+import { DailyLine } from "../components/charts";
 import { t } from "../i18n";
 import { serverLabel, useMe, useRoleCheck, useScope } from "../me";
 import { AddAccounts } from "./AddAccounts";
@@ -712,6 +713,8 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
             </p>
           )}
 
+          <Growth points={data.growth} />
+
           <h3>{t("Latest redemptions", "Останні активації")}</h3>
           {data.redemptions.length === 0 ? (
             <p className="count">
@@ -746,5 +749,52 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
         </>
       )}
     </Drawer>
+  );
+}
+
+/**
+ * The account's power over time: a point for each day the bot looked the player up anyway
+ * (a /player card, an alliance import, the photo check…), kept for a year.
+ */
+function Growth({ points }: { points: GrowthPoint[] }) {
+  const known = points.filter((point) => point.power !== null);
+  if (known.length === 0) {
+    return (
+      <>
+        <h3>{t("Power", "Могутність")}</h3>
+        <p className="count">
+          {t(
+            "No history yet. The bot notes the power once a day when it looks this player up anyway, for example for /player, gift codes or an alliance import.",
+            "Історії ще немає. Бот записує могутність раз на день, коли й так шукає цього гравця, наприклад для /player, подарункових кодів або імпорту альянсу.",
+          )}
+        </p>
+      </>
+    );
+  }
+  const first = known[0];
+  const last = known[known.length - 1];
+  const days = Math.round((Date.parse(`${last.day}T00:00:00Z`) - Date.parse(`${first.day}T00:00:00Z`)) / 86_400_000);
+  const grew = (last.power ?? 0) - (first.power ?? 0);
+  return (
+    <>
+      <h3>{t("Power", "Могутність")}</h3>
+      <p className="count">
+        {known.length === 1
+          ? t(`${compact(last.power ?? 0)} on ${date(last.day)}. The line grows as the bot sees the player on other days.`, `${compact(last.power ?? 0)} станом на ${date(last.day)}. Лінія з'явиться, коли бот побачить гравця в інші дні.`)
+          : t(
+              `${compact(last.power ?? 0)} now, ${change(grew)} in ${plural(days, ["day", "days"], ["день", "дні", "днів"])}. Days are in UTC.`,
+              `${compact(last.power ?? 0)} зараз, ${change(grew)} за ${plural(days, ["день", "дні"], ["день", "дні", "днів"])}. Дні за UTC.`,
+            )}
+      </p>
+      <DailyLine
+        points={known.map((point) => ({ day: point.day, value: point.power }))}
+        label={t("Power", "Могутність")}
+        format={compact}
+        describe={(point) => {
+          const level = points.find((entry) => entry.day === point.day)?.townCenter;
+          return level ? t(`Castle ${townCenter(level)}`, `Замок ${townCenter(level)}`) : null;
+        }}
+      />
+    </>
   );
 }

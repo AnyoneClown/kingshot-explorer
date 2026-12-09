@@ -63,6 +63,7 @@ export interface ReminderRow {
   lastSentAt: string | null;
   lastError: string | null;
   createdAt: string;
+  fromCalendar: boolean; // a ping before a calendar event: cancelled like any, changed under Event pings
 }
 
 export interface Overview {
@@ -226,11 +227,18 @@ export interface RedemptionRow {
   createdAt: string;
 }
 
+export interface GrowthPoint {
+  day: string; // YYYY-MM-DD, UTC
+  power: number | null;
+  townCenter: number | null;
+}
+
 export interface PlayerDetail {
   player: PlayerRow;
   ok: number;
   failed: number;
   redemptions: RedemptionRow[];
+  growth: GrowthPoint[]; // one point a day the bot saw the account, oldest first
 }
 
 export interface ErrorBreakdown {
@@ -465,4 +473,120 @@ export interface RerunResult {
   minutes: number | null;
   nextRerunAt: string | null;
   summaryChannelId: string | null;
+}
+
+// --- game data: the calendar, KvK and rankings (the bot's copies; the site never asks the game) ---
+
+export interface GameData<Data> {
+  kingdom: number | null; // the server's; null when it has none
+  timeZone: string;
+  data: Data | null;
+  fetchedAt: string | null;
+  refreshing: boolean; // the bot is fetching a new copy: ask again in a few seconds
+  error: "unavailable" | "not_tracked" | "empty" | "busy" | null;
+  boards?: { type: number; name: string; alliance: boolean }[] | null; // /leaderboard only
+}
+
+export interface CalendarStatus {
+  kind: string;
+  phase: string;
+  phaseName: string;
+  number: number | null;
+  target: string | null;
+}
+
+export interface CalendarEventRow {
+  key: string;
+  slot: string;
+  title: string;
+  category: string; // WAR, ALLIANCE, GROWTH, DEALS, SPECIAL, PACK
+  start: string;
+  end: string; // exclusive
+  main: boolean;
+  estimated: boolean;
+  battle: boolean;
+  dayOnly: boolean; // only the day is known, not the hour
+}
+
+export interface KingdomCalendar {
+  kingdom: number;
+  currentWeek: number;
+  includesNextWeek: boolean;
+  kvk: CalendarStatus | null;
+  transfer: CalendarStatus | null;
+  events: CalendarEventRow[];
+}
+
+export interface KvkMatch {
+  season: number | null;
+  title: string | null;
+  date: string | null;
+  opponent: number | null;
+  side: string; // attacker, defender, unknown
+  prep: string; // win, loss, unknown
+  castle: string;
+  castleCaptured: boolean;
+}
+
+export interface KvkRecord {
+  kingdom: number;
+  matchCount: number;
+  wins: number;
+  losses: number;
+  undecided: number;
+  winRate: number;
+  prepWins: number;
+  prepLosses: number;
+  prepWinRate: number;
+  attacks: number;
+  defenses: number;
+  castleCaptures: number;
+  defensesHeld: number;
+  currentStreak: string;
+  history: KvkMatch[];
+}
+
+export interface KvkComparison {
+  kingdomA: KvkRecord;
+  kingdomB: KvkRecord;
+  advantages: Record<string, number | null>;
+  score: Record<string, number>;
+  headToHead: { available: boolean; matches: KvkMatch[]; winsA: number; winsB: number };
+}
+
+export interface Ranking {
+  board: number;
+  name: string;
+  unit: string;
+  alliance: boolean;
+  kingdom: number | null;
+  entries: { rank: number; name: string; tag: string; text: string; value: number | null }[];
+}
+
+export interface CalendarPings {
+  kingdom: number | null;
+  timeZone: string;
+  enabled: boolean;
+  events: string[];
+  channelId: string | null;
+  leadMinutes: number;
+  roleId: string | null;
+  pings: string[];
+  choices: { slot: string; title: string; category: string; nextStart: string | null }[];
+  leadChoices: number[];
+  channels: ChannelRow[];
+  roles: RoleRow[];
+  upcoming: ServerReminder[];
+  refreshing: boolean;
+}
+
+/** What a done `calendar_pings.save` job carries. */
+export interface CalendarPingsResult {
+  saved: boolean;
+  events: string[];
+  channelId: string | null;
+  leadMinutes: number;
+  roleId: string | null;
+  pings: string[];
+  warnings: { code: string; message: string }[];
 }

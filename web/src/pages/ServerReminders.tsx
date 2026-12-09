@@ -11,10 +11,11 @@ import { ReminderState } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { Button, Modal, SelectField, TextArea, TextField, useToast } from "../components/ui";
-import { channelLabel, dateTime, num, plural } from "../format";
+import { channelLabel, dateTime, messageText, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { useScope } from "../me";
+import { EventPings } from "./EventPings";
 import { ChannelOptions } from "./ServerSettings";
 
 const LONGEST_MESSAGE = 1900;
@@ -103,7 +104,12 @@ const COLUMNS: Column<ServerReminder>[] = [
     kind: "wrap",
     render: (reminder) => (
       <>
-        <span className="primary clamp">{reminder.message}</span>
+        <span className="primary clamp">{messageText(reminder.message)}</span>
+        {reminder.fromCalendar && (
+          <span className="sub">
+            <Tag tone="quiet">{t("event ping", "сповіщення про подію")}</Tag>
+          </span>
+        )}
         {reminder.lastError && (
           <span className="sub">
             {t("Error:", "Помилка:")} {reminder.lastError}
@@ -214,6 +220,7 @@ export function ServerRemindersPage() {
             onOpen={(reminder) => navigate(`${page}/${reminder.id}`)}
           />
         )}
+        <EventPings onChanged={changed} />
       </main>
       {id && (
         <ReminderDrawer
@@ -281,7 +288,7 @@ function ReminderDrawer({ id, changes, onClose, onEdit, onCancel }: DrawerProps)
         <Loading />
       ) : (
         <>
-          <blockquote className="reminder-text">{reminder.message}</blockquote>
+          <blockquote className="reminder-text">{messageText(reminder.message)}</blockquote>
           <dl className="props">
             <dt>{t("State", "Стан")}</dt>
             <dd>
@@ -329,13 +336,15 @@ function ReminderDrawer({ id, changes, onClose, onEdit, onCancel }: DrawerProps)
           {reminder.isActive ? (
             <div className="manage">
               <div className="manage-actions">
-                <Button onClick={() => onEdit(reminder)}>{t("Edit", "Змінити")}</Button>
+                {!reminder.fromCalendar && <Button onClick={() => onEdit(reminder)}>{t("Edit", "Змінити")}</Button>}
                 <Button variant="destructive" onClick={() => onCancel(reminder)}>
                   {t("Cancel reminder", "Скасувати нагадування")}
                 </Button>
               </div>
               <span className="form-hint">
-                {t("The text, the time and the repeat can be changed; the channel can't: for another channel, create a new reminder.", "Змінити можна текст, час і повтор; канал змінити не можна: для іншого каналу створіть нове нагадування.")}
+                {reminder.fromCalendar
+                  ? t("The bot wrote this ping from the server's event pings: change them under Event pings. A cancelled ping is not written again.", "Бот створив це сповіщення з налаштувань сповіщень про події: змінюйте їх у розділі «Сповіщення про події». Скасоване сповіщення не буде створено знову.")
+                  : t("The text, the time and the repeat can be changed; the channel can't: for another channel, create a new reminder.", "Змінити можна текст, час і повтор; канал змінити не можна: для іншого каналу створіть нове нагадування.")}
               </span>
             </div>
           ) : (
