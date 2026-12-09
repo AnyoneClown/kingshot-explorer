@@ -21,6 +21,14 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
 - Kingdom event calendar from kingshot.net as picture cards with the event artwork:
   `/calendar` shows what is running today, what is next, and a timeline of this week and
   the next; a server can have the daily card posted every day at 08:00 UTC.
+- Event pings: under `/calendar` → **Event pings** (or on the site's Reminders page) a
+  manager picks calendar events, a channel, 5 to 60 minutes and a role, and the bot pings
+  before each start in the server's timezone. They go through the reminder scheduler: one
+  ping per start, also across restarts, none after the event began, and the same rules for
+  `@everyone` and channels as `/reminders` ([event calendar](docs/event-calendar.md#event-pings)).
+- Power history: whenever the bot looks a player up anyway it keeps one snapshot of power
+  and Town Center a day (for a year). `/player` shows "+X power in N days" and the site's
+  account view draws the line. No extra requests to the game.
 - Update news: after a deploy the bot tells every server what is new, once, in the
   server's chat languages. The notes are written by hand in `assets/update_news.toml`
   (one `[[update]]` per post, new ones at the bottom; the file explains its rules). A
@@ -276,6 +284,9 @@ managers can also do there what `/settings`, `/reminders`, `/giftadmin import` a
 re-run with `/giftadmin redeem` do in Discord: the site hands each request to the bot,
 which checks the manager against Discord again and runs the same rules
 (`services/server_settings.py`, `services/reminder_rules.py`, the gift-code handler).
+Event pings are set the same way. Every member of a server also sees its kingdom's
+event calendar, KvK record and comparison, and the rankings there: copies the bot
+fetched, never a request from the site to the game.
 
 Manager-only slash commands are hidden from members by default
 (`default_permissions(manage_guild=True)`); a server can expose them to the manager

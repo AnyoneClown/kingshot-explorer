@@ -343,3 +343,9 @@ async def test_the_worker_takes_its_own_jobs_and_stops_with_an_error_when_its_le
 
     await worker._lost_lease()
     assert await asyncio.wait_for(running, timeout=5) == 1
+
+
+def test_the_worker_keeps_the_event_pings_current():
+    """The reminder scheduler runs in the worker, so the calendar pings feed it there."""
+    worker, _ = make_worker(fake_redis())
+    assert worker.event_scheduler_service._feeders == [worker.calendar_ping_service.sync]

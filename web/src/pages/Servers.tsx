@@ -7,7 +7,7 @@ import { CommandBars } from "../components/charts";
 import { ReminderState, reminderSchedule } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
-import { channelLabel, date, num, plural, serverName, serverTitle, shortDay } from "../format";
+import { channelLabel, date, messageText, num, plural, serverName, serverTitle, shortDay } from "../format";
 import { t } from "../i18n";
 
 function Languages({ value }: { value: string | null }) {
@@ -251,7 +251,7 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                     <span>{reminderSchedule(reminder)}</span>
                     <ReminderState reminder={reminder} />
                   </div>
-                  <div className="detail">{reminder.message}</div>
+                  <div className="detail">{messageText(reminder.message)}</div>
                 </li>
               ))}
             </ul>

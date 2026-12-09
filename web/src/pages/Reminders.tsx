@@ -6,7 +6,7 @@ import { send, useApi } from "../api";
 import { ConfirmButton, Empty, Failure, Loading, Tag, When } from "../components/bits";
 import { ReminderState, ServerLink, reminderSchedule } from "../components/domain";
 import { type Column, Table } from "../components/Table";
-import { channelLabel, plural } from "../format";
+import { channelLabel, messageText, plural } from "../format";
 import { t } from "../i18n";
 
 const COLUMNS: Column<ReminderRow>[] = [
@@ -17,7 +17,7 @@ const COLUMNS: Column<ReminderRow>[] = [
     kind: "wrap",
     render: (reminder) => (
       <>
-        <span className="primary">{reminder.message}</span>
+        <span className="primary">{messageText(reminder.message)}</span>
         {reminder.lastError && <span className="sub">{t("Error:", "Помилка:")} {reminder.lastError}</span>}
       </>
     ),

@@ -7,14 +7,17 @@ from sqlalchemy.orm import Session
 
 from db.models import (
     Base,
+    CalendarPingSetting,
     CommandUsageDaily,
     DiscordGuild,
     DiscordMember,
     DiscordRole,
+    GameDataSnapshot,
     GiftCodeAnnouncement,
     GiftCode,
     GiftCodeRedemption,
     GiftCodeRerun,
+    PlayerSnapshot,
     RegisteredPlayer,
     TranslationLog,
     User,
@@ -64,6 +67,9 @@ class SqliteDb:
                 DiscordGuild.__table__,
                 DiscordMember.__table__,
                 DiscordRole.__table__,
+                PlayerSnapshot.__table__,
+                GameDataSnapshot.__table__,
+                CalendarPingSetting.__table__,
             ],
         )
 

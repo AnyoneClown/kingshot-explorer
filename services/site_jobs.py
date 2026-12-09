@@ -56,10 +56,14 @@ CANCEL_REMINDER = "reminders.cancel"
 # Asked by the bot of the worker, never by the site: the worker holds the gift-code runs.
 CHECK_CODE = "gift.check_code"
 GIFT_RERUN = "gift.rerun"
+# Game data for the site's Calendar, KvK and Leaderboard pages, and the server's pings
+# before calendar events (``handlers/game_site_jobs.py``).
+GAME_REFRESH = "game.refresh"
+SAVE_CALENDAR_PINGS = "calendar_pings.save"
 # Kinds only a server's managers may ask for: their result is for a manager too, so
 # someone who stopped managing the server no longer reads it (``api/app.py``).
 MANAGER_KINDS = frozenset(
-    {UPDATE_SETTINGS, SAVE_REMINDER, CANCEL_REMINDER, LIST_ALLIANCES, IMPORT_ALLIANCE, RERUN_CODE}
+    {UPDATE_SETTINGS, SAVE_REMINDER, CANCEL_REMINDER, LIST_ALLIANCES, IMPORT_ALLIANCE, RERUN_CODE, SAVE_CALENDAR_PINGS}
 )
 
 # Who takes a job. The bot is connected to Discord's gateway: what asks for a member's
@@ -256,6 +260,15 @@ class SiteJobQueue:
         ids = await self._redis.zrange(self._live_key, 0, -1)
         jobs = [await self._read(job_id) for job_id in ids]
         return [job for job in jobs if job is not None and job.status in OPEN]
+
+    async def has_open(self, kind: str, payload: dict[str, Any]) -> bool:
+        """Whether a job of ``kind`` with exactly this payload is waiting or running (anyone's).
+
+        The site's game pages use it so many visitors of one copy cost one request to the game.
+        """
+        return any(
+            job.kind == kind and job.payload == payload and not self.is_stale(job) for job in await self.live_jobs()
+        )
 
     # --- changing a job -----------------------------------------------------------------
 
