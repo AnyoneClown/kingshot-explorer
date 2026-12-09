@@ -3339,6 +3339,128 @@ details.as-table .table-wrap {
   }
 }
 
+/* --- game pages: calendar, KvK, rankings, event pings ------------------------------- */
+
+/* A figure that is not a link (the KvK record, the calendar's KvK phase). */
+.facts .fact {
+  padding: 16px 22px;
+  box-shadow: 1px 0 0 var(--line), 0 1px 0 var(--line);
+}
+
+.facts .figure.small {
+  font-size: 24px;
+  line-height: 1.15;
+}
+
+.facts + .zone-note,
+.game-status + .facts {
+  margin-top: 12px;
+}
+
+.game-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: -12px 0 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.game-status.warn {
+  color: var(--warn);
+}
+
+.toolbar + .game-status {
+  margin-top: -4px;
+}
+
+.calendar-note {
+  margin: 16px 0 12px;
+}
+
+/* Today, the next days, this week, next week. */
+.segmented {
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  background: var(--raised);
+  border-radius: var(--radius-control);
+}
+
+.segmented button {
+  height: 30px;
+  padding: 0 12px;
+  font-weight: 500;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: calc(var(--radius-control) - 2px);
+  cursor: pointer;
+}
+
+.segmented button:hover {
+  color: var(--text);
+}
+
+.segmented button.on {
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--rim), 0 1px 2px var(--rim-shade);
+}
+
+.calendar-columns {
+  margin-top: 16px;
+}
+
+.mini > li.dim {
+  color: var(--muted);
+}
+
+.compare-form .field {
+  width: 220px;
+}
+
+.compare-score {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 4px 0 16px;
+  font: 600 26px/1.2 var(--font-display);
+}
+
+.compare-score .sub {
+  font: 400 13px/1.4 var(--font-ui);
+  color: var(--muted);
+}
+
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 20px 32px;
+  margin-bottom: 20px;
+}
+
+.compare-grid h3 {
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.event-choices {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.event-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 10px 24px;
+  margin-top: 8px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

@@ -11,6 +11,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,10 +30,15 @@ from api.schemas import (
     AddPlayers,
     AllianceImport,
     AllianceLookup,
+    BoardOption,
     BulkChange,
+    CalendarPings,
+    CalendarPingsChange,
     BulkResult,
     CodeDetail,
     CodeRow,
+    EventChoiceRow,
+    GameData,
     GuildDetail,
     GuildRow,
     JobView,
@@ -66,6 +72,9 @@ from api.schemas import (
 from config.logging_config import setup_logging
 from db.session import DatabaseManager
 from services.leases import connect as connect_redis
+from services import game_snapshots
+from services.calendar_ping_service import DEFAULT_LEAD, LEAD_CHOICES, check_events, event_choices, target_labels
+from services.leaderboard_service import BOARDS, BOARDS_BY_TYPE, DEFAULT_BOARD
 from services.picture_store import PLAYERS, SERVERS, USERS
 from services.player_registry_service import PlayerRegistryService
 from services.reminder_rules import ReminderProblem, check_reminder, split_when
@@ -73,10 +82,12 @@ from services.server_roles import MEMBER, OWNER
 from services.server_settings import SETTING_FIELDS, plan_settings_change
 from services.site_jobs import (
     CANCEL_REMINDER,
+    GAME_REFRESH,
     IMPORT_ALLIANCE,
     LIST_ALLIANCES,
     MANAGER_KINDS,
     RERUN_CODE,
+    SAVE_CALENDAR_PINGS,
     SAVE_REMINDER,
     UPDATE_SETTINGS,
     Job,
@@ -766,6 +777,8 @@ async def change_server_reminder(reminder_id: str, body: ReminderEdit, request: 
     reminder = await _read(request, lambda session: queries.get_server_reminder(session, guild_id, number))
     if not reminder.is_active:
         return _refused("This reminder is no longer active.", "reminder_gone", 409)
+    if reminder.from_calendar:
+        return _refused("This ping follows the calendar: change it under Event pings.", "calendar_ping", 409)
     keep_time = reminder.reminder_time if not split_when(body.when)[0] else None
     problem = _reminder_problem(body.message, body.repeat_every_days, body.when, reminder.time_zone, keep_time)
     if problem is not None:
@@ -793,6 +806,202 @@ async def cancel_server_reminder(reminder_id: str, request: Request):
     if not reminder.is_active:
         return _refused("This reminder is no longer active.", "reminder_gone", 409)
     return await _ask_bot(request, CANCEL_REMINDER, {"reminderId": number, "channelId": int(reminder.channel_id)})
+
+
+# --- game data: the calendar, KvK and rankings, for every member ----------------------
+# The site does not ask the game: it serves the copy the bot saved and, when that is
+# missing or old, asks the bot for a new one (a ``game.refresh`` job). The page shows what
+# it got and asks again while ``refreshing`` is true (services/game_snapshots.py).
+
+
+async def _always(awaitable):
+    """``_read`` answers 404 for None; these reads always answer."""
+    return await awaitable
+
+
+async def _game_data(request: Request, key: str | None, *, kingdom: int | None, time_zone: str) -> GameData:
+    if key is None:
+        return GameData(kingdom=kingdom, time_zone=time_zone)
+    now = datetime.now(timezone.utc)
+    request_payload = game_snapshots.request_for(key) or {}
+
+    async def load(session):
+        # In a tuple: ``_read`` answers 404 for None, and a missing copy is no 404.
+        return (await game_snapshots.read_snapshot(session, key),)
+
+    (snapshot,) = await _read(request, lambda session: _always(load(session)))
+    answer = GameData(
+        kingdom=kingdom,
+        time_zone=time_zone,
+        data=snapshot.payload if snapshot is not None else None,
+        fetched_at=snapshot.fetched_at if snapshot is not None else None,
+    )
+    if snapshot is not None and snapshot.is_fresh(now):
+        return answer
+    if snapshot is not None and snapshot.failed_recently(now):
+        answer.error = snapshot.error
+        return answer
+    try:
+        jobs = _jobs(request)
+        # An open job for the same copy is not asked twice.
+        if not await jobs.has_open(GAME_REFRESH, request_payload):
+            await jobs.enqueue(
+                GAME_REFRESH, user_id=signed_in(request).id, guild_id=request.state.server.id, payload=request_payload
+            )
+    except JobRefused:
+        answer.error = "busy"
+        return answer
+    except (QueueUnavailable, RedisError):
+        # The copy there is still answers; a new one waits until the bot can be asked.
+        logger.warning("Could not ask for fresh game data: the job queue is unavailable")
+        answer.error = "busy"
+        return answer
+    answer.refreshing = True
+    return answer
+
+
+async def _server_game_facts(request: Request) -> tuple[int | None, str]:
+    guild_id = request.state.server.id
+
+    async def load(session):
+        return await queries.get_kingdom(session, guild_id), await queries.get_time_zone(session, guild_id)
+
+    return await _read(request, lambda session: _always(load(session)))
+
+
+@server_router.get("/calendar", response_model=GameData)
+async def server_calendar(request: Request):
+    """The events of the server's kingdom this week and next (``/calendar``)."""
+    kingdom, time_zone = await _server_game_facts(request)
+    key = game_snapshots.calendar_key(kingdom) if kingdom else None
+    return await _game_data(request, key, kingdom=kingdom, time_zone=time_zone)
+
+
+@server_router.get("/kvk", response_model=GameData)
+async def server_kvk(request: Request):
+    """The KvK record and history of the server's kingdom (``/kvk``)."""
+    kingdom, time_zone = await _server_game_facts(request)
+    key = game_snapshots.kvk_key(kingdom) if kingdom else None
+    return await _game_data(request, key, kingdom=kingdom, time_zone=time_zone)
+
+
+@server_router.get("/kvk/{opponent}", response_model=GameData)
+async def server_kvk_compare(opponent: str, request: Request):
+    """The server's kingdom side by side with another one."""
+    number = int(opponent) if opponent.isdigit() and len(opponent) <= 5 else None
+    if not game_snapshots.valid_kingdom(number):
+        return _refused("Enter a kingdom number from 1 to 99999.", "invalid_kingdom")
+    kingdom, time_zone = await _server_game_facts(request)
+    if kingdom and number == kingdom:
+        return _refused("Pick another kingdom than the server's own.", "same_kingdom")
+    key = game_snapshots.compare_key(kingdom, number) if kingdom else None
+    return await _game_data(request, key, kingdom=kingdom, time_zone=time_zone)
+
+
+@server_router.get("/leaderboard", response_model=GameData)
+async def server_leaderboard(request: Request, board: int = DEFAULT_BOARD.type, scope: str = "kingdom"):
+    """A ranking (the top 100) of the server's kingdom, or with ``scope=all`` of all kingdoms."""
+    if board not in BOARDS_BY_TYPE or scope not in ("kingdom", "all"):
+        return _refused("This ranking does not exist.", "invalid_board")
+    kingdom, time_zone = await _server_game_facts(request)
+    if scope == "all":
+        key = game_snapshots.board_key(board, None)
+    else:
+        key = game_snapshots.board_key(board, kingdom) if kingdom else None
+    answer = await _game_data(request, key, kingdom=kingdom, time_zone=time_zone)
+    answer.boards = [BoardOption(type=item.type, name=item.name, alliance=item.alliance) for item in BOARDS]
+    return answer
+
+
+# --- pings before calendar events, for managers ---------------------------------------
+
+
+@manager_router.get("/calendar-pings", response_model=CalendarPings)
+async def server_calendar_pings(request: Request):
+    """What ``/calendar`` -> Event pings shows a manager: the choice, and what to choose from."""
+    guild_id = request.state.server.id
+    now = datetime.now(timezone.utc)
+
+    async def load(session):
+        time_zone = await queries.get_time_zone(session, guild_id)
+        return (
+            await queries.get_kingdom(session, guild_id),
+            time_zone,
+            await queries.get_calendar_ping_setting(session, guild_id),
+            await queries.list_text_channels(session, guild_id),
+            await queries.list_roles(session, guild_id),
+            await queries.list_calendar_pings(session, guild_id, time_zone, now),
+        )
+
+    kingdom, time_zone, setting, channels, roles, upcoming = await _read(
+        request, lambda session: _always(load(session))
+    )
+    calendar = await _game_data(
+        request, game_snapshots.calendar_key(kingdom) if kingdom else None, kingdom=kingdom, time_zone=time_zone
+    )
+    chosen = setting.events if setting is not None else ()
+    choices = event_choices(game_snapshots.calendar_from_payload(calendar.data), now, chosen)
+    role_names = {int(role.id): role.name for role in roles}
+    return CalendarPings(
+        kingdom=kingdom,
+        time_zone=time_zone,
+        enabled=bool(setting is not None and setting.enabled),
+        events=list(chosen),
+        channel_id=str(setting.channel_id) if setting is not None else None,
+        lead_minutes=setting.lead_minutes if setting is not None else DEFAULT_LEAD,
+        role_id=str(setting.role_id) if setting is not None and setting.role_id is not None else None,
+        pings=target_labels(setting.targets, role_names) if setting is not None else [],
+        choices=[
+            EventChoiceRow(slot=choice.slot, title=choice.title, category=choice.category, next_start=choice.next_start)
+            for choice in choices
+        ],
+        lead_choices=list(LEAD_CHOICES),
+        channels=channels,
+        roles=roles,
+        upcoming=upcoming,
+        refreshing=calendar.refreshing,
+    )
+
+
+@manager_router.put("/calendar-pings", response_model=JobView, status_code=202)
+async def change_server_calendar_pings(body: CalendarPingsChange, request: Request):
+    """Save the server's event pings; ``events: []`` turns them off. The bot saves it after
+    it has checked what the manager may post and mention in the channel, as in Discord."""
+    guild_id = request.state.server.id
+    channel_id = queries.parse_id(body.channel_id)
+    role_id = queries.parse_id(body.role_id) if body.role_id else None
+    if not body.events:
+        # Off: nothing is posted, so the channel (perhaps deleted) and the role are not checked.
+        return await _ask_bot(
+            request,
+            SAVE_CALENDAR_PINGS,
+            {"channelId": channel_id, "leadMinutes": body.lead_minutes, "roleId": None, "events": []},
+        )
+    if body.lead_minutes not in LEAD_CHOICES:
+        return _refused("Pick how many minutes before.", "invalid_lead")
+    problem = check_events(body.events)
+    if problem:
+        return _refused(problem, "invalid_events")
+
+    async def load(session):
+        return (
+            await queries.get_kingdom(session, guild_id),
+            channel_id is not None and await queries.is_text_channel_of(session, guild_id, channel_id),
+            not body.role_id or (role_id is not None and await queries.is_role_of(session, guild_id, role_id)),
+        )
+
+    kingdom, channel_known, role_known = await _read(request, lambda session: _always(load(session)))
+    if not kingdom:
+        return _refused("Set the server's kingdom first: the pings follow its calendar.", "no_kingdom")
+    if not channel_known:
+        return _refused("Pick a text channel of this server.", "unknown_channel")
+    if not role_known:
+        return _refused("Pick a role of this server.", "unknown_role")
+    return await _ask_bot(
+        request,
+        SAVE_CALENDAR_PINGS,
+        {"channelId": channel_id, "leadMinutes": body.lead_minutes, "roleId": role_id, "events": list(body.events)},
+    )
 
 
 @manager_router.post("/alliances/lookup", response_model=JobView, status_code=202)

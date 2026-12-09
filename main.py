@@ -12,10 +12,10 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable
 
 import discord
+from anthropic import AsyncAnthropic
 from discord import app_commands
 from discord.ext import commands, tasks
 from dotenv import load_dotenv
-from anthropic import AsyncAnthropic
 from openai import AsyncOpenAI
 
 from config import BotConfig
@@ -35,18 +35,40 @@ from handlers import (
     UpdateNewsHandler,
 )
 from handlers.chat_actions import register_chat_actions
+from handlers.game_site_jobs import GameSiteJobs
 from handlers.gift_runs import RemoteGiftRuns
 from handlers.permissions import AccessPolicy, build_denied_embed
 from handlers.setup_prompts import bot_can_post
 from handlers.site_jobs import SiteJobs
 from handlers.ui import EmbedColors
 from handlers.worker_status import WorkerStatus
+from services import (
+    ChatbotService,
+    DatabaseHealthService,
+    EventSchedulerService,
+    GiftCodeService,
+    GuildConfigurationService,
+    InteractionTrackingService,
+    KingshotCalendarService,
+    KingshotDataService,
+    KingshotRAGService,
+    KVKService,
+    MightPulseAllianceDirectory,
+    MightPulseService,
+    PlayerInfoService,
+    PlayerRegistryService,
+    TranslationService,
+)
+from services.calendar_ping_service import CalendarPingService
 from services.chat_images import ChatImageLoader
 from services.chat_tools import build_chat_tool_registry
 from services.chatbot_service import FallbackChatbotService, IChatbotService
 from services.claude_chatbot_service import ClaudeChatbotService
+from services.discord_directory_service import DiscordDirectoryService
+from services.game_snapshots import SnapshotStore
 from services.kvk_dossier_service import KvKDossierService
 from services.leaderboard_service import LeaderboardService
+from services.leases import connect as connect_redis
 from services.llm_client import (
     ClaudeLLM,
     FallbackLLM,
@@ -55,29 +77,11 @@ from services.llm_client import (
     NvidiaLLM,
     ProviderHealth,
 )
-from services.usage_stats_service import UsageStatsService
-from services.discord_directory_service import DiscordDirectoryService
 from services.picture_store import PictureStore
-from services.leases import connect as connect_redis
-from services.site_jobs import SiteJobQueue, SiteJobRunner
 from services.player_avatar_service import PlayerAvatarService
-from services import (
-    EventSchedulerService,
-    GiftCodeService,
-    GuildConfigurationService,
-    InteractionTrackingService,
-    ChatbotService,
-    KingshotCalendarService,
-    KingshotRAGService,
-    KVKService,
-    PlayerInfoService,
-    PlayerRegistryService,
-    TranslationService,
-    DatabaseHealthService,
-    KingshotDataService,
-    MightPulseService,
-    MightPulseAllianceDirectory,
-)
+from services.player_history_service import PlayerHistoryService
+from services.site_jobs import SiteJobQueue, SiteJobRunner
+from services.usage_stats_service import UsageStatsService
 
 logger = logging.getLogger(__name__)
 
@@ -347,6 +351,14 @@ class TranslatorBot:
             self.kingshot_data_service, self.kvk_service
         )
         self.leaderboard_service = LeaderboardService(self.kingshot_data_service)
+        # A daily snapshot of every player profile the bot fetches anyway, for growth charts.
+        self.player_history_service = PlayerHistoryService(self.db_manager)
+        self.kingshot_data_service.add_profile_observer(self.player_history_service.observe)
+        # Pings before calendar events. The bot saves a server's choice and writes its
+        # reminders at once; the worker's reminder scheduler keeps them current (worker.py).
+        self.calendar_ping_service = CalendarPingService(
+            self.db_manager, self.kingshot_calendar_service
+        )
         # Chat replies use the same OpenAI-compatible NIM client. Direct mentions may call
         # read-only, server-scoped tools through the tool-capable NVIDIA_MODEL.
         self.chat_tool_registry = build_chat_tool_registry(
@@ -433,6 +445,7 @@ class TranslatorBot:
             kingshot_data_service=self.kingshot_data_service,
             guild_configuration_service=self.guild_configuration_service,
             player_avatar_service=self.player_avatar_service,
+            player_history_service=self.player_history_service,
         )
         self.kvk_handler = KVKHandler(
             self.kvk_service,
@@ -463,6 +476,7 @@ class TranslatorBot:
             self.bot,
             guild_configuration_service=self.guild_configuration_service,
             access_policy=self.access_policy,
+            ping_service=self.calendar_ping_service,
         )
         # Chat tools that post what a command would: a /player card, a reminder preview,
         # the calendar (handlers/chat_actions.py). The chat services hold the same registry.
@@ -489,7 +503,7 @@ class TranslatorBot:
         # the worker (worker.py). What touches a run is asked of it through Redis.
         self.gift_code_handler.use_remote_runs(RemoteGiftRuns(self.site_job_queue))
         self.worker_status = WorkerStatus(self.redis)
-        SiteJobs(
+        site_jobs = SiteJobs(
             self.bot,
             access_policy=self.access_policy,
             player_registry_service=self.player_registry_service,
@@ -501,6 +515,16 @@ class TranslatorBot:
             calendar_handler=self.calendar_handler,
             scheduler_service=self.event_scheduler_service,
             queue=self.site_job_queue,
+        )
+        site_jobs.register(self.site_job_runner)
+        GameSiteJobs(
+            site_jobs,
+            store=SnapshotStore(self.db_manager),
+            calendar_service=self.kingshot_calendar_service,
+            kvk_service=self.kvk_service,
+            leaderboard_service=self.leaderboard_service,
+            ping_service=self.calendar_ping_service,
+            guild_configuration_service=self.guild_configuration_service,
         ).register(self.site_job_runner)
 
         self.status_handler = StatusHandler(

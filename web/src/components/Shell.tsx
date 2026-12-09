@@ -38,6 +38,10 @@ function sectionsOf(scope: Scope): Section[] {
     { to: `${scope.base}/players`, label: t("Players", "Гравці") },
     { to: `${scope.base}/codes`, label: t("Codes", "Коди") },
     { to: `${scope.base}/redemptions`, label: t("Redemptions", "Активації") },
+    // Game data of the server's kingdom, for every member.
+    { to: `${scope.base}/calendar`, label: t("Calendar", "Календар") },
+    { to: `${scope.base}/kvk`, label: "KvK" },
+    { to: `${scope.base}/rankings`, label: t("Rankings", "Рейтинги") },
     // What only the server's managers (and the bot's owners) can open.
     ...(scope.role === "member" || scope.role === null
       ? []
@@ -53,6 +57,8 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 const SHARED_SECTION = /^(?:\/s\/[^/]+)?\/(players|codes|redemptions|reminders)(?:\/|$)/;
 /** A server's section for its managers: switching stays in it only where the visitor manages. */
 const MANAGERS_SECTION = /^\/s\/[^/]+\/(reminders|settings)(?:\/|$)/;
+/** A server's game pages: switching to another server stays in them; over all servers there are none. */
+const GAME_SECTION = /^\/s\/[^/]+\/(calendar|kvk|rankings)(?:\/|$)/;
 
 /** The frame of every signed-in page: the sections, the server in use, search and the visitor. */
 export function Shell({ children }: { children: ReactNode }) {
@@ -94,7 +100,7 @@ export function Shell({ children }: { children: ReactNode }) {
     const target = me.servers.find((server) => server.id === id);
     const manages = me.isOwner || (target !== undefined && target.role !== "member");
     const managed = MANAGERS_SECTION.exec(pathname)?.[1];
-    let section = SHARED_SECTION.exec(pathname)?.[1];
+    let section = SHARED_SECTION.exec(pathname)?.[1] ?? (id === null ? undefined : GAME_SECTION.exec(pathname)?.[1]);
     if (id === null) {
       // Over all servers there are reminders (the owner's list) but no settings.
       if (managed === "settings") section = undefined;

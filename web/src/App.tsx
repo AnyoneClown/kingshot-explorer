@@ -26,6 +26,11 @@ import { UsersPage } from "./pages/Users";
 const ServerRemindersPage = lazy(() => import("./pages/ServerReminders").then((module) => ({ default: module.ServerRemindersPage })));
 const ServerSettingsPage = lazy(() => import("./pages/ServerSettings").then((module) => ({ default: module.ServerSettingsPage })));
 const managersPage = (page: ReactNode) => <Suspense fallback={<main className="page"><Loading /></main>}>{page}</Suspense>;
+// The game pages (calendar, KvK, rankings) are loaded when one is opened, too.
+const CalendarPage = lazy(() => import("./pages/Calendar").then((module) => ({ default: module.CalendarPage })));
+const KvkPage = lazy(() => import("./pages/Kvk").then((module) => ({ default: module.KvkPage })));
+const LeaderboardPage = lazy(() => import("./pages/Leaderboard").then((module) => ({ default: module.LeaderboardPage })));
+const gamePage = managersPage;
 
 const KitPage = import.meta.env.DEV ? lazy(() => import("./pages/Kit")) : null;
 
@@ -124,6 +129,9 @@ function ServerPages() {
       <Route path="players/:id?" element={<PlayersPage />} />
       <Route path="codes/:id?" element={<CodesPage />} />
       <Route path="redemptions" element={<RedemptionsPage />} />
+      <Route path="calendar" element={gamePage(<CalendarPage />)} />
+      <Route path="kvk" element={gamePage(<KvkPage />)} />
+      <Route path="rankings" element={gamePage(<LeaderboardPage />)} />
       <Route path="reminders/:id?" element={manages ? managersPage(<ServerRemindersPage />) : <ManagersOnly />} />
       <Route path="settings" element={manages ? managersPage(<ServerSettingsPage />) : <ManagersOnly />} />
       <Route path="*" element={<NoSuchPage />} />
