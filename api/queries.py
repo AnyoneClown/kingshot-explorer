@@ -35,7 +35,6 @@ from api.schemas import (
     ErrorBreakdown,
     ErrorCodeCount,
     GuildDetail,
-    GrowthPoint,
     GuildRow,
     KingdomCount,
     Overview,
@@ -76,7 +75,6 @@ from db.models import (
     GiftCodeRedemption,
     GiftCodeRerun,
     GuildConfiguration,
-    PlayerSnapshot,
     RegisteredPlayer,
     ScheduledReminder,
     TranslationLog,
@@ -394,23 +392,7 @@ async def get_player(session, view: View, player_id: str) -> PlayerDetail | None
         ok=ok,
         failed=failed,
         redemptions=_rows(RedemptionRow, redemptions),
-        growth=await get_growth(session, player_id),
     )
-
-
-# How far back the growth chart of an account goes (the bot keeps a year).
-GROWTH_DAYS = 366
-
-
-async def get_growth(session, player_id: str) -> list[GrowthPoint]:
-    """The account's daily snapshots (services/player_history_service.py), the oldest first."""
-    since = _now().date() - timedelta(days=GROWTH_DAYS)
-    rows = await session.execute(
-        select(PlayerSnapshot.day, PlayerSnapshot.power, PlayerSnapshot.town_center)
-        .where(PlayerSnapshot.player_id == player_id, PlayerSnapshot.day >= since)
-        .order_by(PlayerSnapshot.day)
-    )
-    return _rows(GrowthPoint, rows)
 
 
 # --- gift codes and redemptions --------------------------------------------------------

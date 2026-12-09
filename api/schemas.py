@@ -339,21 +339,11 @@ class PlayerList(ApiModel):
     server: ServerRef | None = None
 
 
-class GrowthPoint(ApiModel):
-    """The account's power and Town Center on one UTC day (from what the bot fetched that day)."""
-
-    day: date
-    power: int | None
-    town_center: int | None
-
-
 class PlayerDetail(ApiModel):
     player: PlayerRow
     ok: int
     failed: int
     redemptions: list[RedemptionRow]
-    # One point a day the bot saw the account, the oldest first, at most a year back.
-    growth: list[GrowthPoint] = []
 
 
 class ErrorBreakdown(ApiModel):

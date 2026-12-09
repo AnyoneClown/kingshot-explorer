@@ -26,9 +26,6 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   before each start in the server's timezone. They go through the reminder scheduler: one
   ping per start, also across restarts, none after the event began, and the same rules for
   `@everyone` and channels as `/reminders` ([event calendar](docs/event-calendar.md#event-pings)).
-- Power history: whenever the bot looks a player up anyway it keeps one snapshot of power
-  and Town Center a day (for a year). `/player` shows "+X power in N days" and the site's
-  account view draws the line. No extra requests to the game.
 - Update news: after a deploy the bot tells every server what is new, once, in the
   server's chat languages. The notes are written by hand in `assets/update_news.toml`
   (one `[[update]]` per post, new ones at the bottom; the file explains its rules). A

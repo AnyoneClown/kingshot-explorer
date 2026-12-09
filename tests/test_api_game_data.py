@@ -1,15 +1,15 @@
 """The site's game pages (calendar, KvK, rankings) for every member, the event pings for
-managers, and an account's growth. The site serves the bot's copies and asks the bot for
+managers. The site serves the bot's copies and asks the bot for
 new ones; it never asks the game."""
 
 import json
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import delete
 
 from api.schemas import CalendarPings, GameData
-from db.models import CalendarPingSetting, GameDataSnapshot, GuildConfiguration, PlayerSnapshot, ScheduledReminder
+from db.models import CalendarPingSetting, GameDataSnapshot, GuildConfiguration, ScheduledReminder
 from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, SAVE_REMINDER
 from tests.test_api_manager import A_ROLE, B_ROLE, jobs_of, site  # noqa: F401  (site is the fixture used here)
 from tests.test_api_servers import (  # noqa: F401  (db is the fixture site builds on)
@@ -222,27 +222,3 @@ async def test_a_calendar_ping_is_listed_and_cancelled_but_changed_only_under_ev
     assert (edit.status_code, edit.json()["code"]) == (409, "calendar_ping")
     assert (await send(site, ALMA, "POST", f"/servers/{A}/reminders/60/cancel")).status_code == 202
     assert SAVE_REMINDER not in [kind for kind, *_ in await jobs_of(site)]
-
-
-# --- an account's growth ----------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_an_accounts_page_carries_its_daily_power(site):  # noqa: F811
-    today = NOW.date()
-    async with site.session() as session:
-        session.add_all(
-            [
-                PlayerSnapshot(player_id="a1", day=today - timedelta(days=400), power=1, captured_at=NOW),
-                PlayerSnapshot(player_id="a1", day=today - timedelta(days=3), power=900, town_center=30, captured_at=NOW),
-                PlayerSnapshot(player_id="a1", day=today, power=1000, town_center=31, captured_at=NOW),
-                PlayerSnapshot(player_id="b1", day=today, power=5, captured_at=NOW),
-            ]
-        )
-    page = await get(site, ALMA, f"/servers/{A}/players/a1")
-    assert page["growth"] == [
-        {"day": str(today - timedelta(days=3)), "power": 900, "townCenter": 30},
-        {"day": str(today), "power": 1000, "townCenter": 31},
-    ]
-    assert (await get(site, OWNER, "/players/n1"))["growth"] == []
-    assert isinstance(date.fromisoformat(page["growth"][0]["day"]), date)

@@ -1,4 +1,4 @@
-"""Migration 20261209130000: event pings, the site's game data copies and the power history."""
+"""Migration 20261209130000: event pings and the site's game data copies."""
 
 import importlib.util
 from pathlib import Path
@@ -7,11 +7,11 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, text
 
-from db.models import CalendarPingSetting, GameDataSnapshot, PlayerSnapshot, ScheduledReminder
+from db.models import CalendarPingSetting, GameDataSnapshot, ScheduledReminder
 
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
-NAME = "20261209130000_add_calendar_pings_game_data_player_history"
-TABLES = ("calendar_ping_settings", "game_data_snapshots", "player_snapshots")
+NAME = "20261209130000_add_calendar_pings_and_game_data"
+TABLES = ("calendar_ping_settings", "game_data_snapshots")
 REMINDER_COLUMNS = ("calendar_events", "expires_at")
 
 
@@ -48,12 +48,12 @@ def test_the_migration_adds_what_the_models_use_runs_twice_and_goes_back(tmp_pat
     _run(engine, migration.upgrade)  # a second run finds everything there and changes nothing
 
     assert set(TABLES) <= set(inspect(engine).get_table_names())
-    for model in (CalendarPingSetting, GameDataSnapshot, PlayerSnapshot):
+    for model in (CalendarPingSetting, GameDataSnapshot):
         assert _columns(engine, model.__tablename__) == {column.name for column in model.__table__.columns}
     assert set(REMINDER_COLUMNS) <= _columns(engine, "scheduled_reminders")
     assert set(REMINDER_COLUMNS) <= {column.name for column in ScheduledReminder.__table__.columns}
     indexes = {index["name"] for table in TABLES for index in inspect(engine).get_indexes(table)}
-    assert {"ix_game_data_snapshots_checked_at", "ix_player_snapshots_day"} <= indexes
+    assert "ix_game_data_snapshots_checked_at" in indexes
     with engine.connect() as connection:
         assert connection.execute(text("SELECT message FROM scheduled_reminders")).scalar_one() == "kept"
 

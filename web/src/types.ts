@@ -227,18 +227,11 @@ export interface RedemptionRow {
   createdAt: string;
 }
 
-export interface GrowthPoint {
-  day: string; // YYYY-MM-DD, UTC
-  power: number | null;
-  townCenter: number | null;
-}
-
 export interface PlayerDetail {
   player: PlayerRow;
   ok: number;
   failed: number;
   redemptions: RedemptionRow[];
-  growth: GrowthPoint[]; // one point a day the bot saw the account, oldest first
 }
 
 export interface ErrorBreakdown {

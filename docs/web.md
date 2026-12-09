@@ -64,7 +64,6 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 | The server's settings (what `/settings` changes) | Nothing (403) | Read them with the server's channels and roles to choose from; change them. The manager role only with Discord's **Manage Server** or **Administrator** | The same, the manager role included |
 | The server's reminders | Nothing (403) | List and detail of every channel's reminders; create, edit, cancel | The same |
 | The server's game data: event calendar, KvK record and comparison, rankings (what `/calendar`, `/kvk`, `/leaderboard` show) | Read, for the server's kingdom (rankings also of all kingdoms, a comparison with any kingdom) | The same | The same |
-| An account's power history | In the account's detail, as the account itself | The same | The same |
 | The server's event pings (`/calendar` → **Event pings**) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
 | Alliance import (`/giftadmin import`) | Nothing (403) | A kingdom's alliances, and the import of one onto the server's list | The same |
 | Running a known code again | Nothing (403) | Once an hour per code and server; for this server's accounts. A server's hour is its own: it neither waits for another server nor sees when another ran the code | Any time; for every server's accounts |
@@ -474,17 +473,6 @@ game:
   the answer carries `error: "busy"` and the page offers to try again.
 - Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
 
-**Power history.** Whenever the bot fetches a player's profile anyway
-(`KingshotDataService.get_player` and `get_player_by_fid`: `/player`, adding an account, an
-alliance import, a redemption's lookup, the photo check), an observer hands it to
-`services/player_history_service.py`, which keeps one row per player and UTC day in
-`player_snapshots`: power, Town Center level and kingdom. There is no extra request to the
-game. The first profile of a day is kept; rows older than a year are deleted for that player
-when a new one is written. The account's detail (`PlayerDetail.growth`) carries its days,
-and the drawer of an account draws them as a line (`DailyLine` in
-`web/src/components/charts.tsx`). The `/player` card shows "+X power in N days", measured from
-the oldest day within the last 7.
-
 **Event pings** are set on the Reminders page (managers) and in `/calendar` → Event pings;
 see [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the
 reminders list with `fromCalendar: true` and can be cancelled one by one there; editing one
@@ -511,7 +499,6 @@ answers `409 calendar_ping`.
 | `services/reminder_rules.py` | What a reminder may be and who may save it where: for `/reminders` and the site |
 | `services/game_snapshots.py`, `handlers/game_site_jobs.py` | Copies of game data for the site, and the `game.refresh` and `calendar_pings.save` jobs |
 | `services/calendar_ping_service.py`, `handlers/calendar_pings.py` | Event pings: the rules and the feeder of the reminder scheduler; the Discord panel |
-| `services/player_history_service.py` | One power snapshot per player and day, and the growth line of `/player` |
 | `web/src/game.tsx` | The game pages' shared part: asking again while the bot fetches, the status line, the empty states |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
 | `web/src/i18n.ts` | The two languages of the page: which one is active, `t(en, uk)`, the switch |
@@ -943,9 +930,7 @@ PlayerList {
   servers: { id: string | null, name: string | null, players: number }[],  // only in GET /api/players; else []
   server: ServerRef | null    // only in GET /api/servers/{id}/players: the server and the visitor's role in it now
 }
-PlayerDetail   { player: PlayerRow, ok: number, failed: number, redemptions: RedemptionRow[],   // newest 60
-                 growth: GrowthPoint[] }   // the days the bot saw the account, oldest first, at most a year
-GrowthPoint    { day: string, power: number | null, townCenter: number | null }   // a UTC day; Town Center as a number (31 = 30-1)
+PlayerDetail   { player: PlayerRow, ok: number, failed: number, redemptions: RedemptionRow[] }   // newest 60
 CodeDetail     { code: CodeRow,
                  errors: { errorCode: string | null, count: number, sample: string | null }[],
                  announcements: { channelId: string, channelName: string | null, guildId: string | null,
@@ -1741,9 +1726,6 @@ names the file's version and the browser may keep the picture for 30 days.
 - Game pages show copies: up to 10 minutes old for the calendar, 30 for KvK, 5 for a
   ranking, and older while the source is down. A first visit waits for the bot (seconds;
   the page gives up after a minute and offers to try again).
-- The power history starts with this release and has only the days the bot looked the
-  player up for some other reason: a player nobody looks up has no line, and the growth
-  shown is between the days seen, not exact daily values.
 - An event ping edited in Discord's `/reminders` form is rewritten by the next sync (at most
   5 minutes); on the site the edit is refused. Two roles with the same name are ambiguous
   for the pings. Events kingshot.net does not publish cannot be
@@ -1854,7 +1836,7 @@ no real Redis, Discord or game server was involved and nothing was deployed.
 - **Not verified:** the worker against real Discord (the picture of the servers, posting
   over HTTP), the deploy order on the Pi, Redis's append-only file across a real restart,
   and two real workers competing for the lease over a network.
-### Game pages, event pings, power history (2026-12-09)
+### Game pages and event pings (2026-12-09)
 
 Everything below ran on SQLite. Migration `20261209130000` was run up, again, and down in
 a test, not against CockroachDB; neither the bot nor the API was started with the real
@@ -1862,11 +1844,12 @@ settings, and no ping was posted in a real Discord server.
 
 - `uv run ruff check .` passes; `uv run pytest -q` passes in full (1,311 tests);
   `BOT_THEME=classic` card tests pass (75); `npm ci && npm run build` in `web/` passes.
-- The Calendar, KvK (with a comparison), Rankings, Reminders (Event pings) pages and an
-  account's power line were looked at in a browser, in English and Ukrainian, against a
+- The Calendar, KvK (with a comparison), Rankings and Reminders (Event pings) pages were
+  looked at in a browser, in English and Ukrainian, against a
   local API over SQLite with sample copies (no bot running, so a missing copy stays
   "fetching").
-- The `/player` card's growth line was rendered and checked by eye.
+- The power history built alongside was taken out again before release (the bot saw most
+  players about once a week, too seldom for a "+X in 7 days" line).
 
 ### Fixes after an independent review (2026-12-06)
 

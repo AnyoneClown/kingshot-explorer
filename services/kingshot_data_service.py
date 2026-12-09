@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Dict, Optional
 
 import httpx
 
@@ -50,22 +50,6 @@ class KingshotDataService:
         self._max_retries = max_retries
         self._client: Optional[httpx.AsyncClient] = None
         self._ranked_alliance_batches: Dict[tuple[str, int], _RankedAllianceBatch] = {}
-        self._profile_observers: list[Callable[[Dict[str, Any]], None]] = []
-
-    def add_profile_observer(self, observer: Callable[[Dict[str, Any]], None]) -> None:
-        """Call ``observer`` with every player profile the API returns (the daily growth
-        snapshots, ``services/player_history_service.py``). It must not block or raise."""
-        self._profile_observers.append(observer)
-
-    def _profile_seen(self, result: Dict[str, Any]) -> Dict[str, Any]:
-        data = result.get("data") if isinstance(result, dict) and result.get("success") else None
-        if isinstance(data, dict) and not data.get("error"):
-            for observer in self._profile_observers:
-                try:
-                    observer(data)
-                except Exception:
-                    logger.warning("A profile observer failed", exc_info=True)
-        return result
 
     async def __aenter__(self):
         """Initialize shared async client for context-manager usage."""
@@ -121,7 +105,7 @@ class KingshotDataService:
 
     async def get_player(self, uid: str | int) -> Dict[str, Any]:
         """Fetch player profile by internal player uid."""
-        return self._profile_seen(await self._request("GET", f"/v1/players/{uid}"))
+        return await self._request("GET", f"/v1/players/{uid}")
 
     async def get_alliance(self, aid: str | int, kid: int | str) -> Dict[str, Any]:
         """Fetch alliance summary and roster."""
@@ -450,7 +434,7 @@ class KingshotDataService:
 
     async def get_player_by_fid(self, fid: str | int) -> Dict[str, Any]:
         """Fetch player profile by Governor ID (fid)."""
-        return self._profile_seen(await self._request("GET", f"/v1/players/by-fid/{fid}"))
+        return await self._request("GET", f"/v1/players/by-fid/{fid}")
 
     async def get_kingdom_board(
         self,

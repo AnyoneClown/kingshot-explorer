@@ -269,11 +269,6 @@ const PRIVACY_EN: Section[] = [
           player uploaded one, who added it and in which server, and the result of every redemption attempt.
         </li>
         <li>
-          <b>Power history</b>: when the bot looks a player up anyway (for /player, a gift-code account or an
-          alliance import), it notes that player's power, castle level and kingdom, at most once a day. It does not ask
-          the game for this on its own. Each day's note is deleted after one year.
-        </li>
-        <li>
           <b>Game data copies</b>: the kingdom's event calendar, KvK results and the game's rankings, as the game and
           kingshot.net publish them, so the site can show them without asking the game on every visit. A copy no one
           has asked for in 7 days is deleted.
@@ -348,8 +343,8 @@ const PRIVACY_EN: Section[] = [
         Data is kept while the service runs and the data is useful for it. When the bot leaves a server, that server's
         channels, roles and list of members are removed, and its name is kept so old records still make sense. When you
         leave a server, the record that you were in it is removed. A request the site handed to the bot is deleted 7
-        days after it finishes. A player's daily power note is deleted after a year, a sent event ping after 30 days,
-        and a copy of game data after 7 days without use. Ask at {mail} and your data will be deleted sooner.
+        days after it finishes. A sent event ping is deleted after 30 days, and a copy of game data after 7 days
+        without use. Ask at {mail} and your data will be deleted sooner.
       </p>
     ),
   },
@@ -427,11 +422,6 @@ const PRIVACY_UK: Section[] = [
           якщо гравець його завантажив, хто й на якому сервері його додав, і результат кожної спроби активації.
         </li>
         <li>
-          <b>Історія могутності</b>: коли бот і так шукає гравця (для /player, акаунта для подарункових кодів або
-          імпорту альянсу), він записує його могутність, рівень замку й королівство, не частіше ніж раз на день. Окремо
-          він гру про це не питає. Кожен денний запис видаляється через рік.
-        </li>
-        <li>
           <b>Копії ігрових даних</b>: календар подій королівства, результати KvK і рейтинги гри, як їх публікують гра й
           kingshot.net, щоб сайт міг показувати їх, не звертаючись до гри щоразу. Копію, яку ніхто не відкривав 7 днів,
           видаляють.
@@ -506,8 +496,8 @@ const PRIVACY_UK: Section[] = [
         Дані зберігаються, поки працює сервіс і вони йому потрібні. Коли бот виходить із сервера, канали, ролі та
         список учасників цього сервера видаляються, а назва лишається, щоб старі записи були зрозумілими. Коли ви
         виходите із сервера, запис про те, що ви там були, видаляється. Запит, який сайт передав боту, видаляють через
-        7 днів після завершення. Денний запис могутності гравця видаляють через рік, надіслане сповіщення про подію —
-        через 30 днів, а копію ігрових даних — після 7 днів без використання. Напишіть на {mail} — і ваші дані буде
+        7 днів після завершення. Надіслане сповіщення про подію видаляють через 30 днів, а копію ігрових даних — після
+        7 днів без використання. Напишіть на {mail} — і ваші дані буде
         видалено раніше.
       </p>
     ),

@@ -1,6 +1,6 @@
-"""add_calendar_pings_game_data_player_history
+"""add_calendar_pings_and_game_data
 
-Three features in one step:
+Two features in one step:
 
 - ``calendar_ping_settings``: which kingdom calendar events a server is pinged about, in
   which channel, how many minutes before, and whom it pings. The reminder scheduler
@@ -9,8 +9,6 @@ Three features in one step:
   ``scheduled_reminders.expires_at`` stops a ping that would come after its event started.
 - ``game_data_snapshots``: the calendar, KvK history and rankings the bot fetched for the
   web site, which never asks the game itself.
-- ``player_snapshots``: a player's power and Town Center once a day, from the profiles the
-  bot fetches anyway, for the growth chart and the "+X power in 7 days" line.
 
 Nothing is backfilled.
 
@@ -77,23 +75,11 @@ def upgrade() -> None:
         )
         op.create_index("ix_game_data_snapshots_checked_at", "game_data_snapshots", ["checked_at"])
 
-    if not inspector.has_table("player_snapshots"):
-        op.create_table(
-            "player_snapshots",
-            sa.Column("player_id", sa.String(length=32), nullable=False),
-            sa.Column("day", sa.Date(), nullable=False),
-            sa.Column("power", sa.BigInteger(), nullable=True),
-            sa.Column("town_center", sa.Integer(), nullable=True),
-            sa.Column("kingdom", sa.Integer(), nullable=True),
-            sa.Column("captured_at", sa.DateTime(timezone=True), nullable=False),
-            sa.PrimaryKeyConstraint("player_id", "day"),
-        )
-        op.create_index("ix_player_snapshots_day", "player_snapshots", ["day"])
 
 
 def downgrade() -> None:
     inspector = sa.inspect(op.get_bind())
-    for table in ("player_snapshots", "game_data_snapshots", "calendar_ping_settings"):
+    for table in ("game_data_snapshots", "calendar_ping_settings"):
         if inspector.has_table(table):
             op.drop_table(table)
     for make in COLUMNS:
