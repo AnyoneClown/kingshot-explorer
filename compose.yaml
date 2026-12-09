@@ -7,6 +7,45 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
+  # This project's own Redis: the web site's jobs, the worker's lease and its status
+  # (docs/web.md, "Work the bot does for the site"). It publishes no port: only the
+  # containers here reach it, as redis:6379. The Pi's other Redis on 127.0.0.1:6379 belongs
+  # to another project and is never used.
+  redis:
+    image: redis:8.2-alpine
+    container_name: ds-translator-redis
+    # Append-only file, written every second: a job queued or finished just before a
+    # restart is still there after it. No snapshots: the append-only file is enough for a
+    # few kilobytes. The data is small (jobs live minutes, results a week), so a full Redis
+    # answers "out of memory" rather than dropping keys it would silently lose.
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - ""
+      - --maxmemory
+      - 48mb
+      - --maxmemory-policy
+      - noeviction
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    volumes:
+      - redis-data:/data
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: "0.25"
+    logging: *default-logging
+
   # One-off: applies database migrations, then exits. The bot waits for it.
   migrate:
     build:
@@ -30,11 +69,14 @@ services:
       - .env.local
     environment:
       BOT_INSTANCE: local
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     restart: unless-stopped
-    # Give in-flight gift-code batches time to persist on `docker stop`.
+    # Time to tell the site which of its jobs it could not finish on `docker stop`.
     stop_grace_period: 30s
     dns:
       - 8.8.8.8
@@ -55,6 +97,47 @@ services:
       # downloads them, the web service only reads them.
       - pictures:/app/pictures
 
+  # The background work, out of the bot's process (worker.py, docs/web.md): gift-code
+  # polling and redemption, reminders, the daily calendar post and the update news. It posts
+  # to Discord over HTTP with the bot's token and keeps no gateway connection of its own.
+  # One runs at a time: a second one waits for the first one's lease in Redis.
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ds-translator-worker
+    env_file:
+      - .env.local
+    environment:
+      # Its log also goes to logs/worker.log in the worker-logs volume (rotated, about 60 MB at most).
+      BOT_INSTANCE: worker
+      REDIS_URL: redis://redis:6379/0
+    command: ["python", "worker.py"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      # The bot stops running these loops first (docs/web.md, "Deploying").
+      translator-bot-local:
+        condition: service_started
+    restart: unless-stopped
+    # Give in-flight gift-code batches time to persist on `docker stop`.
+    stop_grace_period: 40s
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+          cpus: "0.50"
+        reservations:
+          memory: 96M
+    logging: *default-logging
+    volumes:
+      - worker-logs:/app/logs
+
   # The web site and its API (docs/web.md). Visitors sign in with Discord, and its port is
   # open to this machine alone: the Cloudflare tunnel connects here, nothing on the network can.
   web:
@@ -69,6 +152,8 @@ services:
     environment:
       # Its log also goes to logs/web.log in the web-logs volume (rotated, about 60 MB at most).
       BOT_INSTANCE: web
+      # Where it queues the jobs for the bot and the worker.
+      REDIS_URL: redis://redis:6379/0
     command:
       - uvicorn
       - api.app:create_app
@@ -80,6 +165,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
     restart: unless-stopped
     ports:
       - "127.0.0.1:8100:8100"
@@ -117,4 +204,6 @@ services:
 volumes:
   bot-logs:
   web-logs:
+  worker-logs:
   pictures:
+  redis-data:

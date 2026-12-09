@@ -9,6 +9,7 @@ import pytest
 from discord.ext import commands
 
 from handlers.translation_handler import TranslationHandler
+from tests.redis_helpers import fake_redis
 from tests.test_translation_handler_auto import (
     FakeChannel,
     FakeChatbot,
@@ -101,7 +102,8 @@ async def test_commands_with_their_own_error_handler_get_a_single_reply():
             discord_token="test-token",
             database_url="postgresql+asyncpg://user:pass@localhost/test",
             nvidia_api_key="test-key",
-        )
+        ),
+        redis=fake_redis(),
     )
     try:
         command = app.bot.get_command("t")

@@ -1,16 +1,19 @@
-"""Work the web site hands to the bot: the queue, its limits and time-outs, and the job kinds."""
+"""Work the web site hands to the bot: the queue in Redis, its limits and time-outs, and the job kinds."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import fakeredis
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from api.schemas import AddPlayersResult
-from db.models import RegisteredPlayer, SiteJob, User
+from db.models import RegisteredPlayer, User
+from handlers.gift_runs import WorkerGiftJobs
 from handlers.permissions import AccessPolicy
 from handlers.site_jobs import SiteJobs
 from services import site_jobs
@@ -25,6 +28,7 @@ from services.site_jobs import (
     MAX_OPEN_PER_VISITOR,
     PENDING,
     RUNNING,
+    WORKER,
     JobFailed,
     JobRefused,
     SiteJobQueue,
@@ -58,8 +62,13 @@ def db():
 
 
 @pytest.fixture
-def queue(db, clock):
-    return SiteJobQueue(db, clock=clock)
+def redis():
+    return fakeredis.FakeAsyncRedis(decode_responses=True)
+
+
+@pytest.fixture
+def queue(redis, clock):
+    return SiteJobQueue(redis, clock=clock)
 
 
 async def run(runner):
@@ -200,7 +209,7 @@ async def test_a_restart_fails_what_was_running_and_says_so(queue):
 
 
 @pytest.mark.asyncio
-async def test_a_visitor_and_all_visitors_together_have_a_limit_of_waiting_jobs(queue, db):
+async def test_a_visitor_and_all_visitors_together_have_a_limit_of_waiting_jobs(queue):
     for _ in range(MAX_OPEN_PER_VISITOR):
         await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
     with pytest.raises(JobRefused) as refused:
@@ -214,8 +223,7 @@ async def test_a_visitor_and_all_visitors_together_have_a_limit_of_waiting_jobs(
     with pytest.raises(JobRefused) as full:
         await queue.enqueue("demo", user_id=STRANGER, guild_id=GUILD)
     assert full.value.code == "too_many"
-    with Session(db.engine) as session:
-        assert len(session.scalars(select(SiteJob)).all()) == MAX_OPEN
+    assert len(await queue.live_jobs()) == MAX_OPEN
 
     # A finished job makes room again.
     runner = SiteJobRunner(queue, max_running=MAX_OPEN)
@@ -225,17 +233,18 @@ async def test_a_visitor_and_all_visitors_together_have_a_limit_of_waiting_jobs(
 
 
 @pytest.mark.asyncio
-async def test_the_limits_are_counted_and_the_job_added_in_one_serializable_transaction(queue, db):
-    # Two posts at the same moment must not both count "one place left": the count and
-    # the insert run SERIALIZABLE, and the one that loses is tried again.
-    await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
-    assert (db.isolation_levels[-1], db.transactions[-1]) == ("SERIALIZABLE", True)
-
+async def test_posts_at_the_same_moment_cannot_both_take_the_last_place(queue):
+    # The count and the addition are one transaction over the counted sets: of two posts
+    # that both read "one place left", the second is counted again and refused.
     for _ in range(MAX_OPEN_PER_VISITOR - 1):
         await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
-    with pytest.raises(JobRefused):
-        await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
-    assert db.isolation_levels[-1] == "SERIALIZABLE"
+
+    outcomes = await asyncio.gather(
+        *(queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD) for _ in range(4)), return_exceptions=True
+    )
+
+    assert sum(1 for outcome in outcomes if isinstance(outcome, JobRefused)) == 3
+    assert len(await queue.live_jobs()) == MAX_OPEN_PER_VISITOR
 
 
 @pytest.mark.asyncio
@@ -247,7 +256,7 @@ async def test_the_sites_own_jobs_are_not_counted_and_are_queued_once(queue):
     again = await queue.enqueue(CATCH_UP_CODES, user_id=MANAGER, limited=False, once=True)
 
     assert first.id == again.id and first.guild_id is None
-    assert len(await queue.open_jobs()) == MAX_OPEN_PER_VISITOR + 1
+    assert len(await queue.live_jobs()) == MAX_OPEN_PER_VISITOR + 1
 
 
 @pytest.mark.asyncio
@@ -276,22 +285,71 @@ async def test_the_bot_runs_a_few_jobs_at_a_time_and_the_rest_wait_their_turn(qu
 
 
 @pytest.mark.asyncio
-async def test_finished_jobs_are_deleted_after_a_week_and_a_broken_poll_does_not_stop_the_loop(queue, clock, db):
+async def test_finished_jobs_expire_after_a_week_and_a_broken_poll_does_not_stop_the_loop(queue, redis):
     runner = SiteJobRunner(queue)
     runner.register("demo", AsyncMock(return_value={}))
-    old = await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
+    done = await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
     await run(runner)
-    clock.pass_(days=8)
-    fresh = await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
+    waiting = await queue.enqueue("demo", user_id=MANAGER, guild_id=GUILD)
 
-    assert await queue.purge_finished() == 1
-    assert await queue.get(old.id) is None and (await queue.get(fresh.id)).status == PENDING
+    # Redis drops a finished job a week after it ended; an open one is kept for a day at most.
+    assert 6 * 86400 < await redis.ttl(f"ds:jobs:job:{done.id}") <= 7 * 86400
+    assert 0 < await redis.ttl(f"ds:jobs:job:{waiting.id}") <= 86400
 
     class Down:
         def __getattr__(self, name):
-            raise ConnectionError("database is away")
+            raise RedisConnectionError("Redis is away")
 
     await SiteJobRunner(SiteJobQueue(Down())).run_once()  # logged, not raised
+
+
+@pytest.mark.asyncio
+async def test_each_process_takes_only_its_own_kinds(queue):
+    """The bot takes what needs the gateway; what reaches the gift-code runs is the worker's."""
+    bot, worker = SiteJobRunner(queue), SiteJobRunner(queue, consumer=WORKER)
+    bot.register("demo", AsyncMock(return_value={"by": "bot"}))
+    worker.register(CATCH_UP_CODES, AsyncMock(return_value={"codes": 1}))
+    for_bot = await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
+    for_worker = await queue.enqueue(CATCH_UP_CODES, user_id=MEMBER, limited=False, once=True)
+
+    await run(bot)
+    assert (await queue.get(for_bot.id)).status == DONE
+    assert (await queue.get(for_worker.id)).status == PENDING
+
+    await run(worker)
+    assert (await queue.get(for_worker.id)).result == {"codes": 1}
+
+
+@pytest.mark.asyncio
+async def test_the_bot_waits_for_the_workers_answer_and_does_not_hold_a_visitors_place(queue):
+    worker = SiteJobRunner(queue, consumer=WORKER)
+    worker.register(CATCH_UP_CODES, AsyncMock(return_value={"codes": 3}))
+    for _ in range(MAX_OPEN_PER_VISITOR):
+        await queue.enqueue("demo", user_id=MEMBER, guild_id=GUILD)
+
+    async def worker_takes_it():
+        await asyncio.sleep(0.05)
+        await run(worker)
+
+    asking = asyncio.create_task(queue.call(CATCH_UP_CODES, {}, timeout=5, user_id=MEMBER, poll_seconds=0.01))
+    await worker_takes_it()
+    answered = await asking
+
+    assert (answered.status, answered.result) == (DONE, {"codes": 3})
+    # Nobody to answer: the job is returned as it stands, still waiting for the worker.
+    unanswered = await queue.call("gift.rerun", {"code": "X"}, timeout=0.05, poll_seconds=0.01)
+    assert unanswered.status == PENDING
+
+
+@pytest.mark.asyncio
+async def test_a_job_may_wait_longer_for_its_runner_when_asked_to(queue, clock):
+    patient = await queue.enqueue(
+        CATCH_UP_CODES, user_id=0, limited=False, counted=False, pickup_timeout=timedelta(minutes=30)
+    )
+    clock.pass_(minutes=20)
+    assert (await queue.get(patient.id)).status == PENDING
+    clock.pass_(minutes=11)
+    assert (await queue.get(patient.id)).error == "bot_unavailable"
 
 
 # --- the job kinds ----------------------------------------------------------------------
@@ -448,9 +506,10 @@ async def test_members_cannot_add_when_self_registration_is_off(db, queue):
 
 @pytest.mark.asyncio
 async def test_switching_accounts_on_from_the_site_redeems_the_active_codes_for_them(db, queue):
-    jobs, gift = kinds(db, caught_up=2)
-    runner = SiteJobRunner(queue)
-    jobs.register(runner)
+    _, gift = kinds(db, caught_up=2)
+    # The gift-code runs are the worker's: it takes this job, not the bot.
+    runner = SiteJobRunner(queue, consumer=WORKER)
+    WorkerGiftJobs(gift).register(runner)
     job = await queue.enqueue(CATCH_UP_CODES, user_id=MEMBER, limited=False, once=True)
 
     await run(runner)

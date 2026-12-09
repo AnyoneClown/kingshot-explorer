@@ -90,6 +90,10 @@ class BotConfig:
     # of a downloadable list, read again every hour (docs/kingshot-data-api.md).
     gift_proxy_urls: list = None
     gift_proxy_list_url: str | None = None
+    # Redis of this project (compose.yaml's ``redis``): the site's jobs, the bot's
+    # questions to the worker, the worker's lease and status. The bot and the worker
+    # refuse to start without it. No default: never another project's Redis by accident.
+    redis_url: str | None = None
 
     def __post_init__(self):
         """Initialize mutable default values."""
@@ -276,4 +280,5 @@ class BotConfig:
             gift_proxy_urls=gift_proxy_urls,
             gift_proxy_list_url=(os.getenv("GIFT_PROXY_LIST_URL") or "").strip()
             or None,
+            redis_url=(os.getenv("REDIS_URL") or "").strip() or None,
         )

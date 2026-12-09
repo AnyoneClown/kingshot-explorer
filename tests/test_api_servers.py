@@ -23,10 +23,10 @@ from db.models import (
     GuildConfiguration,
     RegisteredPlayer,
     ScheduledReminder,
-    SiteJob,
     User,
 )
-from services.site_jobs import ADD_PLAYERS, CATCH_UP_CODES, MAX_OPEN_PER_VISITOR, SiteJobQueue, SiteJobRunner
+from services.site_jobs import ADD_PLAYERS, CATCH_UP_CODES, MAX_OPEN_PER_VISITOR, SiteJobRunner
+from tests.redis_helpers import all_jobs, backdate, queue_for
 from tests.sqlite_helpers import SqliteDb
 
 NOW = datetime.now(timezone.utc)
@@ -117,7 +117,10 @@ async def db():
 
 
 def browser(db, who: int | None) -> httpx.AsyncClient:
-    app = create_app(db=db, auth=AUTH, site_dir=None, access=Access(ttl_seconds=0), limits=LIMITS)
+    # The jobs are in a Redis of the test's own (fakeredis), shared by every page it opens.
+    app = create_app(
+        db=db, auth=AUTH, site_dir=None, access=Access(ttl_seconds=0), limits=LIMITS, jobs=queue_for(db)
+    )
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=SITE)
     if who is not None:
         client.cookies.set(AUTH.session_cookie, AUTH.issue_session(AUTH.user(who, PEOPLE[who])))
@@ -225,8 +228,7 @@ async def test_every_change_in_a_server_is_refused_to_outsiders_as_not_found_and
         assert (response.status_code, response.json()) == (403, {"error": "Cross-site request refused"})
 
     assert await accounts(db) == before
-    async with db.session() as session:
-        assert (await session.execute(select(SiteJob))).first() is None
+    assert await all_jobs(queue_for(db)) == []
 
 
 # --- a server's people see their own server only ----------------------------------------
@@ -479,8 +481,7 @@ async def test_my_accounts_are_changed_several_at_once_and_nobody_elses_with_the
     }
     assert (await send(db, OWNER, "POST", "/me/players/bulk", {"action": "remove", "playerIds": ["a2"]})).json()["notFound"] == ["a2"]
     # Switching accounts on asks the bot for the codes active now, once.
-    async with db.session() as session:
-        assert [row.kind for row in (await session.execute(select(SiteJob))).scalars()] == [CATCH_UP_CODES]
+    assert [job.kind for job in await all_jobs(queue_for(db))] == [CATCH_UP_CODES]
 
     removed = await send(db, ARNO, "POST", "/me/players/bulk", {"action": "remove", "playerIds": ["b3", "n1"]})
     assert removed.json()["changed"] == ["b3", "n1"] and set(await accounts(db)) == {"a1", "a2", "a3", "b1", "b2", "n2"}
@@ -519,8 +520,7 @@ async def test_a_servers_list_says_what_the_visitor_is_there_now(db):
 
 
 async def jobs_of(db):
-    async with db.session() as session:
-        return list((await session.execute(select(SiteJob).order_by(SiteJob.id))).scalars())
+    return await all_jobs(queue_for(db))
 
 
 @pytest.mark.asyncio
@@ -532,7 +532,7 @@ async def test_adding_accounts_queues_a_job_the_visitor_follows_until_the_bot_is
     assert (job["kind"], job["status"], job["result"], job["error"]) == ("players.add", "pending", None, None)
     (row,) = await jobs_of(db)
     assert (row.kind, row.guild_id, row.requested_by_user_id) == (ADD_PLAYERS, A, ARNO)
-    assert row.payload == '{"playerIds":["9001","9002"],"visitorName":"member of A"}'
+    assert row.payload == {"playerIds": ["9001", "9002"], "visitorName": "member of A"}
     # The site itself added nothing and looked nothing up.
     assert "9001" not in await accounts(db)
 
@@ -540,7 +540,7 @@ async def test_adding_accounts_queues_a_job_the_visitor_follows_until_the_bot_is
     async def add(taken):
         return {"added": [{"playerId": "9001", "name": "New One", "kingdom": "830"}], "notFound": ["9002"]}
 
-    runner = SiteJobRunner(SiteJobQueue(db))
+    runner = SiteJobRunner(queue_for(db))
     runner.register(ADD_PLAYERS, add)
     await runner.run_once()
     await runner.wait()
@@ -589,10 +589,26 @@ async def test_a_visitor_with_requests_still_waiting_is_asked_to_wait(db):
 
 
 @pytest.mark.asyncio
+async def test_without_redis_nothing_is_queued_and_the_page_is_told_to_try_later(db, monkeypatch):
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    app = create_app(db=db, auth=AUTH, site_dir=None, access=Access(ttl_seconds=0), limits=LIMITS)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=SITE) as client:
+        client.cookies.set(AUTH.session_cookie, AUTH.issue_session(AUTH.user(ARNO, PEOPLE[ARNO])))
+        refused = await client.post(f"/api/servers/{A}/players", json={"playerIds": ["9001"]}, headers=FROM_SITE)
+        # Switching an account on still works: asking for the active codes is only a bonus.
+        await client.patch(f"/api/servers/{A}/players/a1", json={"enabled": False}, headers=FROM_SITE)
+        switched = await client.patch(f"/api/servers/{A}/players/a1", json={"enabled": True}, headers=FROM_SITE)
+
+    assert (refused.status_code, refused.json()) == (
+        503, {"error": "The bot cannot be reached right now. Try again in a minute.", "code": "queue_unavailable"},
+    )
+    assert (switched.status_code, switched.json()["enabled"]) == (200, True)
+
+
+@pytest.mark.asyncio
 async def test_a_job_nobody_runs_is_reported_failed_to_the_page(db):
     job = (await send(db, ARNO, "POST", f"/servers/{A}/players", {"playerIds": ["9001"]})).json()
-    async with db.session() as session:
-        (await session.execute(select(SiteJob))).scalar_one().created_at = ago(minutes=5)
+    await backdate(queue_for(db), job["id"], created_at=ago(minutes=5))
 
     stale = await get(db, ARNO, f"/servers/{A}/jobs/{job['id']}")
 

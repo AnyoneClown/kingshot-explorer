@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from handlers.help_handler import SECTIONS, HelpHandler
 from handlers.ui import OwnedView
+from tests.redis_helpers import fake_redis
 
 
 def interaction(user_id=1, *, guild=True):
@@ -157,7 +158,7 @@ async def test_commands_are_registered_and_help_names_only_real_ones(monkeypatch
         database_url="postgresql+asyncpg://user:pass@localhost/test",
         nvidia_api_key="test-key",
     )
-    app = TranslatorBot(config)
+    app = TranslatorBot(config, redis=fake_redis())
     names = {command.name for command in app.bot.tree.get_commands()}
     assert names == {
         "help", "status", "player", "scout", "leaderboard", "kvk", "calendar", "gift", "giftadmin", "reminders",

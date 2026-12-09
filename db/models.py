@@ -411,36 +411,6 @@ class DiscordMember(Base):
     )
 
 
-class SiteJob(Base):
-    """Work the web site asks the bot to do, because it needs Discord or the game.
-
-    The site inserts a row and the bot picks it up, runs it and writes the result
-    (``services/site_jobs.py``).
-    """
-
-    __tablename__ = "site_jobs"
-    __table_args__ = (Index("ix_site_jobs_status_created_at", "status", "created_at"),)
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    kind: Mapped[str] = mapped_column(String(50), nullable=False)
-    # The server the job is for; None for a job of the bot's operators that has none.
-    guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    # No foreign key: the bot makes sure the ``users`` row exists when it runs the job.
-    requested_by_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
-    payload: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # JSON object
-    # pending, running, done, failed
-    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
-    result: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON object, when done
-    # JSON object a long job writes while it runs (how far it is), for the page that waits.
-    progress: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    # Why it failed: a short code for the page (``error``) and a sentence to show (``message``).
-    error: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
-    message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
 class KingshotEntity(Base):
     """Structured Kingshot knowledge entity."""
 

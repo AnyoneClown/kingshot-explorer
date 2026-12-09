@@ -35,10 +35,12 @@ from handlers import (
     UpdateNewsHandler,
 )
 from handlers.chat_actions import register_chat_actions
+from handlers.gift_runs import RemoteGiftRuns
 from handlers.permissions import AccessPolicy, build_denied_embed
 from handlers.setup_prompts import bot_can_post
 from handlers.site_jobs import SiteJobs
 from handlers.ui import EmbedColors
+from handlers.worker_status import WorkerStatus
 from services.chat_images import ChatImageLoader
 from services.chat_tools import build_chat_tool_registry
 from services.chatbot_service import FallbackChatbotService, IChatbotService
@@ -56,9 +58,9 @@ from services.llm_client import (
 from services.usage_stats_service import UsageStatsService
 from services.discord_directory_service import DiscordDirectoryService
 from services.picture_store import PictureStore
+from services.leases import connect as connect_redis
 from services.site_jobs import SiteJobQueue, SiteJobRunner
 from services.player_avatar_service import PlayerAvatarService
-from services.gift_code_service import fetch_proxy_list
 from services import (
     EventSchedulerService,
     GiftCodeService,
@@ -213,12 +215,13 @@ class DSBot(commands.Bot):
 class TranslatorBot:
     """Main bot class - Dependency Injection and Single Responsibility."""
 
-    def __init__(self, config: BotConfig):
+    def __init__(self, config: BotConfig, *, redis=None):
         """
         Initialize the bot with configuration and services.
 
         Args:
             config: Bot configuration object
+            redis: Redis client for the jobs (tests); by default one for ``REDIS_URL``
         """
         self.config = config
         self.started_at = datetime.now(timezone.utc)
@@ -242,6 +245,9 @@ class TranslatorBot:
             tree_cls=BotCommandTree,
         )
         self.bot.add_cleanup("database pool", self.db_manager.close)
+        # Jobs of the web site, questions to the worker and its status (services/site_jobs.py).
+        self.redis = redis if redis is not None else connect_redis(config.redis_url)
+        self.bot.add_cleanup("Redis connection", self.redis.aclose)
         logger.info(f"Discord bot created with prefix: {config.command_prefix}")
 
         # Initialize services
@@ -476,9 +482,13 @@ class TranslatorBot:
             gift_handler=self.gift_code_handler,
         )
 
-        # What the web site asks the bot to do (services/site_jobs.py).
-        self.site_job_queue = SiteJobQueue(self.db_manager)
+        # What the web site asks the bot to do (services/site_jobs.py), from Redis.
+        self.site_job_queue = SiteJobQueue(self.redis)
         self.site_job_runner = SiteJobRunner(self.site_job_queue)
+        # The gift-code runs, the reminders, the daily calendar and the update news run in
+        # the worker (worker.py). What touches a run is asked of it through Redis.
+        self.gift_code_handler.use_remote_runs(RemoteGiftRuns(self.site_job_queue))
+        self.worker_status = WorkerStatus(self.redis)
         SiteJobs(
             self.bot,
             access_policy=self.access_policy,
@@ -496,9 +506,10 @@ class TranslatorBot:
         self.status_handler = StatusHandler(
             self.bot,
             config,
-            event_handler=self.event_handler,
-            gift_code_handler=self.gift_code_handler,
-            calendar_handler=self.calendar_handler,
+            # The loops are the worker's: /status reads its report (handlers/worker_status.py).
+            event_handler=self.worker_status,
+            gift_code_handler=self.worker_status,
+            calendar_handler=self.worker_status,
             database_health_service=self.database_health_service,
             kingshot_data_service=self.kingshot_data_service,
             started_at=self.started_at,
@@ -515,8 +526,6 @@ class TranslatorBot:
 
         # Shutdown runs in reverse registration order: these stop background work
         # before the API clients and the database pool above are closed.
-        self.bot.add_cleanup("daily calendar posts", self._stop_calendar_posts)
-        self.bot.add_cleanup("event scheduler", self._stop_event_scheduler)
         self.bot.add_cleanup("maintenance", self._stop_maintenance)
         self.bot.add_cleanup("web site jobs", self._stop_site_jobs)
         self._maintenance_loop = tasks.loop(hours=24)(self._run_maintenance)
@@ -530,11 +539,8 @@ class TranslatorBot:
             self.player_avatar_service.run_wanted
         )
         self._usage_flush_loop = tasks.loop(minutes=5)(self.usage_stats_service.flush)
-        # Proxies for gift-code redemption from GIFT_PROXY_LIST_URL: the provider replaces
-        # them now and then, so the list is read again every hour.
-        self._proxy_list_loop = tasks.loop(hours=1)(self._refresh_proxy_list)
-        # A visitor waits for these, so the table is read often; one small indexed query.
-        self._site_job_loop = tasks.loop(seconds=3)(self.site_job_runner.run_once)
+        # A visitor waits for these, so the list is read every second (one Redis call).
+        self._site_job_loop = tasks.loop(seconds=1)(self.site_job_runner.run_once)
         logger.info("All handlers initialized")
 
         # Setup bot
@@ -590,14 +596,8 @@ class TranslatorBot:
             self.gift_code_handler.register_persistent_views()
             self.calendar_handler.register_persistent_views()
 
-            self.event_handler.start_scheduler_task()
-            logger.info("Event scheduler task started")
-
-            self.gift_code_handler.start_polling_task()
-            logger.info("Auto gift code polling task started")
-            self.calendar_handler.start_daily_task()
-            # What changed since the last deploy, told once to every server.
-            self.update_news_handler.start()
+            # The reminders, the gift-code polling and runs, the daily calendar and the
+            # update news run in the worker (worker.py), never here: one runner each.
             if not self._maintenance_loop.is_running():
                 self._maintenance_loop.start()
             if not self._directory_loop.is_running():
@@ -610,11 +610,6 @@ class TranslatorBot:
                 self._usage_flush_loop.start()
             if not self._site_job_loop.is_running():
                 self._site_job_loop.start()
-            if (
-                self.config.gift_proxy_list_url
-                and not self._proxy_list_loop.is_running()
-            ):
-                self._proxy_list_loop.start()
 
         @self.bot.event
         async def on_command_error(ctx, error):
@@ -811,33 +806,17 @@ class TranslatorBot:
             self.bot.get_user,
         )
 
-    async def _stop_event_scheduler(self) -> None:
-        await self.event_handler.shutdown_scheduler()
-
-    async def _stop_calendar_posts(self) -> None:
-        self.calendar_handler.stop_daily_task()
-
     async def _stop_maintenance(self) -> None:
         for loop in (
             self._maintenance_loop,
             self._directory_loop,
             self._player_avatar_loop,
             self._wanted_photo_loop,
-            self._proxy_list_loop,
         ):
             if loop.is_running():
                 loop.cancel()
         if self._usage_flush_loop.is_running():
             self._usage_flush_loop.cancel()
-
-    async def _refresh_proxy_list(self) -> None:
-        """Read GIFT_PROXY_LIST_URL again; on failure the current proxies stay."""
-        fetched = await fetch_proxy_list(self.config.gift_proxy_list_url)
-        if fetched is None:
-            return
-        await self.gift_code_service.set_proxy_urls(
-            [*self.config.gift_proxy_urls, *fetched]
-        )
 
     async def _run_maintenance(self) -> None:
         """Daily housekeeping: drop stored data past its retention.
@@ -852,7 +831,6 @@ class TranslatorBot:
             ),
             ("old gift-code re-run times", self.gift_code_service.purge_manager_reruns),
             ("old command usage counters", self.usage_stats_service.purge_old),
-            ("finished jobs of the web site", self.site_job_queue.purge_finished),
         ):
             try:
                 deleted = await purge()
@@ -954,6 +932,8 @@ def main():
 
     try:
         config = BotConfig.from_env()
+        if not config.redis_url:
+            raise ValueError("REDIS_URL not found in environment variables")
         bot = TranslatorBot(config)
         bot.run()
     except ValueError as e:

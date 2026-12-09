@@ -1,6 +1,7 @@
 import pytest
 
 from config.bot_config import BotConfig
+from tests.redis_helpers import fake_redis
 
 
 def test_bot_requires_nvidia_api_key():
@@ -36,6 +37,21 @@ def test_claude_is_optional_and_defaults_to_haiku_and_sonnet(monkeypatch):
     assert with_key.anthropic_chat_model == "claude-opus-5-5"
 
 
+def test_redis_has_no_default_so_another_projects_redis_is_never_used(monkeypatch):
+    for name, value in {
+        "DISCORD_TOKEN": "discord-token",
+        "COCKROACHDB_URL": "cockroachdb+asyncpg://user:pass@localhost:26257/db",
+        "NVIDIA_API_KEY": "nvidia-key",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("config.bot_config.load_dotenv", lambda: None)
+
+    monkeypatch.setenv("REDIS_URL", " ")
+    assert BotConfig.from_env().redis_url is None
+    monkeypatch.setenv("REDIS_URL", "redis://redis:6379/0")
+    assert BotConfig.from_env().redis_url == "redis://redis:6379/0"
+
+
 @pytest.mark.asyncio
 async def test_bot_puts_claude_in_front_of_nvidia_when_a_key_is_configured():
     from main import TranslatorBot
@@ -50,7 +66,8 @@ async def test_bot_puts_claude_in_front_of_nvidia_when_a_key_is_configured():
                 database_url="postgresql+asyncpg://user:pass@localhost/test",
                 nvidia_api_key="test-key",
                 **extra,
-            )
+            ),
+            redis=fake_redis(),
         )
 
     async def close(app):

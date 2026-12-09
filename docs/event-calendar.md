@@ -136,12 +136,15 @@ in a server without a calendar channel is offered "Post the daily calendar here"
   per server; a general setting shown as **Kingdom** in `/settings`, so other features can
   default to it later), `calendar_channel_id` and `calendar_last_posted_on`
   (migration `20261112120000`).
-- The loop wakes every ten minutes on the clock (so exactly at 08:00) and posts for every
-  connected server whose `calendar_last_posted_on` is not today. This is what makes it
-  restart-safe: a bot that was down at 08:00 posts when it is back the same UTC day, and a
-  restart never posts a day twice. The first pass also runs right after start-up.
-- Changing the channel or kingdom in `/settings` posts today's calendar immediately as a
-  visible check and counts as that day's post; the panel reports the result or the problem
+- The loop runs in the worker (`worker.py`; the bot until 2026-12-09), which posts over
+  Discord's HTTP API with the bot's token ("Background work: the worker and Redis" in
+  [web.md](web.md)). It wakes every ten minutes on the clock (so exactly at 08:00) and
+  posts for every server the bot is in whose `calendar_last_posted_on` is not today. This
+  is what makes it restart-safe: a worker that was down at 08:00 posts when it is back the
+  same UTC day, and a restart never posts a day twice. The first pass also runs right
+  after start-up.
+- Changing the channel or kingdom in `/settings` (or on the site) posts today's calendar
+  immediately, from the bot, as a visible check and counts as that day's post; the panel reports the result or the problem
   (missing permissions, deleted channel, unknown kingdom).
 - A failed post is retried on the next ten-minute mark. The reason is logged once per change,
   not every ten minutes.
@@ -149,7 +152,8 @@ in a server without a calendar channel is offered "Post the daily calendar here"
 - The buttons under a post (**This week**, **Next week**) are persistent `DynamicItem`s with
   the kingdom in the `custom_id` (`calendar:<tab>:<kingdom>`), so buttons of old posts keep
   opening the right kingdom after restarts. They open a private panel for whoever presses them.
-- `/status` shows the loop as **Calendar Posts**.
+  A post made by the worker is the bot's own message, so its buttons reach the bot.
+- `/status` shows the loop as **Calendar Posts**, from the worker's report in Redis.
 
 The post time is the constant `DAILY_POST_TIME` in `handlers/calendar_handler.py`.
 
