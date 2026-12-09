@@ -349,3 +349,22 @@ def test_the_worker_keeps_the_event_pings_current():
     """The reminder scheduler runs in the worker, so the calendar pings feed it there."""
     worker, _ = make_worker(fake_redis())
     assert worker.event_scheduler_service._feeders == [worker.calendar_ping_service.sync]
+
+
+@pytest.mark.asyncio
+async def test_a_channel_of_a_type_discord_py_does_not_know_is_skipped_not_fatal():
+    client = RestDiscord()
+    guild = SimpleNamespace(id=GUILD)
+    base = {"guild_id": str(GUILD), "position": 0, "permission_overwrites": [], "nsfw": False, "parent_id": None}
+    client.http.get_all_guild_channels = AsyncMock(
+        return_value=[
+            {**base, "id": "1", "type": 0, "name": "general"},
+            {**base, "id": "2", "type": 20, "name": "something-new"},
+        ]
+    )
+
+    channels = await client._fetch_channels(guild)
+
+    assert [channel.id for channel in channels] == [1]
+    assert channels[0].name == "general"
+    await client.close()
