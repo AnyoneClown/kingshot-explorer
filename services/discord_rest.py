@@ -21,6 +21,7 @@ import logging
 from typing import Awaitable, Callable
 
 import discord
+from discord.channel import _guild_channel_factory
 
 logger = logging.getLogger(__name__)
 
@@ -90,11 +91,27 @@ class RestDiscord(discord.Client):
 
     async def _read_guild(self, guild_id: int) -> discord.Guild:
         guild = await self.fetch_guild(guild_id, with_counts=False)
-        for channel in await guild.fetch_channels():
+        for channel in await self._fetch_channels(guild):
             guild._add_channel(channel)
         if self.user is not None:
             guild._add_member(await guild.fetch_member(self.user.id))
         return guild
+
+    async def _fetch_channels(self, guild: discord.Guild) -> list[discord.abc.GuildChannel]:
+        """The server's channels, without those of a type discord.py does not know.
+
+        ``Guild.fetch_channels`` raises ``InvalidData`` for the whole server when Discord
+        sends a channel type newer than the library (type 20 appeared in December 2026),
+        and nothing can be posted in such a channel anyway.
+        """
+        channels: list[discord.abc.GuildChannel] = []
+        for data in await self.http.get_all_guild_channels(guild.id):
+            factory, _ = _guild_channel_factory(data["type"])
+            if factory is None:
+                logger.debug("Skipping channel %s of unknown type %s", data.get("id"), data["type"])
+                continue
+            channels.append(factory(guild=guild, state=self._connection, data=data))
+        return channels
 
     async def keep_fresh(self) -> None:
         """Read the servers again every ``REFRESH_SECONDS`` until cancelled."""
