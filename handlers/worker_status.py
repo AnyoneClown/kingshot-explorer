@@ -1,0 +1,125 @@
+"""What the worker is doing, for the bot's ``/status``.
+
+The scheduled work runs in the worker (``worker.py``), so the bot cannot ask its loops
+whether they run. The worker writes a short report to Redis every ``BEAT_SECONDS``
+(``WorkerHeartbeat``); it expires when the worker stops writing it. The bot reads it
+(``WorkerStatus``) and answers ``/status`` from it as it did from its own loops.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict, fields
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from handlers.event_handler import SchedulerHealth
+
+logger = logging.getLogger(__name__)
+
+STATUS_KEY = "ds:worker:status"
+BEAT_SECONDS = 20
+# A report older than this says the worker is gone.
+EXPIRES_SECONDS = 75
+
+# The loops the report names, as ``/status`` shows them.
+REMINDERS, GIFT_CODES, CALENDAR = "reminders", "gift_codes", "calendar"
+
+
+def _encode(value: Any) -> Any:
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _decode_health(data: dict[str, Any] | None) -> SchedulerHealth | None:
+    if not isinstance(data, dict):
+        return None
+    values = {}
+    for field in fields(SchedulerHealth):
+        value = data.get(field.name)
+        if field.name.endswith("_at") and isinstance(value, str):
+            value = datetime.fromisoformat(value)
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+        values[field.name] = value
+    try:
+        return SchedulerHealth(**values)
+    except TypeError:
+        return None
+
+
+class WorkerHeartbeat:
+    """The worker's side: says which loops run and how the reminder scheduler is doing."""
+
+    def __init__(
+        self,
+        redis,
+        loops: dict[str, Callable[[], bool]],
+        *,
+        scheduler_health: Callable[[], SchedulerHealth | None] | None = None,
+    ):
+        self._redis = redis
+        self._loops = loops
+        self._scheduler_health = scheduler_health
+
+    def report(self) -> dict[str, Any]:
+        loops = {}
+        for name, is_running in self._loops.items():
+            try:
+                loops[name] = bool(is_running())
+            except Exception:
+                loops[name] = False
+        health = self._scheduler_health() if self._scheduler_health is not None else None
+        return {
+            "at": datetime.now(timezone.utc).isoformat(),
+            "loops": loops,
+            "scheduler": {key: _encode(value) for key, value in asdict(health).items()} if health is not None else None,
+        }
+
+    async def beat(self) -> None:
+        """Write the report; never raises (it runs in a loop)."""
+        try:
+            await self._redis.set(STATUS_KEY, json.dumps(self.report()), ex=EXPIRES_SECONDS)
+        except Exception:
+            logger.warning("Could not write the worker's status", exc_info=True)
+
+    async def clear(self) -> None:
+        try:
+            await self._redis.delete(STATUS_KEY)
+        except Exception:
+            logger.debug("Could not clear the worker's status", exc_info=True)
+
+
+class WorkerStatus:
+    """The bot's side: the worker's last report, in the shape ``StatusHandler`` asks of the loops.
+
+    Stands in for the event, gift-code and calendar handlers there: ``refresh_status``
+    reads the report, the other methods answer from it.
+    """
+
+    def __init__(self, redis):
+        self._redis = redis
+        self._report: dict[str, Any] | None = None
+
+    async def refresh_status(self) -> None:
+        try:
+            text = await self._redis.get(STATUS_KEY)
+            self._report = json.loads(text) if text else None
+        except Exception:
+            logger.warning("Could not read the worker's status", exc_info=True)
+            self._report = None
+
+    def _running(self, loop: str) -> bool:
+        return bool(((self._report or {}).get("loops") or {}).get(loop))
+
+    def is_scheduler_running(self) -> bool:
+        return self._running(REMINDERS)
+
+    def is_polling_running(self) -> bool:
+        return self._running(GIFT_CODES)
+
+    def is_daily_post_running(self) -> bool:
+        return self._running(CALENDAR)
+
+    def scheduler_health(self) -> SchedulerHealth | None:
+        return _decode_health((self._report or {}).get("scheduler"))

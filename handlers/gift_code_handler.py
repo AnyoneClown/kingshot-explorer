@@ -139,6 +139,9 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._announcements_loaded: set[str] = set()
         # Runs pending codes, so the one-minute discovery loop never waits for a run.
         self._pending_worker: asyncio.Task | None = None
+        # Set in the bot: the runs live in the worker, which is asked through Redis
+        # (``handlers/gift_runs.py``). None: this process runs the codes itself.
+        self._remote_runs = None
         self._submit_cooldowns: dict[int, float] = {}
         self._submit_times: list[tuple[float, int, int | None]] = []
         self._persistent_views_registered = False
@@ -200,6 +203,15 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
     def _max_self_registered(self) -> int:
         value = getattr(self._config, "max_self_registered_players", None)
         return 3 if value is None else int(value)
+
+    def use_remote_runs(self, runs) -> None:
+        """Leave the redemption runs to another process (the worker) and ask it instead.
+
+        What touches a run (the codes for accounts added just now, checking an entered
+        code, running a code again) goes to ``runs`` (``RemoteGiftRuns``); this handler
+        keeps the Discord side and does not poll.
+        """
+        self._remote_runs = runs
 
     def _can_poll(self) -> bool:
         return self._poll_backoff_until is None or datetime.now(timezone.utc) >= self._poll_backoff_until
@@ -358,7 +370,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
     def _ensure_pending_worker(self) -> None:
         """Start the task that redeems pending codes unless it is already running."""
-        if self._closing:
+        if self._closing or self._remote_runs is not None:
+            # The bot (remote runs): the worker redeems, never this process.
             return
         worker = self._pending_worker
         if worker is not None and not worker.done():
@@ -439,6 +452,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         per new account and code. Returns how many codes were queued; never raises
         (the accounts are added either way).
         """
+        if self._remote_runs is not None:
+            return await self._remote_runs.catch_up()
         if self._closing:
             return 0
         queued = 0

@@ -49,6 +49,14 @@ RERUN_QUEUED, RERUN_NOT_NEEDED, RERUN_TOO_SOON, RERUN_UNAVAILABLE = "queued", "n
 # being redeemed for everyone right now, or somebody is checking it this moment.
 RERUN_UNKNOWN, RERUN_RUNNING, RERUN_BUSY = "unknown", "running", "busy"
 
+# What became of the check of a code the bot does not have (``check_new_code``): a job
+# runs for that code, the runs are stopping, no account to test it with, the code does
+# not work, the gift-code server does not answer, the test accounts could not use it, it
+# works and is queued for everyone, or the worker did not answer the bot (``gift_runs``).
+CHECK_BUSY, CHECK_RESTARTING, CHECK_NOBODY = "busy", "restarting", "nobody"
+CHECK_REJECTED, CHECK_UNREACHABLE, CHECK_UNCONFIRMED = "rejected", "unreachable", "unconfirmed"
+CHECK_ACCEPTED, CHECK_UNAVAILABLE = "accepted", "unavailable"
+
 
 @dataclass(frozen=True)
 class CodeRerun:
@@ -441,13 +449,16 @@ class GiftMembersMixin:
         return None
 
     def _job_busy_embed(self, job: RedemptionJob) -> discord.Embed:
-        if job.kind == JOB_AUTO:
+        return self._busy_embed(job.gift_code, auto=job.kind == JOB_AUTO)
+
+    def _busy_embed(self, gift_code: str, *, auto: bool) -> discord.Embed:
+        if auto:
             description = (
-                f"`{job.gift_code}` is being redeemed for every account on the list right now. "
+                f"`{gift_code}` is being redeemed for every account on the list right now. "
                 "The summary is posted in the gift-code channel when it finishes."
             )
         else:
-            description = f"Somebody else is checking `{job.gift_code}` right now. Try again in a moment."
+            description = f"Somebody else is checking `{gift_code}` right now. Try again in a moment."
         return self._build_status_embed(title="⏳ Already in Progress", description=description, color=EmbedColors.WARNING)
 
     async def _gift_channel_id(self, guild_id: int) -> int | None:
@@ -502,10 +513,11 @@ class GiftMembersMixin:
         if self._closing:
             await reply("⏳ Restarting", "The bot is restarting. Try again in a minute.", EmbedColors.WARNING)
             return
-        safe_code = gift_code.replace("`", "")
         try:
             is_manager = await self._access.can_manage(interaction)
-            running = self._jobs.get(gift_code)
+            # Only the process that runs the codes knows what is running: with the runs in
+            # the worker, it answers that itself (``check_new_code``, ``request_rerun``).
+            running = self._jobs.get(gift_code) if self._remote_runs is None else None
             if running is not None:
                 await interaction.followup.send(embed=self._job_busy_embed(running), ephemeral=True)
                 return
@@ -526,93 +538,59 @@ class GiftMembersMixin:
                 discriminator=interaction.user.discriminator,
                 display_name=interaction.user.display_name,
             )
-            targets = await self._player_registry_service.get_auto_redeem_targets(
-                self_registered_max=self._max_self_registered
+            channel_id = getattr(getattr(interaction, "channel", None), "id", None)
+            if self._remote_runs is not None:
+                check = await self._remote_runs.check_code(
+                    gift_code, guild_id=guild_id, requester_id=interaction.user.id, channel_id=channel_id
+                )
+            else:
+                check = await self.check_new_code(
+                    gift_code, guild_id=guild_id, requester_id=interaction.user.id, channel_id=channel_id
+                )
+            await self._reply_to_check(interaction, reply, check, gift_code, guild_id)
+        except Exception:
+            logger.exception("Could not process the entered gift code '%s'", gift_code)
+            await reply("❌ Could Not Check the Code", "Something went wrong. Try again in a minute.", EmbedColors.ERROR)
+
+    async def _reply_to_check(
+        self, interaction: discord.Interaction, reply, check: dict[str, Any], gift_code: str, guild_id: int
+    ) -> None:
+        """Tell the member what the check of their code found (``check_new_code``)."""
+        safe_code = gift_code.replace("`", "")
+        status = check.get("status")
+        message = discord.utils.escape_markdown(str(check.get("message") or "The code was rejected."))[:300]
+        if status == CHECK_BUSY:
+            await interaction.followup.send(embed=self._busy_embed(gift_code, auto=bool(check.get("auto"))), ephemeral=True)
+        elif status == CHECK_RESTARTING:
+            await reply("⏳ Restarting", "The bot is restarting. Try again in a minute.", EmbedColors.WARNING)
+        elif status == CHECK_NOBODY:
+            await reply(
+                "ℹ️ Nobody to Redeem For",
+                "No account is on the gift-code list yet. Press **Add my ID** in `/gift` first.",
+                EmbedColors.INFO,
             )
-            if not targets:
-                await reply(
-                    "ℹ️ Nobody to Redeem For",
-                    "No account is on the gift-code list yet. Press **Add my ID** in `/gift` first.",
-                    EmbedColors.INFO,
-                )
-                return
-            # The submitter's own account is tried first: they hear at once that it worked.
-            owned_ids = {
-                str(entry.player_id) for entry in await self._player_registry_service.list_owned_entries(interaction.user.id)
-            }
-            # ...then accounts of this server, before anyone else's.
-            probe_players = sorted(
-                targets,
-                key=lambda player: (
-                    str(player.player_id) not in owned_ids,
-                    getattr(player, "added_in_guild_id", None) != guild_id,
-                ),
-            )[: self.PROBE_ACCOUNTS]
-
-            if self._closing:
-                # Shutdown began during the awaits above; a probe now would use closed clients.
-                await reply("⏳ Restarting", "The bot is restarting. Try again in a minute.", EmbedColors.WARNING)
-                return
-            job = RedemptionJob(gift_code=gift_code, kind=JOB_PROBE, guild_id=guild_id, requester_id=interaction.user.id)
-            existing = self._jobs.claim(job)
-            if existing is not None:
-                await interaction.followup.send(embed=self._job_busy_embed(existing), ephemeral=True)
-                return
-            try:
-                confirmed, probe_player, result = False, probe_players[0], {}
-                for probe_player in probe_players:
-                    result = await self._redemption.probe_code(
-                        gift_code=gift_code,
-                        player=probe_player,
-                        actor_user_id=interaction.user.id,
-                        guild_id=guild_id,
-                        channel_id=getattr(getattr(interaction, "channel", None), "id", None),
-                    )
-                    confirmed = (
-                        result.get("status_category") in (STATUS_SUCCESS, STATUS_ALREADY_REDEEMED)
-                        or str(result.get("error_code") or "").upper() in CODE_VALID_ERROR_CODES
-                    )
-                    # A rejected code or an outage says the same for every account.
-                    if confirmed or is_global_code_rejection(result) or is_retryable_result(result):
-                        break
-            finally:
-                self._jobs.release(job)
-
-            message = discord.utils.escape_markdown(str(result.get("message") or "The code was rejected."))[:300]
-            if is_global_code_rejection(result):
-                await reply("❌ The Code Does Not Work", f"`{safe_code}`: {message}", EmbedColors.ERROR)
-                return
-            if is_retryable_result(result):
-                await reply(
-                    "⚠️ Could Not Check the Code",
-                    "The gift-code server is not answering right now. Try again in a few minutes.",
-                    EmbedColors.WARNING,
-                )
-                return
-            if not confirmed:
-                await reply(
-                    "⚠️ Could Not Check the Code",
-                    f"The test accounts could not use `{safe_code}` ({message}), so the code is not confirmed "
-                    "and was not queued. Check the spelling and try again.",
-                    EmbedColors.WARNING,
-                )
-                return
-
-            is_new, _ = await self._gift_code_service.add_submitted_gift_code(gift_code)
-            logger.info(
-                "User %s entered gift code '%s' in guild %s (new=%s, probe=%s)",
-                interaction.user.id, gift_code, guild_id, is_new,
-                result.get("error_code") or result.get("status_category"),
+        elif status == CHECK_REJECTED:
+            await reply("❌ The Code Does Not Work", f"`{safe_code}`: {message}", EmbedColors.ERROR)
+        elif status == CHECK_UNREACHABLE:
+            await reply(
+                "⚠️ Could Not Check the Code",
+                "The gift-code server is not answering right now. Try again in a few minutes.",
+                EmbedColors.WARNING,
             )
-            self._ensure_pending_worker()
-            own_note = ""
-            if str(probe_player.player_id) in owned_ids and result.get("status_category") == STATUS_SUCCESS:
-                own_note = " Your account already received it."
+        elif status == CHECK_UNCONFIRMED:
+            await reply(
+                "⚠️ Could Not Check the Code",
+                f"The test accounts could not use `{safe_code}` ({message}), so the code is not confirmed "
+                "and was not queued. Check the spelling and try again.",
+                EmbedColors.WARNING,
+            )
+        elif status == CHECK_ACCEPTED:
+            own_note = " Your account already received it." if check.get("ownReceived") else ""
             # A server is told about its own accounts only; the list as a whole is the operators'.
             if self._access.is_super_admin(interaction.user.id):
-                reach = f"for {len(targets)} account(s)"
+                reach = f"for {int(check.get('targets') or 0)} account(s)"
             else:
-                here = sum(1 for player in targets if getattr(player, "added_in_guild_id", None) == guild_id)
+                here = int(check.get("here") or 0)
                 reach = f"for everyone on the gift-code list, {here} account(s) of this server among them"
             await reply(
                 "✅ Code Accepted — Thank You!",
@@ -620,9 +598,94 @@ class GiftMembersMixin:
                 + await self._summary_place(guild_id),
                 EmbedColors.SUCCESS,
             )
-        except Exception:
-            logger.exception("Could not process the entered gift code '%s'", gift_code)
-            await reply("❌ Could Not Check the Code", "Something went wrong. Try again in a minute.", EmbedColors.ERROR)
+        else:
+            # The worker did not answer in time: the check may still run, so say nothing of the code.
+            await reply(
+                "⚠️ Could Not Check the Code",
+                "The code could not be checked right now. Try again in a few minutes.",
+                EmbedColors.WARNING,
+            )
+
+    async def check_new_code(
+        self, gift_code: str, *, guild_id: int | None, requester_id: int, channel_id: int | None = None
+    ) -> dict[str, Any]:
+        """Test a code the bot does not have with up to ``PROBE_ACCOUNTS`` accounts and,
+        when it works, queue it for everyone. Returns ``{"status": CHECK_..., ...}``.
+
+        Discord-free, so the process that runs the codes does it (the worker, asked by
+        the bot's **Submit a code** and ``/giftadmin redeem``): a test never runs beside
+        a run of the same code, and every request to the gift-code server comes from one
+        process, which paces them.
+        """
+        if self._closing:
+            return {"status": CHECK_RESTARTING}
+        running = self._jobs.get(gift_code)
+        if running is not None:
+            return {"status": CHECK_BUSY, "auto": running.kind == JOB_AUTO}
+        targets = await self._player_registry_service.get_auto_redeem_targets(
+            self_registered_max=self._max_self_registered
+        )
+        if not targets:
+            return {"status": CHECK_NOBODY}
+        # The submitter's own account is tried first: they hear at once that it worked.
+        owned_ids = {str(entry.player_id) for entry in await self._player_registry_service.list_owned_entries(requester_id)}
+        # ...then accounts of this server, before anyone else's.
+        probe_players = sorted(
+            targets,
+            key=lambda player: (
+                str(player.player_id) not in owned_ids,
+                getattr(player, "added_in_guild_id", None) != guild_id,
+            ),
+        )[: self.PROBE_ACCOUNTS]
+
+        if self._closing:
+            # Shutdown began during the awaits above; a probe now would use closed clients.
+            return {"status": CHECK_RESTARTING}
+        job = RedemptionJob(gift_code=gift_code, kind=JOB_PROBE, guild_id=guild_id, requester_id=requester_id)
+        existing = self._jobs.claim(job)
+        if existing is not None:
+            return {"status": CHECK_BUSY, "auto": existing.kind == JOB_AUTO}
+        try:
+            confirmed, probe_player, result = False, probe_players[0], {}
+            for probe_player in probe_players:
+                result = await self._redemption.probe_code(
+                    gift_code=gift_code,
+                    player=probe_player,
+                    actor_user_id=requester_id,
+                    guild_id=guild_id,
+                    channel_id=channel_id,
+                )
+                confirmed = (
+                    result.get("status_category") in (STATUS_SUCCESS, STATUS_ALREADY_REDEEMED)
+                    or str(result.get("error_code") or "").upper() in CODE_VALID_ERROR_CODES
+                )
+                # A rejected code or an outage says the same for every account.
+                if confirmed or is_global_code_rejection(result) or is_retryable_result(result):
+                    break
+        finally:
+            self._jobs.release(job)
+
+        message = str(result.get("message") or "The code was rejected.")
+        if is_global_code_rejection(result):
+            return {"status": CHECK_REJECTED, "message": message}
+        if is_retryable_result(result):
+            return {"status": CHECK_UNREACHABLE}
+        if not confirmed:
+            return {"status": CHECK_UNCONFIRMED, "message": message}
+
+        is_new, _ = await self._gift_code_service.add_submitted_gift_code(gift_code)
+        logger.info(
+            "User %s entered gift code '%s' in guild %s (new=%s, probe=%s)",
+            requester_id, gift_code, guild_id, is_new,
+            result.get("error_code") or result.get("status_category"),
+        )
+        self._ensure_pending_worker()
+        return {
+            "status": CHECK_ACCEPTED,
+            "ownReceived": str(probe_player.player_id) in owned_ids and result.get("status_category") == STATUS_SUCCESS,
+            "targets": len(targets),
+            "here": sum(1 for player in targets if getattr(player, "added_in_guild_id", None) == guild_id),
+        }
 
     async def _handle_known_code(
         self, interaction: discord.Interaction, code_row: Any, guild_id: int, is_manager: bool, reply
@@ -648,9 +711,15 @@ class GiftMembersMixin:
             return
 
         is_operator = self._access.is_super_admin(interaction.user.id)
-        rerun = await self.rerun_known_code(code_row, guild_id, is_operator=is_operator)
+        if self._remote_runs is not None:
+            # The worker holds the runs: it checks again that none is going on for this code.
+            rerun = await self._remote_runs.rerun(gift_code, guild_id, is_operator=is_operator)
+        else:
+            rerun = await self.rerun_known_code(code_row, guild_id, is_operator=is_operator)
         whose = "on the gift-code list" if is_operator else "of this server"
-        if rerun.status == RERUN_NOT_NEEDED and not rerun.total:
+        if rerun.status in (RERUN_BUSY, RERUN_RUNNING):
+            await interaction.followup.send(embed=self._busy_embed(gift_code, auto=True), ephemeral=True)
+        elif rerun.status == RERUN_NOT_NEEDED and not rerun.total:
             await reply(
                 "ℹ️ No Accounts to Redeem For",
                 f"No enabled account {whose} is waiting for `{safe_code}`. Add Governor IDs with **Add my ID** in `/gift`.",
@@ -669,7 +738,7 @@ class GiftMembersMixin:
                 f"Try again in about {max(1, round(rerun.wait_seconds / 60))} minute(s).",
                 EmbedColors.WARNING,
             )
-        elif rerun.status == RERUN_UNAVAILABLE:
+        elif rerun.status in (RERUN_UNAVAILABLE, RERUN_UNKNOWN):
             await reply(
                 "⚠️ Could Not Run the Code Again",
                 "The code could not be queued right now. Try again in a minute.",
@@ -771,6 +840,8 @@ class GiftMembersMixin:
         gift_code = (gift_code or "").strip()
         if not GIFT_CODE_PATTERN.fullmatch(gift_code):
             return CodeRerun(RERUN_UNKNOWN)
+        if self._remote_runs is not None:
+            return await self._remote_runs.rerun(gift_code, guild_id, is_operator=is_operator)
         if self._closing:
             return CodeRerun(RERUN_UNAVAILABLE)
         if self._jobs.get(gift_code) is not None:

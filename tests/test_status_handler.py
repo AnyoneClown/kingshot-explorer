@@ -12,6 +12,7 @@ from handlers.status_handler import StatusHandler
 from handlers.ui import EmbedColors
 from main import TranslatorBot
 from services.database_health_service import DatabaseHealthService
+from tests.redis_helpers import fake_redis
 
 
 class FakeResponse:
@@ -203,7 +204,7 @@ async def test_database_health_service_sanitizes_connection_errors():
 
 
 def test_bot_registers_status_command():
-    app = TranslatorBot(make_config())
+    app = TranslatorBot(make_config(), redis=fake_redis())
 
     assert app.status_handler is not None
     assert app.bot.tree.get_command("status") is not None

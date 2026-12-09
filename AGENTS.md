@@ -12,4 +12,5 @@ Read [local project instructions](.codex/AGENTS.md) for documentation rules and 
 |---|---|
 | Apply database migrations | `uv run alembic upgrade head` |
 | Run the bot | `uv run python main.py` |
+| Run the worker (gift codes, reminders, daily calendar, update news; needs `REDIS_URL` of this project's own Redis) | `uv run python worker.py` |
 | Run the web API ([docs/web.md](docs/web.md)) | `uv run uvicorn api.app:create_app --factory --port 8100` |

@@ -1,5 +1,10 @@
 """The work the web site hands to the bot (``services/site_jobs.py``).
 
+These are the kinds that need Discord's gateway (a member's roles, their permissions in a
+channel, the server's live channels), so the bot takes them from Redis. What reaches the
+gift-code runs goes on to the worker (``handlers/gift_runs.py``): ``codes.catch_up`` is
+queued for it directly, and the bot asks it for a re-run after checking the manager.
+
 Each function here is one job kind. It runs the same service code as the slash command or
 button that does the same thing in Discord, and checks the visitor again against the live
 server: the site decided from what the bot wrote down a moment ago, the bot decides from
@@ -50,7 +55,6 @@ from services.server_settings import (
 from services.site_jobs import (
     ADD_PLAYERS,
     CANCEL_REMINDER,
-    CATCH_UP_CODES,
     IMPORT_ALLIANCE,
     LIST_ALLIANCES,
     RERUN_CODE,
@@ -168,7 +172,6 @@ class SiteJobs:
     def register(self, runner: SiteJobRunner) -> None:
         # Fifty lookups in the game take well under these five minutes.
         runner.register(ADD_PLAYERS, self.add_players, timeout=300)
-        runner.register(CATCH_UP_CODES, self.catch_up_codes, timeout=60)
         # A kingdom is checked with the event calendar and today's calendar may be posted.
         runner.register(UPDATE_SETTINGS, self.update_settings, timeout=90)
         runner.register(SAVE_REMINDER, self.save_reminder, timeout=30)
@@ -245,13 +248,6 @@ class SiteJobs:
             job.requested_by_user_id, len(enrollment.added), job.guild_id,
         )
         return enrollment_result(enrollment, server_limit=self._registry.server_limit, catching_up=catching_up)
-
-    async def catch_up_codes(self, job: Job) -> dict[str, Any]:
-        """Redeem the codes active now for accounts the site switched on (or moved).
-
-        Queued by the site itself after such a change, never on a visitor's request.
-        """
-        return {"codes": await self._gift.catch_up_new_accounts()}
 
     # --- settings -----------------------------------------------------------------------
 

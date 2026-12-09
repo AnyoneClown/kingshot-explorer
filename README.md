@@ -177,6 +177,9 @@ rejected, Invalid ID) using one label map everywhere.
 
 - Python 3.11 through 3.13
 - A Discord bot token
+- Redis, this project's own (`REDIS_URL`): the web site's jobs and the worker's lease.
+  Docker Compose starts one; it is never the Redis of another project on the same
+  machine.
 - CockroachDB (or compatible PostgreSQL setup used by current models/migrations).
   asyncpg connections time out after 15 s when connecting and 60 s per statement
   (`db/session.py`), so a connection left half-open by a network blip fails one
@@ -212,7 +215,16 @@ RANDOM_REPLY_COOLDOWN_SECONDS=180
 CHAT_HISTORY_LIMIT=25
 MAX_CHAT_RESPONSE_CHARS=500
 LOG_LEVEL=INFO
+# This project's Redis, e.g. `docker run -d --name ds-translator-redis -p 127.0.0.1:6390:6379 redis:8.2-alpine`
+REDIS_URL=redis://127.0.0.1:6390/0
 ```
+
+The bot and the worker are two processes and both are needed: the bot
+(`uv run python main.py`) holds the Discord connection and answers commands, the worker
+(`uv run python worker.py`) runs the gift-code polling and redemption, reminders, the daily
+calendar post and the update news, posting to Discord over HTTP with the same token.
+Only one worker runs at a time (a lease in Redis); a second one waits. See
+[docs/web.md](docs/web.md#background-work-the-worker-and-redis).
 
 Use `ADMIN_USER_IDS=123,456` instead of `ADMIN_USER_ID` if multiple Discord users should be bot operators.
 
@@ -285,13 +297,20 @@ uv run python main.py
 
 ## Docker
 
-Docker uses one Compose file with three services:
+Docker uses one Compose file with five services:
 
+- `redis` is this project's own Redis (no published port, append-only file, 64 MB): the
+  web site's jobs, the worker's lease and its report for `/status`. Everything else waits
+  until it answers.
 - `migrate` is a one-off service that runs `alembic upgrade head` with `.env.local`; the
-  bot starts only after it succeeds.
-- `translator-bot-local` uses `.env.local` and runs the complete bot. It shuts down
-  gracefully on `docker stop` (SIGTERM, 30 s grace period): background jobs stop,
-  gift-code progress is saved and connections close.
+  bot, the worker and the site start only after it succeeds.
+- `translator-bot-local` uses `.env.local` and runs the bot: the Discord connection,
+  commands, translation, chat and the site's jobs. It shuts down gracefully on
+  `docker stop` (SIGTERM, 30 s grace period).
+- `worker` uses `.env.local` too and runs the background work: gift-code polling and
+  redemption, reminders, the daily calendar post and the update news. It posts to Discord
+  over HTTP and starts after the bot. On `docker stop` (40 s grace period) gift-code
+  progress is saved and the lease is given up, so the next worker starts at once.
 - `web` runs the web site and its API from the same image on `127.0.0.1:8100`
   ([docs/web.md](docs/web.md)). Visitors sign in with Discord and see the servers they
   share with the bot: a member manages the gift-code accounts they added, a manager all
@@ -300,10 +319,11 @@ Docker uses one Compose file with three services:
   `WEB_PUBLIC_URL` are set, nobody can sign in.
 
 Container logs are rotated by Docker (`json-file`, 10 MB × 3 files per container) and
-start empty whenever the container is recreated. The bot and the site also write a
-rotating file log (`/app/logs/<instance>.log`, 10 MB × 6 files) to the `bot-logs` and
-`web-logs` volumes, which survive rebuilds:
-`docker compose exec translator-bot-local tail -n 200 /app/logs/local.log` and
+start empty whenever the container is recreated. The bot, the worker and the site also
+write a rotating file log (`/app/logs/<instance>.log`, 10 MB × 6 files) to the `bot-logs`,
+`worker-logs` and `web-logs` volumes, which survive rebuilds:
+`docker compose exec translator-bot-local tail -n 200 /app/logs/local.log`,
+`docker compose exec worker tail -n 200 /app/logs/worker.log` and
 `docker compose exec web tail -n 200 /app/logs/web.log`. The bot logs each slash command
 (name, user and server ids, never the arguments). Answers the gift-code API gives by
 design (used, expired, "retry later") and each retry are INFO; what stayed failed after
@@ -327,16 +347,18 @@ Start in the background:
 docker compose -f compose.yaml up -d --build
 ```
 
-Start only the bot:
+Start only the bot, or only the worker:
 
 ```bash
 docker compose -f compose.yaml up -d --build translator-bot-local
+docker compose -f compose.yaml up -d --build worker
 ```
 
 Common commands:
 
 ```bash
 docker compose -f compose.yaml logs -f translator-bot-local
+docker compose -f compose.yaml logs -f worker
 docker compose -f compose.yaml restart translator-bot-local
 docker compose -f compose.yaml stop translator-bot-local
 ```
@@ -419,7 +441,7 @@ Additional commands are provided by translation, event, player info, KVK, and da
 - `kingdom` is optional in `/scout`, `/kvk`, `/leaderboard` and `/calendar`: left empty,
   the server's kingdom from `/settings` is used.
 - `/status` returns a private health summary for Discord, the database, KingShot Data
-  API, and background workers, including reminder delivery stats and the most used
+  API, and the worker's background loops (from the report it writes to Redis), including reminder delivery stats and the most used
   commands of the last 30 days (this server; all servers for bot operators). Deployment
   details (model names, server count) and scheduler error text are shown to bot
   operators only. Usage is stored as one counter per command, server and UTC day
@@ -430,7 +452,7 @@ After an update, apply the database migrations before starting the bot. For Dock
 ```bash
 docker compose build translator-bot-local
 docker compose run --rm --no-deps translator-bot-local alembic upgrade head
-docker compose up -d translator-bot-local
+docker compose up -d translator-bot-local worker
 ```
 
 ### Interactive workflows
@@ -500,20 +522,24 @@ services/    Service layer and API integrations
 alembic/     Database migrations
 images/      Game artwork for rendered cards (heroes, gear, event icons)
 assets/      Fonts for rendered cards
-main.py      Application entrypoint
+main.py      The bot: the Discord connection and commands
+worker.py    The worker: gift codes, reminders, the daily calendar, update news
 ```
 
 Gift codes are one handler, `GiftCodeHandler`, written as five modules in `handlers/`:
 
 | Module | What it holds |
 |---|---|
-| `gift_code_handler.py` | the commands, code polling and the automatic redemption runs |
+| `gift_code_handler.py` | the commands, code polling and the automatic redemption runs (run by the worker) |
 | `gift_announcements.py` | the run summaries posted in the servers' channels |
 | `gift_members.py` | the `/gift` panel, "My accounts", active codes, entering a code |
 | `gift_roster.py` | adding accounts, `/giftadmin roster`, removing, pausing, roster health |
 | `gift_alliances.py` | `/giftadmin import`: the alliance directory and the import |
 
 `gift_common.py` has their shared constants and `gift_panel.py` the panel's buttons.
+The worker runs the polling and the runs; the bot's handler asks it through Redis
+(`gift_runs.py`) for whatever touches a run: a code entered in Discord, a code run again,
+the active codes for accounts added just now.
 
 ## Notes
 

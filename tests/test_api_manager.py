@@ -17,7 +17,6 @@ from db.models import (
     GiftCodeRerun,
     GuildConfiguration,
     ScheduledReminder,
-    SiteJob,
 )
 from services.site_jobs import (
     CANCEL_REMINDER,
@@ -28,9 +27,9 @@ from services.site_jobs import (
     SAVE_REMINDER,
     UPDATE_SETTINGS,
     JobFailed,
-    SiteJobQueue,
     SiteJobRunner,
 )
+from tests.redis_helpers import all_jobs, queue_for
 from tests.test_api_servers import (  # noqa: F401  (db is the fixture the one here builds on)
     A,
     A_CHANNEL,
@@ -89,9 +88,9 @@ async def site(db):  # noqa: F811
 
 
 async def jobs_of(database) -> list[tuple[str, int, int, dict]]:
-    async with database.session() as session:
-        rows = (await session.execute(select(SiteJob).order_by(SiteJob.id))).scalars()
-        return [(row.kind, row.requested_by_user_id, row.guild_id, json.loads(row.payload)) for row in rows]
+    return [
+        (job.kind, job.requested_by_user_id, job.guild_id, job.payload) for job in await all_jobs(queue_for(database))
+    ]
 
 
 async def active(database) -> dict[int, bool]:
@@ -445,7 +444,7 @@ async def test_an_alliance_lookup_and_import_go_to_the_bot(site):
 
 @pytest.mark.asyncio
 async def test_the_page_follows_a_long_job_by_its_progress(site):
-    queue = SiteJobQueue(site)
+    queue = queue_for(site)
     asked = await send(site, ALMA, "POST", f"/servers/{A}/alliances/import", {"kingdom": 830, "alliance": "FKN"})
     job_id = asked.json()["id"]
     address = f"/servers/{A}/jobs/{job_id}"
@@ -471,7 +470,7 @@ async def test_the_page_follows_a_long_job_by_its_progress(site):
 
 @pytest.mark.asyncio
 async def test_someone_who_stopped_managing_the_server_no_longer_reads_what_they_asked_as_a_manager(site):
-    queue = SiteJobQueue(site)
+    queue = queue_for(site)
     asked = await send(site, ALMA, "POST", f"/servers/{A}/alliances/import", {"kingdom": 830, "alliance": "FKN"})
     added = await send(site, ALMA, "POST", f"/servers/{A}/players", {"playerIds": ["9001"]})
     assert (asked.status_code, added.status_code) == (202, 202)
@@ -495,7 +494,7 @@ async def test_someone_who_stopped_managing_the_server_no_longer_reads_what_they
 
 @pytest.mark.asyncio
 async def test_what_the_bot_answers_reaches_the_page_and_a_slow_bot_is_reported(site):
-    queue = SiteJobQueue(site)
+    queue = queue_for(site)
     runner = SiteJobRunner(queue)
 
     async def refuse(job):

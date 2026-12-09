@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import fakeredis
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -31,6 +32,7 @@ from db.models import (
     User,
 )
 from handlers.gift_code_handler import GiftCodeHandler
+from handlers.gift_runs import WorkerGiftJobs
 from handlers.permissions import AccessPolicy
 from handlers.site_jobs import SiteJobs
 from services.event_scheduler_service import EventSchedulerService
@@ -42,8 +44,10 @@ from services.site_jobs import (
     ADD_PLAYERS,
     CANCEL_REMINDER,
     CATCH_UP_CODES,
+    CHECK_CODE,
     DONE,
     FAILED,
+    GIFT_RERUN,
     IMPORT_ALLIANCE,
     LIST_ALLIANCES,
     MANAGER_KINDS,
@@ -51,8 +55,10 @@ from services.site_jobs import (
     RUNNING,
     SAVE_REMINDER,
     UPDATE_SETTINGS,
+    WORKER,
     SiteJobQueue,
     SiteJobRunner,
+    consumer_of,
 )
 from tests.sqlite_helpers import SqliteDb
 from tests.test_gift_code_rosters import FakeGiftCodeService, add_code
@@ -209,7 +215,7 @@ class World:
         )
         self.gift._ensure_pending_worker = lambda: None
         self.gift._alliance_cache[KINGDOM] = (time.monotonic(), [dict(alliance) for alliance in ALLIANCES], True)
-        self.queue = SiteJobQueue(db)
+        self.queue = SiteJobQueue(fakeredis.FakeAsyncRedis(decode_responses=True))
         self.jobs = SiteJobs(
             self.bot,
             access_policy=AccessPolicy({OPERATOR}, guild_configuration_service=self.settings, banned_user_ids={BANNED}),
@@ -833,10 +839,19 @@ async def test_a_re_run_that_is_not_needed_or_not_possible_says_so(world):
 
 def test_each_kind_has_its_own_time_to_finish_within_the_queues_limit(world):
     assert {kind: timeout for kind, (_, timeout) in world.runner._kinds.items()} == {
-        "players.add": 300, "codes.catch_up": 60,
+        "players.add": 300,
         UPDATE_SETTINGS: 90, SAVE_REMINDER: 30, CANCEL_REMINDER: 30, LIST_ALLIANCES: 90, IMPORT_ALLIANCE: 600,
         RERUN_CODE: 60,
     }
+    # The worker's kinds: those that reach the gift-code runs it holds.
+    worker = SiteJobRunner(world.queue, consumer=WORKER)
+    WorkerGiftJobs(world.gift).register(worker)
+    assert {kind: timeout for kind, (_, timeout) in worker._kinds.items()} == {
+        CATCH_UP_CODES: 60, CHECK_CODE: 120, GIFT_RERUN: 60,
+    }
+    # Each process is given exactly the kinds it takes.
+    assert {consumer_of(kind) for kind in world.runner.kinds} == {world.runner.consumer} == {"bot"}
+    assert {consumer_of(kind) for kind in worker.kinds} == {WORKER}
 
 
 def test_every_kind_but_the_two_any_member_may_ask_for_is_read_by_managers_only(world):

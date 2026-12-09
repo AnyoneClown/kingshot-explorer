@@ -11,8 +11,10 @@ the first step of splitting the repository into one backend with several clients
 - The Discord bot stays a client of the same code in-process: it imports `services/` and
   `db/` directly and does not go through HTTP.
 
-The API and the bot are separate processes built from one Docker image. The site is built
-into the image and served by the API, so one container holds the whole web side.
+The API, the bot and the worker (the bot's background work, "Background work: the worker
+and Redis") are separate processes built from one Docker image, with this project's own
+Redis between them. The site is built into the image and served by the API, so one
+container holds the whole web side.
 
 **The bot writes Discord's facts, the site only reads the database.** The site's process
 makes no request to Discord or to the game (sign-in apart) and holds no bot token or API
@@ -243,37 +245,46 @@ API).
 
 Adding an account means looking the Governor ID up in the game; a settings change must
 reach the running bot; a reminder is saved only where its author may post; an alliance
-import talks to three services. The site does none of that itself. It writes a row into `site_jobs` and the bot, which is connected to Discord
-and the game anyway, does the work through the same service code as its slash commands:
+import talks to three services. The site does none of that itself. It queues a job in
+Redis, and the bot, which is connected to Discord and the game anyway, does the work
+through the same service code as its slash commands. The one kind that reaches the
+gift-code runs (`codes.catch_up`) is taken by the worker instead ("Background work: the
+worker and Redis"):
 
 ```
-page  ── POST /api/servers/{id}/players ──▶  API: one row, status pending   (202 + the job)
-bot   ── every 3 s: SiteJobRunner.run_once ──▶  running ──▶ done (result) | failed (error, message)
+page  ── POST /api/servers/{id}/players ──▶  API: a job in Redis, pending   (202 + the job)
+bot   ── every 1 s: SiteJobRunner.run_once ──▶  running ──▶ done (result) | failed (error, message)
 page  ── GET /api/servers/{id}/jobs/{jobId} every 2 s ──▶  shows the result
 ```
 
 | Piece | Where |
 |---|---|
-| The table, limits, timeouts: `SiteJobQueue` (the site adds and reads, the bot takes and finishes) and `SiteJobRunner` (the bot's loop) | `services/site_jobs.py` |
-| What each kind of job does | `handlers/site_jobs.py` |
-| The loop, started when the bot is ready and stopped first on shutdown | `main.py` (`_site_job_loop`, `_stop_site_jobs`) |
+| The queue in Redis, its limits and time-outs: `SiteJobQueue` (the site adds and reads, the bot and the worker take and finish) and `SiteJobRunner` (their loop) | `services/site_jobs.py` |
+| What each kind of job does in the bot | `handlers/site_jobs.py` |
+| The kinds the worker takes | `handlers/gift_runs.py` |
+| The bot's loop, started when it is ready and stopped first on shutdown | `main.py` (`_site_job_loop`, `_stop_site_jobs`) |
+| The worker's loop | `worker.py` |
 
 Rules:
 
-- **A job kind is a name and one function** registered with the runner. The function gets
+- **A job kind is a name and one function** registered with a runner. The function gets
   the job (who asked, for which server, a JSON payload) and returns a JSON object, or
-  raises `JobFailed(code, message)`. The kinds:
+  raises `JobFailed(code, message)`. Each kind is taken by one process
+  (`CONSUMERS` in `services/site_jobs.py`; the bot unless named there). The kinds:
 
   | Kind | Asked by | Runs | May take |
   |---|---|---|---|
   | `players.add` | Server people: **Add my ID** | `services/player_enrollment_service.py::add_players_by_id`, as the Discord button | 5 min |
-  | `codes.catch_up` | The site itself, after it switched accounts on or moved them | `catch_up_new_accounts`: the codes active now for those accounts, as after the same change in Discord | 1 min |
+  | `codes.catch_up` | The site itself, after it switched accounts on or moved them | The worker: `catch_up_new_accounts`, the codes active now for those accounts, as after the same change in Discord | 1 min |
   | `settings.update` | Managers | `services/server_settings.py` (`plan_settings_change`, `apply_settings_change`), the rules `/settings` uses | 90 s |
   | `reminders.save` | Managers | `services/reminder_rules.py` and `EventSchedulerService`, as the `/reminders` form and its preview | 30 s |
   | `reminders.cancel` | Managers | `EventSchedulerService.cancel_event`, as **Cancel** in `/reminders`, after the same check of the manager's permissions in the reminder's channel as for a change | 30 s |
   | `alliances.list` | Managers | `GiftAlliancesMixin.look_up_alliances`: the alliance list behind the autocomplete of `/giftadmin import` | 90 s |
   | `alliances.import` | Managers | `GiftAlliancesMixin.import_alliance`, the import of `/giftadmin import` | 10 min |
-  | `codes.rerun` | Managers | `GiftMembersMixin.request_rerun`: a manager's `/giftadmin redeem` with a code the bot has | 1 min |
+  | `codes.rerun` | Managers | `GiftMembersMixin.request_rerun`: a manager's `/giftadmin redeem` with a code the bot has. The bot checks the manager and asks the worker to run the code (`gift.rerun`) | 1 min |
+
+  The bot also queues two kinds for the worker that no page sees: `gift.check_code` (a code
+  entered in Discord that the bot does not have) and `gift.rerun` ("Background work").
 - **The bot checks the visitor again, live.** The API checked the role from the database;
   the job function asks Discord's own member list: someone who left the server since gets
   `not_member`, a banned account `forbidden`, and manager rights come from
@@ -291,27 +302,32 @@ Rules:
   bot wrote down (the server's channels and roles, its timezone) and answers a wrong field
   at once with a 422, without a job. The bot then checks the same form with the same
   functions against Discord itself, so nothing rests on the site's copy.
-- **A long job says how far it is.** `alliances.import` writes `site_jobs.progress` (the
+- **A long job says how far it is.** `alliances.import` writes the job's `progress` (the
   step, and how many members' Governor IDs are found) at most once a second; the page
   reads it with the job. Progress that cannot be written never stops the job.
 - **Limits.** One visitor may have 3 jobs waiting or running, all visitors together 20
-  (`MAX_OPEN_PER_VISITOR`, `MAX_OPEN`); more are refused with 429 before a row is
-  written. The count and the insert are one SERIALIZABLE transaction (retried on a
-  conflict, as `register_players` is), so posts sent at the same moment cannot each
-  count "one place left". The bot runs 3 at a time. `players.add` takes the first 50 Governor IDs of a
-  request (as the Discord form does) and may run 5 minutes.
+  (`MAX_OPEN_PER_VISITOR`, `MAX_OPEN`); more are refused with 429 before anything is
+  queued. The count and the addition are one Redis transaction that watches the sets it
+  counts and is tried again when another post changed them, so posts sent at the same
+  moment cannot each count "one place left". The bot runs 3 at a time, and so does the
+  worker. `players.add` takes the first 50 Governor IDs of a request (as the Discord form
+  does) and may run 5 minutes.
 - **Nothing is left hanging.** A job still `pending` 2 minutes after it was asked for
-  fails with `bot_unavailable` (the bot is down or restarting); one `running` longer than
-  it may (its own limit, at most 10 minutes) fails with `timeout`. The API applies the
-  same rules when it reads a job, so the page is told even while no bot is running. A bot
-  that shuts down gives running jobs 5 seconds, then fails them with `bot_unavailable`.
+  fails with `bot_unavailable` (the bot or the worker is down or restarting); one
+  `running` longer than it may (its own limit, at most 10 minutes) fails with `timeout`.
+  The API applies the same rules when it reads a job, so the page is told even while no
+  bot is running. A bot or worker that shuts down gives running jobs 5 seconds, then fails
+  them with `bot_unavailable`.
 - **A result says nothing about another server.** An account that is on another server's
   list, or on none, comes back only as `alreadyElsewhere`. A crash is reported as `error`
   with a fixed sentence, never with the bot's exception text.
-- Finished jobs are deleted after 7 days (the bot's daily maintenance).
+- **Redis forgets finished jobs by itself**: a job's key expires 7 days after it ended (an
+  open one after a day at most), so nothing has to clean up. Job ids keep growing from the
+  moment the queue first ran (a Unix time), so a page never confuses a new job with one of
+  the old `site_jobs` table.
 - Plain database changes (switching an account on or off, removing it, the owner's move,
   the owner's cancel of any reminder) are not jobs: the API makes them directly through `PlayerRegistryService`, the service
-  the bot uses, and the bot reads the list from the database on every run.
+  the bot uses, and the bot and the worker read the list from the database on every run.
 
 **How a settings change reaches the running bot.** The bot keeps each server's settings in
 memory for 5 minutes (`GuildConfigurationService`), so a row written by the site would be
@@ -320,7 +336,7 @@ ignored until that copy expired. The site therefore writes nothing itself:
 1. `PATCH /api/servers/{id}/settings` checks the form against the database
    (`plan_settings_change` on `discord_channels` and `discord_roles`) and queues
    `settings.update` with the fields that were sent.
-2. Within about 3 seconds the bot takes the job, checks that the visitor still manages the
+2. Within about a second the bot takes the job, checks that the visitor still manages the
    server, and plans the change again against the live server (its channels and roles now,
    the visitor's Manage Server permission now).
 3. `apply_settings_change` asks the event calendar about a new kingdom, saves through
@@ -329,6 +345,9 @@ ignored until that copy expired. The site therefore writes nothing itself:
    `manages_server` at once) and posts today's calendar when the daily post just got its
    kingdom or channel. These are the steps of `/settings`, from the same functions.
 4. The job's result carries the settings as saved; the page shows them without asking again.
+5. The worker keeps its own copy of the settings for 30 seconds only
+   (`SETTINGS_CACHE_SECONDS` in `worker.py`): reminders, gift-code summaries and the daily
+   calendar follow a change within that time.
 
 **One rule, two callers.** What the site can now do was moved out of the Discord handlers
 so that both use it: `services/server_settings.py` (what a setting may be, who changes the
@@ -340,6 +359,85 @@ same functions; a rule changed there changes for the site too.
 
 A new feature of this kind is a job kind in `handlers/site_jobs.py` and an address under
 `/api/servers/{id}` with the role check that is already there.
+
+## Background work: the worker and Redis
+
+Until 2026-12-09 the bot process also ran every loop of the bot's background work. That
+work now runs in a process of its own, the worker (`worker.py`, the compose service
+`worker`, same image), so a bot restart or a busy gateway does not stop a gift-code run,
+and the site, the bot and the worker meet in one place: this project's Redis.
+
+| Work | Runs in |
+|---|---|
+| Slash commands, buttons, forms, translation and chat; the members and roles pass and the pictures; the site's jobs that need the gateway (all kinds but `codes.catch_up`) | The bot (`main.py`), the only gateway connection |
+| Gift-code polling and redemption runs; a code entered in Discord (the test redemption); a code run again; the active codes for accounts added just now; reminders; the daily calendar post; the update news after a deploy; the gift-code proxy list | The worker (`worker.py`) |
+| The site and its API | `web` |
+
+**How they talk.** Only through Redis; neither calls the other.
+
+- The site queues jobs (`SiteJobQueue.enqueue`); each kind goes to the list of the process
+  that takes it (`ds:jobs:queue:bot`, `ds:jobs:queue:worker`).
+- The bot asks the worker what touches the gift-code runs (`RemoteGiftRuns` in
+  `handlers/gift_runs.py`): `gift.check_code` for a code entered in Discord, `gift.rerun`
+  for a known code run again, `codes.catch_up` after accounts were added or switched on in
+  Discord. It queues the job (`SiteJobQueue.call`: not counted against anyone's limit)
+  and waits for the answer: up to 110 s for a check (up to three test redemptions, each
+  waiting its turn at the gift-code server), 30 s for a re-run, 8 s for a catch-up. The
+  embeds and buttons stay the bot's, built from the answer as before. A catch-up waits 30
+  minutes for a worker to take it, so accounts added while the worker restarts still get
+  today's codes; the others fail after 2 minutes and the member is told to try again.
+- The worker writes what its loops are doing to `ds:worker:status` every 20 s (it expires
+  after 75 s); `/status` in Discord reads it (`handlers/worker_status.py`), so a stopped
+  worker shows its loops as stopped.
+
+**Why the gift-code runs move whole, not just their loop.** A run keeps state in memory
+between polls (the job running for each code, the codes to run once more, the servers that
+asked for a re-run, the summaries to edit), and every request to the game's gift-code
+server goes through one 2.1-second pace. Both only work in one process, so everything that
+touches a run is the worker's and the bot asks for it.
+
+**Discord without a gateway.** The worker posts with the bot's token over Discord's HTTP
+API (`RestDiscord` in `services/discord_rest.py`, discord.py's own client, which keeps to
+Discord's rate limits). A second gateway connection with the same token would get every
+event twice. The handlers ask a bot for servers, channels, roles and the bot's own
+permissions; `RestDiscord` answers from a picture of every server read over HTTP when the
+worker starts and every 10 minutes after. A channel made since the last picture is still
+found when a reminder or summary asks for it by id.
+
+**One runner per loop.** The bot no longer starts these loops at all. The worker runs them
+only while it holds the Redis lease `ds:lease:worker`: a key with the worker's own token
+that expires 60 s after its last renewal and is renewed every 15 s
+(`services/leases.py`). A second worker (a second container, an old one still stopping)
+waits for it, trying every 5 s. A worker that loses the lease (another holder, or no
+renewal for the whole 60 s because Redis was away) stops at once with exit code 1, and
+Docker starts it again to wait. A worker that stops normally gives the lease up, so the
+next one starts at once. The database stays the source of truth for everything that
+resumes (pending codes, each account's result, when a reminder or the daily calendar was
+last posted, which update news was told), so a new worker continues where the last one
+stopped, as a restarted bot did.
+
+**Why a thin queue on redis-py, not a task library.** The site's job contract is specific
+(per-visitor and global limits checked in the same transaction as the addition, pickup and
+running deadlines the API applies when it reads, progress, a manager check on read), and
+arq, saq and taskiq, all maintained with releases in 2026, would each have been a second
+job model to wrap, while the long-lived loops need a lease rather than scheduled ticks. So
+`services/site_jobs.py` is about 550 lines, docstrings included, over the asyncio client
+of the `redis` package (8.2; new dependency, with `fakeredis` for the tests, which never
+use a real server).
+
+**This project's Redis.** The compose service `redis` (`redis:8.2-alpine`) publishes no
+port: only this project's containers reach it, as `redis://redis:6379/0`. The Pi already
+runs another project's Redis on `127.0.0.1:6379`; it is never used, and `REDIS_URL` has no
+default so nothing falls back to it. Persistence is the append-only file, written every
+second, without snapshots: a job queued or finished just before Redis restarts is still
+there after it, which a page following that job notices, and the data is a few kilobytes.
+`maxmemory` is 48 MB with `noeviction` (the container may use 64 MB): a full Redis refuses
+new jobs instead of silently dropping ones a page is waiting for.
+
+What is in it, all under `ds:`: the jobs (`ds:jobs:job:{id}`, a hash), the two lists of
+waiting jobs, the sets the limits count, the lease and the worker's report. Nothing in it
+is needed to rebuild anything: losing it loses the jobs open at that moment (their pages
+then get 404 and ask again) and nothing else.
 
 ## Layout
 
@@ -354,7 +452,9 @@ A new feature of this kind is a job kind in `handlers/site_jobs.py` and an addre
 | `api/images.py` | Serves pictures from the folder the bot fills (read-only) |
 | `services/server_roles.py` | The roles, `is_server_manager` and `may_manage_account`: one rule for the bot and the site |
 | `services/discord_directory_service.py` | The bot's side of "the bot writes, the site reads": servers, channels, roles, members, avatars |
-| `services/site_jobs.py`, `handlers/site_jobs.py` | The job table and what the bot does for each kind of job |
+| `services/site_jobs.py`, `handlers/site_jobs.py` | The job queue in Redis and what the bot does for each kind of job |
+| `worker.py`, `handlers/gift_runs.py`, `handlers/worker_status.py` | The worker, the gift-code jobs it takes, its report for `/status` |
+| `services/leases.py`, `services/discord_rest.py` | The Redis connection and the worker's lease; Discord over HTTP for the worker |
 | `services/player_enrollment_service.py` | Adding accounts by Governor ID, for the Discord button and the site's job |
 | `services/server_settings.py` | Changing a server's settings: one set of rules for `/settings` and the site |
 | `services/reminder_rules.py` | What a reminder may be and who may save it where: for `/reminders` and the site |
@@ -489,9 +589,9 @@ account signed in with Discord but is in no server with the bot; until 2026-12-0
 - After sign-in the visitor lands only on a path of this site (`_local_path`), never on an
   address taken from the link.
 - The process signs in to the database with the bot's own login. Reads are SELECTs in
-  `api/queries.py`. The writes are in `api/actions.py` and `services/site_jobs.py`:
+  `api/queries.py`. The writes are in `api/actions.py` (jobs go to Redis, not the database):
   switching, removing and moving accounts (each logged with the visitor's id and name),
-  an owner's cancel of a reminder, the `users` row at sign-in, a job row, and the
+  an owner's cancel of a reminder, the `users` row at sign-in, and the
   photo-check request (it only sets `registered_players.avatar_wanted_at`). Settings and
   reminders (a manager's cancel included) are saved by the bot, never by the site's
   process.
@@ -499,8 +599,9 @@ account signed in with Discord but is in no server with the bot; until 2026-12-0
   game is a job the bot runs. A job's payload is data (Governor IDs, the visitor's name,
   the fields of a settings or reminder form, a kingdom and an alliance, a code), never
   code or an address, and the bot checks the visitor's membership and role again before
-  it acts. The payload and the result stay in `site_jobs` until the job is deleted, 7
-  days after it finished.
+  it acts. The payload and the result stay in Redis until the job's key expires, 7 days
+  after it finished. Redis publishes no port and has no password: only this project's
+  containers reach it.
 - A manager's addresses answer a member with 403 and everyone outside the server with 404.
   A reminder, channel or role of another server is not found or not accepted, for an
   owner's request through a server's address as well. `tests/test_api_manager.py` holds
@@ -541,6 +642,7 @@ account signed in with Discord but is in no server with the bot; until 2026-12-0
 | `WEB_SESSION_DAYS` | Optional, 30 by default |
 | `WEB_DEV_USER_ID` | Development only, see below |
 | `PICTURES_DIR` | Optional: the picture folder, `pictures` by default (`/app/pictures` in the container, the `pictures` volume) |
+| `REDIS_URL` | This project's Redis, where the jobs are queued. `compose.yaml` sets it for the container (`redis://redis:6379/0`); without it every address that queues a job answers `503` with `code: "queue_unavailable"`, and the rest of the site works |
 
 ## Run locally
 
@@ -556,6 +658,18 @@ WEB_DEV_USER_ID=1 ADMIN_USER_IDS=1 uv run uvicorn api.app:create_app --factory -
 ```bash
 npm install --prefix web && npm run dev --prefix web
 ```
+
+The jobs need a Redis of this project's own and `REDIS_URL` naming it, for the API, the
+bot and the worker alike (never the other project's Redis on port 6379):
+
+```bash
+docker run -d --name ds-translator-redis -p 127.0.0.1:6390:6379 redis:8.2-alpine
+export REDIS_URL=redis://127.0.0.1:6390/0
+```
+
+Without it the site still reads everything and every job address answers 503. The bot and
+the worker refuse to start without `REDIS_URL`; the worker runs with
+`uv run python worker.py`.
 
 The API reads `COCKROACHDB_URL` from `.env`. `WEB_DEV_USER_ID` signs that Discord id in
 without Discord, and only when all of these hold: Discord sign-in is not configured, the
@@ -582,6 +696,7 @@ third-party requests).
 | Task | Command |
 |---|---|
 | API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py tests/test_api_servers.py tests/test_api_manager.py tests/test_site_jobs.py tests/test_site_manager_jobs.py tests/test_server_settings.py tests/test_server_membership.py` |
+| Worker, lease and Redis jobs | `uv run pytest tests/test_worker.py tests/test_site_jobs.py tests/test_drop_site_jobs_migration.py` |
 | Type-check and build the site | `npm run build --prefix web` |
 | Build the image (bot + site) | `docker compose build web` |
 
@@ -608,6 +723,29 @@ the pass it makes when it is ready (seconds for a few servers); a site started b
 pass lets only owners in, and shows them servers without members. A site that is newer
 than the bot queues jobs the bot does not know: they fail with `unknown_kind`, or with
 `bot_unavailable` when the old bot has no job loop at all.
+
+**The release that adds the worker and Redis (2026-12-09)** goes out with one
+`git pull --ff-only && docker compose up -d --build`; compose starts things in the order
+that matters:
+
+1. `redis` starts and must answer `PING` (healthy) before anything that uses it.
+2. `migrate` applies `20261209120000`, which drops the table `site_jobs` (the jobs are in
+   Redis now; the downgrade makes the empty table again). From here until the bot and the
+   site are replaced, the old bot logs a failed job poll every few seconds and the old
+   site answers a job request with 503: seconds, and nothing is lost but jobs open at
+   that moment (their pages get 404 and ask again).
+3. The new bot replaces the old one. It never starts the background loops, so from the
+   moment the old bot stopped nothing posts reminders or redeems codes until step 4.
+4. The worker starts after the bot (`depends_on` the bot started), takes the lease and
+   starts the loops; it continues from the database where the old bot stopped.
+5. The site is replaced; it reads `REDIS_URL` from `compose.yaml`, so `.env.web` needs no
+   change.
+
+After it, `docker compose ps` shows five services (`migrate` exited) and `/status` in
+Discord shows the reminders, the gift-code polling and the daily calendar as running
+(read from the worker). A later release that changes only the worker:
+`docker compose up -d --build worker`; the old worker gives the lease up when it stops
+and the new one takes it at once.
 
 How a request gets there:
 
@@ -645,6 +783,14 @@ log goes to the console only.
 
 ```bash
 docker compose exec -T web tail -n 200 /app/logs/web.log
+```
+
+The worker writes `/app/logs/worker.log` in the `worker-logs` volume (the same rotation);
+it names the lease's holder when it has to wait and every job it takes:
+
+```bash
+docker compose exec -T worker tail -n 200 /app/logs/worker.log
+docker compose exec -T redis redis-cli get ds:lease:worker
 ```
 
 A schema change in `db/models.py` that renames or drops a column the site reads fails
@@ -1270,6 +1416,13 @@ it is `pending` or `running`.
 A job stops counting the moment it is `done` or `failed`; one nobody took fails by itself
 after 2 minutes, and one left `running` by a bot that died after 11.
 
+**When the queue cannot be reached (503).** The body is
+`{"error": "The bot cannot be reached right now. Try again in a minute.", "code": "queue_unavailable"}`:
+Redis did not answer, or the site has no `REDIS_URL`. Nothing was queued. Reading a job
+answers the same way. Switching accounts on or moving them is not refused for it: only the
+`codes.catch_up` that would follow is skipped (the accounts get the next code like
+everyone).
+
 **When a job fails.** `status` is `failed`, `error` is one of the codes below and nothing
 else, and `message` is an English sentence for the same thing. The page shows its own text
 by `error`; a code it does not know (a newer bot) can fall back to `message`.
@@ -1278,7 +1431,7 @@ Every kind:
 
 | `error` | Meaning |
 |---|---|
-| `bot_unavailable` | No bot took the job within 2 minutes, or the bot restarted while it ran. Try again later |
+| `bot_unavailable` | Nobody took the job within 2 minutes (the bot, or for `codes.catch_up` the worker, is down or restarting), or the process that ran it stopped meanwhile. Try again later |
 | `timeout` | The bot did not finish within the kind's time ("Work the bot does for the site"). The change may or may not have been made: read the list, the settings or the reminders again before trying once more. `players.add` may have added some of the accounts; the others save in one step, so it is all or nothing |
 | `error` | The job crashed in the bot. The message is a fixed sentence |
 | `unknown_kind` | The bot is older than the site and does not know this kind |
@@ -1447,8 +1600,9 @@ names the file's version and the browser may keep the picture for 30 days.
 - The API's first check of a form uses the bot's last picture of the server and the
   bot's second one uses Discord: a form the API accepted can still come back from the bot
   with a problem, and the page must show both.
-- The job and rate limits live in one process each and are small on purpose; the 20 open
-  jobs are shared by all servers, so many people adding at once wait for each other.
+- The job limits live in Redis and the rate limit in the site's process; both are small
+  on purpose. The 20 open jobs are shared by all servers, so many people adding at once
+  wait for each other.
 - The site reads `MAX_SELF_REGISTERED_PLAYERS` and `MAX_PLAYERS_PER_SERVER` from its own
   settings. If they differ from the bot's, the page shows the wrong limit (the bot's still
   holds for additions).
@@ -1465,8 +1619,23 @@ names the file's version and the browser may keep the picture for 30 days.
   messages stored by the bot, a job's `message`) are shown as stored.
 - Charts and "30 days" windows use UTC days.
 - Offset paging on the redemptions log; fine at the current size (tens of thousands of rows).
-- Background work (gift-code polling, reminders, the calendar, update news, the site's
-  jobs) runs inside the bot process.
+- **The worker sees Discord through a picture** taken every 10 minutes: a role or
+  permission changed since may be seen late when it decides whether it may post in a
+  channel. A channel it does not know yet is still found by id.
+- **While the worker is down** (a restart takes seconds; a crash is restarted by Docker)
+  no reminder, gift code or daily calendar is posted; they resume from the database when it
+  is back, as after a bot restart. A code entered in Discord meanwhile gets "Could Not
+  Check the Code", and `/status` shows the loops stopped.
+- **While Redis is down** the site's job addresses answer 503 (`queue_unavailable`) and
+  reading works; the bot keeps its gateway work and logs failed job polls; the worker
+  keeps its loops for up to a minute, then stops and waits for the lease when Redis is
+  back, so a long outage stops the background work too.
+- The calendar post made right after a settings change is still the bot's, and the daily
+  post is the worker's. `calendar_last_posted_on` keeps them from posting twice, except
+  if both decide in the same second, which needs a settings change at the minute of the
+  daily post.
+- An entered code waits for the worker's answer in the bot for up to 110 s; Discord's
+  interaction stays deferred meanwhile, as it did while the bot tested the code itself.
 
 ## History
 
@@ -1492,6 +1661,32 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 `/giftadmin roster` lists the accounts added in the server.
 
 ## Verification performed
+
+### Background work out of the bot (2026-12-09)
+
+Everything ran with `fakeredis` in place of Redis and SQLite in place of the database;
+no real Redis, Discord or game server was involved and nothing was deployed.
+
+- `uv run ruff check .` passes; `uv run pytest -q` passes in full.
+- `tests/test_site_jobs.py`, `tests/test_site_manager_jobs.py`, `tests/test_api_servers.py`,
+  `tests/test_api_manager.py`: the job contract is unchanged on Redis (limits, the pickup
+  and running deadlines, progress, the manager check on read, every error code), four
+  posts racing for the last place leave exactly one in, each process takes only its own
+  kinds, a finished job expires after 7 days, and a missing Redis is a 503 for a job and
+  no failure for switching an account on.
+- `tests/test_worker.py`: one lease holder at a time, a holder that loses the lease or
+  cannot renew it for its whole time stops, a second worker runs nothing until the first
+  stops and then starts at once, a worker stopped while it waits leaves the running one's
+  lease and report alone; the bot's questions to the worker come back with the answers the
+  bot's own runs gave, and without a worker the member is told and the catch-up waits;
+  the bot never starts a redemption once the runs are the worker's; `/status` reads the
+  worker's report.
+- `tests/test_drop_site_jobs_migration.py`: the migration drops the table once, its
+  downgrade makes it again with its indexes, and the migrations have one head.
+- `docker compose config` accepts `compose.yaml` with the example settings files.
+- **Not verified:** the worker against real Discord (the picture of the servers, posting
+  over HTTP), the deploy order on the Pi, Redis's append-only file across a real restart,
+  and two real workers competing for the lease over a network.
 
 ### Fixes after an independent review (2026-12-06)
 

@@ -8,7 +8,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, inspect, text
 
-from db.models import DiscordChannel, DiscordMember, DiscordRole, GiftCodeRerun, SiteJob
+from db.models import DiscordChannel, DiscordMember, DiscordRole, GiftCodeRerun
 
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 NEW_TABLES = ("discord_roles", "discord_members", "site_jobs")
@@ -16,6 +16,11 @@ NEW_TABLES = ("discord_roles", "discord_members", "site_jobs")
 LATER_COLUMNS = (("site_jobs", "progress"), ("discord_members", "manages_server"))
 # ... and its table: when each server's manager last ran a finished code again.
 RERUNS = "gift_code_reruns"
+# The jobs moved to Redis (migration 20261209120000 drops the table); what these two made.
+SITE_JOBS_COLUMNS = {
+    "id", "kind", "guild_id", "requested_by_user_id", "payload", "status", "result", "progress", "error",
+    "message", "created_at", "started_at", "finished_at",
+}
 
 
 def _load(name: str = "20261206180000_add_server_ownership"):
@@ -76,7 +81,8 @@ def test_the_tables_match_the_models_and_nothing_stored_is_touched():
     _run(engine, migration.upgrade)
     _run(engine, _load_later().upgrade)
 
-    for model in (DiscordRole, DiscordMember, SiteJob, GiftCodeRerun):
+    assert set(_columns(engine, "site_jobs")) == SITE_JOBS_COLUMNS
+    for model in (DiscordRole, DiscordMember, GiftCodeRerun):
         created = _columns(engine, model.__tablename__)
         assert set(created) == {column.name for column in model.__table__.columns}, model.__tablename__
         for column in model.__table__.columns:

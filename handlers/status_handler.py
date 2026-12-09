@@ -64,9 +64,10 @@ class StatusHandler:
     async def _handle_status(self, interaction: discord.Interaction):
         await interaction.response.defer(thinking=True, ephemeral=True)
 
-        (db_ok, db_detail), data_api_health = await asyncio.gather(
+        (db_ok, db_detail), data_api_health, _ = await asyncio.gather(
             self._check_database(),
             self._check_data_api(),
+            self._refresh_components(),
         )
         scheduler_state = self._get_worker_state(
             enabled=self._scheduler_enabled,
@@ -214,6 +215,19 @@ class StatusHandler:
         if self._access is not None:
             return self._access.is_super_admin(user_id)
         return user_id is not None and int(user_id) in (self._config.admin_user_ids or set())
+
+    async def _refresh_components(self) -> None:
+        """The loops run in the worker: read its last report first (``handlers/worker_status.py``)."""
+        seen: set[int] = set()
+        for component in (self._event_handler, self._gift_code_handler, self._calendar_handler):
+            refresh = getattr(component, "refresh_status", None)
+            if not callable(refresh) or id(component) in seen:
+                continue
+            seen.add(id(component))
+            try:
+                await refresh()
+            except Exception:
+                logger.exception("Could not read the worker's status")
 
     def _scheduler_health(self) -> Any:
         reader = getattr(self._event_handler, "scheduler_health", None)

@@ -16,7 +16,6 @@ from db.models import (
     GiftCodeRedemption,
     GiftCodeRerun,
     RegisteredPlayer,
-    SiteJob,
     TranslationLog,
     User,
 )
@@ -65,7 +64,6 @@ class SqliteDb:
                 DiscordGuild.__table__,
                 DiscordMember.__table__,
                 DiscordRole.__table__,
-                SiteJob.__table__,
             ],
         )
 

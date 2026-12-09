@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -64,6 +65,7 @@ from api.schemas import (
 )
 from config.logging_config import setup_logging
 from db.session import DatabaseManager
+from services.leases import connect as connect_redis
 from services.picture_store import PLAYERS, SERVERS, USERS
 from services.player_registry_service import PlayerRegistryService
 from services.reminder_rules import ReminderProblem, check_reminder, split_when
@@ -288,11 +290,30 @@ def _registry(request: Request) -> PlayerRegistryService:
     return state.registry
 
 
+class QueueUnavailable(Exception):
+    """The jobs cannot be reached: ``REDIS_URL`` is not set, or Redis does not answer."""
+
+
 def _jobs(request: Request) -> SiteJobQueue:
+    """The jobs for the bot and the worker, in Redis (``REDIS_URL``)."""
     state = request.app.state
     if state.jobs is None:
-        state.jobs = SiteJobQueue(state.db)
+        url = os.environ.get("REDIS_URL")
+        if not url:
+            logger.error("REDIS_URL is not set: the site cannot hand work to the bot")
+            raise QueueUnavailable()
+        state.redis = connect_redis(url)
+        state.jobs = SiteJobQueue(state.redis)
     return state.jobs
+
+
+async def _catch_up(request: Request, visitor: SiteUser) -> None:
+    """Ask for the active codes for accounts just switched on; never fails the change itself."""
+    try:
+        jobs = _jobs(request)
+    except QueueUnavailable:
+        return
+    await actions.queue_catch_up(jobs, visitor)
 
 
 def _limits(request: Request) -> Limits:
@@ -357,7 +378,7 @@ async def _change(request: Request, view: View, player_ids: list[str], action: s
         request.app.state.db, _registry(request), visitor, view, player_ids, action
     )
     if result.changed and action == actions.ENABLE:
-        await actions.queue_catch_up(_jobs(request), visitor)
+        await _catch_up(request, visitor)
     return result
 
 
@@ -858,7 +879,7 @@ async def move_players(body: MovePlayers, request: Request):
         )
     if outcome.moved:
         # Accounts the server's limit left out before may be redeemed for now.
-        await actions.queue_catch_up(_jobs(request), owner)
+        await _catch_up(request, owner)
     return MoveResult(moved=outcome.moved, not_found=outcome.missing)
 
 
@@ -1009,6 +1030,8 @@ def create_app(
         finally:
             if created is not None:
                 await created.close()
+            if getattr(app.state, "redis", None) is not None:
+                await app.state.redis.aclose()
 
     app = FastAPI(title="KingShot site", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db = db
@@ -1020,6 +1043,8 @@ def create_app(
     app.state.limits = limits or actions.ListLimits.from_env(dict(os.environ))
     # Made on first use: the database may be opened only when the application starts.
     app.state.jobs = jobs
+    # The Redis client behind ``jobs`` when the application made it (REDIS_URL).
+    app.state.redis = None
     app.state.registry = None
     settings = auth.settings
     if not settings.configured:
@@ -1090,6 +1115,16 @@ def create_app(
     async def database_error(request: Request, error: SQLAlchemyError):
         logger.error("Database request failed on %s: %s", request.url.path, type(error).__name__)
         return JSONResponse({"error": "The database did not answer. Try again in a moment."}, status_code=503)
+
+    @app.exception_handler(RedisError)
+    @app.exception_handler(QueueUnavailable)
+    async def queue_error(request: Request, error: Exception):
+        # The jobs live in Redis: nothing was queued, and nothing else is affected.
+        logger.error("The job queue failed on %s: %s", request.url.path, type(error).__name__)
+        return JSONResponse(
+            {"error": "The bot cannot be reached right now. Try again in a minute.", "code": "queue_unavailable"},
+            status_code=503,
+        )
 
     @app.get(HEALTH_PATH, include_in_schema=False)
     async def health():
