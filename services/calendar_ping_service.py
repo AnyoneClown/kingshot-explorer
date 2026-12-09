@@ -1,0 +1,656 @@
+"""Pings before the kingdom's calendar events: what a server chose, and the reminders it makes.
+
+A server manager picks events of the kingdom calendar (``/calendar`` → **Event pings** in
+Discord, the Reminders page on the web site), a channel, how many minutes before the start
+the ping comes, and optionally a role. That choice is one row of
+``calendar_ping_settings``.
+
+The pings themselves are ordinary rows of ``scheduled_reminders``: ``sync`` is a *feeder*
+of ``EventSchedulerService`` (``add_feeder``), run at the start of every scheduler pass, and
+writes a one-time reminder for each start within the next day. The scheduler then delivers
+them like any reminder (the same mentions, retries, missed handling and delivery record),
+whoever runs it: there is no second loop. A calendar reminder carries
+
+- ``calendar_events``: the occurrences it announces (``<event>@<start>``). An occurrence
+  that already has a finished reminder (posted, missed or cancelled by a manager in
+  ``/reminders``) never gets another one, so nothing is announced twice, across restarts too;
+- ``expires_at``: the start itself. A ping the bot could not post before its event began is
+  dropped (``EventSchedulerService.claim_due_events``), not posted late.
+
+Events that start at the same moment share one message, so a reset with five chosen events
+is one ping, not five. A reminder not yet due is rewritten when the choice changes (a new
+lead time, channel or role) and deleted when it is no longer wanted; one that is due is
+left alone, so a ping on its way is not posted twice.
+
+Who may ping whom follows the reminder rules (``services/reminder_rules.py``): the person
+who saves the choice must be able to post in the channel, and pings only what they may
+mention there; without a role the ping is ``@everyone`` when they may, and nobody otherwise.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Optional, Sequence
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import and_, delete, or_, select
+
+from db.models import CalendarPingSetting, DiscordRole, GuildConfiguration, ScheduledReminder
+from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
+from services.kingshot_calendar_service import (
+    CATEGORIES,
+    CalendarError,
+    CalendarEvent,
+    KingdomCalendar,
+)
+from services.reminder_rules import (
+    EVERYONE_NAMES,
+    NO_PING,
+    author_targets,
+    bot_permission_problems,
+    find_role,
+)
+from services.transactions import run_db_operation
+
+logger = logging.getLogger(__name__)
+
+# Minutes before the start a ping may come.
+LEAD_CHOICES = (5, 10, 15, 30, 60)
+DEFAULT_LEAD = 10
+# Discord's menus hold 25 options.
+MAX_EVENTS = 25
+# Reminders are written for starts this far ahead; the calendar keeps two weeks.
+HORIZON = timedelta(hours=24)
+# Each server's reminders are written again at least this often (and at once after a change).
+SYNC_EVERY = timedelta(minutes=5)
+# Finished calendar reminders are kept this long (what was sent), then deleted.
+KEEP_FINISHED = timedelta(days=30)
+SLOT_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}(:[a-z]{1,20})?")
+_CATEGORY_ORDER = {name: index for index, name in enumerate(CATEGORIES)}
+
+
+# ------------------------------------------------------------------ what a server chose
+
+
+@dataclass(frozen=True)
+class PingSettings:
+    guild_id: int
+    channel_id: int
+    lead_minutes: int
+    # The role asked for; None means @everyone (when the author may ping it).
+    role_id: Optional[int]
+    # Whom the pings mention, as a reminder stores it: a role id, "everyone" or "nobody".
+    targets: tuple[str, ...]
+    events: tuple[str, ...]
+    created_by_user_id: Optional[int] = None
+    updated_at: Optional[datetime] = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.events)
+
+    @property
+    def lead(self) -> timedelta:
+        return timedelta(minutes=self.lead_minutes)
+
+    @classmethod
+    def from_model(cls, row: CalendarPingSetting) -> "PingSettings":
+        return cls(
+            guild_id=int(row.guild_id),
+            channel_id=int(row.channel_id),
+            lead_minutes=int(row.lead_minutes),
+            role_id=int(row.role_id) if row.role_id is not None else None,
+            targets=tuple(_json_list(row.role_names_json)) or (NO_PING,),
+            events=tuple(slot for slot in _json_list(row.events_json) if SLOT_PATTERN.fullmatch(slot)),
+            created_by_user_id=row.created_by_user_id,
+            updated_at=_utc(row.updated_at),
+        )
+
+
+def _json_list(text: Optional[str]) -> list[str]:
+    try:
+        value = json.loads(text or "[]")
+    except ValueError:
+        return []
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+def _utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+# ------------------------------------------------------------------ events and occurrences
+
+
+def slot_of(event: CalendarEvent) -> str:
+    """The id a server picks: the event, or its fighting window (``kingdom-of-power:battle``)."""
+    return event.key if event.phase == "event" else f"{event.key}:{event.phase}"
+
+
+def title_of_slot(slot: str) -> str:
+    """A readable name for a slot the calendar does not show right now."""
+    key, _, phase = slot.partition(":")
+    title = key.replace("-", " ").title()
+    return f"{title} {phase}" if phase else title
+
+
+@dataclass(frozen=True)
+class EventChoice:
+    slot: str
+    title: str
+    category: str
+    next_start: Optional[datetime] = None
+    estimated: bool = False
+
+
+def event_choices(
+    calendar: Optional[KingdomCalendar], now: datetime, keep: Iterable[str] = ()
+) -> list[EventChoice]:
+    """Events a server may be pinged about: those on the calendar that have not ended
+    (packs left out), most important category first, and the ones already chosen."""
+    found: dict[str, EventChoice] = {}
+    events = calendar.events if calendar is not None else ()
+    for event in sorted(events, key=lambda item: item.start):
+        if event.is_pack or event.has_ended(now):
+            continue
+        slot = slot_of(event)
+        if not SLOT_PATTERN.fullmatch(slot):
+            continue
+        upcoming = event.start if event.start > now else None
+        known = found.get(slot)
+        if known is None or (known.next_start is None and upcoming is not None):
+            found[slot] = EventChoice(slot, event.display_title, event.category, upcoming, event.estimated)
+    choices = sorted(
+        found.values(),
+        key=lambda choice: (_CATEGORY_ORDER.get(choice.category, len(CATEGORIES)), choice.title.casefold()),
+    )
+    for slot in keep:
+        if slot not in found and SLOT_PATTERN.fullmatch(slot):
+            choices.append(EventChoice(slot, title_of_slot(slot), "SPECIAL"))
+    return choices[:MAX_EVENTS] if len(choices) > MAX_EVENTS else choices
+
+
+@dataclass(frozen=True)
+class Occurrence:
+    slot: str
+    title: str
+    start: datetime
+    day_precision: bool = False
+    estimated: bool = False
+
+    @property
+    def key(self) -> str:
+        return f"{self.slot}@{self.start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')}"
+
+
+def upcoming_occurrences(
+    calendar: KingdomCalendar,
+    slots: Iterable[str],
+    now: datetime,
+    lead: timedelta,
+    horizon: timedelta = HORIZON,
+) -> list[Occurrence]:
+    """Starts of the chosen events that are still ahead and whose ping falls within ``horizon``."""
+    wanted = set(slots)
+    found: dict[str, Occurrence] = {}
+    for event in calendar.events:
+        slot = slot_of(event)
+        if slot not in wanted or event.start <= now or event.start - lead > now + horizon:
+            continue
+        occurrence = Occurrence(slot, event.display_title, event.start, event.day_precision, event.estimated)
+        found.setdefault(occurrence.key, occurrence)
+    return sorted(found.values(), key=lambda item: (item.start, item.title))
+
+
+@dataclass(frozen=True)
+class PlannedPing:
+    """One reminder to write: the events starting at ``start``."""
+
+    start: datetime
+    reminder_time: datetime
+    occurrences: tuple[Occurrence, ...]
+    message: str
+
+    @property
+    def keys(self) -> list[str]:
+        return [occurrence.key for occurrence in self.occurrences]
+
+
+def ping_message(occurrences: Sequence[Occurrence], time_zone: str) -> str:
+    """The text under the mention. The clock is the server's; ``<t:…:R>`` counts down in
+    each reader's Discord."""
+    start = occurrences[0].start
+    zone = _zone(time_zone)
+    clock = start.astimezone(zone).strftime("%H:%M")
+    names = []
+    for occurrence in occurrences:
+        name = occurrence.title
+        if occurrence.estimated:
+            name += " (est.)"
+        if occurrence.day_precision:
+            name += " (the hour is not announced)"
+        names.append(name)
+    stamp = f"<t:{int(start.timestamp())}:R>"
+    if len(names) == 1:
+        return f"⏰ {names[0]} starts at {clock} ({time_zone}) · {stamp}"
+    return f"⏰ Starting at {clock} ({time_zone}): {', '.join(names)} · {stamp}"
+
+
+def plan_pings(
+    occurrences: Iterable[Occurrence], lead: timedelta, now: datetime, time_zone: str
+) -> list[PlannedPing]:
+    """Group occurrences by their start: one message per moment."""
+    by_start: dict[datetime, list[Occurrence]] = {}
+    for occurrence in occurrences:
+        by_start.setdefault(occurrence.start, []).append(occurrence)
+    planned = []
+    for start, group in sorted(by_start.items()):
+        group.sort(key=lambda item: item.title)
+        # A ping whose moment passed (a choice saved five minutes before a start) goes now.
+        when = max(start - lead, now)
+        planned.append(PlannedPing(start, when, tuple(group), ping_message(group, time_zone)))
+    return planned
+
+
+def _zone(time_zone: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(time_zone)
+    except Exception:
+        return ZoneInfo(DEFAULT_TIME_ZONE)
+
+
+# ------------------------------------------------------------------ who may save what
+
+
+@dataclass
+class PingCheck:
+    """The verdict on a choice before it is saved. ``code``/``message``: why it cannot be."""
+
+    code: Optional[str] = None
+    message: Optional[str] = None
+    targets: list[str] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
+    warnings: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.code is None
+
+
+def check_events(events: Any) -> Optional[str]:
+    """Why a list of event ids is not acceptable, or None."""
+    if not isinstance(events, (list, tuple)) or len(events) > MAX_EVENTS:
+        return f"Pick at most {MAX_EVENTS} events."
+    if any(not isinstance(slot, str) or not SLOT_PATTERN.fullmatch(slot) for slot in events):
+        return "Pick events from the calendar."
+    return None
+
+
+def check_ping_settings(
+    *,
+    permissions: Any,
+    guild: Any,
+    channel: Any,
+    me: Any,
+    role_id: Optional[int],
+    events: Any,
+    lead_minutes: Any,
+) -> PingCheck:
+    """One rule for ``/calendar`` and the web site, like ``/reminders``: the author must be
+    able to post in ``channel`` (``permissions`` are theirs there), and pings only what
+    they may mention; the bot must be able to post there too."""
+    if isinstance(lead_minutes, bool) or lead_minutes not in LEAD_CHOICES:
+        return PingCheck("invalid_lead", "Pick how many minutes before: " + ", ".join(map(str, LEAD_CHOICES)) + ".")
+    problem = check_events(events)
+    if problem:
+        return PingCheck("invalid_events", problem)
+    role = None
+    if role_id is not None:
+        role = find_role(guild, str(role_id))
+        if role is None or getattr(role, "is_default", lambda: False)():
+            return PingCheck("unknown_role", "Pick a role of this server.")
+    wanted = [str(role_id)] if role is not None else ["everyone"]
+    blocked, targets, dropped = author_targets(permissions, guild, wanted)
+    if blocked:
+        return PingCheck("cannot_post", "You can't post in this channel, so you can't have pings posted there.")
+    stop, bot_warning = bot_permission_problems(channel, me, targets)
+    if stop:
+        return PingCheck("bot_cannot_post", "The bot can't post in this channel.")
+    check = PingCheck(targets=targets, dropped=dropped)
+    if dropped:
+        check.warnings.append(
+            ("ping_dropped", "You can't mention that in this channel, so the pings are posted without a mention.")
+        )
+    if bot_warning or (role is not None and targets != [NO_PING] and not _bot_may_mention(channel, me, role)):
+        check.warnings.append(
+            ("bot_cannot_ping", "The bot may not mention that here: pings are posted without notifying anyone.")
+        )
+    return check
+
+
+def _bot_may_mention(channel: Any, me: Any, role: Any) -> bool:
+    if getattr(role, "mentionable", False) is True:
+        return True
+    permissions_for = getattr(channel, "permissions_for", None)
+    if me is None or not callable(permissions_for):
+        return True
+    try:
+        return getattr(permissions_for(me), "mention_everyone", True) is not False
+    except Exception:
+        return True
+
+
+def target_labels(targets: Iterable[str], role_names: dict[int, str] | None = None) -> list[str]:
+    """Whom the pings mention, for people: ``@everyone``, ``@Officers``; [] for nobody."""
+    labels = []
+    for target in targets:
+        lowered = str(target).casefold()
+        if lowered == NO_PING:
+            continue
+        if lowered in EVERYONE_NAMES:
+            labels.append("@everyone")
+        elif str(target).isdigit():
+            labels.append("@" + (role_names or {}).get(int(target), "deleted role"))
+        else:
+            labels.append(f"@{str(target).lstrip('@')}")
+    return labels
+
+
+# ------------------------------------------------------------------ the service
+
+
+class CalendarPingService:
+    """Stores the servers' choices and keeps their calendar reminders in step with them."""
+
+    def __init__(
+        self,
+        db_manager,
+        calendar_service,
+        *,
+        sync_every: timedelta = SYNC_EVERY,
+        horizon: timedelta = HORIZON,
+        clock: Optional[Callable[[], datetime]] = None,
+    ):
+        self._db = db_manager
+        self._calendar = calendar_service
+        self._sync_every = sync_every
+        self._horizon = horizon
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        # guild id -> (when its reminders were last written, what they were written from)
+        self._synced: dict[int, tuple[datetime, tuple]] = {}
+
+    def now(self) -> datetime:
+        return self._clock()
+
+    async def get(self, guild_id: int) -> Optional[PingSettings]:
+        async with self._db.session() as session:
+            row = (
+                await session.execute(select(CalendarPingSetting).where(CalendarPingSetting.guild_id == guild_id))
+            ).scalar_one_or_none()
+            return PingSettings.from_model(row) if row is not None else None
+
+    async def save(
+        self,
+        guild_id: int,
+        *,
+        channel_id: int,
+        lead_minutes: int,
+        role_id: Optional[int],
+        targets: Sequence[str],
+        events: Sequence[str],
+        user_id: Optional[int],
+    ) -> PingSettings:
+        """Store a checked choice (``check_ping_settings``) and write its reminders now.
+
+        ``events`` empty turns the pings off and keeps the rest for the next time.
+        """
+        events = list(dict.fromkeys(events))[:MAX_EVENTS]
+
+        async def operation(session) -> None:
+            row = (
+                await session.execute(
+                    select(CalendarPingSetting).where(CalendarPingSetting.guild_id == guild_id).with_for_update()
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                row = CalendarPingSetting(guild_id=guild_id)
+                session.add(row)
+            row.channel_id = channel_id
+            row.lead_minutes = lead_minutes
+            row.role_id = role_id
+            row.role_names_json = json.dumps(list(targets) or [NO_PING])
+            row.events_json = json.dumps(events)
+            row.created_by_user_id = user_id
+            row.updated_at = self.now()
+            await session.flush()
+
+        await run_db_operation(self._db, operation)
+        logger.info("Calendar pings of guild %s: %s events in channel %s", guild_id, len(events), channel_id)
+        await self.sync_guild(guild_id, force=True)
+        saved = await self.get(guild_id)
+        assert saved is not None
+        return saved
+
+    async def turn_off(self, guild_id: int) -> None:
+        settings = await self.get(guild_id)
+        if settings is None or not settings.enabled:
+            return
+        await self.save(
+            guild_id,
+            channel_id=settings.channel_id,
+            lead_minutes=settings.lead_minutes,
+            role_id=settings.role_id,
+            targets=settings.targets,
+            events=[],
+            user_id=settings.created_by_user_id,
+        )
+
+    async def calendar_for(self, guild_id: int) -> tuple[Optional[int], Optional[KingdomCalendar]]:
+        """The server's kingdom and its calendar (None when it cannot be loaded)."""
+        async with self._db.session() as session:
+            kingdom = (
+                await session.execute(
+                    select(GuildConfiguration.kingdom_id).where(GuildConfiguration.guild_id == guild_id)
+                )
+            ).scalar_one_or_none()
+        if kingdom is None:
+            return None, None
+        try:
+            return kingdom, await self._calendar.get_calendar(int(kingdom))
+        except CalendarError:
+            return kingdom, None
+
+    async def upcoming(self, guild_id: int, limit: int = 5) -> list[ScheduledReminder]:
+        """The server's next calendar reminders, as the scheduler will post them."""
+        now = self.now()
+        async with self._db.session() as session:
+            rows = await session.execute(
+                select(ScheduledReminder)
+                .where(
+                    ScheduledReminder.guild_id == guild_id,
+                    ScheduledReminder.calendar_events.is_not(None),
+                    ScheduledReminder.is_active.is_(True),
+                    or_(ScheduledReminder.expires_at.is_(None), ScheduledReminder.expires_at > now),
+                )
+                .order_by(ScheduledReminder.reminder_time)
+                .limit(limit)
+            )
+            return list(rows.scalars())
+
+    # --- the feeder ---------------------------------------------------------------------
+
+    async def sync(self, now: Optional[datetime] = None) -> int:
+        """Write the calendar reminders of every server that is due; returns how many servers.
+
+        Registered with ``EventSchedulerService.add_feeder``, so it runs at the start of each
+        scheduler pass. A server is written again every ``SYNC_EVERY``, and at once when its
+        choice, kingdom or timezone changed (from Discord or the site: read from the table).
+        """
+        now = now or self.now()
+        async with self._db.session() as session:
+            rows = await session.execute(
+                select(
+                    CalendarPingSetting.guild_id,
+                    CalendarPingSetting.updated_at,
+                    GuildConfiguration.kingdom_id,
+                    GuildConfiguration.time_zone,
+                ).outerjoin(GuildConfiguration, GuildConfiguration.guild_id == CalendarPingSetting.guild_id)
+            )
+            states = {int(row.guild_id): (_utc(row.updated_at), row.kingdom_id, row.time_zone) for row in rows}
+        synced = 0
+        for guild_id, state in states.items():
+            last = self._synced.get(guild_id)
+            if last is not None and last[1] == state and now - last[0] < self._sync_every:
+                continue
+            try:
+                if await self.sync_guild(guild_id, now=now):
+                    synced += 1
+            except Exception:
+                logger.exception("Could not write the calendar pings of guild %s", guild_id)
+        return synced
+
+    async def sync_guild(self, guild_id: int, *, now: Optional[datetime] = None, force: bool = False) -> bool:
+        """Make the server's calendar reminders match its choice. False when the calendar
+        could not be read (its reminders are left as they are and tried again next pass)."""
+        now = now or self.now()
+        async with self._db.session() as session:
+            row = (
+                await session.execute(select(CalendarPingSetting).where(CalendarPingSetting.guild_id == guild_id))
+            ).scalar_one_or_none()
+            config = (
+                await session.execute(select(GuildConfiguration).where(GuildConfiguration.guild_id == guild_id))
+            ).scalar_one_or_none()
+        settings = PingSettings.from_model(row) if row is not None else None
+        kingdom = getattr(config, "kingdom_id", None)
+        time_zone = canonical_time_zone(getattr(config, "time_zone", None)) or DEFAULT_TIME_ZONE
+        state = (settings.updated_at if settings else None, kingdom, getattr(config, "time_zone", None))
+
+        occurrences: list[Occurrence] = []
+        if settings is not None and settings.enabled and kingdom is not None:
+            try:
+                calendar = await self._calendar.get_calendar(int(kingdom))
+            except CalendarError as error:
+                logger.info("Calendar pings of guild %s wait for the calendar: %s", guild_id, error)
+                return False
+            # Filtered inside the transaction, against what was sent already.
+            occurrences = upcoming_occurrences(calendar, settings.events, now, settings.lead, self._horizon)
+        await run_db_operation(
+            self._db, lambda session: self._write(session, guild_id, settings, occurrences, time_zone, now)
+        )
+        self._synced[guild_id] = (now, state)
+        return True
+
+    async def _write(
+        self,
+        session,
+        guild_id: int,
+        settings: Optional[PingSettings],
+        occurrences: list[Occurrence],
+        time_zone: str,
+        now: datetime,
+    ) -> None:
+        calendar_rows = ScheduledReminder.calendar_events.is_not(None)
+        rows = list(
+            (
+                await session.execute(
+                    select(ScheduledReminder)
+                    .where(
+                        ScheduledReminder.guild_id == guild_id,
+                        calendar_rows,
+                        or_(ScheduledReminder.expires_at.is_(None), ScheduledReminder.expires_at > now),
+                    )
+                    .with_for_update()
+                )
+            ).scalars()
+        )
+        # Announced already, or on its way: never written again.
+        settled: set[str] = set()
+        waiting: list[ScheduledReminder] = []
+        for row in rows:
+            keys = _json_list(row.calendar_events)
+            if not row.is_active or _utc(row.reminder_time) <= now:
+                settled.update(keys)
+            else:
+                waiting.append(row)
+
+        wanted = [occurrence for occurrence in occurrences if occurrence.key not in settled]
+        planned = plan_pings(wanted, settings.lead, now, time_zone) if settings is not None else []
+        role_names = await self._targets_with_names(session, guild_id, settings.targets) if settings else []
+
+        by_start = {}
+        for row in waiting:
+            start = _utc(row.expires_at)
+            if start in by_start:
+                # Two waiting reminders for one moment (an older bot): keep one.
+                await session.delete(row)
+            else:
+                by_start[start] = row
+        for ping in planned:
+            values = {
+                "channel_id": settings.channel_id,
+                "reminder_time": ping.reminder_time,
+                "role_names_json": json.dumps(role_names),
+                "message": ping.message,
+                "calendar_events": json.dumps(ping.keys),
+                "expires_at": ping.start,
+            }
+            row = by_start.pop(ping.start, None)
+            if row is None:
+                session.add(
+                    ScheduledReminder(
+                        guild_id=guild_id,
+                        repeat_every_days=None,
+                        is_active=True,
+                        created_by_user_id=settings.created_by_user_id,
+                        **values,
+                    )
+                )
+                continue
+            for name, value in values.items():
+                current = getattr(row, name)
+                if name in ("reminder_time", "expires_at"):
+                    current = _utc(current)
+                if current != value:
+                    setattr(row, name, value)
+        # Waiting reminders nobody wants any more (an event taken off, pings turned off).
+        for row in by_start.values():
+            await session.delete(row)
+        await session.execute(
+            delete(ScheduledReminder).where(
+                ScheduledReminder.guild_id == guild_id,
+                calendar_rows,
+                ScheduledReminder.is_active.is_(False),
+                ScheduledReminder.reminder_time < now - KEEP_FINISHED,
+            )
+        )
+        await session.flush()
+
+    @staticmethod
+    async def _targets_with_names(session, guild_id: int, targets: Sequence[str]) -> list[str]:
+        """Role ids as the role's name now: what ``/reminders`` and the site show. A role the
+        bot has not recorded keeps its id, which the delivery still finds."""
+        ids = [int(target) for target in targets if str(target).isdigit()]
+        names: dict[int, str] = {}
+        if ids:
+            rows = await session.execute(
+                select(DiscordRole.role_id, DiscordRole.name).where(
+                    and_(DiscordRole.guild_id == guild_id, DiscordRole.role_id.in_(ids))
+                )
+            )
+            names = {int(row.role_id): row.name for row in rows}
+        def stored(target: str) -> str:
+            if not str(target).isdigit():
+                return str(target)
+            name = names.get(int(target))
+            # A role called "everyone" or "nobody" must not turn into that target.
+            if not name or name.strip().casefold().lstrip("@") in {"everyone", "here", NO_PING}:
+                return str(target)
+            return name
+
+        return [stored(target) for target in targets]

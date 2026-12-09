@@ -153,6 +153,62 @@ in a server without a calendar channel is offered "Post the daily calendar here"
 
 The post time is the constant `DAILY_POST_TIME` in `handlers/calendar_handler.py`.
 
+## Event pings
+
+A manager picks calendar events (the KvK phases, Castle Battle and the other events
+kingshot.net lists), a channel, how early (5, 10, 15, 30 or 60 minutes) and optionally a role;
+before each start of those events the bot posts a ping there, such as
+`⏰ Castle Battle starts at 14:00 (Europe/Kyiv) · in 10 minutes`. Events that start at the same
+moment share one ping. Times are on the server's clock from `/settings`.
+
+Where:
+
+- **Discord**: the **🔔 Event pings** button on the `/calendar` panel (in a server). A manager
+  gets a private panel: the events (up to 25, war events first), the channel, the lead time,
+  the role, **Save** and **Turn off** (`handlers/calendar_pings.py`). Anyone else sees what is
+  set and the next pings, read-only. `/settings` was full (five rows of controls), and the
+  events are on the calendar, so the setting lives there; no new command was added.
+- **Site**: the Reminders page of a server (managers), section **Event pings**
+  (`web/src/pages/EventPings.tsx`, `GET`/`PUT /api/servers/{id}/calendar-pings`). Saving is
+  a `calendar_pings.save` job: the bot runs the same checks as the Discord panel.
+
+How (`services/calendar_ping_service.py`):
+
+- The setting is one row per server in `calendar_ping_settings` (channel, lead, role id and
+  name, the chosen event slots, who set it). An event slot is the event's key, with the
+  phase for events with several phases (`<key>:<phase>`), so the choice survives from week
+  to week.
+- **The pings are ordinary reminders.** `CalendarPingService.sync` is registered as a
+  *feeder* of `EventSchedulerService` (`add_feeder`): the scheduler calls it at the start of
+  each `claim_due_events`, before it picks what is due. It writes a one-time row in
+  `scheduled_reminders` for each start within the next 24 hours; the existing loop posts it,
+  with the same delivery, retry, `@everyone` and channel rules as any reminder. There is no
+  second loop. A server is re-synced when its setting, kingdom or timezone changed, and
+  otherwise every 5 minutes; the feeder has 30 seconds and its failure never stops the
+  scheduler.
+- **Never twice, also across restarts.** Each row records the occurrences it covers in
+  `scheduled_reminders.calendar_events` (`"<slot>@<start, UTC>"`). A row that was sent,
+  cancelled, or is due now is never rewritten or written again, so a restart, a re-sync or a
+  changed calendar cannot post an occurrence again. Rows still waiting follow the calendar
+  (a moved start moves the ping, an event no longer chosen loses its ping).
+- **Never late.** `scheduled_reminders.expires_at` is the event's start: a ping the bot could
+  not post before that (the bot was down) is marked missed instead of posted. Starts that
+  are already past are never written.
+- **Who may ping whom.** Saving checks, as for `/reminders`, that the manager may post in
+  the channel and that the bot can; the role (or `@everyone` when no role is picked) is
+  kept only when the manager may mention it there, otherwise the pings go without a mention
+  and the panel says so. The role is stored by name and refreshed on every sync, so a
+  renamed role keeps working.
+- A manager can cancel one ping in `/reminders` or on the site; it stays cancelled. Editing a
+  single ping on the site is refused (`409 calendar_ping`): change the setting instead.
+- **Turn off** keeps the channel, lead and role for next time and deletes the pings still
+  waiting. Sent and cancelled pings are deleted after 30 days.
+- Migration `20261209120000` adds the table and the two columns.
+
+Limits: a calendar ping edited in Discord's `/reminders` form is overwritten by the next sync
+(on the site the edit is refused); two roles with the same name are ambiguous; events that
+kingshot.net does not publish cannot be picked.
+
 ## Chat tool
 
 `get_event_calendar` (`services/chat_tools.py`) lets a direct mention answer questions such as
@@ -169,3 +225,8 @@ given in the question.
   400 × 300. They have not been checked inside a real Discord client.
 - Checked against the live API for kingdom 795 on 2026-11-11: the Today view listed the same
   running events as the site's "Running now" block.
+- Event pings: `tests/test_calendar_ping_service.py` (planning, grouping, the feeder, no
+  second ping after a restart or a cancel, no late ping, permissions),
+  `tests/test_calendar_pings_panel.py` (the Discord panel) and the `calendar_pings.save`
+  cases in `tests/test_game_site_jobs.py` and `tests/test_api_game_data.py`. They have not
+  been tried in a real Discord server.

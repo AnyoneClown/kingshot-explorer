@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { CommandUse, DayCount } from "../types";
 import { commandLabel, lastDays, longDay, num, shortDay } from "../format";
@@ -174,18 +174,137 @@ export function RedemptionLegend() {
 
 /** How often each command ran: one hue, longest first, the number beside every bar. */
 export function CommandBars({ commands }: { commands: CommandUse[] }) {
-  const top = Math.max(...commands.map((entry) => entry.uses), 1);
+  return <ValueBars rows={commands.map((entry) => ({ key: entry.command, label: commandLabel(entry.command), value: entry.uses, text: num(entry.uses) }))} />;
+}
+
+export interface BarRow {
+  key: string;
+  label: ReactNode;
+  value: number;
+  /** The number as shown beside the bar. */
+  text: string;
+  /** Another hue for this bar (a CSS colour), e.g. the server's own kingdom. */
+  color?: string;
+}
+
+/** Horizontal bars in one hue, the number beside every bar (rankings, a comparison). */
+export function ValueBars({ rows }: { rows: BarRow[] }) {
+  const top = Math.max(...rows.map((row) => row.value), 1);
   return (
     <div className="hbars">
-      {commands.map((entry) => (
-        <div key={entry.command} style={{ display: "contents" }}>
-          <span>{commandLabel(entry.command)}</span>
-          <span className="track" title={`${commandLabel(entry.command)}: ${num(entry.uses)}`}>
-            <i style={{ width: `${(entry.uses / top) * 100}%` }} />
+      {rows.map((row) => (
+        <div key={row.key} style={{ display: "contents" }}>
+          <span>{row.label}</span>
+          <span className="track" title={row.text}>
+            <i style={{ width: `${(Math.max(row.value, 0) / top) * 100}%`, ...(row.color ? { background: row.color } : {}) }} />
           </span>
-          <span className="value">{num(entry.uses)}</span>
+          <span className="value">{row.text}</span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** A value on a day; null where it is not known. */
+export interface DayValue {
+  day: string;
+  value: number | null;
+}
+
+/**
+ * A line over the days the values were seen (gaps are bridged: the bot saw the account on
+ * those days only), with the value of each day on hover and as a table.
+ */
+export function DailyLine({ points, label, format, describe }: { points: DayValue[]; label: string; format: (value: number) => string; describe?: (point: DayValue) => ReactNode }) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const known = useMemo(() => points.filter((point): point is { day: string; value: number } => point.value !== null), [points]);
+
+  if (known.length === 0) return null;
+  const low = Math.min(...known.map((point) => point.value));
+  const high = Math.max(...known.map((point) => point.value));
+  // A flat line sits in the middle; otherwise the scale starts near the lowest value, so growth is visible.
+  const spread = high - low || Math.max(high * 0.1, 1);
+  const bottom = Math.max(low - spread * 0.15, 0);
+  const top = high + spread * 0.15;
+  const height = 180;
+  const plotWidth = Math.max(width - LEFT - 8, 0);
+  const plotHeight = height - TOP - BOTTOM;
+  const first = Date.parse(`${known[0].day}T00:00:00Z`);
+  const last = Date.parse(`${known[known.length - 1].day}T00:00:00Z`);
+  const span = Math.max(last - first, 1);
+  const x = (day: string) => LEFT + (known.length === 1 ? plotWidth / 2 : ((Date.parse(`${day}T00:00:00Z`) - first) / span) * plotWidth);
+  const y = (value: number) => TOP + plotHeight - ((value - bottom) / (top - bottom)) * plotHeight;
+  const path = known.map((point, index) => `${index ? "L" : "M"}${x(point.day).toFixed(1)},${y(point.value).toFixed(1)}`).join("");
+  const hovered = hover === null ? null : known[hover];
+  const labels = known.length <= 2 ? known : [known[0], known[Math.floor(known.length / 2)], known[known.length - 1]];
+
+  return (
+    <div className="chart" ref={ref}>
+      {width > 0 && (
+        <svg height={height} role="img" aria-label={label} onMouseLeave={() => setHover(null)}>
+          {[0, 0.5, 1].map((fraction) => {
+            const value = bottom + (top - bottom) * fraction;
+            return (
+              <g key={fraction}>
+                <line className="grid" x1={LEFT} x2={width} y1={y(value)} y2={y(value)} />
+                <text className="axis" x={LEFT - 8} y={y(value) + 4} textAnchor="end">
+                  {format(value)}
+                </text>
+              </g>
+            );
+          })}
+          <path d={path} fill="none" stroke="var(--series-ok)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+          {known.map((point, index) => {
+            const left = index === 0 ? LEFT : (x(known[index - 1].day) + x(point.day)) / 2;
+            const right = index === known.length - 1 ? LEFT + plotWidth : (x(point.day) + x(known[index + 1].day)) / 2;
+            return (
+              <g key={point.day}>
+                <rect className={hover === index ? "band on" : "band"} x={left} y={TOP} width={Math.max(right - left, 1)} height={plotHeight} onMouseEnter={() => setHover(index)} />
+                {(hover === index || known.length <= 31) && (
+                  <circle cx={x(point.day)} cy={y(point.value)} r={hover === index ? 4.5 : 2.5} fill="var(--series-ok)" pointerEvents="none" />
+                )}
+              </g>
+            );
+          })}
+          {labels.map((point) => (
+            <text key={point.day} className="axis" x={x(point.day)} y={height - 6} textAnchor={known.length > 1 && point === known[0] ? "start" : point === known[known.length - 1] && known.length > 1 ? "end" : "middle"}>
+              {shortDay(point.day)}
+            </text>
+          ))}
+        </svg>
+      )}
+      {hovered && hover !== null && (
+        <div className="chart-tip" style={x(hovered.day) > width / 2 ? { right: width - x(hovered.day) + 12 } : { left: x(hovered.day) + 12 }}>
+          <strong>{longDay(hovered.day)}</strong>
+          <div>
+            <i style={{ background: "var(--series-ok)" }} />
+            {label} <b>{format(hovered.value)}</b>
+          </div>
+          {describe && <div>{describe(hovered)}</div>}
+        </div>
+      )}
+      <details className="as-table">
+        <summary>{t("Show as a table", "Показати таблицею")}</summary>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>{t("Day", "День")}</th>
+                <th className="num">{label}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...known].reverse().map((point) => (
+                <tr key={point.day}>
+                  <td>{longDay(point.day)}</td>
+                  <td className="num">{format(point.value)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 }

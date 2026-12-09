@@ -1,0 +1,138 @@
+"""/calendar → Event pings: anyone sees what the server is pinged about, a manager gets the controls."""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from handlers.calendar_handler import CalendarView
+from handlers.calendar_pings import PINGS_BUTTON_ID, CalendarPingView, open_ping_panel
+from services.calendar_ping_service import PingSettings
+from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
+from tests.test_calendar_handler import make_handler, make_interaction
+
+GUILD, CHANNEL, ROLE = 1234, 5678, 91
+NOW = datetime.now(timezone.utc)
+CALENDAR = KingdomCalendar(
+    kingdom=795, fetched_at=NOW, current_week=1,
+    events=(
+        CalendarEvent("castle-battle", "Castle Battle", "WAR", NOW + timedelta(hours=2), NOW + timedelta(hours=8)),
+        CalendarEvent("growth-pack", "Growth Pack", "PACK", NOW + timedelta(hours=2), NOW + timedelta(hours=8)),
+    ),
+)
+
+
+def perms(**changed):
+    return SimpleNamespace(**{"view_channel": True, "send_messages": True, "mention_everyone": True, **changed})
+
+
+class Channel:
+    def __init__(self, author=None):
+        self.id = CHANNEL
+        self.author = author or perms()
+
+    def permissions_for(self, member):
+        return perms() if member.id == 99 else self.author
+
+
+def guild(channel):
+    member = SimpleNamespace(id=1, roles=[])
+    return SimpleNamespace(
+        id=GUILD, roles=[SimpleNamespace(id=ROLE, name="Officers", mentionable=True, is_default=lambda: False)],
+        me=SimpleNamespace(id=99), get_channel={CHANNEL: channel}.get, get_member={1: member}.get,
+    )
+
+
+class Service:
+    def __init__(self, settings=None):
+        self.settings, self.saved = settings, []
+
+    def now(self):
+        return NOW
+
+    async def get(self, guild_id):
+        return self.settings
+
+    async def calendar_for(self, guild_id):
+        return 795, CALENDAR
+
+    async def upcoming(self, guild_id, limit=5):
+        return []
+
+    async def save(self, guild_id, **values):
+        self.saved.append(values)
+        self.settings = PingSettings(guild_id, values["channel_id"], values["lead_minutes"], values["role_id"],
+                                     tuple(values["targets"]), tuple(values["events"]))
+        return self.settings
+
+
+def access(manager=True):
+    return SimpleNamespace(
+        can_manage=AsyncMock(return_value=manager), require_manager=AsyncMock(return_value=manager),
+        is_banned=lambda user_id: False,
+    )
+
+
+def interaction(channel, user_id=1):
+    found = make_interaction(user_id=user_id, guild_id=GUILD)
+    found.guild = guild(channel)
+    found.channel_id = CHANNEL
+    found.data = {"custom_id": PINGS_BUTTON_ID}
+    found.response.edit_message = AsyncMock()
+    return found
+
+
+def test_the_calendar_offers_event_pings_in_a_server_to_anyone_who_presses():
+    async def check():
+        handler, _, _ = make_handler()
+        plain = CalendarView(handler, handler.service.calendar, author_id=1)
+        assert PINGS_BUTTON_ID not in [getattr(item, "custom_id", None) for item in plain.children]
+        view = CalendarView(handler, handler.service.calendar, author_id=1, pings=True)
+        assert PINGS_BUTTON_ID in [item.custom_id for item in view.children]
+        # Someone else's calendar: the button opens the pings, not a copy of the calendar.
+        stranger = interaction(Channel(), user_id=2)
+        assert await view.interaction_check(stranger) is True
+        stranger.followup.send.assert_not_awaited()
+
+    asyncio.run(check())
+
+
+def test_a_member_sees_the_pings_without_controls():
+    async def check():
+        service = Service(PingSettings(GUILD, CHANNEL, 10, None, ("everyone",), ("castle-battle",)))
+        pressed = interaction(Channel())
+        await open_ping_panel(pressed, service=service, access=access(manager=False))
+        sent = pressed.followup.send.call_args.kwargs
+        assert sent["ephemeral"] is True and "view" not in sent
+        assert "Castle Battle" in sent["embed"].description and "@everyone" in sent["embed"].description
+
+    asyncio.run(check())
+
+
+def test_a_manager_picks_events_and_saves_them_with_the_reminder_rules():
+    async def check():
+        service = Service()
+        pressed = interaction(Channel())
+        await open_ping_panel(pressed, service=service, access=access())
+        view = pressed.followup.send.call_args.kwargs["view"]
+        assert isinstance(view, CalendarPingView)
+        assert [option.value for option in view.event_select.options] == ["castle-battle"]  # no packs
+        assert [option.value for option in view.lead_select.options if option.default] == ["10"]
+        assert view.channel_id == CHANNEL  # where /calendar was used
+
+        view.events = ["castle-battle"]
+        await view._save(interaction(Channel()), list(view.events))
+        assert service.saved == [{"channel_id": CHANNEL, "lead_minutes": 10, "role_id": None, "targets": ["everyone"],
+                                  "events": ["castle-battle"], "user_id": 1}]
+
+        # Who may not post in the channel cannot have pings posted there.
+        closed = interaction(Channel(author=perms(send_messages=False)))
+        await view._save(closed, ["castle-battle"])
+        assert len(service.saved) == 1 and "can't post" in view.notes[0]
+
+        # Who may not ping @everyone saves pings without a mention, and is told.
+        quiet = interaction(Channel(author=perms(mention_everyone=False)))
+        await view._save(quiet, ["castle-battle"])
+        assert service.saved[-1]["targets"] == ["nobody"] and "without a mention" in view.notes[1]
+
+    asyncio.run(check())

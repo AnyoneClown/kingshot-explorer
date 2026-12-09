@@ -2,7 +2,8 @@
 
 A web site over the bot's data at `https://kingshot.anyoneclown.com`. Visitors sign in with
 Discord and see the Discord servers they share with the bot: in each, that server's
-gift-code accounts and what was redeemed for them, and nothing of any other server. It is
+gift-code accounts and what was redeemed for them, the game data of the server's kingdom
+(event calendar, KvK, rankings), and nothing of any other server. It is
 the first step of splitting the repository into one backend with several clients:
 
 - `api/` — the backend's HTTP side: a FastAPI application over the same `db/` models and
@@ -60,6 +61,9 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 | Search | This server's accounts and the codes | The same | Global search also finds Discord users and servers |
 | The server's settings (what `/settings` changes) | Nothing (403) | Read them with the server's channels and roles to choose from; change them. The manager role only with Discord's **Manage Server** or **Administrator** | The same, the manager role included |
 | The server's reminders | Nothing (403) | List and detail of every channel's reminders; create, edit, cancel | The same |
+| The server's game data: event calendar, KvK record and comparison, rankings (what `/calendar`, `/kvk`, `/leaderboard` show) | Read, for the server's kingdom (rankings also of all kingdoms, a comparison with any kingdom) | The same | The same |
+| An account's power history | In the account's detail, as the account itself | The same | The same |
+| The server's event pings (`/calendar` → **Event pings**) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
 | Alliance import (`/giftadmin import`) | Nothing (403) | A kingdom's alliances, and the import of one onto the server's list | The same |
 | Running a known code again | Nothing (403) | Once an hour per code and server; for this server's accounts. A server's hour is its own: it neither waits for another server nor sees when another ran the code | Any time; for every server's accounts |
 | Everything across servers: global overview, all accounts, Discord users, servers with their settings, channels and roles, reminders (and cancelling one), the translation log | Nothing (403) | Nothing (403) | Yes |
@@ -83,6 +87,9 @@ Why these lines:
   channels the manager cannot see in Discord (see "Known limitations"): reading is by
   role, while creating, changing and cancelling ask the bot what the manager may do in
   that channel.
+- Game data is the game's own, public information that `/calendar`, `/kvk` and
+  `/leaderboard` show anyone in Discord, so every member sees their kingdom's. Event pings
+  post in a channel and may mention a role, so they are the manager's, as reminders are.
 - A holder of the manager role manages the bot but cannot hand that power to another role:
   the manager role is changed only by someone with **Manage Server** itself, on the site
   as in `/settings`.
@@ -274,6 +281,8 @@ Rules:
   | `alliances.list` | Managers | `GiftAlliancesMixin.look_up_alliances`: the alliance list behind the autocomplete of `/giftadmin import` | 90 s |
   | `alliances.import` | Managers | `GiftAlliancesMixin.import_alliance`, the import of `/giftadmin import` | 10 min |
   | `codes.rerun` | Managers | `GiftMembersMixin.request_rerun`: a manager's `/giftadmin redeem` with a code the bot has | 1 min |
+  | `game.refresh` | Server people, by opening a game page whose copy is missing or old ("Game data on the site") | `handlers/game_site_jobs.py`: the calls of `/calendar`, `/kvk` and `/leaderboard` (`KingshotCalendarService`, `KVKService`, `LeaderboardService`), saved by `services/game_snapshots.py` | 1 min |
+  | `calendar_pings.save` | Managers | `services/calendar_ping_service.py` (`check_ping_settings`, `CalendarPingService.save`), as **Save** and **Turn off** in `/calendar` → Event pings | 1 min |
 - **The bot checks the visitor again, live.** The API checked the role from the database;
   the job function asks Discord's own member list: someone who left the server since gets
   `not_member`, a banned account `forbidden`, and manager rights come from
@@ -283,7 +292,7 @@ Rules:
   role), and their permissions in a reminder's channel (to create, change or cancel it).
 - **A manager's job is read by a manager.** `GET …/jobs/{jobId}` answers the visitor who
   asked for the job. For the manager kinds (`MANAGER_KINDS` in `services/site_jobs.py`:
-  all but `players.add` and `codes.catch_up`) the visitor must also still manage the
+  all but `players.add`, `codes.catch_up` and `game.refresh`) the visitor must also still manage the
   server, or be an owner: someone demoted since gets the 403 of the address that queued
   it, so a result with the server's settings, alliance or reminder is not read after the
   role is gone.
@@ -341,6 +350,48 @@ same functions; a rule changed there changes for the site too.
 A new feature of this kind is a job kind in `handlers/site_jobs.py` and an address under
 `/api/servers/{id}` with the role check that is already there.
 
+## Game data on the site
+
+The **Calendar**, **KvK** and **Rankings** pages of a server (`web/src/pages/Calendar.tsx`,
+`Kvk.tsx`, `Leaderboard.tsx`; any member) show what `/calendar`, `/kvk` and `/leaderboard`
+show in Discord, for the server's kingdom from `/settings`. The site still never asks the
+game:
+
+- The bot saves each copy as JSON in `game_data_snapshots` (`services/game_snapshots.py`),
+  one row per key: `calendar:<kingdom>`, `kvk:<kingdom>`, `kvk-compare:<kingdom>:<opponent>`,
+  `leaderboard:<board>:<kingdom>|all`.
+- `GET …/calendar` (and the others) answers with the copy there is. When there is none, or
+  it is older than its time (calendar 10 minutes, KvK and a comparison 30, a ranking 5), the
+  API queues a `game.refresh` job and answers `refreshing: true`; the page shows the old copy
+  meanwhile and asks again every 3 seconds, for a minute at most. While a job for the same
+  copy is open, no second one is queued, so many visitors cost one request to the game.
+- A failed fetch is saved too (`error`: `unavailable`, `not_tracked`, `empty`) and keeps the
+  last good copy. For 60 seconds after a failure the API serves that answer without asking
+  the bot again, so a source that is down is not hammered.
+- The bot's job checks the visitor again (still a member of the server) and that the
+  kingdom is the server's own (`other_kingdom`); a ranking of all kingdoms and a comparison
+  with any other kingdom are allowed.
+- A copy that nobody asked for in 7 days is deleted when the bot saves another.
+- These jobs count against a visitor's 3 open jobs and the 20 in all; when one is refused
+  the answer carries `error: "busy"` and the page offers to try again.
+- Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
+
+**Power history.** Whenever the bot fetches a player's profile anyway
+(`KingshotDataService.get_player` and `get_player_by_fid`: `/player`, adding an account, an
+alliance import, a redemption's lookup, the photo check), an observer hands it to
+`services/player_history_service.py`, which keeps one row per player and UTC day in
+`player_snapshots`: power, Town Center level and kingdom. There is no extra request to the
+game. The first profile of a day is kept; rows older than a year are deleted for that player
+when a new one is written. The account's detail (`PlayerDetail.growth`) carries its days,
+and the drawer of an account draws them as a line (`DailyLine` in
+`web/src/components/charts.tsx`). The `/player` card shows "+X power in N days", measured from
+the oldest day within the last 7.
+
+**Event pings** are set on the Reminders page (managers) and in `/calendar` → Event pings;
+see [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the
+reminders list with `fromCalendar: true` and can be cancelled one by one there; editing one
+answers `409 calendar_ping`.
+
 ## Layout
 
 | File | Role |
@@ -358,6 +409,10 @@ A new feature of this kind is a job kind in `handlers/site_jobs.py` and an addre
 | `services/player_enrollment_service.py` | Adding accounts by Governor ID, for the Discord button and the site's job |
 | `services/server_settings.py` | Changing a server's settings: one set of rules for `/settings` and the site |
 | `services/reminder_rules.py` | What a reminder may be and who may save it where: for `/reminders` and the site |
+| `services/game_snapshots.py`, `handlers/game_site_jobs.py` | Copies of game data for the site, and the `game.refresh` and `calendar_pings.save` jobs |
+| `services/calendar_ping_service.py`, `handlers/calendar_pings.py` | Event pings: the rules and the feeder of the reminder scheduler; the Discord panel |
+| `services/player_history_service.py` | One power snapshot per player and day, and the growth line of `/player` |
+| `web/src/game.tsx` | The game pages' shared part: asking again while the bot fetches, the status line, the empty states |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
 | `web/src/i18n.ts` | The two languages of the page: which one is active, `t(en, uk)`, the switch |
 | `web/src/` | Pages, components, styles; `components/SignIn.tsx` is the page before sign-in |
@@ -581,7 +636,7 @@ third-party requests).
 
 | Task | Command |
 |---|---|
-| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py tests/test_api_servers.py tests/test_api_manager.py tests/test_site_jobs.py tests/test_site_manager_jobs.py tests/test_server_settings.py tests/test_server_membership.py` |
+| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py tests/test_api_servers.py tests/test_api_manager.py tests/test_site_jobs.py tests/test_site_manager_jobs.py tests/test_server_settings.py tests/test_server_membership.py tests/test_api_game_data.py tests/test_game_site_jobs.py` |
 | Type-check and build the site | `npm run build --prefix web` |
 | Build the image (bot + site) | `docker compose build web` |
 
@@ -680,9 +735,9 @@ present and may be null.
 | 404 | A picture the bot has not downloaded | `{"error": "No picture"}` |
 | 405 | An unknown address with a method other than GET | `{"error": "Method not allowed"}` |
 | 409 | `POST /api/players/move`: the server has no room | `{"error": "...", "room": <number>}` |
-| 409 | A manager's change that cannot be made now: a reminder that is no longer active, a code re-run inside the hour | `{"error": "...", "code": "reminder_gone" \| "too_soon"}` (`too_soon` with `nextRerunAt`) |
+| 409 | A manager's change that cannot be made now: a reminder that is no longer active, a code re-run inside the hour, an edit of an event ping | `{"error": "...", "code": "reminder_gone" \| "too_soon" \| "calendar_ping"}` (`too_soon` with `nextRerunAt`) |
 | 422 | A body or parameter of the wrong shape | `{"error": "The request is not valid."}` |
-| 422 | A settings or reminder form with a wrong value | `{"error": "...", "code": "<code>"}`, for settings also `problems` (see the managers' part) |
+| 422 | A settings, reminder or event-ping form with a wrong value; a wrong kingdom or ranking on a game page | `{"error": "...", "code": "<code>"}`, for settings also `problems` (see the managers' part) |
 | 429 | Too many requests (60 at once, then 2 a second) | `{"error": "Too many requests. Wait a few seconds."}`, header `Retry-After: <seconds>` |
 | 429 | Too many jobs waiting (`POST …/players` and every manager address that answers 202) | `{"error": "...", "code": "too_many_own" \| "too_many"}`, header `Retry-After: 15` |
 | 503 | The database did not answer | `{"error": "The database did not answer. Try again in a moment."}` |
@@ -742,7 +797,9 @@ PlayerList {
   servers: { id: string | null, name: string | null, players: number }[],  // only in GET /api/players; else []
   server: ServerRef | null    // only in GET /api/servers/{id}/players: the server and the visitor's role in it now
 }
-PlayerDetail   { player: PlayerRow, ok: number, failed: number, redemptions: RedemptionRow[] }   // newest 60
+PlayerDetail   { player: PlayerRow, ok: number, failed: number, redemptions: RedemptionRow[],   // newest 60
+                 growth: GrowthPoint[] }   // the days the bot saw the account, oldest first, at most a year
+GrowthPoint    { day: string, power: number | null, townCenter: number | null }   // a UTC day; Town Center as a number (31 = 30-1)
 CodeDetail     { code: CodeRow,
                  errors: { errorCode: string | null, count: number, sample: string | null }[],
                  announcements: { channelId: string, channelName: string | null, guildId: string | null,
@@ -808,7 +865,11 @@ For the server's people. `{serverId}` is `ServerRef.id`.
 | `GET …/codes/{code}` | Server people | `CodeDetail`; 404 for an unknown code. `announcements`: this server's channels for a manager or owner, `[]` for a member |
 | `GET …/redemptions` | Server people | `RedemptionList`: redemptions for the accounts that belong to this server now |
 | `GET …/search?q=` | Server people | `SearchResults`: up to 8 of this server's accounts and 5 codes; `users` and `guilds` are `[]`. A `q` under 2 characters answers all-empty |
-| `GET …/jobs/{jobId}` | Whoever asked for the job, or an owner | `JobView`; 404 for another visitor's job or a job of another server; `403 {"error": "Managers only"}` for a job of a manager kind (every kind but `players.add`) when the visitor no longer manages the server |
+| `GET …/jobs/{jobId}` | Whoever asked for the job, or an owner | `JobView`; 404 for another visitor's job or a job of another server; `403 {"error": "Managers only"}` for a job of a manager kind (every kind but `players.add` and `game.refresh`) when the visitor no longer manages the server |
+| `GET …/calendar` | Server people | `GameData` with `KingdomCalendar` (see "Game data" below) |
+| `GET …/kvk` | Server people | `GameData` with `KvkRecord` |
+| `GET …/kvk/{opponent}` | Server people | `GameData` with `KvkComparison`: the server's kingdom against `opponent`; `422` `invalid_kingdom` (not 1–99999), `same_kingdom` |
+| `GET …/leaderboard?board=&scope=` | Server people | `GameData` with `Ranking`, and `boards` to choose from. `board`: a type from `boards` (3, Personal Power, by default); `scope`: `kingdom` (default) or `all`; `422` `invalid_board` |
 
 ```ts
 ServerOverview {
@@ -893,6 +954,50 @@ A job stays `pending` until the bot's next poll (every 3 seconds) and `running` 
 works. While it is `pending` for long, the bot is probably restarting: the page may say so,
 and after 2 minutes the job fails by itself.
 
+**Game data.** The four game addresses answer at once with the copy the bot saved (see
+"Game data on the site"); the page does not read the `game.refresh` job, it asks the
+address again while `refreshing` is true.
+
+```ts
+GameData<Data> {
+  kingdom: number | null,      // the server's; null: none set, and data is null
+  timeZone: string,            // the server's clock
+  data: Data | null,           // the copy; null: none yet
+  fetchedAt: string | null,    // when the bot fetched it
+  refreshing: boolean,         // the bot is fetching a new copy: ask again in a few seconds
+  error: "unavailable" | "not_tracked" | "empty" | "busy" | null,   // the last try failed (data may still be the older copy)
+  boards: { type: number, name: string, alliance: boolean }[] | null   // /leaderboard only
+}
+KingdomCalendar {
+  kingdom: number, currentWeek: number, includesNextWeek: boolean,
+  kvk: CalendarStatus | null, transfer: CalendarStatus | null,
+  events: { key: string, slot: string, name: string, phase: string, title: string,
+            category: string,            // WAR, ALLIANCE, GROWTH, DEALS, SPECIAL, PACK
+            start: string, end: string,  // UTC; end exclusive
+            main: boolean, estimated: boolean, battle: boolean,
+            dayOnly: boolean }[]         // only the day is known, not the hour
+}
+CalendarStatus { kind: string, phase: string, phaseName: string, number: number | null, target: string | null }
+KvkRecord {
+  kingdom: number, matchCount: number, wins: number, losses: number, undecided: number,
+  winRate: number, prepWins: number, prepLosses: number, prepWinRate: number,   // rates in percent
+  attacks: number, defenses: number, castleCaptures: number, defensesHeld: number,
+  currentStreak: string,
+  history: { season: number | null, title: string | null, date: string | null, opponent: number | null,
+             side: string, prep: string, castle: string, castleCaptured: boolean }[]   // newest first, at most 50
+}
+KvkComparison {
+  kingdomA: KvkRecord, kingdomB: KvkRecord,   // history: at most 10 each
+  advantages: { [metric: string]: number | null },   // the kingdom ahead in each metric
+  score: { [kingdom: string]: number },
+  headToHead: { available: boolean, matches: KvkRecord["history"], winsA: number, winsB: number }
+}
+Ranking {
+  board: number, name: string, unit: string, alliance: boolean, kingdom: number | null,
+  entries: { rank: number, name: string, tag: string, text: string, value: number | null }[]   // the top 100
+}
+```
+
 ### A server's managers: settings, reminders, alliance import, running a code again
 
 Added on 2026-12-06 on top of the server addresses above. Nothing above changed, and
@@ -916,6 +1021,8 @@ owners**:
 | `POST …/reminders` | Body `NewReminder` → `202` and a `JobView` (kind `reminders.save`); `422` for a wrong form |
 | `PATCH …/reminders/{reminderId}` | Body `ReminderEdit` → `202` and a `JobView` (kind `reminders.save`); 404 not this server's; `409` when it is no longer active; `422` for a wrong form |
 | `POST …/reminders/{reminderId}/cancel` | No body → `202` and a `JobView` (kind `reminders.cancel`); 404 not this server's; `409` when it is no longer active |
+| `GET …/calendar-pings` | `CalendarPings`: the server's event pings and what to choose from |
+| `PUT …/calendar-pings` | Body `CalendarPingsChange` → `202` and a `JobView` (kind `calendar_pings.save`); `422` for a wrong form |
 | `POST …/alliances/lookup` | Body `{"kingdom": number}` → `202` and a `JobView` (kind `alliances.list`) |
 | `POST …/alliances/import` | Body `{"kingdom": number, "alliance": string}` → `202` and a `JobView` (kind `alliances.import`) |
 | `GET …/codes/{code}/rerun` | `RerunState`; 404 for a code the bot does not have |
@@ -1053,7 +1160,8 @@ ServerReminder {
   repeatEveryDays: number | null,
   isActive: boolean,
   createdBy: string | null, createdByName: string | null,
-  lastSentAt: string | null, lastError: string | null, createdAt: string
+  lastSentAt: string | null, lastError: string | null, createdAt: string,
+  fromCalendar: boolean          // an event ping: cancel it here, change the pings under Event pings
 }
 ServerReminders {
   timeZone: string,              // the server's; change it in the settings
@@ -1140,6 +1248,44 @@ channel: the code an edit gets there), `reminder_gone` (cancelled or finished be
 page's check and the bot's) or `channel_gone`. The bot's own permissions do not matter for
 a cancel. After `done`, read the list again: the reminder is there with `isActive: false`
 under `?state=all`.
+
+An event ping (`fromCalendar: true`) is cancelled like any reminder and stays cancelled;
+`PATCH` answers `409 {"code": "calendar_ping"}` for it.
+
+#### Event pings
+
+What `/calendar` → **Event pings** sets (docs/event-calendar.md, "Event pings").
+
+```ts
+CalendarPings {
+  kingdom: number | null,        // null: set the kingdom first (no choices then)
+  timeZone: string,
+  enabled: boolean,
+  events: string[],              // the chosen event slots
+  channelId: string | null, leadMinutes: number, roleId: string | null,   // null role: @everyone
+  pings: string[],               // whom the pings mention, as saved ("@everyone", "@Role"); []: nobody
+  choices: { slot: string, title: string, category: string, nextStart: string | null }[],
+  leadChoices: number[],         // 5, 10, 15, 30, 60
+  channels: ChannelRow[], roles: RoleRow[],
+  upcoming: ServerReminder[],    // the next 10 pings written
+  refreshing: boolean            // the calendar copy is being fetched: ask again for the choices
+}
+CalendarPingsChange {
+  channelId: string, leadMinutes: number, roleId?: string | null,
+  events: string[]               // up to 25 slots; [] turns the pings off
+}
+CalendarPingsResult {            // the job's result
+  saved: true, events: string[], channelId: string | null, leadMinutes: number, roleId: string | null,
+  pings: string[], warnings: { code: "ping_dropped" | "bot_cannot_ping", message: string }[]
+}
+```
+
+The API answers `422` with `invalid_lead`, `invalid_events`, `no_kingdom`,
+`unknown_channel` or `unknown_role` before a job is queued. Turning off (`events: []`)
+checks none of them: nothing is posted, and a deleted channel is a reason to turn off. The
+bot checks again, as for a reminder: the manager must be able to write in the channel
+(`cannot_post`), the bot too (`bot_cannot_post`); a role or `@everyone` the manager may not
+mention there is left out with the warning `ping_dropped`.
 
 #### Alliance import
 
@@ -1313,6 +1459,16 @@ Per kind, in addition:
 | | `wrong_alliance` | The data service answered with another alliance |
 | | `no_members` | The alliance has no readable member list |
 | `codes.rerun` | `unknown_code` | The bot does not have this code |
+| `game.refresh` | `invalid` | Not a copy the site asks for |
+| | `other_kingdom` | A calendar or KvK record of another kingdom than the server's (the server's kingdom changed meanwhile) |
+| `calendar_pings.save` | `no_kingdom` | The server has no kingdom |
+| | `channel_gone` | The channel is not in the server any more, or is a thread |
+| | `unknown_role` | Not a role id |
+| | `cannot_post`, `bot_cannot_post` | As for `reminders.save` |
+| | `invalid_lead`, `invalid_events` | The form's own checks, made again by the bot |
+
+A `game.refresh` whose source fails is `done`, not `failed`: the failure is saved with the
+copy (`error` in `GameData`).
 
 `codes.catch_up` is queued by the site for itself and never returned to a page.
 
@@ -1427,7 +1583,18 @@ names the file's version and the browser may keep the picture for 30 days.
   the next event that saves the whole server.
 - A job's progress is written at most once a second and only by the alliance import.
 - Members do not see reminders on the site (in Discord they see a channel's with
-  `/reminders`).
+  `/reminders`), nor the event pings' settings (in Discord they see them read-only under
+  `/calendar` → Event pings).
+- Game pages show copies: up to 10 minutes old for the calendar, 30 for KvK, 5 for a
+  ranking, and older while the source is down. A first visit waits for the bot (seconds;
+  the page gives up after a minute and offers to try again).
+- The power history starts with this release and has only the days the bot looked the
+  player up for some other reason: a player nobody looks up has no line, and the growth
+  shown is between the days seen, not exact daily values.
+- An event ping edited in Discord's `/reminders` form is rewritten by the next sync (at most
+  5 minutes); on the site the edit is refused. Two roles with the same name are ambiguous
+  for the pings. Events kingshot.net does not publish cannot be
+  pinged.
 - A member's or manager's access follows the bot's picture of Discord. Until the bot has
   run once with migration `20261206180000` and finished its first pass, `discord_members`
   is empty and only owners can sign in. While the bot is down, joins, leaves and role
@@ -1492,6 +1659,20 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 `/giftadmin roster` lists the accounts added in the server.
 
 ## Verification performed
+
+### Game pages, event pings, power history (2026-12-09)
+
+Everything below ran on SQLite. Migration `20261209120000` was run up, again, and down in
+a test, not against CockroachDB; neither the bot nor the API was started with the real
+settings, and no ping was posted in a real Discord server.
+
+- `uv run ruff check .` passes; `uv run pytest -q` passes in full (1,311 tests);
+  `BOT_THEME=classic` card tests pass (75); `npm ci && npm run build` in `web/` passes.
+- The Calendar, KvK (with a comparison), Rankings, Reminders (Event pings) pages and an
+  account's power line were looked at in a browser, in English and Ukrainian, against a
+  local API over SQLite with sample copies (no bot running, so a missing copy stays
+  "fetching").
+- The `/player` card's growth line was rendered and checked by eye.
 
 ### Fixes after an independent review (2026-12-06)
 

@@ -95,7 +95,7 @@ async function call(path: string, init: RequestInit): Promise<Response> {
 }
 
 /** A server's addresses that only its managers (and the bot's owners) may ask. */
-const MANAGERS_PATH = /^\/servers\/[^/]+\/(settings|reminders|alliances|jobs|codes\/[^/]+\/rerun)(\/|\?|$)/;
+const MANAGERS_PATH = /^\/servers\/[^/]+\/(settings|reminders|calendar-pings|alliances|jobs|codes\/[^/]+\/rerun)(\/|\?|$)/;
 const MANAGERS_ONLY = t("Only this server's managers can do this.", "Це можуть робити лише менеджери цього сервера.");
 const OWNERS_ONLY = t("Only the bot's owners can open this.", "Це відкрито лише власникам бота.");
 const DATABASE = t("The database didn't answer. Try again in a minute.", "База даних не відповіла. Спробуйте ще раз за хвилину.");
@@ -149,7 +149,7 @@ async function request<T>(path: string, signal: AbortSignal): Promise<T> {
  * Makes a change through `/api{path}` and returns the answer (nothing for a 204). The server
  * checks who may do it; a refusal is an `ApiError` with the status.
  */
-export async function send<T = void>(method: "PATCH" | "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
+export async function send<T = void>(method: "PATCH" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
   const response = await call(`/api${path}`, {
     method,
     headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
