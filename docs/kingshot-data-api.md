@@ -146,8 +146,9 @@ setup); no `TOO FREQUENT` and no errors. The same test from the Pi's bot contain
 player again and again: that limit is per player, not per address.
 
 Production before the pool (gift_code_redemptions): a full run of ~1120 players took
-~46 min of requests, plus the 15-minute wait before the pass that retries temporary
-failures (`AUTO_RETRY_AFTER_TRANSIENT_SECONDS`). A simulation of the real `run_bulk`
+~46 min of requests, plus the 15-minute wait (then; now 2 minutes first, growing to 15,
+`AUTO_RETRY_DELAYS_AFTER_TRANSIENT_SECONDS`) before the pass that retries temporary
+failures. A simulation of the real `run_bulk`
 and client pool (fake network and database: measured latencies, 10 players that always
 time out, 0.6% `TOO FREQUENT` answers; it gives 56 min for fixed batches without
 proxies, a little slower than production) for 1169 players:

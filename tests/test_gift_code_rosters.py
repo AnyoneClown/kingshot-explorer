@@ -2,6 +2,7 @@
 via the handler."""
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -1402,3 +1403,25 @@ async def test_re_run_times_that_limit_nothing_any_more_are_forgotten(db):
     assert await service.get_manager_rerun("OLD", GUILD) is None
     assert await service.get_manager_rerun("LATER", GUILD) is not None
     assert await service.get_manager_rerun("LATER", OTHER_GUILD) is None
+
+
+def test_retry_waits_grow_with_each_pass_and_outages_wait_longest():
+    delay = GiftCodeHandler._transient_retry_delay
+    assert [delay(passes, False) for passes in range(1, 7)] == [120, 300, 600, 900, 900, 900]
+    assert delay(1, True) == 900 and delay(0, True) == 900
+
+
+@pytest.mark.asyncio
+async def test_first_pass_with_a_few_temporary_failures_retries_within_minutes(db):
+    outage = {"success": False, "error_code": "API_ERROR", "message": "Service unavailable"}
+    handler = make_handler(db, responses={932: outage})
+    handler._redemption.REDEEM_RETRY_DELAY_SECONDS = 0
+    handler._redemption.REDEEM_RETRY_MAX_DELAY_SECONDS = 0
+    await register(handler, GUILD, MEMBER, "931", "932")
+    add_code(db, 8, "SOON")
+    code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]
+
+    before = time.monotonic()
+    assert await handler._run_auto_redemption(code_row) is False
+    retry_at = handler._auto_retry_after.get("soon") or handler._auto_retry_after.get("SOON")
+    assert before + 115 <= retry_at <= time.monotonic() + 120
