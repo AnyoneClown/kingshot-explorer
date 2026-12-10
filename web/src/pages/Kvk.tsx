@@ -121,17 +121,18 @@ export function KvkPage() {
               <Unavailable data={data} waitedTooLong={record.waitedTooLong} retry={record.reload} />
             )
           ) : (
-            <>
-              <Latest record={data.data} kingdom={data.kingdom} timeZone={data.timeZone} />
-              <Record record={data.data} />
-            </>
+            <Latest record={data.data} kingdom={data.kingdom} timeZone={data.timeZone} />
           )}
-          <Compare
-            kingdom={data.kingdom}
-            suggestion={data.data?.details?.opponent ?? data.data?.history[0]?.opponent ?? null}
-            opponent={vs}
-            onPick={(opponent) => setParams(opponent ? { vs: opponent } : {}, { replace: true })}
-          />
+          {/* The record and the comparison: one under the other, side by side on a wide screen. */}
+          <div className="kvk-lower">
+            {data.data && <Record record={data.data} />}
+            <Compare
+              kingdom={data.kingdom}
+              suggestion={data.data?.details?.opponent ?? data.data?.history[0]?.opponent ?? null}
+              opponent={vs}
+              onPick={(opponent) => setParams(opponent ? { vs: opponent } : {}, { replace: true })}
+            />
+          </div>
         </>
       )}
     </main>

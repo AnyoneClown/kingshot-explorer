@@ -9,6 +9,7 @@
 .page.kvk-page {
   --kvk-ours: var(--series-ok);
   --kvk-theirs: var(--control-line);
+  container: kvk / inline-size;
 }
 
 .kvk-page .kvk-note {
@@ -32,6 +33,50 @@
 /* One column of reading width: the match, the record and the comparison line up. */
 .kvk-page :is(.kvk-match, .kvk-record, .kvk-compare, .state) {
   max-width: 760px;
+}
+
+/* A wide screen gets two columns: the scoreboard across both, the preparation beside the
+   day's top players, and the record over every KvK beside the comparison. */
+@container kvk (min-width: 1080px) {
+  .kvk-page :is(.kvk-match, .kvk-lower) {
+    max-width: 1480px;
+  }
+
+  .kvk-page .kvk-match {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 64px;
+    align-items: start;
+  }
+
+  .kvk-page .kvk-match > :not(.kvk-prep, .kvk-tops),
+  .kvk-page .kvk-match:not(:has(> .kvk-prep)) > .kvk-tops {
+    grid-column: 1 / -1;
+  }
+
+  .kvk-page .kvk-kingdom {
+    font-size: 76px;
+  }
+
+  .kvk-page .kvk-verdict strong {
+    font-size: 48px;
+  }
+
+  .kvk-page .kvk-lower {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    column-gap: 64px;
+    align-items: start;
+  }
+
+  .kvk-page .kvk-lower > :is(.kvk-record, .kvk-compare) {
+    max-width: none;
+  }
+
+  .kvk-page .kvk-lower > :only-child {
+    grid-column: 1 / -1;
+    max-width: 760px;
+  }
 }
 
 .kvk-page .kvk-match-head h2 {
