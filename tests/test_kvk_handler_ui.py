@@ -383,3 +383,50 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
         message.edit.assert_awaited_once()
 
     asyncio.run(check())
+
+
+def test_history_shows_the_running_kvk_and_prep_points_from_the_data_api():
+    from datetime import datetime, timedelta, timezone
+
+    from services.kvk_tracker import KvkRecord
+
+    async def check():
+        now = datetime.now(timezone.utc)
+        start = now - timedelta(days=1, hours=6)  # preparation day 2
+        battle = start + timedelta(days=4, hours=10)
+        stages = [start - timedelta(days=3), start - timedelta(days=2), start - timedelta(days=1), start, battle,
+                  battle + timedelta(hours=12), battle + timedelta(days=3)]
+        record = KvkRecord(
+            kingdom=830, season=24, opponent=831, attack_side=831,
+            stage_times=[int(stamp.timestamp()) for stamp in stages],
+            prep={"points": 3_000_000_000, "opponentPoints": 2_000_000_000, "days": [
+                {"day": 1, "points": 2_000_000_000, "opponentPoints": 1_500_000_000, "leader": 830},
+                {"day": 2, "points": 1_000_000_000, "opponentPoints": 500_000_000, "leader": 830},
+            ]},
+            boards={"2": {"final": False, "entries": [
+                {"rank": 1, "uid": 7, "kingdom": 831, "score": 9_000_000},
+                {"rank": 2, "uid": 8, "kingdom": 830, "score": 8_000_000, "name": "Ann", "tag": "ABC"},
+            ]}},
+        )
+        history = [{"season_id": 21, "season_date": battle.date().isoformat(), "opponent": 831,
+                    "castleResult": "unknown", "prepResult": "unknown"}]
+        stats = {"history": history, "latestMatch": history[0], "matchCount": 1, "wins": 0, "losses": 0}
+        service = SimpleNamespace(get_kingdom_stats=AsyncMock(return_value={"success": True, "data": stats}))
+        details = SimpleNamespace(seasons=AsyncMock(return_value=[record]))
+        handler = KVKHandler(service, object(), details_service=details)
+        interaction = _interaction()
+        await handler._handle_kvk(interaction, 830)
+
+        details.seasons.assert_awaited_once_with(830)
+        embed = interaction.followup.send.call_args.kwargs["embed"]
+        field = next(field for field in embed.fields if field.name.startswith("⚔️ KvK now"))
+        assert field.name == "⚔️ KvK now · vs K831 · preparation day 2"
+        assert "🛡️ Defending" in field.value and f"<t:{int(battle.timestamp())}:f>" in field.value
+        assert "Preparation: **3B** vs 2B · ahead by 1B" in field.value
+        assert "Days won: 2 of 2" in field.value and "Day 2: 1B : 500M ✅" in field.value
+        assert "Top of day 2: [ABC]Ann 8M" in field.value
+        assert "Prep points: KingShot Data API" in embed.footer.text
+        # kingshot.net's row of the same KvK carries the points.
+        assert history[0]["prepPoints"] == 3_000_000_000
+
+    asyncio.run(check())

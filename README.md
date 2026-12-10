@@ -441,7 +441,15 @@ Additional commands are provided by translation, event, player info, KVK, and da
   levels above 30 as Truegold levels (`TG8`). An alliance that cannot be named shows
   its ID.
 - `/kvk [kingdom] [opponent]` is one command. With one kingdom it posts the history card
-  (castle and prep records, the streak, the last ten seasons) and nothing else. With an
+  (castle and prep records, the streak, the last ten seasons). Under it is a field for
+  the running, next or last KvK (up to 21 days after it ended), with:
+  - the sides and the battle time;
+  - both kingdoms' preparation points by day;
+  - the kingdom's first players on the last day.
+
+  History lines get the points too. These come from the KingShot Data API, which the
+  worker keeps for the servers' kingdoms (`docs/kingshot-data-api.md`, "KvK details").
+  With an
   opponent it posts the comparison card, the latest direct matchups and one button,
   **Prep dossier**, which posts a dossier for both kingdoms: castle holder and king
   history, top alliances, top players by power and kills, and KvK records. Sections that

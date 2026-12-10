@@ -67,6 +67,7 @@ from services.claude_chatbot_service import ClaudeChatbotService
 from services.discord_directory_service import DiscordDirectoryService
 from services.game_snapshots import SnapshotStore
 from services.kvk_dossier_service import KvKDossierService
+from services.kvk_tracker import KvkDetails
 from services.leaderboard_service import LeaderboardService
 from services.leases import connect as connect_redis
 from services.llm_client import (
@@ -346,6 +347,8 @@ class TranslatorBot:
             chat_model=config.nvidia_model,
             max_distance=config.kingshot_rag_max_distance,
         )
+        # Prep points and each prep day's top, kept by the worker (services/kvk_tracker.py).
+        self.kvk_details = KvkDetails(self.db_manager, self.kingshot_data_service)
         self.kvk_dossier_service = KvKDossierService(
             self.kingshot_data_service, self.kvk_service
         )
@@ -447,6 +450,7 @@ class TranslatorBot:
             self.bot,
             dossier_service=self.kvk_dossier_service,
             guild_configuration_service=self.guild_configuration_service,
+            details_service=self.kvk_details,
         )
         self.leaderboard_handler = LeaderboardHandler(
             self.leaderboard_service,
@@ -517,6 +521,7 @@ class TranslatorBot:
             store=SnapshotStore(self.db_manager),
             calendar_service=self.kingshot_calendar_service,
             kvk_service=self.kvk_service,
+            kvk_details=self.kvk_details,
             leaderboard_service=self.leaderboard_service,
             ping_service=self.calendar_ping_service,
             guild_configuration_service=self.guild_configuration_service,

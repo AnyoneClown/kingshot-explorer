@@ -519,6 +519,42 @@ export interface KvkMatch {
   prep: string; // win, loss, unknown
   castle: string;
   castleCaptured: boolean;
+  // Both sides' preparation points, where the KingShot Data API knew them.
+  prepPoints?: number | null;
+  opponentPrepPoints?: number | null;
+}
+
+export interface KvkPrepDay {
+  day: number;
+  points: number | null;
+  opponentPoints: number | null;
+  leader: number | null;
+}
+
+export interface KvkBoardEntry {
+  rank: number;
+  uid: number;
+  kingdom: number | null;
+  score: number | null;
+  name?: string;
+  tag?: string;
+}
+
+/** The newest KvK of the kingdom from the KingShot Data API (services/kvk_tracker.py). */
+export interface KvkDetails {
+  kingdom: number;
+  season: number;
+  opponent: number | null;
+  attackSide: number | null;
+  winner: number | null;
+  prepStart: string | null;
+  battleAt: string | null;
+  battleEnd: string | null;
+  endsAt: string | null;
+  prep: { points: number | null; opponentPoints: number | null; leader: number | null; margin: number | null; days: KvkPrepDay[] } | null;
+  prepObservedAt: string | null;
+  // The top of each preparation day ("1" to "5"); "final" once the day is over.
+  boards: Record<string, { capturedAt: string | null; final: boolean; entries: KvkBoardEntry[] }>;
 }
 
 export interface KvkRecord {
@@ -537,6 +573,7 @@ export interface KvkRecord {
   defensesHeld: number;
   currentStreak: string;
   history: KvkMatch[];
+  details?: KvkDetails | null;
 }
 
 export interface KvkComparison {

@@ -472,6 +472,67 @@ labels, and fallback to the KingShot board when the directory fails.
 
 - The **Prep dossier** button of a `/kvk` comparison uses `GET /v1/kingdoms/{kid}/castle?kvk=true&resolve=true` (retried once without `kvk` on a 500/502), kingdom board `1` through the ranked-alliance resolver, and boards `3`/`4` with `resolve=true&limit=5`, plus kingshot.net KvK history. A cold dossier costs about 4 Data API calls plus roughly 5 alliance-resolution calls per kingdom; results are cached 10 minutes (60 s when a section failed), concurrent requests share one load, and at most 3 Data API calls run at once. The button has a 2-per-minute per-user cooldown. `get_kingdom_kings` and `get_player_reigns` are available in the client but not used by the dossier, because the castle response already includes reign history.
 
+## KvK details
+
+Added 2026-12-10. The bot takes the full KvK history and its results from kingshot.net
+(`services/kvk_service.py`); this API adds what kingshot.net does not have:
+- both sides' preparation points per day and in total;
+- the times of all seven stages;
+- the personal top of each preparation day.
+
+The worker keeps them for every kingdom a server has set, in the table `kvk_seasons`
+(`services/kvk_tracker.py`, migration `20261210120000`).
+
+| Endpoint | What it gives | Login in the game |
+|---|---|---|
+| `GET /v1/kvk/matchups?kid=&season=` | Every pairing of a season on record (the newest season without `season`): the pair, `attack_side_kid`, `winner_kid` (often empty), `stage_ts`, and `prep` with `totals` and `per_stage` keyed by kingdom; `seasons` lists the seasons the API has (21–24 on 2026-12-10) | No: the API's ledger |
+| `GET /v1/kingdoms/{kid}/kvk?refresh=` | The kingdom's pairing this season | From the ledger while the event runs, otherwise (or with `refresh`) live |
+| `GET /v1/kingdoms/{kid}/kvk/prep?refresh=` | `points`, `opponent_points`, `per_stage` | As above; `prep` is absent outside the preparation days |
+| `GET /v1/kingdoms/{kid}/kvk/leaderboard?rtype=&limit=` | One board with both kingdoms' players: `rank`, `uid`, `kid`, `score`, no names | Always live; never kept by the API |
+
+How the fields map:
+
+- `stage_ts` holds seven times:
+  - indexes 0–2: matchmaking;
+  - index 3: preparation starts;
+  - index 4: castle battle starts;
+  - index 5: castle battle ends;
+  - index 6: the event ends.
+- `sub_stage_ts` holds when each of the five preparation days ends. Day 5 ends when the battle starts.
+- `rtype` 1–5 are the boards of preparation days 1–5. On 2026-12-09 they were still served after the event had ended. `rtype` 6 and 7 hold much larger scores and their meaning is unknown, so they are not used.
+- The API's season number is kingshot.net's plus three: API 24 is kingshot.net 21, the battle of 2026-12-05.
+  - The bot does not rely on that offset.
+  - It matches a kept season to a kingshot.net row by the day of the castle battle (±1 day) and the opponent.
+
+When the worker calls (one pass every 15 minutes; "live" means the call logs a character in):
+
+| Call | When |
+|---|---|
+| Ledger, the newest season | Every pass while the kingdom's KvK runs, otherwise every 6 hours |
+| Ledger, each older season | Once per worker start, for seasons not on record yet |
+| A new pairing (`/kvk`, live off-season) | Only while kingshot.net's calendar says KvK is in preparation or battle (hourly), or starts within 4 days (every 6 hours). Every 24 hours when the calendar cannot be read. Never otherwise. |
+| Preparation points (`/kvk/prep?refresh=true`, live) | During preparation, when the ledger's points are 2 hours old or more, at most every 2 hours |
+| The running day's top (`/kvk/leaderboard`, live) | During preparation, every 2 hours, kept as not final |
+| A finished day's top (live) | Once after the day ends; retried every 6 hours until it is kept, for at most 7 days after the event |
+| The result (`/kvk?refresh=true`, live) | Every 6 hours from the end of the battle until a day after the event, while the winner is unknown |
+
+What is kept:
+- A report that the API observed earlier than the one on record only fills empty fields. A missing value (the winner, the points) never clears one on record.
+- Boards keep the top 50. Each side's first 10 players are named through `/v1/players/{uid}`, with names cached in memory.
+
+Who reads it:
+- `/kvk` in Discord: under the history, a field for the running, next or last KvK (up to 21 days after it ended). It shows the sides, the battle time (Discord's own timestamp), preparation by day and the kingdom's first players on the last day with a board. History lines also get both sides' points.
+- The site's KvK page, the same, from the `kvk:<kingdom>` copy ([web.md](web.md#game-data-on-the-site)).
+- For a kingdom no server has set, the bot reads the ledger once (no login) and keeps the answer 10 minutes in memory.
+
+Verification (2026-12-10):
+- Mocked tests cover parsing both shapes of the points, keeping older reports from overwriting, each timing rule above, matching to kingshot.net and the `/kvk` field (`tests/test_kvk_tracker.py`, `tests/test_kvk_handler_ui.py`, `tests/test_kvk_seasons_migration.py`).
+- One pass against the real API for kingdom 830 on SQLite kept:
+  - seasons 21–24 with points per day;
+  - for season 24 against K914, the five day tops, 50 each, with names and alliance tags.
+- No live pairing call was made: the calendar said the next KvK starts on 2026-12-28.
+- Not verified: a pass during preparation against the real API (none ran on 2026-12-10), and how long day boards stay available after an event.
+
 ## Client Etiquette
 
 The API sits in front of a real game gateway session. Keep usage modest:

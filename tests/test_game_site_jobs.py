@@ -133,8 +133,9 @@ async def test_kvk_rankings_and_failures_are_saved(world):
     payload, _ = snapshot(world, f"kvk:{KINGDOM}")
     assert payload["wins"] == 1 and payload["history"] == [
         {"season": 7, "title": "KvK 7", "date": None, "opponent": 795, "side": "attacker", "prep": "win",
-         "castle": "win", "castleCaptured": True}
+         "castle": "win", "castleCaptured": True, "prepPoints": None, "opponentPrepPoints": None}
     ]
+    assert payload["details"] is None
 
     failed = await world.ask(GAME_REFRESH, MEMBER, {"what": "kvk-compare", "kingdom": KINGDOM, "opponent": 795})
     assert failed.status == DONE and failed.result["ok"] is False

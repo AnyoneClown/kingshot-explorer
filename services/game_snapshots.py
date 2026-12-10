@@ -9,7 +9,8 @@ then saves it here. The page shows the copy it has and asks again a few seconds 
 Copies are small JSON documents, one per ``key``:
 
 - ``calendar:<kingdom>``: the events of this and next week (``calendar_payload``);
-- ``kvk:<kingdom>``: a kingdom's KvK record and history (``kvk_payload``);
+- ``kvk:<kingdom>``: a kingdom's KvK record and history, with the preparation points and
+  the newest KvK's details the worker keeps (``kvk_payload``, ``services/kvk_tracker.py``);
 - ``kvk-compare:<kingdom>:<opponent>``: two kingdoms side by side (``compare_payload``);
 - ``leaderboard:<board>:<kingdom or all>``: the top 100 of a ranking (``board_payload``).
 
@@ -248,6 +249,9 @@ _MATCH_FIELDS = (
     ("prepResult", "prep"),
     ("castleResult", "castle"),
     ("castle_captured", "castleCaptured"),
+    # Both sides' preparation points, where the KingShot Data API knew them (kvk_tracker).
+    ("prepPoints", "prepPoints"),
+    ("opponentPrepPoints", "opponentPrepPoints"),
 )
 _SUMMARY_FIELDS = (
     "kingdom", "matchCount", "wins", "losses", "undecided", "winRate", "prepWins", "prepLosses",
@@ -267,8 +271,12 @@ def kvk_summary(summary: dict[str, Any], history_limit: int = HISTORY_LIMIT) -> 
     return result
 
 
-def kvk_payload(summary: dict[str, Any]) -> dict[str, Any]:
-    return kvk_summary(summary)
+def kvk_payload(summary: dict[str, Any], details: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """The record and history; ``details``: the newest KvK from the KingShot Data API
+    (``kvk_tracker.details_payload``), which the page shows when it is recent."""
+    payload = kvk_summary(summary)
+    payload["details"] = details
+    return payload
 
 
 def compare_payload(data: dict[str, Any]) -> dict[str, Any]:
