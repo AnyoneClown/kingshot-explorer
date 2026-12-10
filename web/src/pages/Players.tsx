@@ -59,7 +59,7 @@ const ADDED_BY: Column<PlayerRow> = {
 const WHOSE: Column<PlayerRow> = {
   key: "whose",
   header: t("Added by", "Хто додав"),
-  render: (player) => (player.mine ? <Tag>{t("you", "ви")}</Tag> : <span className="dim">{t("another member", "інший учасник")}</span>),
+  render: (player) => (player.mine ? <strong>{t("you", "ви")}</strong> : <span className="dim">{t("another member", "інший учасник")}</span>),
 };
 const SERVER: Column<PlayerRow> = {
   key: "server",

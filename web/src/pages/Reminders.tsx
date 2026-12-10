@@ -3,7 +3,7 @@ import { Link } from "react-router";
 
 import type { ReminderRow } from "../types";
 import { send, useApi } from "../api";
-import { ConfirmButton, Empty, Failure, Loading, Tag, When } from "../components/bits";
+import { ConfirmButton, Empty, Failure, Loading, Mention, When } from "../components/bits";
 import { ReminderState, ServerLink, reminderSchedule } from "../components/domain";
 import { type Column, Table } from "../components/Table";
 import { channelLabel, messageText, plural } from "../format";
@@ -30,7 +30,7 @@ const COLUMNS: Column<ReminderRow>[] = [
       reminder.roles.length ? (
         <span className="tags">
           {reminder.roles.map((role) => (
-            <Tag key={role}>@{role}</Tag>
+            <Mention key={role} name={role} />
           ))}
         </span>
       ) : (

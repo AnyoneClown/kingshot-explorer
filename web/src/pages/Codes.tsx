@@ -212,7 +212,7 @@ function CodeDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
                           )}
                           {entry.guildId && scope.kind === "all" && (
                             <>
-                              {" · "}
+                              {", "}
                               <ServerLink id={entry.guildId} />
                             </>
                           )}

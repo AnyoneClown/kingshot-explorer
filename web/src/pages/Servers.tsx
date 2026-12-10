@@ -16,7 +16,7 @@ function Languages({ value }: { value: string | null }) {
   return (
     <span className="tags">
       {value.split(",").map((code) => (
-        <Tag key={code}>{code}</Tag>
+        <span key={code}>{code}</span>
       ))}
     </span>
   );
@@ -143,9 +143,13 @@ function ChannelList({ channels }: { channels: ChannelRow[] }) {
           {group.name && <div className="channel-group">{group.name}</div>}
           <span className="tags">
             {group.members.map((channel) => (
-              <Tag key={channel.id} tone={["voice", "stage_voice"].includes(channel.kind) ? "quiet" : undefined}>
-                <span title={`${channel.kind}, ID ${channel.id}`}>{channelLabel(channel.name, channel.kind)}</span>
-              </Tag>
+              <span
+                key={channel.id}
+                className={["voice", "stage_voice"].includes(channel.kind) ? "dim" : undefined}
+                title={`${channel.kind}, ID ${channel.id}`}
+              >
+                {channelLabel(channel.name, channel.kind)}
+              </span>
             ))}
           </span>
         </div>

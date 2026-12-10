@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams } from "react-router";
 
 import type { ChannelRow, JobView, ReminderCancelled, ReminderResult, ServerReminder, ServerReminders } from "../types";
 import { ApiError, send, useApi } from "../api";
-import { CopyId, Empty, Failure, Loading, Tag, When } from "../components/bits";
+import { CopyId, Empty, Failure, Loading, Mention, Tag, When } from "../components/bits";
 import { ReminderState } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
@@ -65,7 +65,7 @@ function ClockNote({ zone, moment }: { zone: string; moment: string }) {
       {t(`on the server's clock, ${zone}`, `за годинником сервера, ${zone}`)}
       {!sameClock(zone, moment) && (
         <>
-          {" · "}
+          {"; "}
           {t(`${dateTime(moment)} your time`, `${dateTime(moment)} за вашим часом`)}
         </>
       )}
@@ -90,7 +90,7 @@ function Pings({ labels }: { labels: string[] }) {
   return (
     <span className="tags">
       {labels.map((label) => (
-        <Tag key={label}>{label.startsWith("@") ? label : `@${label}`}</Tag>
+        <Mention key={label} name={label} />
       ))}
     </span>
   );

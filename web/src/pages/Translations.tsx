@@ -3,7 +3,7 @@ import { Link } from "react-router";
 
 import type { TranslationRow } from "../types";
 import { useApi } from "../api";
-import { Empty, Failure, Loading, Tag } from "../components/bits";
+import { Empty, Failure, Loading } from "../components/bits";
 import { type Column, Table } from "../components/Table";
 import { channelLabel, dateTime, plural } from "../format";
 import { t } from "../i18n";
@@ -23,9 +23,9 @@ const COLUMNS: Column<TranslationRow>[] = [
     key: "languages",
     header: t("Languages", "Мови"),
     render: (row) => (
-      <Tag>
+      <span>
         {row.sourceLanguage ?? "?"} → {row.targetLanguage}
-      </Tag>
+      </span>
     ),
   },
   { key: "type", header: t("How", "Як"), kind: "dim", sort: (row) => row.type, render: (row) => TYPES[row.type] ?? row.type },

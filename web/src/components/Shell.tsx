@@ -9,7 +9,7 @@ import { type Scope, serverLabel, useMe, useScope } from "../me";
 import { currentTheme, setTheme } from "../theme";
 import { Avatar, LanguageButton, SearchIcon, SignOutIcon, ThemeIcon } from "./bits";
 import { RoleBadge, ServerSwitcher } from "./ui";
-import { BrandMark, Drift, KeepScene, Snowfall } from "./Winter";
+import { BrandMark, Drift, KeepScene } from "./Winter";
 
 interface Section {
   to: string;
@@ -123,7 +123,6 @@ export function Shell({ children }: { children: ReactNode }) {
     <div className="app">
       {/* Wide screens: the sky down the left side, with the sections and the keep. Narrow ones: only the sections, as a strip. */}
       <div className="rail sky">
-        <Snowfall />
         {brand}
         <nav className="nav" ref={sections} aria-label={t("Sections", "Розділи")}>
           {sectionsOf(scope).map((section) => (
@@ -139,7 +138,6 @@ export function Shell({ children }: { children: ReactNode }) {
       </div>
       <header className="bar">
         {/* Shown only where there is no rail. */}
-        <Snowfall />
         <Drift className="bar-drift" />
         {brand}
         {(choices.length > 0 || me.isOwner) && (
