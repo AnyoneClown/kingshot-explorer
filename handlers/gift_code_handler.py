@@ -65,8 +65,11 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
     SHUTDOWN_GRACE_SECONDS = 8.0
     AUTO_RETRY_AFTER_CRASH_SECONDS = 10 * 60
     # Passes that end with temporary failures (outage, rate limit) keep the code pending
-    # and retry the unsettled players later, up to this many passes per code.
-    AUTO_RETRY_AFTER_TRANSIENT_SECONDS = 15 * 60
+    # and retry the unsettled players later, up to MAX_AUTO_TRANSIENT_PASSES passes per
+    # code. The wait grows with each pass: a few players the server asked to retry get
+    # another go within minutes, while a server that stays down is asked every 15 minutes.
+    # A pass that settled nobody or could not reach everyone waits the longest.
+    AUTO_RETRY_DELAYS_AFTER_TRANSIENT_SECONDS = (2 * 60, 5 * 60, 10 * 60, 15 * 60)
     MAX_AUTO_TRANSIENT_PASSES = 6
     # A code without an expiry date is abandoned after this long if the gift-code
     # server never lets a pass through.
@@ -561,6 +564,14 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             self._tracked_bot_user_id = bot_user_id
         return bot_user_id
 
+    @classmethod
+    def _transient_retry_delay(cls, passes: int, outage_pass: bool) -> int:
+        """Seconds to wait before the next pass of a code whose pass had temporary failures."""
+        delays = cls.AUTO_RETRY_DELAYS_AFTER_TRANSIENT_SECONDS
+        if outage_pass:
+            return delays[-1]
+        return delays[min(max(passes, 1), len(delays)) - 1]
+
     async def _run_auto_redemption(self, code_row: Any) -> bool:
         """Redeem one pending code for every auto-redeem target; True when completed."""
         code = str(code_row.code)
@@ -655,7 +666,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 # Temporary failures are not "settled", so the next pass retries exactly
                 # those players (and anyone not reached); don't complete the code yet.
                 self._auto_transient_passes[job.key] = passes
-                self._auto_retry_after[job.key] = time.monotonic() + self.AUTO_RETRY_AFTER_TRANSIENT_SECONDS
+                retry_delay = self._transient_retry_delay(passes, outage_pass)
+                self._auto_retry_after[job.key] = time.monotonic() + retry_delay
                 logger.warning(
                     "Auto-redemption of '%s' pass %s/%s ended with %s temporary failures and %s players "
                     "not reached; it stays pending and retries in %s s",
@@ -664,7 +676,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                     self.MAX_AUTO_TRANSIENT_PASSES,
                     len(transient),
                     unreached,
-                    self.AUTO_RETRY_AFTER_TRANSIENT_SECONDS,
+                    retry_delay,
                 )
                 await self._announce_auto_redemption(
                     code, results, final=False, expires_at=expires_at, players=targets, rerun=rerun

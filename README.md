@@ -154,8 +154,9 @@ Gift code support includes:
   Temporary failures (outage, rate limit, HTTP 5xx, an unreachable player lookup) are
   not final: an auto pass whose probe fails temporarily stops at once, a pass that meets
   six temporary failures in a row ends early, and a pass that ends with temporary
-  failures keeps the code pending and retries just those players after 15 minutes (up
-  to 6 passes, or until the code expires). A pass that could not reach everyone does not
+  failures keeps the code pending and retries just those players after 2, 5, 10 and
+  then 15 minutes (up to 6 passes, or until the code expires); a pass that settled
+  nobody waits 15 minutes. A pass that could not reach everyone does not
   count toward those 6: the code stays pending until it expires, or for 72 hours when
   it has no expiry date. Entering a code is refused while the bot is shutting down.
 - Accounts that keep failing are paused. After a completed run, an account whose
