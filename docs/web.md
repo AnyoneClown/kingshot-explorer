@@ -480,8 +480,9 @@ points by day and each preparation day's top. History rows carry `prepPoints` an
 
 The KvK page shows a "This KvK" / "Next KvK" / "Last KvK" block above the record. The block
 stays up to 21 days after the event. The phase is computed in the browser from the stage
-times, so a copy up to 30 minutes old still shows the right one. A day's top can be switched
-by day. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
+times, so a copy up to 30 minutes old still shows the right one. A day's top is shown as two
+tables, the first 10 players of each kingdom, and can be switched by day. When the API has no
+castle winner yet, kingshot.net's row of the same KvK gives it. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
 
 **Event pings** are set on the Reminders page (managers) and in `/calendar` → Event pings;
 see [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the

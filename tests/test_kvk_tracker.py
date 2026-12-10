@@ -18,6 +18,7 @@ from services.kvk_tracker import (
     Matchup,
     add_prep_points,
     details_payload,
+    fill_result,
     parse_board,
     parse_matchup,
     parse_prep,
@@ -313,6 +314,24 @@ def test_kingshot_net_history_gets_the_prep_points_of_the_same_kvk():
 
     assert history[0]["prepPoints"] == 9781985971 and history[0]["opponentPrepPoints"] == 8658226782
     assert "prepPoints" not in history[1] and "prepPoints" not in history[2]
+
+
+def test_the_castle_result_comes_from_kingshot_net_when_the_api_has_none():
+    record = KvkRecord.from_matchup(parse_matchup(KINGDOM, ledger_matchup()))
+    record.winner = None
+    history = [
+        {"season_date": "2026-12-05", "opponent": 999, "castle_winner": 999},
+        {"season_date": "2026-12-05", "opponent": OPPONENT, "castle_winner": KINGDOM},
+    ]
+
+    fill_result(record, history)
+    assert record.winner == KINGDOM
+
+    # A winner the API gave is kept.
+    record.winner = OPPONENT
+    fill_result(record, history)
+    assert record.winner == OPPONENT
+    fill_result(None, history)
 
 
 def test_the_page_gets_the_stage_times_points_and_boards():

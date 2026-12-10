@@ -9,7 +9,7 @@ from discord.ext import commands
 
 from services import kvk_card_renderer, ranking_card_renderer
 from services.kvk_service import IKVKService
-from services.kvk_tracker import KvkRecord, add_prep_points
+from services.kvk_tracker import KvkRecord, add_prep_points, fill_result
 from services.ranking_card_renderer import RankedRow, VersusSection
 from handlers.kingdom_default import PublicReply, defer_for_kingdom
 from handlers.ui import EmbedColors, OwnedView, build_status_embed, card_files, render_card
@@ -759,6 +759,7 @@ class KVKHandler:
         if not records:
             return None
         latest = records[0]
+        fill_result(latest, stats.get("history") or [])
         ends = latest.ends_at
         if ends is not None and datetime.now(timezone.utc) - ends > timedelta(days=DETAILS_SHOWN_AFTER_END_DAYS):
             return None

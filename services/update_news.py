@@ -5,6 +5,10 @@ post, oldest first. Each server remembers the id of the newest note it was given
 (``guild_configurations.update_news_last_id``); what comes after it in the file is
 what the server has not seen. This module only reads the file and decides what is
 pending: posting is done by ``handlers.update_news_handler``.
+
+A note can show pictures: ``pictures = ["kvk-site"]`` names PNG files in
+``assets/update_news/``. A server whose kingdom has its own version
+(``kvk-site-777.png``) gets that one, every other server ``kvk-site.png``.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from typing import Optional, Sequence
 logger = logging.getLogger(__name__)
 
 UPDATE_NEWS_PATH = Path(__file__).resolve().parents[1] / "assets" / "update_news.toml"
+UPDATE_NEWS_PICTURES = UPDATE_NEWS_PATH.parent / "update_news"
 
 MAX_ID_CHARS = 64
 MAX_TITLE_CHARS = 80
@@ -27,6 +32,8 @@ MAX_TITLE_CHARS = 80
 MAX_TEXT_CHARS = 900
 # A server that fell behind gets the newest notes only, not a wall of posts.
 MAX_PENDING = 3
+# With a server's three languages, still within Discord's 10 embeds of one message.
+MAX_PICTURES = 4
 
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -36,6 +43,8 @@ class UpdateNote:
     id: str
     title: str
     text: str
+    # Names of pictures in UPDATE_NEWS_PICTURES, shown under the text in this order.
+    pictures: tuple[str, ...] = ()
 
 
 def parse_update_news(raw: str) -> tuple[UpdateNote, ...]:
@@ -59,8 +68,17 @@ def parse_update_news(raw: str) -> tuple[UpdateNote, ...]:
             raise ValueError(f"{where}: title must have 1 to {MAX_TITLE_CHARS} characters")
         if not text or len(text) > MAX_TEXT_CHARS:
             raise ValueError(f"{where}: text must have 1 to {MAX_TEXT_CHARS} characters, it has {len(text)}")
+        pictures = item.get("pictures") or []
+        if (
+            not isinstance(pictures, list)
+            or len(pictures) > MAX_PICTURES
+            or not all(isinstance(name, str) and _ID_PATTERN.match(name) for name in pictures)
+        ):
+            raise ValueError(
+                f"{where}: pictures must be a list of up to {MAX_PICTURES} names of lower-case letters, digits and dashes"
+            )
         seen.add(note_id)
-        notes.append(UpdateNote(note_id, title, text))
+        notes.append(UpdateNote(note_id, title, text, tuple(pictures)))
     return tuple(notes)
 
 
@@ -72,6 +90,14 @@ def load_update_news() -> tuple[UpdateNote, ...]:
     except (OSError, ValueError):
         logger.exception("Could not read update news from %s", UPDATE_NEWS_PATH)
         return ()
+
+
+def picture_path(name: str, kingdom: Optional[int], folder: Path = UPDATE_NEWS_PICTURES) -> Optional[Path]:
+    """The file of picture ``name`` for a server of ``kingdom``: its kingdom's version when
+    there is one, else the general one; None when neither exists."""
+    candidates = [folder / f"{name}-{kingdom}.png"] if kingdom else []
+    candidates.append(folder / f"{name}.png")
+    return next((path for path in candidates if path.is_file()), None)
 
 
 def latest_id(notes: Sequence[UpdateNote]) -> Optional[str]:

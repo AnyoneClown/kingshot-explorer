@@ -684,6 +684,17 @@ def add_prep_points(history: Iterable[dict[str, Any]], records: Iterable[KvkReco
                 break
 
 
+def fill_result(record: Optional[KvkRecord], history: Iterable[dict[str, Any]]) -> None:
+    """The castle winner from kingshot.net's row of the same KvK, when the API has none."""
+    if record is None or record.winner is not None:
+        return
+    for match in history:
+        winner = match.get("castle_winner")
+        if isinstance(winner, int) and _same_kvk(match, record):
+            record.winner = winner
+            return
+
+
 def details_payload(record: Optional[KvkRecord], now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
     """One season's details for the site and ``/kvk`` (JSON)."""
     if record is None:
