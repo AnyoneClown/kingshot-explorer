@@ -97,7 +97,7 @@ dashboard (`reminder_card_renderer.py`).
 - Lists are capped (14 running, 6 upcoming, 6 packs, 20 timeline rows) with an "and N more" note, so a card cannot grow without bound.
 - Times on the pictures are a snapshot in game time: the *Running now* header carries the
   moment it was drawn. The KvK and transfer lines in the embed text stay live.
-- **Artwork** is bundled in `images/events/<event id>.png` (50 events, copied from
+- **Artwork** is bundled in `images/events/<event id>.png` (57 events and the Bear Trap paw; the events copied from
   `https://kingshot.net/images/events/<event id>.png`; the API's `event` id is the file
   name). For an event that is not bundled, the bot downloads the picture from that address
   once and keeps it in memory (misses are retried after 6 hours); with no picture at all the
