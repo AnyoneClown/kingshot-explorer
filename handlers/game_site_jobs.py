@@ -21,7 +21,7 @@ import discord
 from services import game_snapshots as snapshots
 from services.calendar_ping_service import check_ping_settings, target_labels
 from services.kingshot_calendar_service import CalendarError, KingdomNotTrackedError
-from services.kvk_tracker import add_prep_points, details_payload
+from services.kvk_tracker import add_prep_points, details_payload, fill_result
 from services.leaderboard_service import BOARDS_BY_TYPE
 from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, Job, JobFailed, SiteJobRunner
 
@@ -118,6 +118,8 @@ class GameSiteJobs:
             summary = result["data"]
             records = await self._kvk_details.seasons(request["kingdom"]) if self._kvk_details is not None else []
             add_prep_points(summary.get("history") or [], records)
+            if records:
+                fill_result(records[0], summary.get("history") or [])
             return snapshots.kvk_payload(summary, details_payload(records[0]) if records else None)
         if what == snapshots.KVK_COMPARE:
             result = await self._kvk.compare_kingdoms(request["kingdom"], request["opponent"])

@@ -29,6 +29,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
 - Update news: after a deploy the bot tells every server what is new, once, in the
   server's chat languages. The notes are written by hand in `assets/update_news.toml`
   (one `[[update]]` per post, new ones at the bottom; the file explains its rules). A
+  note can show pictures from `assets/update_news/`, in its kingdom's version for a server
+  whose kingdom has one. A
   server gets them in its general channel (Discord's system channel, else a channel
   called `general`) until a manager picks another channel or turns them off with the
   **Update news** button of `/settings`. A server that is new to the notes, or that just

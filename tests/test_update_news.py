@@ -31,6 +31,22 @@ def test_the_bundled_news_file_is_valid_and_has_something_to_say():
     assert update_news.load_update_news() == notes
 
 
+def test_every_picture_of_the_bundled_news_has_its_general_version():
+    for note in parse_update_news(update_news.UPDATE_NEWS_PATH.read_text(encoding="utf-8")):
+        for name in note.pictures:
+            assert update_news.picture_path(name, None) == update_news.UPDATE_NEWS_PICTURES / f"{name}.png"
+
+
+def test_a_server_gets_its_kingdoms_picture_or_the_general_one(tmp_path):
+    for name in ("site.png", "site-777.png"):
+        (tmp_path / name).write_bytes(b"png")
+
+    assert update_news.picture_path("site", 777, tmp_path) == tmp_path / "site-777.png"
+    assert update_news.picture_path("site", 830, tmp_path) == tmp_path / "site.png"
+    assert update_news.picture_path("site", None, tmp_path) == tmp_path / "site.png"
+    assert update_news.picture_path("missing", 777, tmp_path) is None
+
+
 def test_notes_are_read_in_file_order():
     notes = parse_update_news(
         '[[update]]\nid = "first"\ntitle = "One"\ntext = """\nLine\n- item"""\n'
@@ -38,6 +54,8 @@ def test_notes_are_read_in_file_order():
     )
 
     assert notes == (UpdateNote("first", "One", "Line\n- item"), UpdateNote("second-2", "Two", "More"))
+    with_pictures = parse_update_news('[[update]]\nid = "a"\ntitle = "T"\ntext = "x"\npictures = ["site", "bot-2"]')
+    assert with_pictures[0].pictures == ("site", "bot-2")
     assert parse_update_news("") == ()
 
 
@@ -50,6 +68,9 @@ def test_notes_are_read_in_file_order():
         ('[[update]]\nid = "a"\ntitle = ""\ntext = "x"', "title must have"),
         ('[[update]]\nid = "a"\ntitle = "T"\ntext = "' + "x" * 901 + '"', "text must have"),
         ("[[update]\nid =", "not valid TOML"),
+        ('[[update]]\nid = "a"\ntitle = "T"\ntext = "x"\npictures = "one"', "pictures must be"),
+        ('[[update]]\nid = "a"\ntitle = "T"\ntext = "x"\npictures = ["Big Pic"]', "pictures must be"),
+        ('[[update]]\nid = "a"\ntitle = "T"\ntext = "x"\npictures = ["a", "b", "c", "d", "e"]', "pictures must be"),
     ],
 )
 def test_a_malformed_news_file_is_refused_with_the_reason(raw, problem):
@@ -123,6 +144,7 @@ class FakeChannel:
         self.id = channel_id
         self.name = name
         self.sent = []
+        self.files = []
         self._fail = fail
         if closed:
             # A real channel the bot may not write in.
@@ -131,11 +153,12 @@ class FakeChannel:
                 view_channel=True, send_messages=False, embed_links=True
             )
 
-    async def send(self, *, embeds, allowed_mentions):
+    async def send(self, *, embeds, allowed_mentions, files=None):
         assert allowed_mentions.everyone is False and allowed_mentions.users is False
         if self._fail and len(self.sent) >= self._fail - 1:
             raise discord.HTTPException(SimpleNamespace(status=500, reason="boom"), "boom")
         self.sent.append(embeds)
+        self.files.append([file.filename for file in files or ()])
 
 
 class FakeGuild:
@@ -197,8 +220,10 @@ class FakeTranslator:
         return {"text": translated.replace("`/settings`", "`/налаштування`") if language in self._drop_code else translated}
 
 
-def post(guild, service, *, translator=None, notes=NOTES):
-    handler = UpdateNewsHandler(SimpleNamespace(guilds=[guild]), service, translator, notes=notes)
+def post(guild, service, *, translator=None, notes=NOTES, pictures_dir=update_news.UPDATE_NEWS_PICTURES):
+    handler = UpdateNewsHandler(
+        SimpleNamespace(guilds=[guild]), service, translator, notes=notes, pictures_dir=pictures_dir
+    )
     return asyncio.run(handler.post_pending())
 
 
@@ -295,6 +320,28 @@ def test_news_is_posted_in_the_servers_languages_in_one_message():
     assert "`" not in NEWS_FOOTER and NEWS_FOOTER.endswith("in /settings")
     # English is never sent to the model.
     assert {language for _, language in translator.calls} == {"Ukrainian", "German"}
+
+
+def test_pictures_come_under_the_text_in_the_servers_kingdom_version(tmp_path):
+    for name in ("site.png", "site-777.png", "bot.png"):
+        (tmp_path / name).write_bytes(b"png")
+    note = UpdateNote("pics", "Pictures", "See `/kvk`", ("site", "bot", "missing"))
+
+    general = FakeChannel(10)
+    service = FakeSettingsService(kingdom_id=777, translation_languages="en,uk")
+    assert post(FakeGuild(system_channel=general), service, translator=FakeTranslator(), notes=(note,), pictures_dir=tmp_path) == 1
+
+    (embeds,) = general.sent
+    assert [embed.title for embed in embeds] == ["🇬🇧 Pictures", "🇺🇦 <Ukrainian> Pictures", None, None]
+    assert [embed.image.url for embed in embeds[2:]] == ["attachment://site-777.png", "attachment://bot.png"]
+    assert general.files == [["site-777.png", "bot.png"]]
+    # The footer closes the post, under the last picture.
+    assert [embed.footer.text for embed in embeds] == [None, None, None, f"<Ukrainian> {NEWS_FOOTER}"]
+
+    # Another kingdom, or none, gets the general pictures.
+    general = FakeChannel(10)
+    assert post(FakeGuild(system_channel=general), FakeSettingsService(kingdom_id=830), notes=(note,), pictures_dir=tmp_path) == 1
+    assert general.files == [["site.png", "bot.png"]]
 
 
 def test_translations_are_made_once_for_all_servers():

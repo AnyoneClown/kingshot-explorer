@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from pathlib import Path
 from typing import Optional, Sequence
 
 import discord
@@ -19,7 +20,14 @@ import discord
 from handlers.setup_prompts import bot_can_post
 from handlers.ui import EmbedColors
 from services.translation_languages import ENGLISH, Language, languages_from_setting
-from services.update_news import UpdateNote, latest_id, load_update_news, pending_notes
+from services.update_news import (
+    UPDATE_NEWS_PICTURES,
+    UpdateNote,
+    latest_id,
+    load_update_news,
+    pending_notes,
+    picture_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +94,27 @@ def keeps_code_spans(original: str, translated: str) -> bool:
     return all(span in translated for span in _CODE_SPAN.findall(original))
 
 
+def with_pictures(
+    groups: list[list[discord.Embed]], pictures: Sequence[Path]
+) -> list[tuple[list[discord.Embed], list[Path]]]:
+    """The messages of a note with its pictures under the text: one embed per picture in
+    the last message, the footer under the last picture. A server has at most three
+    languages, so three embeds and MAX_PICTURES stay within Discord's 10."""
+    messages: list[tuple[list[discord.Embed], list[Path]]] = [(group, []) for group in groups]
+    if not pictures:
+        return messages
+    shown = [
+        discord.Embed(color=EmbedColors.INFO).set_image(url=f"attachment://{path.name}") for path in pictures
+    ]
+    last = groups[-1]
+    footer = last[-1].footer.text
+    if footer:
+        last[-1].remove_footer()
+        shown[-1].set_footer(text=footer)
+    messages[-1] = (last + shown, list(pictures))
+    return messages
+
+
 class UpdateNewsHandler:
     """Gives every server the update notes it has not seen, once per start of the bot."""
 
@@ -96,11 +125,13 @@ class UpdateNewsHandler:
         translation_service=None,
         *,
         notes: Optional[Sequence[UpdateNote]] = None,
+        pictures_dir: Path = UPDATE_NEWS_PICTURES,
     ):
         self._bot = bot
         self._guild_config_service = guild_configuration_service
         self._translation_service = translation_service
         self._notes = tuple(notes) if notes is not None else None
+        self._pictures_dir = pictures_dir
         # (text, language code) -> its translation, or None when it could not be made.
         self._translations: dict[tuple[str, str], Optional[str]] = {}
         self._task: asyncio.Task | None = None
@@ -165,8 +196,17 @@ class UpdateNewsHandler:
         sent = 0
         try:
             for note in pending:
-                for embeds in await self._messages(note, languages):
-                    await channel.send(embeds=embeds, allowed_mentions=NO_MENTIONS)
+                pictures = [
+                    path
+                    for path in (
+                        picture_path(name, getattr(settings, "kingdom_id", None), self._pictures_dir)
+                        for name in note.pictures
+                    )
+                    if path is not None
+                ]
+                for embeds, files in with_pictures(await self._messages(note, languages), pictures):
+                    extra = {"files": [discord.File(path, filename=path.name) for path in files]} if files else {}
+                    await channel.send(embeds=embeds, allowed_mentions=NO_MENTIONS, **extra)
                 sent += 1
         except discord.HTTPException:
             logger.warning("Could not post update news in guild %s", guild.id, exc_info=True)

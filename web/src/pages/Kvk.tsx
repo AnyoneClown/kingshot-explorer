@@ -111,6 +111,8 @@ export function KvkPage() {
 // A finished KvK's details stay on the page this long after the event (as under /kvk).
 const SHOWN_AFTER_END_MS = 21 * 24 * 3600 * 1000;
 const RUNNING = new Set(["preparation", "battle", "after"]);
+// Players of each side under a day's top (the bot names the first ten of each).
+const SIDE_TOP = 10;
 
 function phaseOf(details: KvkDetails, now: number): string {
   const at = (iso: string | null) => (iso ? Date.parse(iso) : NaN);
@@ -157,7 +159,7 @@ function LatestKvk({ details, kingdom }: { details: KvkDetails; kingdom: number 
     },
   ];
   const boardColumns: Column<KvkBoardEntry>[] = [
-    { key: "rank", header: "#", kind: "num", sort: (row) => row.rank, render: (row) => num(row.rank) },
+    { key: "rank", header: t("Rank", "Місце"), kind: "num", sort: (row) => row.rank, render: (row) => num(row.rank) },
     {
       key: "player",
       header: t("Player", "Гравець"),
@@ -166,11 +168,6 @@ function LatestKvk({ details, kingdom }: { details: KvkDetails; kingdom: number 
           <span className="primary">{row.tag ? `[${row.tag}] ` : ""}{row.name ?? t(`Player ${row.uid}`, `Гравець ${row.uid}`)}</span>
         </>
       ),
-    },
-    {
-      key: "kingdom",
-      header: t("Kingdom", "Королівство"),
-      render: (row) => (row.kingdom == null ? "–" : row.kingdom === kingdom ? <Tag tone="good">#{row.kingdom}</Tag> : `#${row.kingdom}`),
     },
     { key: "score", header: t("Points", "Очки"), kind: "num", sort: (row) => row.score, render: (row) => (row.score != null ? compact(row.score) : "–") },
   ];
@@ -246,7 +243,19 @@ function LatestKvk({ details, kingdom }: { details: KvkDetails; kingdom: number 
               </span>
             )}
           </div>
-          <Table label={t("Top of the day", "Топ дня")} columns={boardColumns} rows={board.entries.slice(0, 20)} rowKey={(row) => String(row.uid)} />
+          <div className="compare-grid">
+            {[kingdom, opponent].map((side) => (
+              <div key={String(side)}>
+                <h3>{side === kingdom ? t(`#${kingdom}, this server's kingdom`, `#${kingdom}, королівство сервера`) : side ? `#${side}` : t("Opponent", "Суперник")}</h3>
+                <Table
+                  label={t(`Top of #${side}`, `Топ #${side}`)}
+                  columns={boardColumns}
+                  rows={board.entries.filter((row) => row.kingdom === side).slice(0, SIDE_TOP)}
+                  rowKey={(row) => String(row.uid)}
+                />
+              </div>
+            ))}
+          </div>
         </>
       )}
       <p className="count">

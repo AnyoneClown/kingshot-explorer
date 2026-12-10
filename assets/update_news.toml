@@ -12,6 +12,9 @@
 #   is in backticks is posted as written in every language, and the bot's buttons are
 #   in English.
 # - title: up to 80 characters. text: up to 900 characters, Discord markdown allowed.
+# - pictures (optional): up to 4 names of PNG files in assets/update_news/, shown under
+#   the text. A server whose kingdom has its own version (kvk-site-777.png) gets that
+#   one, every other server the general one (kvk-site.png).
 #
 # A server that is new to update news gets only the newest entry, never the history.
 
@@ -63,3 +66,15 @@ text = """
 - **500 accounts per server.**
 - **Re-run a known code once an hour**, now counted per server, and the hour survives a bot restart.
 - **Reminders.** `@everyone` is pinged only when the author may ping it, and a reminder can be scheduled only in a channel the author can post in."""
+
+[[update]]
+id = "2026-12-kvk-preparation-details"
+title = "KvK: preparation points day by day and each day's best players"
+pictures = ["kvk-site", "kvk-bot"]
+text = """
+- **`/kvk` shows the running or last KvK in detail:** who attacks, when the castle battle starts, both kingdoms' preparation points, who won each of the 5 days, and your kingdom's best players of the last day.
+- **On the site**, your server's KvK page has the same, plus the top 10 of both kingdoms for every day: press `Day 1` to `Day 5`.
+- **The KvK history** now has the preparation points of the latest seasons.
+- The bot keeps all of this for the kingdom set in `/settings`, so it stays after the game clears its lists. During preparation it is updated every 2 hours.
+
+Below: your kingdom's last KvK on the site and in `/kvk`."""
