@@ -535,6 +535,41 @@ class KingshotDataService:
             params["kid"] = str(kid)
         return await self._request("GET", f"/v1/players/{uid}/reigns", params=params)
 
+    # --- KvK (docs/kingshot-data-api.md, "KvK details") ---------------------------------
+    # ``/v1/kvk/matchups`` reads the API's ledger only. The three per-kingdom routes may
+    # log a character in to the kingdom ("live"), which costs the API's operator a login:
+    # services/kvk_tracker.py calls them sparingly, around the event only.
+
+    async def get_kvk_matchups(self, *, season: int | None = None, kid: int | str | None = None) -> Dict[str, Any]:
+        """Every pairing of a season on record (the newest season without ``season``)."""
+        params: Dict[str, str] = {}
+        if season is not None:
+            params["season"] = str(season)
+        if kid is not None:
+            params["kid"] = str(kid)
+        return await self._request("GET", "/v1/kvk/matchups", params=params)
+
+    async def get_kingdom_kvk(self, kid: int | str, *, refresh: bool = False) -> Dict[str, Any]:
+        """A kingdom's pairing this season: from the ledger while it runs, else live."""
+        return await self._request("GET", f"/v1/kingdoms/{kid}/kvk", params={"refresh": self._bool_param(refresh)})
+
+    async def get_kingdom_kvk_prep(self, kid: int | str, *, refresh: bool = False) -> Dict[str, Any]:
+        """A kingdom's preparation points against its opponent, per day and in total."""
+        return await self._request(
+            "GET", f"/v1/kingdoms/{kid}/kvk/prep", params={"refresh": self._bool_param(refresh)}
+        )
+
+    async def get_kvk_leaderboard(self, kid: int | str, *, rtype: int, limit: int = 100) -> Dict[str, Any]:
+        """A KvK match's personal top N of both kingdoms (always live, never stored by the API).
+
+        ``rtype`` 1–5 are the boards of preparation days 1–5.
+        """
+        return await self._request(
+            "GET",
+            f"/v1/kingdoms/{kid}/kvk/leaderboard",
+            params={"rtype": str(rtype), "limit": str(max(1, min(500, int(limit))))},
+        )
+
     @staticmethod
     def _bool_param(value: bool) -> str:
         return "true" if value else "false"

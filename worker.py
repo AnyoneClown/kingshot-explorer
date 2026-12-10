@@ -55,6 +55,8 @@ from services import (
 )
 from services.calendar_ping_service import CalendarPingService
 from services.discord_rest import RestDiscord
+from services.kvk_tracker import PASS_SECONDS as KVK_PASS_SECONDS
+from services.kvk_tracker import KvkTracker
 from services.gift_code_service import fetch_proxy_list
 from services.leases import Lease, connect
 from services.llm_client import (
@@ -151,6 +153,9 @@ class Worker:
         # the reminder scheduler, which delivers them with the others.
         self.calendar_ping_service = CalendarPingService(db, self.kingshot_calendar_service)
         self.event_scheduler_service.add_feeder(self.calendar_ping_service.sync)
+        # KvK details kingshot.net lacks (prep points, each prep day's top), kept for the
+        # kingdoms servers play in (services/kvk_tracker.py).
+        self.kvk_tracker = KvkTracker(db, self.kingshot_data_service, self.kingshot_calendar_service)
 
         self.event_handler = EventHandler(
             self.event_scheduler_service,
@@ -236,7 +241,8 @@ class Worker:
         self._every(BEAT_SECONDS, self.heartbeat.beat, "worker-status")
         if self.config.gift_proxy_list_url:
             self._every(PROXY_LIST_SECONDS, self._refresh_proxy_list, "worker-proxies")
-        logger.info("Worker started: reminders, gift codes, daily calendar, update news and their jobs")
+        self._every(KVK_PASS_SECONDS, self.kvk_tracker.run_once, "worker-kvk")
+        logger.info("Worker started: reminders, gift codes, daily calendar, update news, KvK details and their jobs")
 
     async def _lost_lease(self) -> None:
         # Another worker may be running the same loops now: stop at once, and let the

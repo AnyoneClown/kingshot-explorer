@@ -3,12 +3,12 @@
 import { type FormEvent, useState } from "react";
 import { useSearchParams } from "react-router";
 
-import type { KvkComparison, KvkMatch, KvkRecord } from "../types";
+import type { KvkBoardEntry, KvkComparison, KvkDetails, KvkMatch, KvkPrepDay, KvkRecord } from "../types";
 import { Failure, Loading, Tag } from "../components/bits";
 import { ValueBars } from "../components/charts";
 import { type Column, Table } from "../components/Table";
 import { Button } from "../components/ui";
-import { num } from "../format";
+import { compact, dateTime, num } from "../format";
 import { GameStatus, NoGameData, NoKingdom, useGameData } from "../game";
 import { t } from "../i18n";
 import { useScope } from "../me";
@@ -38,6 +38,14 @@ const HISTORY: Column<KvkMatch>[] = [
   { key: "opponent", header: t("Against", "Проти"), kind: "num", sort: (match) => match.opponent, render: (match) => (match.opponent ? `#${match.opponent}` : "–") },
   { key: "side", header: t("Side", "Сторона"), render: (match) => SIDES[match.side] ?? t("unknown", "невідомо") },
   { key: "prep", header: t("Preparation", "Підготовка"), render: (match) => <Outcome value={match.prep} /> },
+  {
+    key: "prepPoints",
+    header: t("Prep points", "Очки підготовки"),
+    kind: "num",
+    sort: (match) => match.prepPoints ?? null,
+    render: (match) =>
+      match.prepPoints != null && match.opponentPrepPoints != null ? `${compact(match.prepPoints)} : ${compact(match.opponentPrepPoints)}` : "–",
+  },
   {
     key: "castle",
     header: t("Castle battle", "Битва за замок"),
@@ -84,7 +92,10 @@ export function KvkPage() {
           {!data.data ? (
             data.refreshing && !record.waitedTooLong ? <Loading lines={8} /> : <NoGameData data={data} retry={record.reload} />
           ) : (
-            <Record record={data.data} />
+            <>
+              {data.data.details && <LatestKvk details={data.data.details} kingdom={data.kingdom} />}
+              <Record record={data.data} />
+            </>
           )}
           <Compare
             kingdom={data.kingdom}
@@ -94,6 +105,157 @@ export function KvkPage() {
         </>
       )}
     </main>
+  );
+}
+
+// A finished KvK's details stay on the page this long after the event (as under /kvk).
+const SHOWN_AFTER_END_MS = 21 * 24 * 3600 * 1000;
+const RUNNING = new Set(["preparation", "battle", "after"]);
+
+function phaseOf(details: KvkDetails, now: number): string {
+  const at = (iso: string | null) => (iso ? Date.parse(iso) : NaN);
+  const [start, battle, battleEnd, end] = [at(details.prepStart), at(details.battleAt), at(details.battleEnd), at(details.endsAt)];
+  if ([start, battle, battleEnd, end].some(Number.isNaN)) return "unknown";
+  if (now < start) return "matchmaking";
+  if (now < battle) return "preparation";
+  if (now < battleEnd) return "battle";
+  if (now < end) return "after";
+  return "ended";
+}
+
+/** The running, next or last KvK: sides, the battle, preparation by day and each day's top. */
+function LatestKvk({ details, kingdom }: { details: KvkDetails; kingdom: number }) {
+  const [day, setDay] = useState<number | null>(null);
+  const now = Date.now();
+  const phase = phaseOf(details, now);
+  if (phase === "ended" && details.endsAt && now - Date.parse(details.endsAt) > SHOWN_AFTER_END_MS) return null;
+  const opponent = details.opponent;
+  const heading = RUNNING.has(phase)
+    ? t("This KvK", "Цей KvK")
+    : phase === "matchmaking"
+      ? t("Next KvK", "Наступний KvK")
+      : t("Last KvK", "Останній KvK");
+  const prep = details.prep;
+  const days = (prep?.days ?? []).filter((day) => day.points != null);
+  const boardDays = Object.keys(details.boards)
+    .map(Number)
+    .filter((day) => details.boards[String(day)]?.entries.length)
+    .sort((a, b) => a - b);
+  const shownDay = day ?? boardDays[boardDays.length - 1] ?? null;
+  const board = shownDay != null ? details.boards[String(shownDay)] : null;
+  const versus = opponent ? `#${opponent}` : t("an unknown kingdom", "невідомого королівства");
+
+  const dayColumns: Column<KvkPrepDay>[] = [
+    { key: "day", header: t("Day", "День"), kind: "num", sort: (row) => row.day, render: (row) => num(row.day) },
+    { key: "ours", header: `#${kingdom}`, kind: "num", render: (row) => (row.points != null ? compact(row.points) : "–") },
+    { key: "theirs", header: opponent ? `#${opponent}` : t("Opponent", "Суперник"), kind: "num", render: (row) => (row.opponentPoints != null ? compact(row.opponentPoints) : "–") },
+    {
+      key: "leader",
+      header: t("Day won by", "День виграло"),
+      render: (row) =>
+        row.leader == null ? "–" : row.leader === kingdom ? <Tag tone="good">#{kingdom}</Tag> : <Tag tone="bad">#{row.leader}</Tag>,
+    },
+  ];
+  const boardColumns: Column<KvkBoardEntry>[] = [
+    { key: "rank", header: "#", kind: "num", sort: (row) => row.rank, render: (row) => num(row.rank) },
+    {
+      key: "player",
+      header: t("Player", "Гравець"),
+      render: (row) => (
+        <>
+          <span className="primary">{row.tag ? `[${row.tag}] ` : ""}{row.name ?? t(`Player ${row.uid}`, `Гравець ${row.uid}`)}</span>
+        </>
+      ),
+    },
+    {
+      key: "kingdom",
+      header: t("Kingdom", "Королівство"),
+      render: (row) => (row.kingdom == null ? "–" : row.kingdom === kingdom ? <Tag tone="good">#{row.kingdom}</Tag> : `#${row.kingdom}`),
+    },
+    { key: "score", header: t("Points", "Очки"), kind: "num", sort: (row) => row.score, render: (row) => (row.score != null ? compact(row.score) : "–") },
+  ];
+
+  return (
+    <section className="section panel">
+      <h2>
+        {heading}: #{kingdom} {t("vs", "проти")} {versus}
+      </h2>
+      <dl className="facts">
+        {details.attackSide != null && (
+          <div className="fact">
+            <dt>{t("Side", "Сторона")}</dt>
+            <dd>
+              <span className="figure small">{details.attackSide === kingdom ? t("Attacks", "Атакує") : t("Defends", "Обороняється")}</span>
+            </dd>
+          </div>
+        )}
+        {details.battleAt && (
+          <div className="fact">
+            <dt>{t("Castle battle", "Битва за замок")}</dt>
+            <dd>
+              <span className="figure small">{dateTime(details.battleAt)}</span>
+            </dd>
+          </div>
+        )}
+        {prep?.points != null && prep.opponentPoints != null && (
+          <div className="fact">
+            <dt>{t("Preparation", "Підготовка")}</dt>
+            <dd>
+              <span className="figure small">
+                {compact(prep.points)} : {compact(prep.opponentPoints)}
+              </span>
+              <span className="note">
+                {prep.points === prep.opponentPoints
+                  ? t("level", "нарівні")
+                  : prep.points > prep.opponentPoints
+                    ? t(`ahead by ${compact(prep.points - prep.opponentPoints)}`, `попереду на ${compact(prep.points - prep.opponentPoints)}`)
+                    : t(`behind by ${compact(prep.opponentPoints - prep.points)}`, `позаду на ${compact(prep.opponentPoints - prep.points)}`)}
+              </span>
+            </dd>
+          </div>
+        )}
+        {details.winner != null && (
+          <div className="fact">
+            <dt>{t("Castle", "Замок")}</dt>
+            <dd>
+              <Outcome value={details.winner === kingdom ? "win" : "loss"} />
+            </dd>
+          </div>
+        )}
+      </dl>
+      {days.length > 0 && (
+        <>
+          <h3>{t("Preparation by day", "Підготовка по днях")}</h3>
+          <Table label={t("Preparation by day", "Підготовка по днях")} columns={dayColumns} rows={days} rowKey={(row) => String(row.day)} />
+        </>
+      )}
+      {board && shownDay != null && (
+        <>
+          <div className="section-head">
+            <h3>
+              {t(`Top of preparation day ${shownDay}`, `Топ ${shownDay}-го дня підготовки`)}{" "}
+              {!board.final && <Tag tone="warn">{t("still running", "ще триває")}</Tag>}
+            </h3>
+            {boardDays.length > 1 && (
+              <span className="tags">
+                {boardDays.map((option) => (
+                  <Button key={option} small variant={option === shownDay ? "primary" : "secondary"} onClick={() => setDay(option)}>
+                    {t(`Day ${option}`, `День ${option}`)}
+                  </Button>
+                ))}
+              </span>
+            )}
+          </div>
+          <Table label={t("Top of the day", "Топ дня")} columns={boardColumns} rows={board.entries.slice(0, 20)} rowKey={(row) => String(row.uid)} />
+        </>
+      )}
+      <p className="count">
+        {t(
+          "Preparation points and each day's top come from the KingShot Data API; the history below is kingshot.net's.",
+          "Очки підготовки й топи днів — з KingShot Data API; історія нижче — з kingshot.net.",
+        )}
+      </p>
+    </section>
   );
 }
 

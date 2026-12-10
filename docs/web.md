@@ -378,7 +378,7 @@ and the site, the bot and the worker meet in one place: this project's Redis.
 | Work | Runs in |
 |---|---|
 | Slash commands, buttons, forms, translation and chat; the members and roles pass and the pictures; the site's jobs that need the gateway (all kinds but `codes.catch_up`) | The bot (`main.py`), the only gateway connection |
-| Gift-code polling and redemption runs; a code entered in Discord (the test redemption); a code run again; the active codes for accounts added just now; reminders; the daily calendar post; the update news after a deploy; the gift-code proxy list | The worker (`worker.py`) |
+| Gift-code polling and redemption runs; a code entered in Discord (the test redemption); a code run again; the active codes for accounts added just now; reminders; the daily calendar post; the update news after a deploy; the gift-code proxy list; the KvK details of the servers' kingdoms (`services/kvk_tracker.py`) | The worker (`worker.py`) |
 | The site and its API | `web` |
 
 **How they talk.** Only through Redis; neither calls the other.
@@ -472,6 +472,16 @@ game:
 - These jobs count against a visitor's 3 open jobs and the 20 in all; when one is refused
   the answer carries `error: "busy"` and the page offers to try again.
 - Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
+
+**KvK details.** The `kvk:<kingdom>` copy also carries `details`: the newest KvK the worker kept
+for the kingdom from the KingShot Data API. It holds the sides, the stage times, the preparation
+points by day and each preparation day's top. History rows carry `prepPoints` and
+`opponentPrepPoints` where known.
+
+The KvK page shows a "This KvK" / "Next KvK" / "Last KvK" block above the record. The block
+stays up to 21 days after the event. The phase is computed in the browser from the stage
+times, so a copy up to 30 minutes old still shows the right one. A day's top can be switched
+by day. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
 
 **Event pings** are set on the Reminders page (managers) and in `/calendar` → Event pings;
 see [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the

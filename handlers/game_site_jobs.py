@@ -21,6 +21,7 @@ import discord
 from services import game_snapshots as snapshots
 from services.calendar_ping_service import check_ping_settings, target_labels
 from services.kingshot_calendar_service import CalendarError, KingdomNotTrackedError
+from services.kvk_tracker import add_prep_points, details_payload
 from services.leaderboard_service import BOARDS_BY_TYPE
 from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, Job, JobFailed, SiteJobRunner
 
@@ -43,6 +44,7 @@ class GameSiteJobs:
         calendar_service,
         kvk_service,
         leaderboard_service,
+        kvk_details=None,
         ping_service,
         guild_configuration_service,
     ):
@@ -51,6 +53,8 @@ class GameSiteJobs:
         self._store = store
         self._calendar = calendar_service
         self._kvk = kvk_service
+        # ``services.kvk_tracker.KvkDetails``: prep points and the running KvK, if any.
+        self._kvk_details = kvk_details
         self._boards = leaderboard_service
         self._pings = ping_service
         self._settings = guild_configuration_service
@@ -109,7 +113,12 @@ class GameSiteJobs:
                 return UNAVAILABLE
         if what == snapshots.KVK:
             result = await self._kvk.get_kingdom_stats(request["kingdom"])
-            return snapshots.kvk_payload(result["data"]) if result.get("success") else UNAVAILABLE
+            if not result.get("success"):
+                return UNAVAILABLE
+            summary = result["data"]
+            records = await self._kvk_details.seasons(request["kingdom"]) if self._kvk_details is not None else []
+            add_prep_points(summary.get("history") or [], records)
+            return snapshots.kvk_payload(summary, details_payload(records[0]) if records else None)
         if what == snapshots.KVK_COMPARE:
             result = await self._kvk.compare_kingdoms(request["kingdom"], request["opponent"])
             return snapshots.compare_payload(result["data"]) if result.get("success") else UNAVAILABLE
