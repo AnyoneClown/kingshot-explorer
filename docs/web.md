@@ -472,6 +472,11 @@ game:
 - These jobs count against a visitor's 3 open jobs and the 20 in all; when one is refused
   the answer carries `error: "busy"` and the page offers to try again.
 - Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
+  The page is one timeline with no tabs: the KvK and the transfer ahead; **On now**, the
+  running events ending soonest first, each with the time left (a countdown that moves every
+  half minute), how far it has gone and a *Last day* or *New today* mark, then the packs on sale;
+  **Coming up**, each game day to the end of next week with the events that start on it and
+  its packs on one line. Hours are written only for an event that does not run reset to reset.
 - Each event on the Calendar page shows its artwork on a tile in its category color: the
   same `images/events/<event id>.png` the bot draws on its cards, built into the site as
   static files (`web/src/eventArt.tsx`, `import.meta.glob`; the Dockerfile copies
@@ -481,17 +486,33 @@ game:
   in "Next pings", and in the reminders list for a calendar ping (a reminder's `events`:
   `art`, `title`, `category`, from the ping's stored details or, for an older ping, from its
   event ids).
+- The Rankings page is one list: the first three large (by type size, no boxes), then the
+  rest as rows with the alliance tag apart from the name, a quiet bar for the size of the
+  score (wide screens) and how far each is behind the one above (not for Town Center levels,
+  which are steps, not amounts). The visitor's own accounts are marked "you" and a line above
+  the list says where the best one stands: the page asks `…/players?mine=true&kingdom=<the
+  server's kingdom>&limit=200` and matches by name, on players' rankings of the server's
+  kingdom only (a ranking of all kingdoms has no kingdom per entry, so a name could be
+  someone else's). A name changed in the game since the account was added is not matched.
+  Board names and score words are translated in the page; the trials' and towers' names stay
+  as the game writes them.
 
 **KvK details.** The `kvk:<kingdom>` copy also carries `details`: the newest KvK the worker kept
 for the kingdom from the KingShot Data API. It holds the sides, the stage times, the preparation
 points by day and each preparation day's top. History rows carry `prepPoints` and
 `opponentPrepPoints` where known.
 
-The KvK page shows a "This KvK" / "Next KvK" / "Last KvK" block above the record. The block
-stays up to 21 days after the event. The phase is computed in the browser from the stage
-times, so a copy up to 30 minutes old still shows the right one. A day's top is shown as two
-tables, the first 10 players of each kingdom, and can be switched by day. When the API has no
-castle winner yet, kingshot.net's row of the same KvK gives it. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
+The KvK page leads with a "This KvK" / "Next KvK" / "Last KvK" scoreboard: the server's
+kingdom on the left, the opponent on the right, the outcome between them (won or lost the
+castle battle; while the preparation runs, ahead or behind on points). The block stays up to
+21 days after the event; after that, or without details, the newest kingshot.net history row
+takes its place. The phase is computed in the browser from the stage times, so a copy up to
+30 minutes old still shows the right one; times are on the server's clock. Under it, the
+preparation by day as paired bars (ours to the left, theirs to the right, the day's winner
+marked) with the totals, and a day's top: the first 10 players of each kingdom side by side,
+switched by day. When the API has no castle winner yet, kingshot.net's row of the same KvK
+gives it. Then the record over every KvK (castle results as a row of marks, the win counts,
+the history table) and the comparison with another kingdom. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
 
 **Event pings** are set on the Reminders page (managers) and in `/calendar` → Event pings;
 see [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the
