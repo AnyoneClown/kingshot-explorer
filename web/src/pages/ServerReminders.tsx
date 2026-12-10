@@ -15,6 +15,7 @@ import { channelLabel, dateTime, messageText, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { useScope } from "../me";
+import { EventArtStack } from "../eventArt";
 import { EventPings } from "./EventPings";
 import { ChannelOptions } from "./ServerSettings";
 
@@ -104,7 +105,14 @@ const COLUMNS: Column<ServerReminder>[] = [
     kind: "wrap",
     render: (reminder) => (
       <>
-        <span className="primary clamp">{messageText(reminder.message)}</span>
+        {reminder.events.length > 0 ? (
+          <span className="reminder-events">
+            <EventArtStack events={reminder.events} />
+            <span className="primary clamp">{reminder.events.map((event) => event.title).join(", ")}</span>
+          </span>
+        ) : (
+          <span className="primary clamp">{messageText(reminder.message)}</span>
+        )}
         {reminder.fromCalendar && (
           <span className="sub">
             <Tag tone="quiet">{t("event ping", "сповіщення про подію")}</Tag>
@@ -288,6 +296,11 @@ function ReminderDrawer({ id, changes, onClose, onEdit, onCancel }: DrawerProps)
         <Loading />
       ) : (
         <>
+          {reminder.events.length > 0 && (
+            <p className="reminder-events">
+              <EventArtStack events={reminder.events} small={false} />
+            </p>
+          )}
           <blockquote className="reminder-text">{messageText(reminder.message)}</blockquote>
           <dl className="props">
             <dt>{t("State", "Стан")}</dt>

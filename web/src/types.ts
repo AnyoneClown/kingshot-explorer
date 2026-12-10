@@ -64,6 +64,7 @@ export interface ReminderRow {
   lastError: string | null;
   createdAt: string;
   fromCalendar: boolean; // a ping before a calendar event: cancelled like any, changed under Event pings
+  events: { art: string; title: string; category: string }[]; // what such a ping announces; [] otherwise
 }
 
 export interface Overview {

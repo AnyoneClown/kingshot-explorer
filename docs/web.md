@@ -474,9 +474,13 @@ game:
 - Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
 - Each event on the Calendar page shows its artwork on a tile in its category color: the
   same `images/events/<event id>.png` the bot draws on its cards, built into the site as
-  static files (`import.meta.glob` in `Calendar.tsx`; the Dockerfile copies `images/events`
-  into the site's build stage, and `vite.config.ts` lets the development server read it).
-  An event without bundled artwork gets its first letter instead.
+  static files (`web/src/eventArt.tsx`, `import.meta.glob`; the Dockerfile copies
+  `images/events` into the site's build stage, and `vite.config.ts` lets the development
+  server read it). An event without bundled artwork gets its first letter instead. The
+  Reminders page uses the same pictures: beside each event and Bear Trap under Event pings,
+  in "Next pings", and in the reminders list for a calendar ping (a reminder's `events`:
+  `art`, `title`, `category`, from the ping's stored details or, for an older ping, from its
+  event ids).
 
 **KvK details.** The `kvk:<kingdom>` copy also carries `details`: the newest KvK the worker kept
 for the kingdom from the KingShot Data API. It holds the sides, the stage times, the preparation

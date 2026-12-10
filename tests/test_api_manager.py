@@ -279,7 +279,7 @@ async def test_a_servers_reminders_are_its_own_with_times_on_its_clock(site):
         "id": str(OF_A), "guildId": str(A), "channelId": str(A_CHANNEL), "channelName": "alpha-gifts",
         "reminderTime": "2099-01-01T12:00:00Z", "roles": ["everyone"], "message": "Bear trap", "repeatEveryDays": 2,
         "isActive": True, "createdBy": str(ALMA), "createdByName": "Manager Of A", "lastSentAt": None,
-        "lastError": None, "createdAt": bear["createdAt"], "fromCalendar": False, "localTime": "2099-01-01 14:00",
+        "lastError": None, "createdAt": bear["createdAt"], "fromCalendar": False, "events": [], "localTime": "2099-01-01 14:00",
         "timeZone": "Europe/Kyiv",
     }
     # Where a reminder can be made: the server's text and announcement channels.

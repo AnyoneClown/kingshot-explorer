@@ -421,6 +421,76 @@ def ping_message(occurrences: Sequence[Occurrence], time_zone: str) -> str:
     return f"⏰ Starting at {clock} ({time_zone}): {', '.join(names)} · {stamp}"
 
 
+@dataclass(frozen=True)
+class PingItem:
+    """One event of a ping, as ``calendar_ping_service.ping_details`` stored it."""
+
+    slot: str
+    title: str
+    category: str
+    art: str
+    start: datetime
+    end: Optional[datetime] = None
+    estimated: bool = False
+    day_precision: bool = False
+
+
+@dataclass(frozen=True)
+class PingDetails:
+    time_zone: str
+    items: tuple[PingItem, ...]
+
+    @property
+    def start(self) -> datetime:
+        return self.items[0].start
+
+
+def _moment(value) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+
+
+def parse_details(text: Optional[str]) -> Optional[PingDetails]:
+    """The stored details, or None when there are none or they cannot be read."""
+    if not text:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("events"), list):
+        return None
+    items = []
+    for raw in value["events"]:
+        if not isinstance(raw, dict):
+            continue
+        start = _moment(raw.get("start"))
+        title = str(raw.get("title") or "").strip()
+        if start is None or not title:
+            continue
+        slot = str(raw.get("slot") or "")
+        items.append(
+            PingItem(
+                slot=slot,
+                title=title[:100],
+                category=str(raw.get("category") or "SPECIAL"),
+                art=str(raw.get("art") or slot.partition(":")[0]),
+                start=start,
+                end=_moment(raw.get("end")),
+                estimated=bool(raw.get("est")),
+                day_precision=bool(raw.get("day")),
+            )
+        )
+    if not items:
+        return None
+    return PingDetails(str(value.get("tz") or "UTC"), tuple(items))
+
+
 def plan_pings(
     occurrences: Iterable[Occurrence], lead: timedelta, now: datetime, time_zone: str
 ) -> list[PlannedPing]:

@@ -114,6 +114,15 @@ class CodeRow(ApiModel):
     players: int
 
 
+class PingEvent(ApiModel):
+    """One event a calendar ping announces, for its picture on the site."""
+
+    # The artwork's name under images/events (``castle-battle``, ``bear-trap``).
+    art: str
+    title: str
+    category: str = "SPECIAL"
+
+
 class ReminderRow(ApiModel):
     id: str
     guild_id: str | None
@@ -132,6 +141,8 @@ class ReminderRow(ApiModel):
     # A ping the bot wrote before a calendar event (the server's event pings): it is
     # cancelled like any reminder, and changed under Event pings, not edited.
     from_calendar: bool = False
+    # The events such a ping announces, in order; [] for other reminders.
+    events: list[PingEvent] = []
 
 
 class UserRow(ApiModel):

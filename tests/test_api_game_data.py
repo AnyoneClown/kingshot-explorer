@@ -6,10 +6,11 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from api.schemas import CalendarPings, GameData
 from db.models import CalendarPingSetting, GameDataSnapshot, GuildConfiguration, ScheduledReminder
+from services.calendar_ping_service import BearTrap, Occurrence, ping_details
 from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, SAVE_REMINDER
 from tests.test_api_manager import A_ROLE, B_ROLE, jobs_of, site  # noqa: F401  (site is the fixture used here)
 from tests.test_api_servers import (  # noqa: F401  (db is the fixture site builds on)
@@ -171,6 +172,16 @@ async def test_managers_see_the_event_pings_with_the_calendars_events_to_choose_
     assert [choice["slot"] for choice in page["choices"]] == ["bear-trap-2", "castle-battle", "bear-trap"]
     assert [(row["trap"], bool(row["value"])) for row in page["bearTraps"]] == [(1, False), (2, True)]
     assert [row["id"] for row in page["upcoming"]] == ["50"] and page["upcoming"][0]["fromCalendar"] is True
+    # An older ping without stored details still names its events, for their pictures.
+    assert page["upcoming"][0]["events"] == [{"art": "castle-battle", "title": "Castle Battle", "category": "SPECIAL"}]
+    async with site.session() as session:
+        await session.execute(
+            update(ScheduledReminder).where(ScheduledReminder.id == 50).values(calendar_details=ping_details([BEAR], "UTC"))
+        )
+    page = await get(site, ALMA, f"/servers/{A}/calendar-pings")
+    assert page["upcoming"][0]["events"] == [{"art": "bear-trap", "title": "Bear Trap 1", "category": "ALLIANCE"}]
+
+BEAR = Occurrence.of(BearTrap(1, NOW + timedelta(hours=2)).event(NOW + timedelta(hours=2)))
 
 
 @pytest.mark.asyncio
