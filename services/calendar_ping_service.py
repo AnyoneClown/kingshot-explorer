@@ -22,6 +22,15 @@ is one ping, not five. A reminder not yet due is rewritten when the choice chang
 lead time, channel or role) and deleted when it is no longer wanted; one that is due is
 left alone, so a ping on its way is not posted twice.
 
+The alliance's two **Bear Traps** are not on kingshot.net (an R4/R5 opens each one), so a
+manager gives one opening per trap (game time, UTC) and the bot repeats it every two days.
+They are picked like the other events (``bear-trap-1``, ``bear-trap-2``) and share the
+lead time, channel and role.
+
+Each reminder also stores what its post shows (``calendar_details``: names, categories,
+artwork, start and end), so the post can carry the events' picture
+(``handlers/calendar_ping_post.py``) without asking the calendar again.
+
 Who may ping whom follows the reminder rules (``services/reminder_rules.py``): the person
 who saves the choice must be able to post in the channel, and pings only what they may
 mention there; without a role the ping is ``@everyone`` when they may, and nobody otherwise.
@@ -43,6 +52,7 @@ from db.models import CalendarPingSetting, DiscordRole, GuildConfiguration, Sche
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
 from services.kingshot_calendar_service import (
     CATEGORIES,
+    CATEGORY_ALLIANCE,
     CalendarError,
     CalendarEvent,
     KingdomCalendar,
@@ -73,6 +83,114 @@ SLOT_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,63}(:[a-z]{1,20})?")
 _CATEGORY_ORDER = {name: index for index, name in enumerate(CATEGORIES)}
 
 
+# ------------------------------------------------------------------ Bear Trap
+
+BEAR_TRAPS = (1, 2)
+# The artwork of both traps (``images/events/bear-trap.png`` when bundled).
+BEAR_TRAP_KEY = "bear-trap"
+# A trap opens again this long after it opened, and the hunt lasts BEAR_TRAP_LENGTH.
+BEAR_TRAP_EVERY = timedelta(days=2)
+BEAR_TRAP_LENGTH = timedelta(minutes=30)
+_BEAR_SLOT = re.compile(r"bear-trap-([12])")
+_CLOCK = re.compile(r"(\d{1,2})[:.](\d{2})")
+
+
+def bear_trap_slot(trap: int) -> str:
+    return f"{BEAR_TRAP_KEY}-{trap}"
+
+
+def bear_trap_of(slot: str) -> Optional[int]:
+    """The trap a slot names (``bear-trap-2`` -> 2), or None for a calendar event."""
+    found = _BEAR_SLOT.fullmatch(slot)
+    return int(found.group(1)) if found else None
+
+
+@dataclass(frozen=True)
+class BearTrap:
+    trap: int
+    # One opening, UTC; the trap opens again every BEAR_TRAP_EVERY before and after it.
+    start: datetime
+
+    @property
+    def slot(self) -> str:
+        return bear_trap_slot(self.trap)
+
+    @property
+    def title(self) -> str:
+        return f"Bear Trap {self.trap}"
+
+    def next_start(self, now: datetime) -> datetime:
+        """The first opening after ``now``."""
+        steps = (now - self.start) // BEAR_TRAP_EVERY + 1
+        return self.start + BEAR_TRAP_EVERY * steps
+
+    def openings(self, after: datetime, until: datetime) -> list[datetime]:
+        """Openings in (``after``, ``until``]."""
+        found, start = [], self.next_start(after)
+        while start <= until:
+            found.append(start)
+            start += BEAR_TRAP_EVERY
+        return found
+
+    def event(self, start: datetime) -> CalendarEvent:
+        return CalendarEvent(
+            key=self.slot, title=self.title, category=CATEGORY_ALLIANCE, start=start, end=start + BEAR_TRAP_LENGTH
+        )
+
+
+def parse_bear_traps(text: Optional[str]) -> tuple[BearTrap, ...]:
+    """The stored traps; anything unreadable is left out."""
+    try:
+        value = json.loads(text or "[]")
+    except ValueError:
+        return ()
+    traps: dict[int, BearTrap] = {}
+    for item in value if isinstance(value, list) else ():
+        if not isinstance(item, dict) or item.get("trap") not in BEAR_TRAPS:
+            continue
+        try:
+            start = _utc(datetime.fromisoformat(str(item.get("start"))))
+        except ValueError:
+            continue
+        if start is not None:
+            traps[item["trap"]] = BearTrap(item["trap"], start)
+    return tuple(traps[trap] for trap in sorted(traps))
+
+
+def bear_traps_json(traps: Iterable[BearTrap]) -> Optional[str]:
+    rows = [{"trap": trap.trap, "start": trap.start.astimezone(timezone.utc).isoformat()} for trap in traps]
+    return json.dumps(sorted(rows, key=lambda row: row["trap"])) if rows else None
+
+
+def parse_bear_trap_time(text: str, now: datetime) -> Optional[datetime]:
+    """A trap's opening as a manager types it, in game time (UTC): ``19:30`` (the next
+    19:30) or ``2026-12-11 19:30``. Empty means the trap is not set. Raises ValueError
+    with a sentence for the manager."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    clock = _CLOCK.fullmatch(text)
+    if clock:
+        hour, minute = int(clock.group(1)), int(clock.group(2))
+        if hour > 23 or minute > 59:
+            raise ValueError("Use HH:MM for the time, for example 19:30.")
+        start = now.astimezone(timezone.utc).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return start if start > now else start + timedelta(days=1)
+    try:
+        start = datetime.strptime(text.replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise ValueError("Use HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).") from None
+    if abs(start - now) > timedelta(days=60):
+        raise ValueError("Give an opening within the next few days.")
+    return start
+
+
+def bear_trap_label(trap: BearTrap) -> str:
+    """``every 2 days at 19:30 UTC``: the way the panel and the site name a trap's time."""
+    days = BEAR_TRAP_EVERY.days
+    return f"every {days} days at {trap.start.astimezone(timezone.utc):%H:%M} UTC"
+
+
 # ------------------------------------------------------------------ what a server chose
 
 
@@ -88,6 +206,7 @@ class PingSettings:
     events: tuple[str, ...]
     created_by_user_id: Optional[int] = None
     updated_at: Optional[datetime] = None
+    bear_traps: tuple[BearTrap, ...] = ()
 
     @property
     def enabled(self) -> bool:
@@ -108,6 +227,7 @@ class PingSettings:
             events=tuple(slot for slot in _json_list(row.events_json) if SLOT_PATTERN.fullmatch(slot)),
             created_by_user_id=row.created_by_user_id,
             updated_at=_utc(row.updated_at),
+            bear_traps=parse_bear_traps(getattr(row, "bear_traps_json", None)),
         )
 
 
@@ -135,6 +255,9 @@ def slot_of(event: CalendarEvent) -> str:
 
 def title_of_slot(slot: str) -> str:
     """A readable name for a slot the calendar does not show right now."""
+    trap = bear_trap_of(slot)
+    if trap is not None:
+        return f"Bear Trap {trap}"
     key, _, phase = slot.partition(":")
     title = key.replace("-", " ").title()
     return f"{title} {phase}" if phase else title
@@ -150,10 +273,17 @@ class EventChoice:
 
 
 def event_choices(
-    calendar: Optional[KingdomCalendar], now: datetime, keep: Iterable[str] = ()
+    calendar: Optional[KingdomCalendar],
+    now: datetime,
+    keep: Iterable[str] = (),
+    bear_traps: Iterable[BearTrap] = (),
 ) -> list[EventChoice]:
-    """Events a server may be pinged about: those on the calendar that have not ended
-    (packs left out), most important category first, and the ones already chosen."""
+    """Events a server may be pinged about: the Bear Traps that have a time, those on the
+    calendar that have not ended (packs left out), most important category first, and the
+    ones already chosen."""
+    traps = [
+        EventChoice(trap.slot, trap.title, CATEGORY_ALLIANCE, trap.next_start(now)) for trap in bear_traps
+    ]
     found: dict[str, EventChoice] = {}
     events = calendar.events if calendar is not None else ()
     for event in sorted(events, key=lambda item: item.start):
@@ -171,8 +301,10 @@ def event_choices(
         key=lambda choice: (_CATEGORY_ORDER.get(choice.category, len(CATEGORIES)), choice.title.casefold()),
     )
     for slot in keep:
-        if slot not in found and SLOT_PATTERN.fullmatch(slot):
+        # A trap without a time is not offered: there is nothing to ping before.
+        if slot not in found and SLOT_PATTERN.fullmatch(slot) and bear_trap_of(slot) is None:
             choices.append(EventChoice(slot, title_of_slot(slot), "SPECIAL"))
+    choices = traps + choices
     return choices[:MAX_EVENTS] if len(choices) > MAX_EVENTS else choices
 
 
@@ -183,27 +315,46 @@ class Occurrence:
     start: datetime
     day_precision: bool = False
     estimated: bool = False
+    category: str = "SPECIAL"
+    end: Optional[datetime] = None
 
     @property
     def key(self) -> str:
         return f"{self.slot}@{self.start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')}"
 
+    @property
+    def artwork(self) -> str:
+        """The name of its picture under ``images/events/``."""
+        return BEAR_TRAP_KEY if bear_trap_of(self.slot) is not None else self.slot.partition(":")[0]
+
+    @classmethod
+    def of(cls, event: CalendarEvent) -> "Occurrence":
+        return cls(
+            slot_of(event), event.display_title, event.start, event.day_precision, event.estimated,
+            event.category, event.end,
+        )
+
 
 def upcoming_occurrences(
-    calendar: KingdomCalendar,
+    calendar: Optional[KingdomCalendar],
     slots: Iterable[str],
     now: datetime,
     lead: timedelta,
     horizon: timedelta = HORIZON,
+    bear_traps: Iterable[BearTrap] = (),
 ) -> list[Occurrence]:
     """Starts of the chosen events that are still ahead and whose ping falls within ``horizon``."""
     wanted = set(slots)
+    events = list(calendar.events) if calendar is not None else []
+    for trap in bear_traps:
+        if trap.slot in wanted:
+            events.extend(trap.event(start) for start in trap.openings(now, now + horizon + lead))
     found: dict[str, Occurrence] = {}
-    for event in calendar.events:
+    for event in events:
         slot = slot_of(event)
         if slot not in wanted or event.start <= now or event.start - lead > now + horizon:
             continue
-        occurrence = Occurrence(slot, event.display_title, event.start, event.day_precision, event.estimated)
+        occurrence = Occurrence.of(event)
         found.setdefault(occurrence.key, occurrence)
     return sorted(found.values(), key=lambda item: (item.start, item.title))
 
@@ -216,10 +367,38 @@ class PlannedPing:
     reminder_time: datetime
     occurrences: tuple[Occurrence, ...]
     message: str
+    details: str = ""
 
     @property
     def keys(self) -> list[str]:
         return [occurrence.key for occurrence in self.occurrences]
+
+
+def ping_details(occurrences: Sequence[Occurrence], time_zone: str) -> str:
+    """What the post of a ping shows, stored with its reminder (``calendar_details``)."""
+
+    def stamp(value: Optional[datetime]) -> Optional[str]:
+        return value.astimezone(timezone.utc).isoformat() if value is not None else None
+
+    return json.dumps(
+        {
+            "tz": time_zone,
+            "events": [
+                {
+                    "slot": item.slot,
+                    "title": item.title,
+                    "category": item.category,
+                    "art": item.artwork,
+                    "start": stamp(item.start),
+                    "end": stamp(item.end),
+                    "est": item.estimated,
+                    "day": item.day_precision,
+                }
+                for item in occurrences
+            ],
+        },
+        separators=(",", ":"),
+    )
 
 
 def ping_message(occurrences: Sequence[Occurrence], time_zone: str) -> str:
@@ -254,8 +433,24 @@ def plan_pings(
         group.sort(key=lambda item: item.title)
         # A ping whose moment passed (a choice saved five minutes before a start) goes now.
         when = max(start - lead, now)
-        planned.append(PlannedPing(start, when, tuple(group), ping_message(group, time_zone)))
+        planned.append(
+            PlannedPing(start, when, tuple(group), ping_message(group, time_zone), ping_details(group, time_zone))
+        )
     return planned
+
+
+def first_ping(
+    calendar: Optional[KingdomCalendar],
+    slots: Iterable[str],
+    now: datetime,
+    time_zone: str,
+    bear_traps: Iterable[BearTrap] = (),
+    within: timedelta = timedelta(days=14),
+) -> Optional[PlannedPing]:
+    """The next ping these events would get: what **Preview** shows a manager."""
+    found = upcoming_occurrences(calendar, slots, now, timedelta(0), within, bear_traps)
+    planned = plan_pings(found, timedelta(0), now, time_zone)
+    return planned[0] if planned else None
 
 
 def _zone(time_zone: str) -> ZoneInfo:
@@ -405,10 +600,12 @@ class CalendarPingService:
         targets: Sequence[str],
         events: Sequence[str],
         user_id: Optional[int],
+        bear_traps: Optional[Sequence[BearTrap]] = None,
     ) -> PingSettings:
         """Store a checked choice (``check_ping_settings``) and write its reminders now.
 
         ``events`` empty turns the pings off and keeps the rest for the next time.
+        ``bear_traps`` None keeps the traps' times as they are.
         """
         events = list(dict.fromkeys(events))[:MAX_EVENTS]
 
@@ -426,6 +623,8 @@ class CalendarPingService:
             row.role_id = role_id
             row.role_names_json = json.dumps(list(targets) or [NO_PING])
             row.events_json = json.dumps(events)
+            if bear_traps is not None:
+                row.bear_traps_json = bear_traps_json(bear_traps)
             row.created_by_user_id = user_id
             row.updated_at = self.now()
             await session.flush()
@@ -532,14 +731,19 @@ class CalendarPingService:
         state = (settings.updated_at if settings else None, kingdom, getattr(config, "time_zone", None))
 
         occurrences: list[Occurrence] = []
-        if settings is not None and settings.enabled and kingdom is not None:
-            try:
-                calendar = await self._calendar.get_calendar(int(kingdom))
-            except CalendarError as error:
-                logger.info("Calendar pings of guild %s wait for the calendar: %s", guild_id, error)
-                return False
+        if settings is not None and settings.enabled:
+            calendar = None
+            # The Bear Traps need no calendar; the other events need the kingdom's.
+            if kingdom is not None and any(bear_trap_of(slot) is None for slot in settings.events):
+                try:
+                    calendar = await self._calendar.get_calendar(int(kingdom))
+                except CalendarError as error:
+                    logger.info("Calendar pings of guild %s wait for the calendar: %s", guild_id, error)
+                    return False
             # Filtered inside the transaction, against what was sent already.
-            occurrences = upcoming_occurrences(calendar, settings.events, now, settings.lead, self._horizon)
+            occurrences = upcoming_occurrences(
+                calendar, settings.events, now, settings.lead, self._horizon, settings.bear_traps
+            )
         await run_db_operation(
             self._db, lambda session: self._write(session, guild_id, settings, occurrences, time_zone, now)
         )
@@ -598,6 +802,7 @@ class CalendarPingService:
                 "role_names_json": json.dumps(role_names),
                 "message": ping.message,
                 "calendar_events": json.dumps(ping.keys),
+                "calendar_details": ping.details,
                 "expires_at": ping.start,
             }
             row = by_start.pop(ping.start, None)

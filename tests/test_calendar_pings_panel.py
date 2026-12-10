@@ -5,8 +5,10 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import discord
+
 from handlers.calendar_handler import CalendarView
-from handlers.calendar_pings import PINGS_BUTTON_ID, CalendarPingView, open_ping_panel
+from handlers.calendar_pings import PINGS_BUTTON_ID, BearTrapModal, CalendarPingView, open_ping_panel
 from services.calendar_ping_service import PingSettings
 from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
 from tests.test_calendar_handler import make_handler, make_interaction
@@ -62,7 +64,8 @@ class Service:
     async def save(self, guild_id, **values):
         self.saved.append(values)
         self.settings = PingSettings(guild_id, values["channel_id"], values["lead_minutes"], values["role_id"],
-                                     tuple(values["targets"]), tuple(values["events"]))
+                                     tuple(values["targets"]), tuple(values["events"]),
+                                     bear_traps=tuple(values.get("bear_traps") or ()))
         return self.settings
 
 
@@ -104,7 +107,9 @@ def test_a_member_sees_the_pings_without_controls():
         await open_ping_panel(pressed, service=service, access=access(manager=False))
         sent = pressed.followup.send.call_args.kwargs
         assert sent["ephemeral"] is True and "view" not in sent
-        assert "Castle Battle" in sent["embed"].description and "@everyone" in sent["embed"].description
+        embed = sent["embed"]
+        assert "@everyone" in embed.description and "On" in embed.description
+        assert any("Castle Battle" in field.value for field in embed.fields)
 
     asyncio.run(check())
 
@@ -123,7 +128,7 @@ def test_a_manager_picks_events_and_saves_them_with_the_reminder_rules():
         view.events = ["castle-battle"]
         await view._save(interaction(Channel()), list(view.events))
         assert service.saved == [{"channel_id": CHANNEL, "lead_minutes": 10, "role_id": None, "targets": ["everyone"],
-                                  "events": ["castle-battle"], "user_id": 1}]
+                                  "events": ["castle-battle"], "user_id": 1, "bear_traps": []}]
 
         # Who may not post in the channel cannot have pings posted there.
         closed = interaction(Channel(author=perms(send_messages=False)))
@@ -134,5 +139,64 @@ def test_a_manager_picks_events_and_saves_them_with_the_reminder_rules():
         quiet = interaction(Channel(author=perms(mention_everyone=False)))
         await view._save(quiet, ["castle-battle"])
         assert service.saved[-1]["targets"] == ["nobody"] and "without a mention" in view.notes[1]
+
+    asyncio.run(check())
+
+
+async def _panel(service):
+    pressed = interaction(Channel())
+    await open_ping_panel(pressed, service=service, access=access())
+    return pressed.followup.send.call_args.kwargs["view"]
+
+
+def test_bear_trap_times_are_saved_at_once_and_picked_like_events():
+    async def check():
+        service = Service()
+        view = await _panel(service)
+        embed = await view.build_embed()
+        assert any(field.name == "🐻 Bear Trap" and "not set" in field.value for field in embed.fields)
+        assert [button.label for button in view.children if isinstance(button, discord.ui.Button)] == [
+            "Save", "Bear Trap", "Preview", "Turn off",
+        ]
+
+        modal = BearTrapModal(view)
+        modal.inputs[1]._value = "25:99"
+        modal.inputs[2]._value = ""
+        await modal.on_submit(interaction(Channel()))
+        assert service.saved == [] and "Trap 1" in view.notes[0]
+
+        modal.inputs[1]._value = "19:30"
+        await modal.on_submit(interaction(Channel()))
+        [saved] = service.saved
+        assert saved["events"] == ["bear-trap-1"] and [trap.trap for trap in saved["bear_traps"]] == [1]
+        assert saved["bear_traps"][0].start.strftime("%H:%M") == "19:30"
+        assert view.event_select.options[0].value == "bear-trap-1" and view.event_select.options[0].default
+
+        # Clearing the time drops the trap from the pings.
+        modal = BearTrapModal(view)
+        assert modal.inputs[1].default.endswith("19:30")
+        modal.inputs[1]._value = ""
+        modal.inputs[2]._value = ""
+        await modal.on_submit(interaction(Channel()))
+        assert service.saved[-1]["events"] == [] and service.saved[-1]["bear_traps"] == []
+
+    asyncio.run(check())
+
+
+def test_preview_shows_the_next_ping_privately_with_its_picture():
+    async def check():
+        view = await _panel(Service())
+        assert view.preview_button.disabled
+        view.events = ["castle-battle"]
+        pressed = interaction(Channel())
+        await view._preview(pressed)
+        sent = pressed.followup.send.call_args
+        assert sent.kwargs["ephemeral"] is True and sent.kwargs["file"].filename == "event-ping.png"
+        assert "Castle Battle" in sent.args[0] and sent.kwargs["embed"].title.endswith("Castle Battle")
+
+        view.events = []
+        nothing = interaction(Channel())
+        await view._preview(nothing)
+        assert "nothing to preview" in nothing.response.send_message.call_args.args[0]
 
     asyncio.run(check())

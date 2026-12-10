@@ -13,13 +13,14 @@ The checks of who asks are those of the other jobs (``handlers/site_jobs.SiteJob
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
 import discord
 
 from services import game_snapshots as snapshots
-from services.calendar_ping_service import check_ping_settings, target_labels
+from services.calendar_ping_service import BearTrap, check_ping_settings, parse_bear_traps, target_labels
 from services.kingshot_calendar_service import CalendarError, KingdomNotTrackedError
 from services.kvk_tracker import add_prep_points, details_payload, fill_result
 from services.leaderboard_service import BOARDS_BY_TYPE
@@ -28,6 +29,13 @@ from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, Job, JobFailed
 logger = logging.getLogger(__name__)
 
 UNAVAILABLE = "unavailable"
+
+
+def _bear_traps(value: Any) -> list[BearTrap] | None:
+    """The traps the site sent (checked by the API), or None to keep them."""
+    if value is None:
+        return None
+    return list(parse_bear_traps(json.dumps(value)))
 
 
 def _id(value: Any) -> int | None:
@@ -135,8 +143,9 @@ class GameSiteJobs:
     # --- pings before calendar events ---------------------------------------------------
 
     async def save_pings(self, job: Job) -> dict[str, Any]:
-        """Payload: ``{"channelId": id, "leadMinutes": n, "roleId": id or None, "events": [...]}``;
-        ``events`` empty turns the pings off."""
+        """Payload: ``{"channelId": id, "leadMinutes": n, "roleId": id or None, "events": [...],
+        "bearTraps": [{"trap": 1, "start": ISO}] or None}``; ``events`` empty turns the pings
+        off, ``bearTraps`` None keeps the traps' times."""
         guild, _, is_operator = await self._jobs._manager(job)
         payload = job.payload
         if not payload.get("events"):
@@ -183,6 +192,7 @@ class GameSiteJobs:
             targets=check.targets,
             events=list(payload["events"]),
             user_id=job.requested_by_user_id,
+            bear_traps=_bear_traps(payload.get("bearTraps")),
         )
         logger.info(
             "User %s set %s calendar pings in channel %s of guild %s from the web site",

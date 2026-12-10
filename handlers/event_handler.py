@@ -19,6 +19,7 @@ from services.event_scheduler_service import (
     IEventSchedulerService,
     ScheduledEvent,
 )
+from handlers.calendar_ping_post import build_post, parse_details
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
 from services.reminder_rules import (
     EVERYONE_NAMES,
@@ -1150,7 +1151,11 @@ class EventHandler:
         if not hasattr(channel, "send"):
             return DeliveryOutcome(False, "This channel cannot receive messages.", retry=False)
         try:
-            warning = await self._send_event_notification(channel, event.role_names, event.message)
+            details = parse_details(event.calendar_details) if event.from_calendar else None
+            if details is not None:
+                warning = await self._send_calendar_ping(channel, event.role_names, details)
+            else:
+                warning = await self._send_event_notification(channel, event.role_names, event.message)
         except discord.Forbidden:
             return DeliveryOutcome(False, "Missing permission to send messages in this channel.", retry=False)
         except discord.NotFound:
@@ -1220,6 +1225,26 @@ class EventHandler:
                 logger.warning("Reminder continuation could not be posted: %s", describe_error(error))
                 warnings.append(f"Only part of the reminder was posted: {error}")
                 break
+        if missing:
+            warnings.append(f"Role(s) not found, so they were not pinged: {', '.join(missing)}")
+        return " ".join(warnings)[:500] or None
+
+    async def _send_calendar_ping(self, channel, role_names: list[str], details) -> Optional[str]:
+        """Post a calendar ping with its picture (``handlers/calendar_ping_post.py``)."""
+        mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
+        post = await build_post(details, mentions)
+        warnings = []
+        file = post.file()
+        if file is None:
+            await channel.send(post.content, embed=post.embed, allowed_mentions=allowed)
+        else:
+            try:
+                await channel.send(post.content, embed=post.embed, file=file, allowed_mentions=allowed)
+            except discord.Forbidden:
+                # Most likely no Attach Files here: nothing was posted, so posting again
+                # without the picture pings once. Without Send Messages this raises again.
+                await channel.send(post.content, embed=post.plain_embed, allowed_mentions=allowed)
+                warnings.append("Posted without the picture: the bot may not attach files in this channel.")
         if missing:
             warnings.append(f"Role(s) not found, so they were not pinged: {', '.join(missing)}")
         return " ".join(warnings)[:500] or None

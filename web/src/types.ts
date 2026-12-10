@@ -608,6 +608,8 @@ export interface CalendarPings {
   roles: RoleRow[];
   upcoming: ServerReminder[];
   refreshing: boolean;
+  // Both of the alliance's Bear Traps; `value` is the next opening in game time (UTC), "" when not set.
+  bearTraps: { trap: number; nextStart: string | null; value: string }[];
 }
 
 /** What a done `calendar_pings.save` job carries. */
