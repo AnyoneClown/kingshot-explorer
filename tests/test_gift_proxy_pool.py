@@ -148,3 +148,25 @@ def test_batch_size_follows_the_pool_up_to_the_cap():
     assert concurrency(1) == GiftRedemptionService.REDEEM_CONCURRENCY
     assert concurrency(5) == 5
     assert concurrency(200) == GiftRedemptionService.MAX_REDEEM_CONCURRENCY
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_log_names_the_proxy_without_credentials(caplog):
+    limited = {
+        "code": 1,
+        "msg": "API rate limit exceeded (429 Too Many Requests).",
+        "err_code": 429,
+    }
+    direct = FakeClient(response=limited)
+    proxied = FakeClient("http://user:secret@3.3.3.3:8080", limited)
+    service = pool_service(direct, proxied)
+
+    with caplog.at_level(logging.WARNING, logger=gift_module.logger.name):
+        await service.redeem_gift_code_remote(1, "CODE", kingdom_id=1)
+        await service.redeem_gift_code_remote(2, "CODE", kingdom_id=1)
+
+    assert "via direct" in caplog.text
+    assert "via 3.3.3.3:8080" in caplog.text
+    assert "secret" not in caplog.text
+    # A 429 says nothing about the proxy itself: it stays in the rotation.
+    assert service._benched_until == {}

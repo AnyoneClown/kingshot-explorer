@@ -628,11 +628,12 @@ class GiftCodeService(IGiftCodeService):
                 # An answer the API gives by design (used, expired, retry later): INFO, so
                 # these lines do not bury real failures. The pass reports what stayed failed.
                 logger.info(
-                    "Gift-code API rejected code '%s' for player %s: %s (code: %s)",
+                    "Gift-code API rejected code '%s' for player %s: %s (code: %s, via %s)",
                     gift_code,
                     player_id,
                     api_status,
                     raw_error_code,
+                    proxy_host(getattr(api_client, "proxy_url", None)),
                 )
                 return {
                     "success": False,
@@ -643,12 +644,15 @@ class GiftCodeService(IGiftCodeService):
                     "global_code_error": global_code_error,
                 }
 
+            # "via" names the proxy (or "direct") that got the answer, so a 429 shows
+            # whether the API limits one address or every request at once.
             logger.warning(
-                "Failed to redeem gift code '%s' for player %s: %s (code: %s)",
+                "Failed to redeem gift code '%s' for player %s: %s (code: %s, via %s)",
                 gift_code,
                 player_id,
                 raw_message,
                 raw_error_code,
+                proxy_host(getattr(api_client, "proxy_url", None)),
             )
             return {
                 "success": False,
