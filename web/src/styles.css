@@ -3420,6 +3420,59 @@ details.as-table .table-wrap {
   color: var(--muted);
 }
 
+/* Calendar events: the event's picture on a tile in its category color, then its lines. */
+.mini > li.event-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.event-row .event-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.event-art {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+}
+
+.event-art.bad {
+  border-color: color-mix(in srgb, var(--bad) 55%, transparent);
+  background: var(--bad-wash);
+}
+
+.event-art.warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  background: var(--warn-wash);
+}
+
+.event-art.good {
+  border-color: color-mix(in srgb, var(--good) 55%, transparent);
+  background: var(--good-wash);
+}
+
+.event-art img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+}
+
+.event-art-letter {
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.mini > li.dim .event-art {
+  opacity: 0.55;
+}
+
 .compare-form .field {
   width: 220px;
 }

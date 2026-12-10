@@ -472,6 +472,11 @@ game:
 - These jobs count against a visitor's 3 open jobs and the 20 in all; when one is refused
   the answer carries `error: "busy"` and the page offers to try again.
 - Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
+- Each event on the Calendar page shows its artwork on a tile in its category color: the
+  same `images/events/<event id>.png` the bot draws on its cards, built into the site as
+  static files (`import.meta.glob` in `Calendar.tsx`; the Dockerfile copies `images/events`
+  into the site's build stage, and `vite.config.ts` lets the development server read it).
+  An event without bundled artwork gets its first letter instead.
 
 **KvK details.** The `kvk:<kingdom>` copy also carries `details`: the newest KvK the worker kept
 for the kingdom from the KingShot Data API. It holds the sides, the stage times, the preparation

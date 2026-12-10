@@ -30,6 +30,26 @@ const CATEGORIES: Record<string, { label: string; tone?: "good" | "warn" | "bad"
   PACK: { label: t("Pack", "Набір"), tone: "quiet" },
 };
 
+// The event artwork the bot draws on its cards (images/events/<event id>.png), built into the
+// site as static files: hashed names, cached for good, no request to the API or the game.
+const ART: Record<string, string> = Object.fromEntries(
+  Object.entries(import.meta.glob<string>("../../../images/events/*.png", { eager: true, query: "?url", import: "default" })).map(([path, url]) => [
+    path.slice(path.lastIndexOf("/") + 1, -".png".length),
+    url,
+  ]),
+);
+
+/** The event's picture on a tile in its category color; a letter when none is bundled. */
+function EventArt({ event }: { event: CalendarEventRow }) {
+  const tone = CATEGORIES[event.category]?.tone ?? "plain";
+  const art = ART[event.key];
+  return (
+    <span className={`event-art ${tone}`} aria-hidden="true">
+      {art ? <img src={art} alt="" loading="lazy" decoding="async" /> : <span className="event-art-letter">{event.title.trim().charAt(0).toUpperCase() || "?"}</span>}
+    </span>
+  );
+}
+
 const DAY = 86_400_000;
 const dayOf = (iso: string): string => new Date(iso).toISOString().slice(0, 10);
 const startOfDay = (moment: number): number => Math.floor(moment / DAY) * DAY;
@@ -216,17 +236,20 @@ function EventList({ title, events, zone, now, ends = false }: { title: string; 
           const over = Date.parse(event.end) <= now;
           const shown = ends ? event.end : event.start;
           return (
-            <li key={`${event.slot}@${event.start}`} className={over ? "dim" : undefined}>
-              <div className="line">
-                <span className={event.main ? "primary" : undefined}>{event.title}</span>
-                <span className="right">
-                  {event.dayOnly ? t("hour not announced", "година невідома") : ends ? t(`ends ${onClock(shown, zone)}`, `до ${onClock(shown, zone)}`) : onClock(shown, zone)}
-                </span>
-              </div>
-              <div className="detail tags">
-                <Tag tone={category.tone}>{category.label}</Tag>
-                {event.estimated && <Tag tone="quiet">{t("estimated", "орієнтовно")}</Tag>}
-                {!ends && !event.dayOnly && <span>{t(`until ${onClock(event.end, zone)}`, `до ${onClock(event.end, zone)}`)}</span>}
+            <li key={`${event.slot}@${event.start}`} className={over ? "event-row dim" : "event-row"}>
+              <EventArt event={event} />
+              <div className="event-body">
+                <div className="line">
+                  <span className={event.main ? "primary" : undefined}>{event.title}</span>
+                  <span className="right">
+                    {event.dayOnly ? t("hour not announced", "година невідома") : ends ? t(`ends ${onClock(shown, zone)}`, `до ${onClock(shown, zone)}`) : onClock(shown, zone)}
+                  </span>
+                </div>
+                <div className="detail tags">
+                  <Tag tone={category.tone}>{category.label}</Tag>
+                  {event.estimated && <Tag tone="quiet">{t("estimated", "орієнтовно")}</Tag>}
+                  {!ends && !event.dayOnly && <span>{t(`until ${onClock(event.end, zone)}`, `до ${onClock(event.end, zone)}`)}</span>}
+                </div>
               </div>
             </li>
           );
