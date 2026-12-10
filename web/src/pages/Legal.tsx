@@ -9,7 +9,7 @@ import { Link } from "react-router";
 
 import { LANG, t } from "../i18n";
 import { LanguageButton } from "../components/bits";
-import { BrandMark, Drift, Snowfall } from "../components/Winter";
+import { BrandMark, Drift } from "../components/Winter";
 
 export const CONTACT = "kingshot@anyoneclown.com";
 const UPDATED = { en: "9 December 2026", uk: "9 грудня 2026" };
@@ -553,7 +553,6 @@ export function LegalPage({ doc }: { doc: Doc }) {
   return (
     <main className="legal">
       <header className="legal-head sky">
-        <Snowfall />
         <div className="legal-bar">
           <Link to="/" className="brand" aria-label={t("FKA, home", "FKA, на головну")}>
             <BrandMark />

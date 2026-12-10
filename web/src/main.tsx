@@ -1,5 +1,4 @@
-import "@fontsource-variable/onest";
-import "@fontsource-variable/cormorant";
+import "@fontsource-variable/ysabeau-office";
 import "./styles.css";
 
 import { StrictMode } from "react";

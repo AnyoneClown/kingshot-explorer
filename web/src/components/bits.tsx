@@ -3,8 +3,14 @@ import { type ReactNode, useEffect, useState } from "react";
 import { dateTime, num, relative } from "../format";
 import { OTHER_LANG, switchLanguage, t } from "../i18n";
 
+/** A state: its word, with a shape before it for each tone. */
 export function Tag({ tone, children }: { tone?: "good" | "warn" | "bad" | "quiet"; children: ReactNode }) {
   return <span className={tone ? `tag ${tone}` : "tag"}>{children}</span>;
+}
+
+/** A Discord role a message calls, drawn as Discord draws it. */
+export function Mention({ name }: { name: string }) {
+  return <span className="mention">{name.startsWith("@") ? name : `@${name}`}</span>;
 }
 
 /** A relative time whose exact moment shows on hover. */
@@ -178,7 +184,6 @@ export function Loading({ lines = 6 }: { lines?: number }) {
 export function Failure({ message, retry }: { message: string; retry: () => void }) {
   return (
     <div className="state failed" role="alert">
-      <StateMark failed />
       <strong>{t("Couldn't load", "Не вдалося завантажити")}</strong>
       {message}
       <div>
@@ -194,7 +199,6 @@ export function Failure({ message, retry }: { message: string; retry: () => void
 export function Empty({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="state">
-      <StateMark />
       <strong>{title}</strong>
       {children}
       {actions && <div className="state-actions">{actions}</div>}
@@ -202,24 +206,6 @@ export function Empty({ title, children, actions }: { title: string; children?: 
   );
 }
 
-/** A lone crystal for an empty place; cracked through when something failed. */
-function StateMark({ failed = false }: { failed?: boolean }) {
-  return (
-    <svg className="state-mark" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {failed ? (
-        <>
-          <path d="M12 2.5v6.2M12 15.3v6.2M3.8 7.25l5.4 3.1M14.8 13.65l5.4 3.1M3.8 16.75l5.4-3.1M14.8 10.35l5.4-3.1" />
-          <path d="M9.4 9.6l5.2 4.8M14.6 9.6l-5.2 4.8" />
-        </>
-      ) : (
-        <>
-          <path d="M12 2.5v19M3.8 7.25l16.4 9.5M3.8 16.75l16.4-9.5" />
-          <path d="M9.6 3.9 12 6.2l2.4-2.3M9.6 20.1 12 17.8l2.4 2.3M4.2 10.6l3.2-.9-.8-3.2M19.8 13.4l-3.2.9.8 3.2M4.2 13.4l3.2.9-.8 3.2M19.8 10.6l-3.2-.9.8-3.2" />
-        </>
-      )}
-    </svg>
-  );
-}
 
 export function Pager({
   total,

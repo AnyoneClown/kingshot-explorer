@@ -324,7 +324,7 @@ function Choices({ alliances, tag, value, onChange }: { alliances: AllianceChoic
           <span className="alliance-name">{alliance.name ?? t("No name yet", "Назви ще немає")}</span>
           <span className="alliance-facts">
             {alliance.memberCount !== null ? members(alliance.memberCount) : t("members unknown", "учасників невідомо")}
-            {alliance.power !== null && ` · ${t("power", "сила")} ${compact.format(alliance.power)}`}
+            {alliance.power !== null && `, ${t("power", "сила")} ${compact.format(alliance.power)}`}
           </span>
         </label>
       ))}

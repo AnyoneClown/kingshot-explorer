@@ -742,9 +742,22 @@ After `npm run build --prefix web` the API serves the built site itself at
 
 Under `npm run dev` the page has a component gallery at `/kit` (`web/src/pages/Kit.tsx`):
 every building block of the pages in its states, for work on the design. It is for
-development only and is not in the production build. Headings are set in Cormorant and
-body text in Onest; both fonts are bundled with the site ("Security": the page makes no
-third-party requests).
+development only and is not in the production build. The site uses one typeface, Ysabeau
+Office (`@fontsource-variable/ysabeau-office`), for headings and text alike: headings differ
+by weight only. It replaced the Cormorant and Onest pair in December 2026; its x-height is
+about 0.41 of the size, so body text is 16px. The font is bundled with the site
+("Security": the page makes no third-party requests). Snow falls only on the sign-in page;
+the menu, the narrow-screen bar and the legal pages keep still stars and the keep.
+
+Data lies on the page itself: tables, the overview's figures, the chart and the settings
+have no box around them, only rules. Edges and a surface of their own are kept for what
+floats over the page (the drawer, dialogs, menus, toasts, the selection bar); the CSS
+variable `--ground` is what a sticky table cell paints, the page or that surface. A state
+(`Tag` in `web/src/components/bits.tsx`) is a word with a shape before it, so it does not
+depend on colour: a dot when it works, a ring when it is off, a triangle while under way,
+a cross when it failed. Discord roles a reminder calls are drawn as Discord draws a
+mention (`Mention`). Empty and failed places say so where the content would be, with the
+way on, without an icon.
 
 | Task | Command |
 |---|---|
