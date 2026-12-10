@@ -1,0 +1,371 @@
+/*
+  The Rankings page (pages/Leaderboard.tsx). Everything here is under .rankings-page.
+
+  One list read from the top. The first three stand apart by the size of their type, not by
+  boxes or trophies; the rest are rows whose names line up after their alliance tags, with a
+  quiet bar between name and number for the size of the score. The visitor's own accounts carry
+  the lantern: an amber edge and the word "you".
+*/
+
+.page.rankings-page .standings {
+  margin-top: 4px;
+}
+
+/* --- where the visitor stands ------------------------------------------------------- */
+
+.page.rankings-page .where-you-stand {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  max-width: 70ch;
+  margin: 0 0 22px;
+  text-wrap: pretty;
+}
+
+.page.rankings-page .where-you-stand .your-mark {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateY(-1px);
+}
+
+/* "you" after a name: the word, a lantern dot before it. */
+.page.rankings-page .your-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.page.rankings-page .name-line .your-mark::before,
+.page.rankings-page .place-who .your-mark::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* --- a name: the alliance tag apart, then the name ------------------------------------ */
+
+.page.rankings-page .entry-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.page.rankings-page .entry-tag {
+  flex: none;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.page.rankings-page .entry-tag:empty {
+  display: none;
+}
+
+.page.rankings-page .entry-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- the first three ------------------------------------------------------------------ */
+
+.page.rankings-page .podium {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
+  margin: 0 0 8px;
+  padding-bottom: 24px;
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.page.rankings-page .place {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-rows: auto;
+  align-content: start;
+  column-gap: 14px;
+  min-width: 0;
+  padding: 2px 24px 0;
+}
+
+.page.rankings-page .place:first-child {
+  padding-left: 0;
+}
+
+.page.rankings-page .place + .place {
+  box-shadow: inset 1px 0 0 var(--line);
+}
+
+.page.rankings-page .place-rank {
+  grid-row: 1 / span 3;
+  font-size: 52px;
+  font-weight: 260;
+  line-height: 0.92;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--muted);
+}
+
+.page.rankings-page .place:first-child .place-rank {
+  font-size: 96px;
+  font-weight: 300;
+  color: var(--text);
+}
+
+.page.rankings-page .place-who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  min-width: 0;
+  font: var(--heading) 19px/1.25 var(--font-ui);
+}
+
+.page.rankings-page .place:first-child .place-who {
+  font-size: 26px;
+  letter-spacing: -0.01em;
+}
+
+.page.rankings-page .place-who .entry-tag {
+  font-size: 14px;
+}
+
+.page.rankings-page .place-score {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.page.rankings-page .place-score b {
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.page.rankings-page .place:first-child .place-score b {
+  font-size: 34px;
+}
+
+.page.rankings-page .place-gap {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.page.rankings-page .place.mine .place-rank {
+  color: var(--accent-ink);
+}
+
+/* --- the rest: rows ----------------------------------------------------------------- */
+
+/* The table hangs out by its edge padding, so the ranks line up with the podium above and a
+   marked row still has room for its amber edge. */
+.page.rankings-page .standings-list {
+  width: calc(100% + 24px);
+  margin-inline: -12px;
+  border-collapse: separate;
+  border-spacing: 0;
+  /* Fixed: the numbers keep their widths and a long name is cut short, not the other way. */
+  table-layout: fixed;
+}
+
+.page.rankings-page .standings-list th,
+.page.rankings-page .standings-list td {
+  height: 44px;
+  padding: 0 12px;
+}
+
+.page.rankings-page .standings-list th {
+  height: 40px;
+  border-bottom-color: var(--line);
+  white-space: normal;
+  line-height: 1.2;
+}
+
+.page.rankings-page .standings-list .score {
+  width: 8.5em;
+}
+
+.page.rankings-page .standings-list .gap {
+  width: 7.5em;
+}
+
+.page.rankings-page .standings-list .rank {
+  width: 3.6em;
+  padding-right: 4px;
+  text-align: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.page.rankings-page .name-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.page.rankings-page .name-line .entry-text {
+  font-weight: 500;
+}
+
+/* Names line up after the tags: tags are short (3 or 4 letters), so they get one width. */
+.page.rankings-page .name-line .entry-tag {
+  display: inline-block;
+  min-width: 3.3em;
+}
+
+.page.rankings-page .name-line .entry-tag:empty {
+  display: inline-block;
+}
+
+.page.rankings-page .standings-list.with-bars .name-cell {
+  width: 38%;
+}
+
+/* The size of the score: a quiet bar in the room between the name and the number, its
+   full width the first place's score. */
+.page.rankings-page .standings-list td.size i {
+  display: block;
+  height: 6px;
+  min-width: 2px;
+  background: var(--line-strong);
+  border-radius: 0 3px 3px 0;
+}
+
+.page.rankings-page .standings-list td.score {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.page.rankings-page .standings-list td.gap {
+  color: var(--muted);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.page.rankings-page .standings-list tr.mine td {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.page.rankings-page .standings-list tr.mine td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.page.rankings-page .standings-list tr.mine .size i {
+  background: var(--accent);
+}
+
+.page.rankings-page .standings-end {
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* --- narrow screens ----------------------------------------------------------------- */
+
+@media (max-width: 720px) {
+  /* First across the top, second and third side by side under it. */
+  .page.rankings-page .podium {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: 18px;
+    padding-bottom: 18px;
+  }
+
+  .page.rankings-page .place:first-child {
+    grid-column: 1 / -1;
+    padding: 0 0 18px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .page.rankings-page .place:nth-child(2) {
+    padding-left: 0;
+    box-shadow: none;
+  }
+
+  .page.rankings-page .place:nth-child(3) {
+    padding-right: 0;
+    padding-left: 16px;
+  }
+
+  .page.rankings-page .place {
+    column-gap: 10px;
+  }
+
+  .page.rankings-page .place-rank {
+    font-size: 40px;
+  }
+
+  .page.rankings-page .place:first-child .place-rank {
+    font-size: 76px;
+  }
+
+  .page.rankings-page .place-who {
+    font-size: 17px;
+  }
+
+  .page.rankings-page .place:first-child .place-who {
+    font-size: 23px;
+  }
+
+  .page.rankings-page .place-score b {
+    font-size: 20px;
+  }
+
+  .page.rankings-page .place:first-child .place-score b {
+    font-size: 30px;
+  }
+
+  /* The gap to the one above is a column for wide screens only; the podium and the line
+     about the visitor's accounts still say it. */
+  .page.rankings-page .standings-list .gap {
+    display: none;
+  }
+
+  .page.rankings-page .standings-list th,
+  .page.rankings-page .standings-list td {
+    padding: 0 8px;
+  }
+
+  .page.rankings-page .standings-list {
+    width: calc(100% + 16px);
+    margin-inline: -8px;
+  }
+
+  .page.rankings-page .standings-list .score {
+    width: 6.5em;
+  }
+
+  .page.rankings-page .standings-list .rank {
+    width: 2.6em;
+    padding-right: 2px;
+  }
+
+  /* No room for the bars: the numbers say it. */
+  .page.rankings-page .standings-list .size {
+    display: none;
+  }
+
+  .page.rankings-page .standings-list.with-bars .name-cell {
+    width: auto;
+  }
+
+  .page.rankings-page .name-line {
+    gap: 8px;
+  }
+}
