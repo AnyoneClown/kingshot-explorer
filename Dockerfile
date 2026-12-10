@@ -15,8 +15,8 @@ WORKDIR /site
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
 COPY web/ ./
-# The calendar page builds the event artwork in (web/src/pages/Calendar.tsx reads
-# ../../../images/events, which is /images/events here).
+# The site builds the event artwork in (web/src/eventArt.tsx reads ../../images/events,
+# which is /images/events here).
 COPY images/events/ /images/events/
 RUN npm run build
 

@@ -15,6 +15,7 @@ import { onClock } from "../format";
 import { t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { useScope } from "../me";
+import { EventArt, EventArtStack, artOf } from "../eventArt";
 import { ChannelOptions } from "./ServerSettings";
 
 const CATEGORY_NAMES: Record<string, string> = {
@@ -196,6 +197,7 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
                     key={choice.slot}
                     checked={form.events.includes(choice.slot)}
                     onChange={(on) => toggle(choice.slot, on)}
+                    picture={<EventArt art={artOf(choice.slot)} title={choice.title} category={choice.category} small />}
                     label={choice.title}
                     hint={[CATEGORY_NAMES[choice.category] ?? choice.category, choice.nextStart ? t(`next ${onClock(choice.nextStart, data.timeZone)}`, `далі ${onClock(choice.nextStart, data.timeZone)}`) : t("no start ahead", "найближчого початку немає")].join(" · ")}
                   />
@@ -229,6 +231,7 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
                       checked={form.events.includes(bearSlot(trap))}
                       disabled={!typed}
                       onChange={(on) => toggle(bearSlot(trap), on)}
+                      picture={<EventArt art="bear-trap" title={`Bear Trap ${trap}`} category="ALLIANCE" small />}
                       label={t(`Ping before Bear Trap ${trap}`, `Сповіщати перед Bear Trap ${trap}`)}
                     />
                   </div>
@@ -283,7 +286,10 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
                 {data.upcoming.map((ping) => (
                   <li key={ping.id}>
                     <div className="line">
-                      <span>{ping.message.split(" · ")[0].replace(/^⏰\s*/, "")}</span>
+                      <span className="reminder-events">
+                        <EventArtStack events={ping.events} />
+                        <span>{ping.events.length ? ping.events.map((event) => event.title).join(", ") : ping.message.split(" · ")[0].replace(/^⏰\s*/, "")}</span>
+                      </span>
                       <span className="right">{onClock(ping.reminderTime, data.timeZone)}</span>
                     </div>
                     <div className="detail">

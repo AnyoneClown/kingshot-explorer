@@ -196,7 +196,8 @@ Alliance category. Times are kept in UTC, so daylight saving never moves them.
   down or no other event is chosen.
 - Stored in `calendar_ping_settings.bear_traps_json` (`[{"trap": 1, "start": ISO}]`). A
   save without traps (Turn off, the site's older form) keeps them.
-- Artwork: `images/events/bear-trap.png` when bundled, a drawn paw otherwise.
+- Artwork: `images/events/bear-trap.png` (a paw drawn with Pillow for this bot, 140 px);
+  the renderer still draws a paw itself if the file is missing.
 - Limitation: if the alliance opens a trap at another time, or skips a day, the manager has
   to give the new time; the bot cannot see when a trap is opened.
 

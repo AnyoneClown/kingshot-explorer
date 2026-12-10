@@ -140,9 +140,11 @@ interface CheckboxProps {
   label: string;
   hideLabel?: boolean;
   hint?: string;
+  /** A picture between the box and the words (an event's artwork). */
+  picture?: ReactNode;
 }
 
-export function Checkbox({ checked, onChange, indeterminate = false, disabled, label, hideLabel = false, hint }: CheckboxProps) {
+export function Checkbox({ checked, onChange, indeterminate = false, disabled, label, hideLabel = false, hint, picture }: CheckboxProps) {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (input.current) input.current.indeterminate = indeterminate;
@@ -170,6 +172,7 @@ export function Checkbox({ checked, onChange, indeterminate = false, disabled, l
   return (
     <label className={disabled ? "choice disabled" : "choice"}>
       {box}
+      {picture}
       <span>
         {label}
         {hint && <span className="form-hint">{hint}</span>}

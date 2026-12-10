@@ -3464,6 +3464,40 @@ details.as-table .table-wrap {
   object-fit: contain;
 }
 
+.event-art.small {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-tag);
+}
+
+.event-art.small img {
+  width: 24px;
+  height: 24px;
+}
+
+.event-art-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.event-art-more {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.reminder-events {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.choice .event-art {
+  align-self: center;
+}
+
 .event-art-letter {
   font-weight: 700;
   color: var(--muted);

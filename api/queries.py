@@ -27,6 +27,7 @@ from api.access import View
 from api.schemas import (
     Announcement,
     ChannelRow,
+    PingEvent,
     CodeDetail,
     CodeRow,
     CommandUse,
@@ -82,7 +83,7 @@ from db.models import (
 )
 
 from repositories.discord_repositories import AUTO_REDEEM_PENDING
-from services.calendar_ping_service import PingSettings
+from services.calendar_ping_service import BEAR_TRAP_KEY, PingSettings, bear_trap_of, parse_details, title_of_slot
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
 from services.guild_configuration_service import (
     DEFAULT_TIME_ZONE,
@@ -595,6 +596,8 @@ def _reminder_select():
             ScheduledReminder.last_error,
             ScheduledReminder.created_at,
             ScheduledReminder.calendar_events.is_not(None).label("from_calendar"),
+            ScheduledReminder.calendar_events,
+            ScheduledReminder.calendar_details,
         )
         .select_from(ScheduledReminder)
         .outerjoin(User, User.id == ScheduledReminder.created_by_user_id)
@@ -613,11 +616,26 @@ def _roles(value: str | None) -> list[str]:
     return [str(role) for role in parsed if str(role).strip().casefold() != "nobody"]
 
 
+def _ping_events(keys: str | None, details: str | None) -> list[PingEvent]:
+    """What a calendar ping announces: from its stored details, or for an older ping from
+    the ids of its occurrences (``castle-battle@2026-12-09T12:00Z``)."""
+    parsed = parse_details(details)
+    if parsed is not None:
+        return [PingEvent(art=item.art, title=item.title, category=item.category) for item in parsed.items]
+    events = []
+    for key in _roles(keys):
+        slot = key.partition("@")[0]
+        art = BEAR_TRAP_KEY if bear_trap_of(slot) is not None else slot.partition(":")[0]
+        events.append(PingEvent(art=art, title=title_of_slot(slot)))
+    return events
+
+
 def _reminders(result) -> list[ReminderRow]:
     reminders = []
     for row in result:
         fields = dict(row._mapping)
         fields["roles"] = _roles(fields.pop("role_names_json"))
+        fields["events"] = _ping_events(fields.pop("calendar_events", None), fields.pop("calendar_details", None))
         reminders.append(ReminderRow.model_validate(fields))
     return reminders
 

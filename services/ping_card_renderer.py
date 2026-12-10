@@ -14,9 +14,8 @@ CPU-bound and synchronous: call it through ``asyncio.to_thread``. It holds
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Optional, Sequence
+from typing import Sequence
 
 from PIL import Image, ImageDraw
 
@@ -45,6 +44,7 @@ from services.card_drawing import (
     px,
     text_width,
 )
+from services.calendar_ping_service import PingItem
 from services.kingshot_calendar_service import CATEGORY_SPECIAL, CalendarEvent
 
 # More would make the card too tall to read inside an embed.
@@ -59,20 +59,6 @@ CATEGORY_NAMES = {
 }
 BEAR_ART = "bear-trap"
 _PAW: Color = (214, 160, 96)
-
-
-@dataclass(frozen=True)
-class PingItem:
-    """One event of a ping, as ``calendar_ping_service.ping_details`` stored it."""
-
-    slot: str
-    title: str
-    category: str
-    art: str
-    start: datetime
-    end: Optional[datetime] = None
-    estimated: bool = False
-    day_precision: bool = False
 
 
 def category_color(category: str) -> Color:
