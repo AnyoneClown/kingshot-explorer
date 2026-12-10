@@ -280,6 +280,9 @@ class ScheduledReminder(Base):
     calendar_events: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Not posted at or after this moment (a calendar ping: when its events start).
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # A calendar ping: what its post shows (JSON: each event's name, category, artwork, start
+    # and end), so it can be drawn when it is sent. None for older pings and other reminders.
+    calendar_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -312,6 +315,9 @@ class CalendarPingSetting(Base):
     role_names_json: Mapped[str] = mapped_column(Text, nullable=False)
     # JSON list of event ids ("castle-battle", "kingdom-of-power:battle"); [] is off.
     events_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # JSON list of the alliance's Bear Traps: {"trap": 1 or 2, "start": one opening, UTC ISO}.
+    # Each opens again every two days; a trap that is not listed is not set.
+    bear_traps_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

@@ -32,6 +32,7 @@ from api.schemas import (
     AllianceLookup,
     BoardOption,
     BulkChange,
+    BearTrapRow,
     CalendarPings,
     CalendarPingsChange,
     BulkResult,
@@ -73,7 +74,15 @@ from config.logging_config import setup_logging
 from db.session import DatabaseManager
 from services.leases import connect as connect_redis
 from services import game_snapshots
-from services.calendar_ping_service import DEFAULT_LEAD, LEAD_CHOICES, check_events, event_choices, target_labels
+from services.calendar_ping_service import (
+    BEAR_TRAPS,
+    DEFAULT_LEAD,
+    LEAD_CHOICES,
+    check_events,
+    event_choices,
+    parse_bear_trap_time,
+    target_labels,
+)
 from services.leaderboard_service import BOARDS, BOARDS_BY_TYPE, DEFAULT_BOARD
 from services.picture_store import PLAYERS, SERVERS, USERS
 from services.player_registry_service import PlayerRegistryService
@@ -940,7 +949,20 @@ async def server_calendar_pings(request: Request):
         request, game_snapshots.calendar_key(kingdom) if kingdom else None, kingdom=kingdom, time_zone=time_zone
     )
     chosen = setting.events if setting is not None else ()
-    choices = event_choices(game_snapshots.calendar_from_payload(calendar.data), now, chosen)
+    traps = setting.bear_traps if setting is not None else ()
+    choices = event_choices(game_snapshots.calendar_from_payload(calendar.data), now, chosen, traps)
+    known_traps = {trap.trap: trap for trap in traps}
+    trap_rows = []
+    for number in BEAR_TRAPS:
+        trap = known_traps.get(number)
+        upcoming_start = trap.next_start(now) if trap is not None else None
+        trap_rows.append(
+            BearTrapRow(
+                trap=number,
+                next_start=upcoming_start,
+                value=f"{upcoming_start:%Y-%m-%d %H:%M}" if upcoming_start else "",
+            )
+        )
     role_names = {int(role.id): role.name for role in roles}
     return CalendarPings(
         kingdom=kingdom,
@@ -960,6 +982,7 @@ async def server_calendar_pings(request: Request):
         roles=roles,
         upcoming=upcoming,
         refreshing=calendar.refreshing,
+        bear_traps=trap_rows,
     )
 
 
@@ -970,12 +993,25 @@ async def change_server_calendar_pings(body: CalendarPingsChange, request: Reque
     guild_id = request.state.server.id
     channel_id = queries.parse_id(body.channel_id)
     role_id = queries.parse_id(body.role_id) if body.role_id else None
+    bear_traps = None
+    if body.bear_traps is not None:
+        bear_traps, now = [], datetime.now(timezone.utc)
+        for change in body.bear_traps:
+            if change.trap not in BEAR_TRAPS or any(item["trap"] == change.trap for item in bear_traps):
+                return _refused("Bear Trap 1 or 2.", "invalid_bear_trap")
+            try:
+                start = parse_bear_trap_time(change.start, now)
+            except ValueError as error:
+                return _refused(f"Bear Trap {change.trap}: {error}", "invalid_bear_trap")
+            if start is not None:
+                bear_traps.append({"trap": change.trap, "start": start.isoformat()})
     if not body.events:
         # Off: nothing is posted, so the channel (perhaps deleted) and the role are not checked.
         return await _ask_bot(
             request,
             SAVE_CALENDAR_PINGS,
-            {"channelId": channel_id, "leadMinutes": body.lead_minutes, "roleId": None, "events": []},
+            {"channelId": channel_id, "leadMinutes": body.lead_minutes, "roleId": None, "events": [],
+             "bearTraps": bear_traps},
         )
     if body.lead_minutes not in LEAD_CHOICES:
         return _refused("Pick how many minutes before.", "invalid_lead")
@@ -1000,7 +1036,13 @@ async def change_server_calendar_pings(body: CalendarPingsChange, request: Reque
     return await _ask_bot(
         request,
         SAVE_CALENDAR_PINGS,
-        {"channelId": channel_id, "leadMinutes": body.lead_minutes, "roleId": role_id, "events": list(body.events)},
+        {
+            "channelId": channel_id,
+            "leadMinutes": body.lead_minutes,
+            "roleId": role_id,
+            "events": list(body.events),
+            "bearTraps": bear_traps,
+        },
     )
 
 

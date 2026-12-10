@@ -2,13 +2,15 @@
 // the bot posts a ping in a channel, some minutes early, mentioning a role or @everyone. The
 // same setting as /calendar → Event pings in Discord. Saving is work for the bot: it checks
 // with Discord what the manager may post and mention in that channel, as for a reminder.
+// The alliance's two Bear Traps are not on the calendar: the manager gives each one's next
+// opening (game time, UTC) and the bot repeats it every two days.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import type { CalendarPings, CalendarPingsResult, JobView } from "../types";
 import { ApiError, send, useApi } from "../api";
 import { Failure, Loading, Tag } from "../components/bits";
-import { Button, Checkbox, SelectField, Spinner, useToast } from "../components/ui";
+import { Button, Checkbox, SelectField, Spinner, TextField, useToast } from "../components/ui";
 import { onClock } from "../format";
 import { t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
@@ -35,6 +37,10 @@ const FAILURES: Record<string, string> = {
   no_kingdom: t("Set the server's kingdom first: the pings follow its calendar.", "Спершу вкажіть королівство сервера: сповіщення йдуть за його календарем."),
   invalid_lead: t("Pick how many minutes before.", "Оберіть, за скільки хвилин."),
   invalid_events: t("Pick events from the list.", "Оберіть події зі списку."),
+  invalid_bear_trap: t(
+    "Write the Bear Trap time as HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).",
+    "Вкажіть час Bear Trap як ГГ:ХХ (найближчий) або РРРР-ММ-ДД ГГ:ХХ, за ігровим часом (UTC).",
+  ),
   timeout: t("The bot didn't finish in time, so it is not known whether the pings were saved. The page shows them as they are now.", "Бот не встиг завершити, тож невідомо, чи збережено сповіщення. Сторінка показує їх такими, якими вони є зараз."),
 };
 
@@ -71,13 +77,19 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
     return () => window.clearTimeout(timer);
   }, [data, reload]);
 
-  const [form, setForm] = useState<{ events: string[]; channelId: string; lead: number; roleId: string } | null>(null);
+  const [form, setForm] = useState<{ events: string[]; channelId: string; lead: number; roleId: string; traps: Record<number, string> } | null>(null);
   const [result, setResult] = useState<CalendarPingsResult | null>(null);
   const loaded = useRef(false);
   useEffect(() => {
     if (!data || loaded.current) return;
     loaded.current = true;
-    setForm({ events: data.events, channelId: data.channelId ?? "", lead: data.leadMinutes, roleId: data.roleId ?? "" });
+    setForm({
+      events: data.events,
+      channelId: data.channelId ?? "",
+      lead: data.leadMinutes,
+      roleId: data.roleId ?? "",
+      traps: Object.fromEntries((data.bearTraps ?? []).map((trap) => [trap.trap, trap.value])),
+    });
   }, [data]);
 
   const run = useBotJob<CalendarPingsResult>(scope.api, (job) => {
@@ -99,6 +111,7 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
         leadMinutes: form.lead,
         roleId: form.roleId || null,
         events,
+        ...(events.length ? { bearTraps: [1, 2].map((trap) => ({ trap, start: form.traps[trap] ?? "" })) } : {}),
       }),
     );
   };
@@ -106,6 +119,18 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
   const roles = (data?.roles ?? []).filter((role) => !role.managed && role.id !== scope.server?.id && role.name !== "@everyone");
   const toggle = (slot: string, on: boolean) =>
     setForm((current) => current && { ...current, events: on ? [...current.events, slot] : current.events.filter((entry) => entry !== slot) });
+  const bearSlot = (trap: number) => `bear-trap-${trap}`;
+  // A time typed for a trap picks it; clearing the time drops it.
+  const setTrap = (trap: number, value: string) =>
+    setForm((current) => {
+      if (!current) return current;
+      const slot = bearSlot(trap);
+      const events = value.trim()
+        ? current.events.includes(slot) || current.traps[trap]?.trim() ? current.events : [...current.events, slot]
+        : current.events.filter((entry) => entry !== slot);
+      return { ...current, events, traps: { ...current.traps, [trap]: value } };
+    });
+  const calendarChoices = (data?.choices ?? []).filter((choice) => !choice.slot.startsWith("bear-trap-"));
 
   let state: ReactNode = null;
   if (working && run.phase !== "sending") {
@@ -158,15 +183,15 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
         <div className="form">
           <fieldset className="event-choices">
             <legend className="form-label">{t("Events", "Події")}</legend>
-            {data.refreshing && data.choices.length === 0 ? (
+            {data.refreshing && calendarChoices.length === 0 ? (
               <p className="count">
                 <Spinner size={12} /> {t("Loading the calendar…", "Завантажую календар…")}
               </p>
-            ) : data.choices.length === 0 ? (
+            ) : calendarChoices.length === 0 ? (
               <p className="count">{t("The calendar has no events to pick right now.", "У календарі зараз немає подій на вибір.")}</p>
             ) : (
               <div className="event-grid">
-                {data.choices.map((choice) => (
+                {calendarChoices.map((choice) => (
                   <Checkbox
                     key={choice.slot}
                     checked={form.events.includes(choice.slot)}
@@ -177,6 +202,39 @@ export function EventPings({ onChanged }: { onChanged: () => void }) {
                 ))}
               </div>
             )}
+          </fieldset>
+          <fieldset className="event-choices">
+            <legend className="form-label">{t("Bear Trap", "Bear Trap")}</legend>
+            <p className="form-hint">
+              {t(
+                "Each trap opens every two days at the time your R4/R5 set. Give its next opening in game time (UTC): 19:30, or 2026-12-11 19:30. Leave it empty for no pings.",
+                "Кожна пастка відкривається раз на два дні в час, який встановили R4/R5. Вкажіть найближче відкриття за ігровим часом (UTC): 19:30 або 2026-12-11 19:30. Порожнє поле — без сповіщень.",
+              )}
+            </p>
+            <div className="when-fields">
+              {[1, 2].map((trap) => {
+                const row = data.bearTraps?.find((entry) => entry.trap === trap);
+                const typed = (form.traps[trap] ?? "").trim();
+                return (
+                  <div key={trap}>
+                    <TextField
+                      label={t(`Bear Trap ${trap}: next opening (UTC)`, `Bear Trap ${trap}: найближче відкриття (UTC)`)}
+                      placeholder="19:30"
+                      maxLength={20}
+                      value={form.traps[trap] ?? ""}
+                      onChange={(event) => setTrap(trap, event.target.value)}
+                      hint={row?.nextStart && typed === row.value ? t(`next ${onClock(row.nextStart, data.timeZone)} on the server's clock`, `далі ${onClock(row.nextStart, data.timeZone)} за годинником сервера`) : undefined}
+                    />
+                    <Checkbox
+                      checked={form.events.includes(bearSlot(trap))}
+                      disabled={!typed}
+                      onChange={(on) => toggle(bearSlot(trap), on)}
+                      label={t(`Ping before Bear Trap ${trap}`, `Сповіщати перед Bear Trap ${trap}`)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           </fieldset>
           <div className="when-fields">
             <SelectField label={t("Channel", "Канал")} value={form.channelId} onChange={(event) => setForm({ ...form, channelId: event.target.value })}>

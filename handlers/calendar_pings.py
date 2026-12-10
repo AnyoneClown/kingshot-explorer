@@ -10,21 +10,29 @@ the server is pinged about, without the controls.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
-from typing import Any, Optional
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable, Optional
 
 import discord
 
+from handlers.calendar_ping_post import BEAR_EMOJI, build_post, emoji_for, parse_details
 from handlers.permissions import AccessPolicy, interaction_guild_id
 from handlers.ui import EmbedColors, OwnedView, build_status_embed
 from services.calendar_ping_service import (
+    BEAR_TRAPS,
     DEFAULT_LEAD,
     LEAD_CHOICES,
+    BearTrap,
     CalendarPingService,
+    EventChoice,
     PingSettings,
+    bear_trap_label,
+    bear_trap_of,
+    bear_trap_slot,
     check_ping_settings,
     event_choices,
+    first_ping,
+    parse_bear_trap_time,
     target_labels,
     title_of_slot,
 )
@@ -36,50 +44,139 @@ logger = logging.getLogger(__name__)
 PANEL_TIMEOUT_SECONDS = 840.0
 _TEXT_CHANNEL_TYPES = [discord.ChannelType.text, discord.ChannelType.news]
 PINGS_BUTTON_ID = "calendar:pings"
-
-
-def _events_line(slots, titles: dict[str, str]) -> str:
-    names = [titles.get(slot) or title_of_slot(slot) for slot in slots]
-    text = ", ".join(names) if names else "none"
-    return text if len(text) <= 1000 else text[:999] + "…"
+# Lines of the "Next pings" field.
+NEXT_PINGS = 5
 
 
 def _role_names(guild: Any) -> dict[int, str]:
     return {role.id: role.name for role in getattr(guild, "roles", None) or ()}
 
 
+def _choice_emoji(choice: EventChoice) -> str:
+    return BEAR_EMOJI if bear_trap_of(choice.slot) is not None else emoji_for(choice.category)
+
+
+def events_by_category(slots: Iterable[str], choices: dict[str, EventChoice]) -> str:
+    """The chosen events, one line per category: ``⚔️ Castle Battle · KvK battle``."""
+    lines: dict[str, list[str]] = {}
+    for slot in slots:
+        choice = choices.get(slot) or EventChoice(slot, title_of_slot(slot), "SPECIAL")
+        lines.setdefault(_choice_emoji(choice), []).append(choice.title)
+    text = "\n".join(f"{emoji} {' · '.join(names)}" for emoji, names in lines.items())
+    return text if len(text) <= 1000 else text[:999] + "…"
+
+
+def bear_trap_lines(traps: Iterable[BearTrap], now: datetime) -> str:
+    known = {trap.trap: trap for trap in traps}
+    lines = []
+    for number in BEAR_TRAPS:
+        trap = known.get(number)
+        if trap is None:
+            lines.append(f"**Trap {number}** · not set")
+        else:
+            stamp = int(trap.next_start(now).timestamp())
+            lines.append(f"**Trap {number}** · {bear_trap_label(trap)} · next <t:{stamp}:R>")
+    return "\n".join(lines)
+
+
+def _when(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def next_ping_lines(rows: Iterable[Any]) -> str:
+    """``<t:…:R> · Castle Battle, Swordland Showdown`` for the next reminders."""
+    lines = []
+    for row in list(rows)[:NEXT_PINGS]:
+        details = parse_details(getattr(row, "calendar_details", None))
+        if details is not None:
+            names = ", ".join(f"{emoji_for(item.category, item.art)} {item.title}" for item in details.items)
+            start = details.start
+        else:
+            names = row.message.split(" · ")[0].removeprefix("⏰ ")
+            start = _when(row.expires_at) if getattr(row, "expires_at", None) else _when(row.reminder_time)
+        ping = int(_when(row.reminder_time).timestamp())
+        lines.append(f"<t:{int(start.timestamp())}:R> · {names[:150]} · ping <t:{ping}:t>")
+    return "\n".join(lines)[:1024]
+
+
 def describe_settings(
     settings: Optional[PingSettings],
-    titles: dict[str, str],
+    choices: dict[str, EventChoice],
     guild: Any,
     upcoming: list[Any] | None = None,
     time_zone: str = DEFAULT_TIME_ZONE,
+    now: Optional[datetime] = None,
 ) -> discord.Embed:
     """What the server is pinged about, for anyone who asks."""
-    embed = discord.Embed(title="🔔 Event pings", color=EmbedColors.INFO)
-    if settings is None or not settings.enabled:
+    now = now or datetime.now(timezone.utc)
+    on = settings is not None and settings.enabled
+    embed = discord.Embed(title="🔔 Event pings", color=EmbedColors.SUCCESS if on else EmbedColors.NEUTRAL)
+    if not on:
         embed.description = (
-            "This server gets no pings before calendar events. A server manager can turn them on here: "
-            "pick events, a channel, how many minutes before, and optionally a role."
+            "**Off.** The bot can ping before the kingdom's calendar events and the alliance's "
+            "Bear Traps, with the event's picture and a countdown. A server manager sets it up here."
         )
-        return embed
-    whom = ", ".join(target_labels(settings.targets, _role_names(guild))) or "nobody (posted without a ping)"
-    embed.description = (
-        f"Before each start of **{_events_line(settings.events, titles)}**, "
-        f"{settings.lead_minutes} minutes early, in <#{settings.channel_id}>, pinging {whom}."
-    )
-    if upcoming:
-        zone = ZoneInfo(time_zone)
-        lines = []
-        for row in upcoming:
-            when = row.reminder_time if row.reminder_time.tzinfo else row.reminder_time.replace(tzinfo=timezone.utc)
-            lines.append(f"<t:{int(when.timestamp())}:f> ({when.astimezone(zone):%H:%M} {time_zone}) · {row.message.split(' · ')[0][2:][:120]}")
-        embed.add_field(name="Next pings", value="\n".join(lines)[:1024], inline=False)
+    else:
+        whom = ", ".join(target_labels(settings.targets, _role_names(guild))) or "nobody (no mention)"
+        embed.description = (
+            f"🟢 **On** · <#{settings.channel_id}> · **{settings.lead_minutes} min** before each start · {whom}"
+        )
+        embed.add_field(
+            name=f"📅 Events · {len(settings.events)}",
+            value=events_by_category(settings.events, choices) or "none",
+            inline=False,
+        )
+    if settings is not None and settings.bear_traps:
+        embed.add_field(name="🐻 Bear Trap", value=bear_trap_lines(settings.bear_traps, now), inline=False)
+    if on and upcoming:
+        embed.add_field(name="⏭️ Next pings", value=next_ping_lines(upcoming), inline=False)
     return embed
 
 
+class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
+    """The next opening of each trap, in game time (UTC); empty turns a trap's pings off."""
+
+    def __init__(self, view: "CalendarPingView"):
+        super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
+        self.view = view
+        now = view.service.now()
+        known = {trap.trap: trap for trap in view.bear_traps}
+        self.inputs: dict[int, discord.ui.TextInput] = {}
+        for number in BEAR_TRAPS:
+            trap = known.get(number)
+            field = discord.ui.TextInput(
+                label=f"Bear Trap {number}: next opening (UTC)",
+                placeholder="19:30, or 2026-12-11 19:30 · empty: no pings",
+                default=f"{trap.next_start(now):%Y-%m-%d %H:%M}" if trap else None,
+                required=False,
+                max_length=20,
+            )
+            self.inputs[number] = field
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        view = self.view
+        now = view.service.now()
+        traps, problems = [], []
+        for number, field in self.inputs.items():
+            try:
+                start = parse_bear_trap_time(field.value, now)
+            except ValueError as error:
+                problems.append(f"Trap {number}: {error}")
+                continue
+            if start is not None:
+                traps.append(BearTrap(number, start))
+        if problems:
+            view.notes = problems + ["Nothing was saved."]
+            await view._redraw(interaction)
+            return
+        view.set_bear_traps(traps)
+        await view._save(interaction, list(view.events))
+
+
 class CalendarPingView(OwnedView):
-    """A manager's private panel: events, channel, minutes before, role; Save or Turn off."""
+    """A manager's private panel: events, channel, minutes before, role; Save, Bear Trap,
+    Preview or Turn off."""
 
     def __init__(
         self,
@@ -100,24 +197,50 @@ class CalendarPingView(OwnedView):
         self.time_zone = time_zone
         self.settings = settings
         self.notes: list[str] = []
-        now = service.now()
+        self.calendar = calendar
+        self.bear_traps: list[BearTrap] = list(settings.bear_traps) if settings is not None else []
         keep = settings.events if settings is not None else ()
-        self.choices = event_choices(calendar, now, keep)
-        self.titles = {choice.slot: choice.title for choice in self.choices}
-        known = {choice.slot for choice in self.choices}
+        self._offer(keep)
+        known = set(self.choices_by_slot)
         self.events: list[str] = [slot for slot in keep if slot in known]
         self.channel_id = settings.channel_id if settings is not None else default_channel_id
         self.lead = settings.lead_minutes if settings is not None else DEFAULT_LEAD
         self.role_id = settings.role_id if settings is not None else None
         self._sync()
 
+    def _offer(self, keep: Iterable[str]) -> None:
+        self.choices = event_choices(self.calendar, self.service.now(), keep, self.bear_traps)
+        self.choices_by_slot = {choice.slot: choice for choice in self.choices}
+
+    def set_bear_traps(self, traps: list[BearTrap]) -> None:
+        """New trap times: a trap that got a time is picked, one that lost it is dropped."""
+        before = {trap.trap for trap in self.bear_traps}
+        self.bear_traps = sorted(traps, key=lambda trap: trap.trap)
+        after = {trap.trap for trap in self.bear_traps}
+        events = [slot for slot in self.events if bear_trap_of(slot) is None or bear_trap_of(slot) in after]
+        events = [bear_trap_slot(trap) for trap in sorted(after - before)] + events
+        self._offer(events)
+        self.events = [slot for slot in events if slot in self.choices_by_slot]
+
+    def _dirty(self) -> bool:
+        saved = self.settings
+        if saved is None:
+            return bool(self.events)
+        return (
+            list(saved.events) != self.events
+            or saved.channel_id != self.channel_id
+            or saved.lead_minutes != self.lead
+            or saved.role_id != self.role_id
+        )
+
     def _sync(self) -> None:
         self.event_select.options = [
             discord.SelectOption(
                 label=choice.title[:100],
                 value=choice.slot,
+                emoji=_choice_emoji(choice),
                 description=(
-                    f"Next: {choice.next_start:%a %d %b %H:%M} UTC" if choice.next_start else "Running now"
+                    f"Next: {choice.next_start:%a %d %b, %H:%M} UTC" if choice.next_start else "Running now"
                 )[:100],
                 default=choice.slot in self.events,
             )
@@ -140,25 +263,34 @@ class CalendarPingView(OwnedView):
             else []
         )
         self.off_button.disabled = self.settings is None or not self.settings.enabled
+        self.preview_button.disabled = not self.events
 
     async def build_embed(self) -> discord.Embed:
         upcoming = await self.service.upcoming(self.guild.id) if self.settings and self.settings.enabled else []
-        embed = describe_settings(self.settings, self.titles, self.guild, upcoming, self.time_zone)
-        role = f"<@&{self.role_id}>" if self.role_id else "@everyone (when you may mention it)"
-        embed.add_field(
-            name="Your choice (press Save)",
-            value=(
-                f"Events: {_events_line(self.events, self.titles)}\n"
-                f"Channel: {f'<#{self.channel_id}>' if self.channel_id else 'pick one'}\n"
-                f"When: {self.lead} minutes before each start\nPing: {role}"
-            )[:1024],
-            inline=False,
-        )
+        now = self.service.now()
+        embed = describe_settings(self.settings, self.choices_by_slot, self.guild, upcoming, self.time_zone, now)
+        if not any(field.name == "🐻 Bear Trap" for field in embed.fields):
+            embed.add_field(
+                name="🐻 Bear Trap",
+                value=bear_trap_lines(self.bear_traps, now) + "\nSet the times with **🐻 Bear Trap**.",
+                inline=False,
+            )
+        if self._dirty():
+            role = f"<@&{self.role_id}>" if self.role_id else "@everyone (when you may mention it)"
+            embed.add_field(
+                name="✏️ Not saved yet · press Save",
+                value=(
+                    f"{events_by_category(self.events, self.choices_by_slot) or 'No events: Save turns pings off.'}\n"
+                    f"📣 {f'<#{self.channel_id}>' if self.channel_id else 'pick a channel'} · "
+                    f"**{self.lead} min** before · {role}"
+                )[:1024],
+                inline=False,
+            )
         if self.notes:
-            embed.add_field(name="Note", value="\n".join(self.notes)[:1024], inline=False)
+            embed.add_field(name="ℹ️ Note", value="\n".join(self.notes)[:1024], inline=False)
         embed.set_footer(
-            text=f"Times on the pings are in the server's timezone ({self.time_zone}). "
-            "Events that start together share one ping. Cancel one ping in /reminders."
+            text="Each ping shows the start in every reader's own time. Events that start together "
+            "share one ping. Cancel a single ping in /reminders."
         )
         return embed
 
@@ -178,7 +310,7 @@ class CalendarPingView(OwnedView):
 
     @discord.ui.select(placeholder="Events to ping before", min_values=0, max_values=1, row=0)
     async def event_select(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.events = [value for value in select.values if value in self.titles]
+        self.events = [value for value in select.values if value in self.choices_by_slot]
         self.notes = []
         await self._redraw(interaction)
 
@@ -213,10 +345,46 @@ class CalendarPingView(OwnedView):
         del button
         await self._save(interaction, list(self.events))
 
+    @discord.ui.button(label="Bear Trap", emoji="🐻", style=discord.ButtonStyle.secondary, row=4)
+    async def bear_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        del button
+        await interaction.response.send_modal(BearTrapModal(self))
+
+    @discord.ui.button(label="Preview", emoji="👁️", style=discord.ButtonStyle.secondary, row=4)
+    async def preview_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        del button
+        await self._preview(interaction)
+
     @discord.ui.button(label="Turn off", style=discord.ButtonStyle.danger, row=4)
     async def off_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         del button
         await self._save(interaction, [])
+
+    async def _preview(self, interaction: discord.Interaction) -> None:
+        """The post the next ping of the picked events would make, shown only to the manager."""
+        now = self.service.now()
+        planned = first_ping(self.calendar, self.events, now, self.time_zone, self.bear_traps)
+        details = parse_details(planned.details) if planned is not None else None
+        if details is None:
+            await interaction.response.send_message(
+                "None of the picked events starts in the next two weeks, so there is nothing to preview.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        mention = f"<@&{self.role_id}>" if self.role_id else "@everyone"
+        # Drawn as it will be posted, the set lead time before the start.
+        post = await build_post(details, mention, details.start - timedelta(minutes=self.lead))
+        kwargs: dict[str, Any] = {"embed": post.embed}
+        file = post.file()
+        if file is not None:
+            kwargs["file"] = file
+        await interaction.followup.send(
+            f"**Preview** of the next ping (only you see this):\n{post.content}",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+            **kwargs,
+        )
 
     async def _save(self, interaction: discord.Interaction, events: list[str]) -> None:
         guild = interaction.guild or self.guild
@@ -249,12 +417,15 @@ class CalendarPingView(OwnedView):
             targets=check.targets,
             events=events,
             user_id=interaction.user.id,
+            bear_traps=list(self.bear_traps),
         )
         self.events = list(self.settings.events)
         if not events:
             self.notes = ["Event pings are off. Pings already due may still go out."]
         else:
-            self.notes = ["Saved. The next pings are listed above."] + [message for _, message in check.warnings]
+            self.notes = ["✅ Saved. The next pings are listed above; **👁️ Preview** shows how they look."] + [
+                message for _, message in check.warnings
+            ]
         await self._redraw(interaction)
 
 
@@ -280,11 +451,15 @@ async def open_ping_panel(
         except Exception:
             logger.warning("Could not read the settings of guild %s", guild_id, exc_info=True)
     time_zone = canonical_time_zone(getattr(stored, "time_zone", None)) or DEFAULT_TIME_ZONE
-    titles = {choice.slot: choice.title for choice in event_choices(calendar, datetime.now(timezone.utc))}
+    chosen = settings.events if settings is not None else ()
+    traps = settings.bear_traps if settings is not None else ()
+    choices = {
+        choice.slot: choice for choice in event_choices(calendar, datetime.now(timezone.utc), chosen, traps)
+    }
 
     if not await access.can_manage(interaction):
         upcoming = await service.upcoming(guild_id) if settings and settings.enabled else []
-        embed = describe_settings(settings, titles, interaction.guild, upcoming, time_zone)
+        embed = describe_settings(settings, choices, interaction.guild, upcoming, time_zone)
         await interaction.followup.send(embed=embed, ephemeral=True)
         return
     if kingdom is None:

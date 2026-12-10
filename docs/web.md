@@ -1176,8 +1176,8 @@ owners**:
 | `POST …/reminders` | Body `NewReminder` → `202` and a `JobView` (kind `reminders.save`); `422` for a wrong form |
 | `PATCH …/reminders/{reminderId}` | Body `ReminderEdit` → `202` and a `JobView` (kind `reminders.save`); 404 not this server's; `409` when it is no longer active; `422` for a wrong form |
 | `POST …/reminders/{reminderId}/cancel` | No body → `202` and a `JobView` (kind `reminders.cancel`); 404 not this server's; `409` when it is no longer active |
-| `GET …/calendar-pings` | `CalendarPings`: the server's event pings and what to choose from |
-| `PUT …/calendar-pings` | Body `CalendarPingsChange` → `202` and a `JobView` (kind `calendar_pings.save`); `422` for a wrong form |
+| `GET …/calendar-pings` | `CalendarPings`: the server's event pings and what to choose from, with both Bear Traps (`bearTraps`) |
+| `PUT …/calendar-pings` | Body `CalendarPingsChange` (optional `bearTraps: [{trap, start}]`, game time UTC; null keeps them) → `202` and a `JobView` (kind `calendar_pings.save`); `422` for a wrong form (`invalid_bear_trap` for a time it cannot read) |
 | `POST …/alliances/lookup` | Body `{"kingdom": number}` → `202` and a `JobView` (kind `alliances.list`) |
 | `POST …/alliances/import` | Body `{"kingdom": number, "alliance": string}` → `202` and a `JobView` (kind `alliances.import`) |
 | `GET …/codes/{code}/rerun` | `RerunState`; 404 for a code the bot does not have |

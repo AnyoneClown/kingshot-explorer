@@ -156,6 +156,7 @@ async def test_managers_see_the_event_pings_with_the_calendars_events_to_choose_
         session.add(
             CalendarPingSetting(guild_id=A, channel_id=A_CHANNEL, lead_minutes=30, role_id=A_ROLE,
                                 role_names_json=json.dumps([str(A_ROLE)]), events_json='["castle-battle","bear-trap"]',
+                                bear_traps_json='[{"trap": 2, "start": "2026-12-09T19:30:00+00:00"}]',
                                 created_by_user_id=ALMA, updated_at=NOW)
         )
         session.add(
@@ -165,8 +166,10 @@ async def test_managers_see_the_event_pings_with_the_calendars_events_to_choose_
         )
     page = await get(site, ALMA, f"/servers/{A}/calendar-pings")
     assert (page["enabled"], page["leadMinutes"], page["roleId"], page["pings"]) == (True, 30, str(A_ROLE), ["@Stewards"])
-    # A chosen event the calendar does not show now stays offered, by its id.
-    assert [choice["slot"] for choice in page["choices"]] == ["castle-battle", "bear-trap"]
+    # A Bear Trap with a time comes first; a chosen event the calendar does not show now stays
+    # offered, by its id.
+    assert [choice["slot"] for choice in page["choices"]] == ["bear-trap-2", "castle-battle", "bear-trap"]
+    assert [(row["trap"], bool(row["value"])) for row in page["bearTraps"]] == [(1, False), (2, True)]
     assert [row["id"] for row in page["upcoming"]] == ["50"] and page["upcoming"][0]["fromCalendar"] is True
 
 
@@ -196,9 +199,9 @@ async def test_a_manager_saves_event_pings_through_the_bot_after_checks_here(sit
     queued = [(kind, payload) for kind, _, _, payload in await jobs_of(site) if kind == SAVE_CALENDAR_PINGS]
     assert queued == [
         (SAVE_CALENDAR_PINGS, {"channelId": A_CHANNEL, "leadMinutes": 15, "roleId": A_ROLE, "events": ["castle-battle"],
-                               "visitorName": queued[0][1]["visitorName"]}),
+                               "bearTraps": None, "visitorName": queued[0][1]["visitorName"]}),
         (SAVE_CALENDAR_PINGS, {"channelId": A_CHANNEL, "leadMinutes": 15, "roleId": None, "events": [],
-                               "visitorName": queued[1][1]["visitorName"]}),
+                               "bearTraps": None, "visitorName": queued[1][1]["visitorName"]}),
     ]
     # Turning off posts nothing, so a channel that is gone does not stand in the way.
     assert (await put(ALMA, {**good, "channelId": "999", "events": []})).status_code == 202
@@ -206,6 +209,21 @@ async def test_a_manager_saves_event_pings_through_the_bot_after_checks_here(sit
     job_id = response.json()["id"]
     async with browser(site, ARNO) as client:
         assert (await client.get(f"/api/servers/{A}/jobs/{job_id}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_bear_trap_times_are_checked_here_and_sent_to_the_bot_in_utc(site):  # noqa: F811
+    good = {"channelId": str(A_CHANNEL), "leadMinutes": 15, "roleId": str(A_ROLE), "events": ["bear-trap-1"]}
+    bad = await send(site, ALMA, "PUT", f"/servers/{A}/calendar-pings", {**good, "bearTraps": [{"trap": 1, "start": "25:00"}]})
+    assert (bad.status_code, bad.json()["code"]) == (422, "invalid_bear_trap")
+    third = await send(site, ALMA, "PUT", f"/servers/{A}/calendar-pings", {**good, "bearTraps": [{"trap": 3, "start": "10:00"}]})
+    assert (third.status_code, third.json()["code"]) == (422, "invalid_bear_trap")
+    opening = (NOW + timedelta(days=1)).strftime("%Y-%m-%d 19:30")
+    bears = {**good, "bearTraps": [{"trap": 1, "start": opening}, {"trap": 2, "start": ""}]}
+    assert (await send(site, ALMA, "PUT", f"/servers/{A}/calendar-pings", bears)).status_code == 202
+    sent = [payload for kind, _, _, payload in await jobs_of(site) if kind == SAVE_CALENDAR_PINGS][-1]
+    # An empty time leaves that trap unset.
+    assert sent["bearTraps"] == [{"trap": 1, "start": opening.replace(" ", "T") + ":00+00:00"}]
 
 
 @pytest.mark.asyncio

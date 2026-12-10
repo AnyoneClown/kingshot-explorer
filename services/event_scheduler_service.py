@@ -46,6 +46,8 @@ class ScheduledEvent:
     expires_at: Optional[datetime] = None
     # A ping the bot made from the server's calendar pings (``calendar_ping_service``).
     from_calendar: bool = False
+    # What a calendar ping's post shows (JSON, ``calendar_ping_service.ping_details``).
+    calendar_details: Optional[str] = None
 
     @property
     def is_recurring(self) -> bool:
@@ -567,6 +569,7 @@ class EventSchedulerService(IEventSchedulerService):
             last_error=getattr(reminder, "last_error", None),
             expires_at=self._ensure_utc(expires_at) if expires_at else None,
             from_calendar=getattr(reminder, "calendar_events", None) is not None,
+            calendar_details=getattr(reminder, "calendar_details", None),
         )
 
     def _now(self) -> datetime:

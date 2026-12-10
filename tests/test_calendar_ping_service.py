@@ -11,8 +11,11 @@ from sqlalchemy.orm import Session
 
 from db.models import CalendarPingSetting, DiscordRole, GuildConfiguration, ScheduledReminder
 from services.calendar_ping_service import (
+    BearTrap,
     CalendarPingService,
     Occurrence,
+    first_ping,
+    parse_bear_trap_time,
     check_ping_settings,
     event_choices,
     plan_pings,
@@ -328,3 +331,73 @@ async def test_finished_calendar_pings_are_deleted_after_a_month():
     world.calendar.events = ()
     await world.scheduler.claim_due_events()
     assert world.rows() == []
+
+
+# --- the alliance's Bear Traps -----------------------------------------------------------
+
+
+def test_a_bear_trap_time_is_read_in_game_time_and_repeats_every_two_days():
+    assert parse_bear_trap_time("", NOW) is None
+    # NOW is 10:00 UTC: 19:30 is later today, 09:15 is tomorrow.
+    assert parse_bear_trap_time("19:30", NOW) == NOW.replace(hour=19, minute=30)
+    assert parse_bear_trap_time("9.15", NOW) == TOMORROW.replace(hour=9, minute=15)
+    assert parse_bear_trap_time("2026-12-11 08:00", NOW) == datetime(2026, 12, 11, 8, tzinfo=timezone.utc)
+    for wrong in ("25:00", "tomorrow", "2027-06-01 10:00"):
+        with pytest.raises(ValueError):
+            parse_bear_trap_time(wrong, NOW)
+    trap = BearTrap(1, datetime(2026, 12, 1, 19, 30, tzinfo=timezone.utc))
+    assert trap.next_start(NOW) == datetime(2026, 12, 9, 19, 30, tzinfo=timezone.utc)
+    assert trap.openings(NOW, NOW + timedelta(days=4)) == [
+        datetime(2026, 12, 9, 19, 30, tzinfo=timezone.utc), datetime(2026, 12, 11, 19, 30, tzinfo=timezone.utc),
+    ]
+
+
+def test_bear_traps_with_a_time_are_offered_first_and_planned_with_their_picture():
+    traps = (BearTrap(2, NOW.replace(hour=19)),)
+    choices = event_choices(None, NOW, ["bear-trap-1"], traps)
+    # Trap 1 has no time: nothing to ping before, so it is not offered.
+    assert [(choice.slot, choice.title) for choice in choices] == [("bear-trap-2", "Bear Trap 2")]
+    found = upcoming_occurrences(None, ["bear-trap-2"], NOW, timedelta(minutes=10), bear_traps=traps)
+    assert [item.key for item in found] == ["bear-trap-2@2026-12-09T19:00Z"]
+    assert found[0].artwork == "bear-trap" and found[0].end == NOW.replace(hour=19, minute=30)
+    [ping] = plan_pings(found, timedelta(minutes=10), NOW, "Europe/Kyiv")
+    details = json.loads(ping.details)
+    assert details["tz"] == "Europe/Kyiv"
+    assert details["events"][0] | {"start": None, "end": None} == {
+        "slot": "bear-trap-2", "title": "Bear Trap 2", "category": "ALLIANCE", "art": "bear-trap",
+        "start": None, "end": None, "est": False, "day": False,
+    }
+    preview = first_ping(None, ["bear-trap-2"], NOW, "UTC", traps)
+    assert preview is not None and preview.start == NOW.replace(hour=19)
+
+
+@pytest.mark.asyncio
+async def test_bear_trap_pings_need_no_calendar_and_keep_their_time_when_other_things_change():
+    world = World()
+    world.calendar.down = True
+    trap = BearTrap(1, NOW.replace(hour=19, minute=30))
+    await world.pings.save(GUILD, channel_id=CHANNEL, lead_minutes=10, role_id=None, targets=["everyone"],
+                           events=["bear-trap-1"], user_id=1, bear_traps=[trap])
+    [row] = world.active()
+    assert utc(row.reminder_time) == NOW.replace(hour=19, minute=20)
+    assert json.loads(row.calendar_details)["events"][0]["title"] == "Bear Trap 1"
+    assert world.calendar.calls == 0
+
+    # A save without traps (Turn off, an older page) keeps their time.
+    await world.pings.turn_off(GUILD)
+    assert (await world.pings.get(GUILD)).bear_traps == (trap,)
+    assert world.active() == []
+
+
+@pytest.mark.asyncio
+async def test_calendar_pings_store_what_their_post_shows():
+    world = World()
+    await world.choose(["castle-battle", "swordland-showdown"])
+    [row] = world.active()
+    details = json.loads(row.calendar_details)
+    assert [(item["title"], item["category"], item["art"]) for item in details["events"]] == [
+        ("Castle Battle", "WAR", "castle-battle"), ("Swordland Showdown", "ALLIANCE", "swordland-showdown"),
+    ]
+    world.clock.value = NOON - timedelta(minutes=10)
+    batch = await world.deliver_due()
+    assert batch.due[0].calendar_details == row.calendar_details

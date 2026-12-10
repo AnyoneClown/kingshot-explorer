@@ -862,6 +862,15 @@ class EventChoiceRow(ApiModel):
     next_start: Timestamp | None = None
 
 
+class BearTrapRow(ApiModel):
+    """One of the alliance's two Bear Traps: when it opens next (it opens every two days)."""
+
+    trap: int
+    next_start: Timestamp | None = None
+    # The next opening as the form shows it, game time (UTC): ``2026-12-11 19:30``.
+    value: str = ""
+
+
 class CalendarPings(ApiModel):
     """The server's pings before calendar events, as ``/calendar`` → Event pings sets them."""
 
@@ -882,6 +891,14 @@ class CalendarPings(ApiModel):
     upcoming: list[ServerReminder]
     # The calendar copy is being fetched: the choices fill in when the page asks again.
     refreshing: bool = False
+    # Both traps, set or not; a set trap is also among ``choices`` (``bear-trap-1``).
+    bear_traps: list[BearTrapRow] = []
+
+
+class BearTrapChange(ApiModel):
+    trap: int
+    # ``19:30`` (the next one) or ``2026-12-11 19:30``, game time (UTC); "" leaves it unset.
+    start: Annotated[str, Field(max_length=20)] = ""
 
 
 class CalendarPingsChange(ApiModel):
@@ -891,3 +908,5 @@ class CalendarPingsChange(ApiModel):
     role_id: str | None = None
     # [] turns the pings off.
     events: list[Annotated[str, Field(max_length=80)]] = Field(max_length=25)
+    # Null keeps the Bear Traps' times as they are.
+    bear_traps: list[BearTrapChange] | None = Field(default=None, max_length=2)
