@@ -11,7 +11,7 @@ import { LANG, t } from "../i18n";
 import { LanguageButton } from "../components/bits";
 import { BrandMark, Drift } from "../components/Winter";
 
-export const CONTACT = "kingshot@anyoneclown.com";
+import { CONTACT, LegalLinks } from "../components/LegalLinks";
 const UPDATED = { en: "9 December 2026", uk: "9 грудня 2026" };
 
 type Doc = "terms" | "privacy";
@@ -578,18 +578,5 @@ export function LegalPage({ doc }: { doc: Doc }) {
       </article>
       <LegalLinks />
     </main>
-  );
-}
-
-/** The two links, for the foot of every page. */
-export function LegalLinks() {
-  return (
-    <footer className="legal-links">
-      <Link to="/terms">{t("Terms of Service", "Умови користування")}</Link>
-      <Link to="/privacy">{t("Privacy Policy", "Політика конфіденційності")}</Link>
-      <a href={`mailto:${CONTACT}`} translate="no">
-        {CONTACT}
-      </a>
-    </footer>
   );
 }

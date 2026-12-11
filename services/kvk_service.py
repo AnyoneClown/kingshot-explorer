@@ -1,11 +1,19 @@
 import logging
 import asyncio
+import time
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
 import aiohttp
 
 logger = logging.getLogger(__name__)
+
+# How long a kingdom's match history from kingshot.net is kept in memory. A KvK result is
+# added once a season; within this time /kvk, a comparison and the site's refresh of the
+# same kingdom ask kingshot.net once.
+MATCHES_CACHE_SECONDS = 600.0
+# Histories kept at once; the oldest goes first.
+MATCHES_CACHE_SIZE = 256
 
 
 class IKVKService(ABC):
@@ -35,6 +43,9 @@ class KVKService(IKVKService):
         self._api_base_url = api_base_url
         self._matches_endpoint = f"{api_base_url}/kvk/matches"
         self._session: Optional[aiohttp.ClientSession] = None
+        # (kingdom, opponent, limit) -> (until, answer): successful answers only.
+        self._matches: Dict[tuple, tuple[float, Dict[str, Any]]] = {}
+        self._matches_loading: Dict[tuple, asyncio.Future] = {}
         logger.info(f"KVKService initialized with matches endpoint: {self._matches_endpoint}")
 
     async def __aenter__(self):
@@ -187,6 +198,37 @@ class KVKService(IKVKService):
         }
 
     async def _fetch_matches(
+        self,
+        kingdom_number: int,
+        opponent_number: Optional[int] = None,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        """Raw KVK matches, kept for ``MATCHES_CACHE_SECONDS`` when kingshot.net answered.
+
+        Callers asking for the same kingdom at the same moment share one request. A failure
+        is not kept: the next call asks again.
+        """
+        key = (kingdom_number, opponent_number, limit)
+        kept = self._matches.get(key)
+        if kept is not None and kept[0] > time.monotonic():
+            return kept[1]
+        running = self._matches_loading.get(key)
+        if running is None:
+
+            async def load() -> Dict[str, Any]:
+                result = await self._request_matches(kingdom_number, opponent_number, limit)
+                if result.get("success"):
+                    self._matches.pop(key, None)
+                    self._matches[key] = (time.monotonic() + MATCHES_CACHE_SECONDS, result)
+                    while len(self._matches) > MATCHES_CACHE_SIZE:
+                        self._matches.pop(next(iter(self._matches)))
+                return result
+
+            running = self._matches_loading[key] = asyncio.ensure_future(load())
+            running.add_done_callback(lambda task: self._matches_loading.pop(key, None))
+        return await asyncio.shield(running)
+
+    async def _request_matches(
         self,
         kingdom_number: int,
         opponent_number: Optional[int] = None,

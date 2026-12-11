@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode, Suspense, lazy, useEffect, useMemo, useSyncExternalStore } from "react";
+import { type ComponentType, Fragment, type ReactNode, Suspense, lazy, useEffect, useMemo, useSyncExternalStore } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 
 import type { Me } from "./types";
@@ -9,37 +9,63 @@ import { useToast } from "./components/ui";
 import { Shell } from "./components/Shell";
 import { SignIn } from "./components/SignIn";
 import { MeContext, ScopeContext, homeServer, ownerLastServer, rememberScope, scopeFor, serverLabel, useMe, useScope } from "./me";
-import { CodesPage } from "./pages/Codes";
-import { LegalLinks, LegalPage } from "./pages/Legal";
+import { LegalLinks } from "./components/LegalLinks";
 import { OverviewPage } from "./pages/Overview";
-import { PlayersPage } from "./pages/Players";
-import { RedemptionsPage } from "./pages/Redemptions";
-import { RemindersPage } from "./pages/Reminders";
 import { ServerOverviewPage } from "./pages/ServerOverview";
-import { ServersPage } from "./pages/Servers";
-import { TranslationsPage } from "./pages/Translations";
-import { UsersPage } from "./pages/Users";
+
+// A server's overview is where a member arrives, so it comes with the site (and the owners'
+// overview with it). Every other
+// page is a file of its own, loaded when it is opened (and fetched ahead in idle time once
+// the site is up, see `fetchPagesAhead`): the first visit downloads less, and a change to
+// one page leaves the browser's copies of the others valid.
+const pageLoaders: (() => Promise<unknown>)[] = [];
+
+function lazyPage<Props>(load: () => Promise<{ [name: string]: unknown }>, name: string) {
+  pageLoaders.push(load);
+  return lazy(() => load().then((module) => ({ default: module[name] as ComponentType<Props> })));
+}
+
+const PlayersPage = lazyPage<{ mine?: boolean }>(() => import("./pages/Players"), "PlayersPage");
+const CodesPage = lazyPage(() => import("./pages/Codes"), "CodesPage");
+const RedemptionsPage = lazyPage(() => import("./pages/Redemptions"), "RedemptionsPage");
+const CalendarPage = lazyPage(() => import("./pages/Calendar"), "CalendarPage");
+const KvkPage = lazyPage(() => import("./pages/Kvk"), "KvkPage");
+const LeaderboardPage = lazyPage(() => import("./pages/Leaderboard"), "LeaderboardPage");
+// The owners' pages over every server (their overview shares its parts with a server's).
+const UsersPage = lazyPage(() => import("./pages/Users"), "UsersPage");
+const ServersPage = lazyPage(() => import("./pages/Servers"), "ServersPage");
+const RemindersPage = lazyPage(() => import("./pages/Reminders"), "RemindersPage");
+const TranslationsPage = lazyPage(() => import("./pages/Translations"), "TranslationsPage");
+// The managers' pages: a member's browser never fetches them ahead.
+const ServerRemindersPage = lazy(() => import("./pages/ServerReminders").then((module) => ({ default: module.ServerRemindersPage })));
+const ServerSettingsPage = lazy(() => import("./pages/ServerSettings").then((module) => ({ default: module.ServerSettingsPage })));
+const LegalPage = lazy(() => import("./pages/Legal").then((module) => ({ default: module.LegalPage })));
+
+/** Fetches the files of the pages a visitor is likely to open next, when the browser is idle. */
+function fetchPagesAhead(manages: boolean): void {
+  const loaders = manages
+    ? [...pageLoaders, () => import("./pages/ServerReminders"), () => import("./pages/ServerSettings")]
+    : pageLoaders;
+  const later = (work: () => void) =>
+    "requestIdleCallback" in window ? window.requestIdleCallback(work, { timeout: 4000 }) : setTimeout(work, 1500);
+  later(() => {
+    for (const load of loaders) load().catch(() => undefined); // a failure shows when the page is opened
+  });
+}
+
+const pageLoading = <main className="page"><Loading /></main>;
+const managersPage = (page: ReactNode) => <Suspense fallback={pageLoading}>{page}</Suspense>;
 
 // The pieces of components/ui.tsx on one page, at /kit. Development only: in a production
 // build the condition is false, so the page is not part of it.
-// The managers' pages are loaded when a manager opens one: a member's browser never needs them.
-const ServerRemindersPage = lazy(() => import("./pages/ServerReminders").then((module) => ({ default: module.ServerRemindersPage })));
-const ServerSettingsPage = lazy(() => import("./pages/ServerSettings").then((module) => ({ default: module.ServerSettingsPage })));
-const managersPage = (page: ReactNode) => <Suspense fallback={<main className="page"><Loading /></main>}>{page}</Suspense>;
-// The game pages (calendar, KvK, rankings) are loaded when one is opened, too.
-const CalendarPage = lazy(() => import("./pages/Calendar").then((module) => ({ default: module.CalendarPage })));
-const KvkPage = lazy(() => import("./pages/Kvk").then((module) => ({ default: module.KvkPage })));
-const LeaderboardPage = lazy(() => import("./pages/Leaderboard").then((module) => ({ default: module.LeaderboardPage })));
-const gamePage = managersPage;
-
 const KitPage = import.meta.env.DEV ? lazy(() => import("./pages/Kit")) : null;
 
 export function App() {
   // Open to anyone, signed in or not: Discord's application page links to these two.
   return (
     <Routes>
-      <Route path="/terms" element={<LegalPage doc="terms" />} />
-      <Route path="/privacy" element={<LegalPage doc="privacy" />} />
+      <Route path="/terms" element={<Suspense fallback={pageLoading}><LegalPage doc="terms" /></Suspense>} />
+      <Route path="/privacy" element={<Suspense fallback={pageLoading}><LegalPage doc="privacy" /></Suspense>} />
       <Route path="*" element={<Site />} />
     </Routes>
   );
@@ -59,6 +85,12 @@ function Site() {
     if (scope) rememberScope(scope);
   }, [scope]);
 
+  const manages = Boolean(me.data && (me.data.isOwner || me.data.servers.some((server) => server.role !== "member")));
+  const signedIn = Boolean(me.data);
+  useEffect(() => {
+    if (signedIn) fetchPagesAhead(manages);
+  }, [signedIn, manages]);
+
   if (signedOut) return <SignIn />;
   if (!me.data || !scope) {
     return <main className="page">{me.error ? <Failure message={me.error} retry={me.reload} /> : <Loading />}</main>;
@@ -76,6 +108,7 @@ function Site() {
         <Shell>
           {/* Another server, or another role in it: the pages start again with what is allowed now. */}
           <Fragment key={`${scope.kind}:${scope.server?.id ?? ""}:${scope.role ?? ""}`}>
+            <Suspense fallback={pageLoading}>
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/s/:serverId/*" element={scope.missing ? <NotInServer /> : <ServerPages />} />
@@ -90,6 +123,7 @@ function Site() {
               {KitPage && <Route path="/kit" element={<Suspense><KitPage /></Suspense>} />}
               <Route path="*" element={<NoSuchPage />} />
             </Routes>
+            </Suspense>
           </Fragment>
           <LegalLinks />
         </Shell>
@@ -129,9 +163,9 @@ function ServerPages() {
       <Route path="players/:id?" element={<PlayersPage />} />
       <Route path="codes/:id?" element={<CodesPage />} />
       <Route path="redemptions" element={<RedemptionsPage />} />
-      <Route path="calendar" element={gamePage(<CalendarPage />)} />
-      <Route path="kvk" element={gamePage(<KvkPage />)} />
-      <Route path="rankings" element={gamePage(<LeaderboardPage />)} />
+      <Route path="calendar" element={<CalendarPage />} />
+      <Route path="kvk" element={<KvkPage />} />
+      <Route path="rankings" element={<LeaderboardPage />} />
       <Route path="reminders/:id?" element={manages ? managersPage(<ServerRemindersPage />) : <ManagersOnly />} />
       <Route path="settings" element={manages ? managersPage(<ServerSettingsPage />) : <ManagersOnly />} />
       <Route path="*" element={<NoSuchPage />} />

@@ -553,7 +553,8 @@ async def test_any_page_address_gets_the_page_with_its_security_headers(site):
     for path in ("/", "/players/1001", "/codes"):
         page = await site.get(path)
         assert page.status_code == 200 and "<title>FKA</title>" in page.text, path
-        assert page.headers["cache-control"] == "no-store"
+        # It holds no data: kept, but asked for again on every visit.
+        assert page.headers["cache-control"] == "no-cache"
         assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
         assert page.headers["x-frame-options"] == "DENY"
         assert page.headers["x-robots-tag"] == "noindex, nofollow"
@@ -570,7 +571,7 @@ async def test_built_files_are_served_and_hashed_ones_are_cached(site):
     assert (no_icon.status_code, head.status_code, head.text) == (404, 200, "")
     assert script.text == "console.log('fka')"
     assert script.headers["cache-control"] == "public, max-age=31536000, immutable"
-    assert icon.text == "<svg/>" and icon.headers["cache-control"] == "no-store"
+    assert icon.text == "<svg/>" and icon.headers["cache-control"] == "no-cache"
     assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"
     # Sent with nosniff, so a picture must say what it is.
     assert (await site.get("/assets/portrait-abc123.webp")).headers["content-type"] == "image/webp"

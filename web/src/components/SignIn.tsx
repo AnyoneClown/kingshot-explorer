@@ -1,6 +1,6 @@
 // The page a visitor sees until they sign in with Discord.
 import { t } from "../i18n";
-import { LegalLinks } from "../pages/Legal";
+import { LegalLinks } from "./LegalLinks";
 import { LanguageButton } from "./bits";
 import { BrandMark, KeepScene, Snowfall } from "./Winter";
 

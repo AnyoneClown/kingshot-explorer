@@ -10,7 +10,16 @@ export interface ApiState<T> {
   reload: () => void;
 }
 
-const cache = new Map<string, unknown>();
+/** The last answer of every address, and when it came. */
+const cache = new Map<string, { data: unknown; at: number }>();
+/** An answer this young is shown as it is, without asking again: moving between pages and back. */
+const FRESH_MS = 15_000;
+/** Requests on their way, so two parts of a page that ask for the same address share one. */
+const inFlight = new Map<string, Promise<unknown>>();
+
+function cached<T>(path: string): T | undefined {
+  return cache.get(path)?.data as T | undefined;
+}
 
 // --- the session ------------------------------------------------------------------------
 // The server answers 401 when nobody is signed in or the session has run out. The app
@@ -28,7 +37,7 @@ export const session = {
   end(): void {
     if (ended) return;
     ended = true;
-    cache.clear();
+    forgetAll();
     for (const listener of listeners) listener();
   },
 };
@@ -50,7 +59,7 @@ export const access = {
     const now = Date.now();
     if (now - accessAsked < 5000) return;
     accessAsked = now;
-    cache.clear();
+    forgetAll();
     for (const listener of accessListeners) listener();
   },
 };
@@ -139,10 +148,26 @@ async function refusal(response: Response, path: string, changing: boolean): Pro
   return new ApiError(message, status, code, room, problems, nextRerunAt);
 }
 
-async function request<T>(path: string, signal: AbortSignal): Promise<T> {
+async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await call(`/api${path}`, { signal, headers: { Accept: "application/json" } });
   if (!response.ok) throw await refusal(response, path, false);
   return (await response.json()) as T;
+}
+
+/** One request for an address however many ask at once; its answer goes to the cache. */
+function load<T>(path: string): Promise<T> {
+  const running = inFlight.get(path);
+  if (running) return running as Promise<T>;
+  const generation = cacheGeneration;
+  const promise = request<T>(path)
+    .then((data) => {
+      // A change made meanwhile may have made this answer old: shown, but not kept.
+      if (generation === cacheGeneration) cache.set(path, { data, at: Date.now() });
+      return data;
+    })
+    .finally(() => inFlight.delete(path));
+  inFlight.set(path, promise);
+  return promise;
 }
 
 /**
@@ -157,14 +182,22 @@ export async function send<T = void>(method: "PATCH" | "POST" | "PUT" | "DELETE"
   });
   if (!response.ok) throw await refusal(response, path, true);
   // Every list and detail may show what just changed.
-  cache.clear();
+  forgetAll();
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
 /** Forgets every loaded answer, so what is on screen is asked for again when it reloads. */
 export function forget(): void {
+  forgetAll();
+}
+
+let cacheGeneration = 0;
+
+function forgetAll(): void {
+  cacheGeneration += 1;
   cache.clear();
+  inFlight.clear();
 }
 
 /** Tells the server what the page is showing. Changes nothing on the page; its answer is there for whoever wants it (undefined on any failure). */
@@ -183,14 +216,19 @@ export async function signOut(): Promise<void> {
   }
 }
 
-/** Loads `/api{path}`; a null path loads nothing. Shows the cached answer while refreshing. */
+/**
+ * Loads `/api{path}`; a null path loads nothing. An answer younger than `FRESH_MS` is shown
+ * without asking again; an older one is shown while the new one is on its way. `reload()`
+ * always asks.
+ */
 export function useApi<T>(path: string | null): ApiState<T> {
   const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; path: string | null }>(() => ({
-    data: path ? (cache.get(path) as T | undefined) : undefined,
+    data: path ? cached<T>(path) : undefined,
     loading: Boolean(path),
     path,
   }));
   const [attempt, setAttempt] = useState(0);
+  const forced = useRef(false);
   const previous = useRef<T | undefined>(undefined);
 
   useEffect(() => {
@@ -198,23 +236,37 @@ export function useApi<T>(path: string | null): ApiState<T> {
       setState({ loading: false, path });
       return;
     }
-    const controller = new AbortController();
-    const cached = cache.get(path) as T | undefined;
-    setState({ data: cached ?? previous.current, loading: true, path });
-    request<T>(path, controller.signal)
+    const kept = cache.get(path);
+    if (kept && !forced.current && Date.now() - kept.at < FRESH_MS) {
+      previous.current = kept.data as T;
+      setState({ data: kept.data as T, loading: false, path });
+      return;
+    }
+    if (forced.current) {
+      forced.current = false;
+      inFlight.delete(path); // a reload asks anew, not for an answer already on its way
+    }
+    let current = true;
+    setState({ data: (kept?.data as T | undefined) ?? previous.current, loading: true, path });
+    load<T>(path)
       .then((data) => {
-        cache.set(path, data);
+        if (!current) return;
         previous.current = data;
         setState({ data, loading: false, path });
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
+        if (!current) return;
         setState({ error: error instanceof Error ? error.message : String(error), loading: false, path });
       });
-    return () => controller.abort();
+    return () => {
+      current = false;
+    };
   }, [path, attempt]);
 
-  const reload = useCallback(() => setAttempt((value) => value + 1), []);
+  const reload = useCallback(() => {
+    forced.current = true;
+    setAttempt((value) => value + 1);
+  }, []);
   return { data: state.data, error: state.error, loading: state.loading, reload };
 }
 
@@ -264,7 +316,7 @@ export function useJob<Result>(path: string | null, started?: JobView<Result>): 
           misses = 0;
           setState({ job, lost: undefined, path });
           if (job.status === "done" || job.status === "failed") {
-            cache.clear();
+            forgetAll();
             return;
           }
           if (Date.now() - since > GIVE_UP_MS) {

@@ -603,6 +603,46 @@ Decisions worth knowing:
   The bot reads players and reminders from the database on every pass, so such a change
   needs no restart and no job.
 
+## Speed and caching
+
+The database (CockroachDB Cloud) is about 40 ms from the Pi for every read; that, not
+Python, decides how fast a page answers. What keeps it short:
+
+- **Reads at once.** A page's independent reads run in parallel, each on a connection of its
+  own (`queries.together`; the API sets `DatabaseManager.parallel_reads` and a read pool of
+  `READ_POOL_SIZE` = 8). The owner's overview went from about 560 ms to one round trip of
+  its slowest read; a server's detail page from about 520 ms likewise. In tests (one SQLite
+  session, no `parallel_reads`) the same reads run one after another.
+- **Answers kept in memory** (`api/cache.py`, one process serves the site): a server's
+  kingdom and time zone for 30 seconds (`GAME_FACTS_SECONDS`; a settings job the page sees
+  finish forgets them at once, a `/settings` change in Discord shows within the 30 seconds),
+  and a copy of game data while it is fresh, at most 60 seconds (`SNAPSHOT_SECONDS`). An old
+  copy is never kept, so a page waiting for the bot's new one reads the database on every
+  poll. Requests for the same key at the same moment share one read. A visitor's servers
+  and roles are kept for 30 seconds as before (`api/access.py`).
+- **Compression.** Answers over 1,000 bytes leave the process gzipped (`GZipMiddleware`,
+  level 6; pictures and fonts are left alone): the tunnel carries them to Cloudflare over the
+  home connection, and Cloudflare re-encodes them for the browser.
+- **Browser and Cloudflare caches.** Hashed files under `/assets/` are `public, max-age=31536000,
+  immutable` (Cloudflare serves them from its cache). Pictures are `private, max-age=2592000,
+  immutable` (their address changes with them). The page itself (`index.html`, the favicon)
+  is `no-cache`: it holds no data, so the browser keeps it and the back button may restore
+  the page, but asks for it on every visit. Every API answer stays `no-store`.
+- **The page's code.** React and the router are a file of their own (`react-*.js`, Vite's
+  `codeSplitting` group): it changes only on an upgrade, so browsers and Cloudflare keep it
+  across deploys. A server's overview (and the owners' one) comes with the site; every other
+  page is a file of its own, fetched when opened, and fetched ahead in idle time once the
+  visitor is signed in (managers' pages only for someone who manages a server). The first
+  visit downloads about 50 KB of the site's own code instead of 470 KB.
+- **On the page.** `useApi` (`web/src/api.ts`) shows an answer younger than 15 seconds
+  without asking again (moving between pages and back), and parts of a page that ask for
+  the same address at once share one request. `reload()`, a change (`send`) and a finished
+  job always ask anew.
+
+In the bot, `KVKService` keeps a kingdom's KvK history from kingshot.net for 10 minutes
+(`MATCHES_CACHE_SECONDS`, successful answers only): `/kvk`, a comparison and the site's
+refresh of the same kingdom ask kingshot.net once.
+
 ## Sign-in and roles
 
 1. The page before sign-in links to `/auth/login`. The API sends the visitor to Discord
@@ -693,7 +733,7 @@ account signed in with Discord but is in no server with the bot; until 2026-12-0
   each 1–32 characters; a reminder message of at most 4,000 characters (the rule itself,
   1,900, is the bot's); anything else is a 422.
 - Responses carry a strict Content-Security-Policy, `X-Frame-Options: DENY` and
-  `no-store` (hashed files under `/assets/` and pictures may be cached). Fonts are bundled
+  `no-store`, except what holds no visitor's data (see "Speed and caching"). Fonts are bundled
   and pictures go through the API (see "Names and pictures"), so the page makes no
   third-party requests; Vite must not inline fonts as `data:` URLs (`assetsInlineLimit: 0`),
   or the policy blocks them.

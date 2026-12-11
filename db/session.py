@@ -71,14 +71,18 @@ def is_retryable_db_error(error: BaseException) -> bool:
 class DatabaseManager:
     """Manages database connections and sessions."""
 
-    def __init__(self, database_url: str):
+    def __init__(self, database_url: str, *, read_pool_size: int = 3):
         """
         Initialize database manager.
 
         Args:
             database_url: Database connection URL
+            read_pool_size: Connections of the read pool kept open (the web site runs a
+                page's reads at once and keeps more)
         """
         self.database_url = database_url
+        # Set by the web site: its reads may run at once on several connections (api/queries.py).
+        self.parallel_reads = False
 
         # asyncpg waits up to 60 s to connect and has no statement timeout, so a connection
         # left half-open by a Wi-Fi or CockroachDB Cloud blip could stall a query (and the
@@ -106,7 +110,7 @@ class DatabaseManager:
         # BEGIN, the query and COMMIT. A separate pool, since the cockroachdb dialect cannot
         # reset a shared connection's isolation level when it goes back to the pool.
         self.read_engine = create_async_engine(
-            database_url, isolation_level="AUTOCOMMIT", pool_size=3, max_overflow=5, **options
+            database_url, isolation_level="AUTOCOMMIT", pool_size=read_pool_size, max_overflow=5, **options
         )
 
         # Create session factory
