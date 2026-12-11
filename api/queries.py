@@ -181,21 +181,24 @@ def _execute(statement):
 # --- users -----------------------------------------------------------------------------
 
 
-def _user_select():
-    players = (
-        select(RegisteredPlayer.added_by_user_id.label("uid"), func.count().label("n"))
-        .group_by(RegisteredPlayer.added_by_user_id)
-        .subquery()
-    )
-    translations = (
-        select(TranslationLog.user_id.label("uid"), func.count().label("n")).group_by(TranslationLog.user_id).subquery()
-    )
-    redemptions = (
-        select(GiftCodeRedemption.user_id.label("uid"), func.count().label("n"))
-        .group_by(GiftCodeRedemption.user_id)
-        .subquery()
-    )
-    return (
+def _user_select(users=None):
+    """Discord accounts with how many accounts, translations and redemptions each has.
+
+    ``users``: only these (a list of ids, or a subquery of them), and only their rows are
+    counted. Without it every row of the three tables is counted: right for the list of
+    everyone, wasteful for one person or the latest six.
+    """
+
+    def counted(column):
+        statement = select(column.label("uid"), func.count().label("n"))
+        if users is not None:
+            statement = statement.where(column.in_(users))
+        return statement.group_by(column).subquery()
+
+    players = counted(RegisteredPlayer.added_by_user_id)
+    translations = counted(TranslationLog.user_id)
+    redemptions = counted(GiftCodeRedemption.user_id)
+    statement = (
         select(
             User.id,
             User.username,
@@ -213,6 +216,12 @@ def _user_select():
         .outerjoin(translations, translations.c.uid == User.id)
         .outerjoin(redemptions, redemptions.c.uid == User.id)
     )
+    return statement if users is None else statement.where(User.id.in_(users))
+
+
+def _latest_users(number: int):
+    """The ids of the people seen last, for ``_user_select(users=...)``."""
+    return select(User.id).order_by(User.last_seen.desc(), User.id).limit(number)
 
 
 async def user_avatar_hash(session, user_id: int) -> str | None:
@@ -227,7 +236,7 @@ async def list_users(session) -> list[UserRow]:
 async def get_user(session, view: View, user_id: int) -> UserDetail | None:
     found, players, translations, (ok, failed), guilds = await together(
         session,
-        _execute(_user_select().where(User.id == user_id)),
+        _execute(_user_select(users=[user_id])),
         _execute(
             _player_select(view)
             .where(RegisteredPlayer.added_by_user_id == user_id)
@@ -481,21 +490,23 @@ def _redemptions_in(view: View, statement):
     )
 
 
-def _code_select(view: View):
-    redeemed = (
-        _redemptions_in(
-            view,
-            select(
-                GiftCodeRedemption.gift_code.label("gift_code"),
-                func.count().filter(_SUCCEEDED).label("ok"),
-                func.count().filter(_FAILED).label("failed"),
-                func.count(GiftCodeRedemption.player_id.distinct()).label("players"),
-            ).select_from(GiftCodeRedemption),
-        )
-        .group_by(GiftCodeRedemption.gift_code)
-        .subquery()
-    )
-    return (
+def _code_select(view: View, codes=None):
+    """The game's codes with their redemptions among the accounts ``view`` covers.
+
+    ``codes``: only these (a list, or a subquery of codes), and only their redemptions are
+    counted. Without it every redemption is counted, which only the list of all codes needs:
+    the overviews show six codes, a code's page one.
+    """
+    counted = select(
+        GiftCodeRedemption.gift_code.label("gift_code"),
+        func.count().filter(_SUCCEEDED).label("ok"),
+        func.count().filter(_FAILED).label("failed"),
+        func.count(GiftCodeRedemption.player_id.distinct()).label("players"),
+    ).select_from(GiftCodeRedemption)
+    if codes is not None:
+        counted = counted.where(GiftCodeRedemption.gift_code.in_(codes))
+    redeemed = _redemptions_in(view, counted).group_by(GiftCodeRedemption.gift_code).subquery()
+    statement = (
         select(
             GiftCode.code,
             GiftCode.discovered_at,
@@ -509,6 +520,16 @@ def _code_select(view: View):
         .select_from(GiftCode)
         .outerjoin(redeemed, redeemed.c.gift_code == GiftCode.code)
     )
+    return statement if codes is None else statement.where(GiftCode.code.in_(codes))
+
+
+_CODE_ORDER = (GiftCode.discovered_at.desc(), GiftCode.code)
+
+
+def _recent_codes(view: View, number: int):
+    """The codes found last, counted: what both overviews show."""
+    latest = select(GiftCode.code).order_by(*_CODE_ORDER).limit(number)
+    return _code_select(view, codes=latest).order_by(*_CODE_ORDER)
 
 
 async def list_codes(session, view: View) -> list[CodeRow]:
@@ -520,7 +541,7 @@ async def list_codes(session, view: View) -> list[CodeRow]:
 async def get_code(session, view: View, code: str) -> CodeDetail | None:
     occurrences = func.count().label("count")
     reads = [
-        _execute(_code_select(view).where(GiftCode.code == code)),
+        _execute(_code_select(view, codes=[code])),
         _execute(
             _redemptions_in(
                 view,
@@ -610,7 +631,8 @@ async def list_redemptions(
     counted = select(func.count()).select_from(GiftCodeRedemption)
     if _scoped(view):
         counted = _redemptions_in(view, counted)
-    else:
+    elif player:
+        # Only the search by name needs the accounts; otherwise a count of the log alone.
         counted = counted.outerjoin(RegisteredPlayer, RegisteredPlayer.player_id == GiftCodeRedemption.player_id)
     occurrences = func.count().label("count")
     total, rows, error_codes = await together(
@@ -960,7 +982,7 @@ async def get_overview(session, view: View) -> Overview:
         session,
         _execute(select(*counts)),
         lambda own: _redemptions_by_day(own, view, first_day),
-        _execute(_code_select(view).order_by(GiftCode.discovered_at.desc()).limit(6)),
+        _execute(_recent_codes(view, 6)),
         _execute(
             select(CommandUsageDaily.command_name.label("command"), uses)
             .where(CommandUsageDaily.usage_date >= first_day)
@@ -974,7 +996,7 @@ async def get_overview(session, view: View) -> Overview:
             .order_by(ScheduledReminder.reminder_time)
             .limit(10)
         ),
-        _execute(_user_select().order_by(User.last_seen.desc()).limit(6)),
+        _execute(_user_select(users=_latest_users(6)).order_by(User.last_seen.desc(), User.id)),
     )
     totals = totals.one()
     recent_codes = _rows(CodeRow, recent_codes)
@@ -1022,7 +1044,7 @@ async def get_server_overview(
             )
         ),
         lambda own: _redemptions_by_day(own, view, first_day),
-        _execute(_code_select(view).order_by(GiftCode.discovered_at.desc()).limit(6)),
+        _execute(_recent_codes(view, 6)),
     )
     totals, recent_codes = totals.one(), _rows(CodeRow, recent_codes)
     return (

@@ -198,21 +198,25 @@ class Access:
             allowed = [RegisteredPlayer.added_by_user_id == user.id]
             if server_ids:
                 allowed.append(RegisteredPlayer.added_in_guild_id.in_(server_ids))
-            async with db.read_session() as session:
-                players = await session.execute(select(RegisteredPlayer.player_id).where(or_(*allowed)).distinct())
-                users = (
-                    await session.execute(
+            async def read(statement) -> list:
+                async with db.read_session() as session:
+                    return (await session.execute(statement)).all()
+
+            # Each on a connection of its own, at once (see ``api.queries.together``).
+            reads = [read(select(RegisteredPlayer.player_id).where(or_(*allowed)).distinct())]
+            if managed:
+                reads.append(
+                    read(
                         select(RegisteredPlayer.added_by_user_id)
                         .where(RegisteredPlayer.added_in_guild_id.in_(managed))
                         .distinct()
                     )
-                    if managed
-                    else ()
                 )
-                return Pictures(
-                    frozenset(row[0] for row in players),
-                    frozenset(row[0] for row in users if row[0] is not None),
-                )
+            players, *users = await asyncio.gather(*reads)
+            return Pictures(
+                frozenset(row[0] for row in players),
+                frozenset(row[0] for row in (users[0] if users else ()) if row[0] is not None),
+            )
 
         return await self._kept("pictures", user, load)
 

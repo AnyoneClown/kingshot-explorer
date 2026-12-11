@@ -174,17 +174,27 @@ async def want_player_photo(db, player_id: str) -> bool | None:
     data service and downloads it; the site itself asks no one.
     """
     now = datetime.now(UTC)
-
-    async def change(session) -> bool | None:
+    # Usually the photo is queued or fresh already: one read answers, with no transaction.
+    async with db.read_session() as session:
         found = (
             await session.execute(
-                select(RegisteredPlayer.avatar_wanted_at).where(RegisteredPlayer.player_id == player_id)
+                select(RegisteredPlayer.avatar_wanted_at, RegisteredPlayer.avatar_checked_at).where(
+                    RegisteredPlayer.player_id == player_id
+                )
             )
         ).first()
-        if found is None:
-            return None
-        if found.avatar_wanted_at is not None:
-            return True
+    if found is None:
+        return None
+    if found.avatar_wanted_at is not None:
+        return True
+    checked_at = found.avatar_checked_at
+    if checked_at is not None and checked_at.tzinfo is None:
+        checked_at = checked_at.replace(tzinfo=UTC)
+    if checked_at is not None and checked_at >= now - PHOTO_CHECK_EVERY:
+        return False
+
+    async def change(session) -> bool:
+        # The same conditions again: the bot may have checked or queued it since the read.
         result = await session.execute(
             update(RegisteredPlayer)
             .where(
@@ -205,12 +215,12 @@ async def want_player_photo(db, player_id: str) -> bool | None:
 
 async def cancel_reminder(db, owner: SiteUser, reminder_id: int) -> ReminderRow | None:
     """Stop a reminder for good, as "Cancel" in the bot's /reminders does. None: no such reminder."""
-    async with db.session() as session:
+    async with db.read_session() as session:
         reminder = await queries.get_reminder(session, reminder_id)
     if reminder is None:
         return None
     if reminder.is_active:
         await EventSchedulerService(db_manager=db).cancel_event(int(reminder.channel_id), reminder_id)
         logger.info("Site: owner %s (%s) cancelled reminder %s", owner.id, owner.name, reminder_id)
-    async with db.session() as session:
+    async with db.read_session() as session:
         return await queries.get_reminder(session, reminder_id)

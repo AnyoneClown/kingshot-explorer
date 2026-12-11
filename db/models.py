@@ -194,6 +194,9 @@ class GiftCodeRedemption(Base):
             "error_code",
             "player_id",
         ),
+        # An account's redemptions, newest first; also every lookup by player_id alone.
+        # (A lookup by gift_code alone is answered by the index above.)
+        Index("ix_gift_code_redemptions_player_created", "player_id", "created_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -205,8 +208,8 @@ class GiftCodeRedemption(Base):
     )
     guild_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    player_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    gift_code: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    player_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    gift_code: Mapped[str] = mapped_column(String(255), nullable=False)
     success: Mapped[bool] = mapped_column(default=False, nullable=False)
     response_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
