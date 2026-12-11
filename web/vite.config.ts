@@ -23,5 +23,14 @@ export default defineConfig({
     // Small fonts would otherwise be inlined as data: URLs, which the page's
     // Content-Security-Policy (font-src 'self') refuses.
     assetsInlineLimit: 0,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // React and the router in a file of their own: it changes only when they are
+          // upgraded, so browsers and Cloudflare keep it across deploys of the site.
+          groups: [{ name: "react", test: /node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/ }],
+        },
+      },
+    },
   },
 });

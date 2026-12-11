@@ -251,3 +251,42 @@ async def test_a_calendar_ping_is_listed_and_cancelled_but_changed_only_under_ev
     assert (edit.status_code, edit.json()["code"]) == (409, "calendar_ping")
     assert (await send(site, ALMA, "POST", f"/servers/{A}/reminders/60/cancel")).status_code == 202
     assert SAVE_REMINDER not in [kind for kind, *_ in await jobs_of(site)]
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_copy_is_kept_in_memory_and_an_old_one_is_read_again(site):  # noqa: F811
+    await save_copy(site, "calendar:830", calendar_copy(NOW + timedelta(hours=2)), age=timedelta(minutes=2))
+    await save_copy(site, "kvk:830", {"wins": 3, "history": []}, age=timedelta(hours=2))
+    async with browser(site, ARNO) as client:  # one process of the site
+
+        async def page(path):
+            answer = await client.get(f"/api/servers/{A}{path}")
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+
+        assert (await page("/calendar"))["data"] is not None
+        async with site.session() as session:
+            await session.execute(delete(GameDataSnapshot).where(GameDataSnapshot.key == "calendar:830"))
+        # A moment later: the same copy, without a read of it.
+        assert (await page("/calendar"))["data"]["kingdom"] == 830
+
+        # An old copy is not kept: the page asks again until the bot has saved a new one.
+        assert (await page("/kvk"))["refreshing"] is True
+        async with site.session() as session:
+            await session.execute(
+                update(GameDataSnapshot)
+                .where(GameDataSnapshot.key == "kvk:830")
+                .values(payload=json.dumps({"wins": 4, "history": []}), fetched_at=NOW)
+            )
+        fresh = await page("/kvk")
+        assert fresh["data"]["wins"] == 4 and fresh["refreshing"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_large_answer_is_compressed(site):  # noqa: F811
+    history = [{"season": season, "opponent": 800 + season, "result": "win"} for season in range(60)]
+    await save_copy(site, "kvk:830", {"wins": 60, "history": history}, age=timedelta(minutes=1))
+    async with browser(site, ARNO) as client:
+        answer = await client.get(f"/api/servers/{A}/kvk", headers={"Accept-Encoding": "gzip"})
+    assert answer.headers["content-encoding"] == "gzip"
+    assert answer.json()["data"]["wins"] == 60

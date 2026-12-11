@@ -1,3 +1,8 @@
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
 from services.kvk_service import KVKService
 
 
@@ -95,3 +100,39 @@ def test_head_to_head_summarizes_direct_matches_from_both_sides():
 
     service._fetch_matches = AsyncMock(return_value={"success": False, "message": "down"})
     assert asyncio.run(service.get_head_to_head(830, 892)) == {"success": False, "message": "down"}
+
+
+@pytest.mark.asyncio
+async def test_a_history_kingshot_net_gave_is_kept_and_a_failure_is_not():
+    service = KVKService()
+    answers = [
+        {"success": False, "message": "down"},
+        {"success": True, "data": RAW_MATCHES[:1]},
+    ]
+    service._request_matches = AsyncMock(side_effect=answers)
+
+    assert (await service._fetch_matches(830))["success"] is False
+    first = await service._fetch_matches(830)
+    again = await service._fetch_matches(830)
+
+    assert first is again and first["success"] is True
+    assert service._request_matches.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_comparison_and_kvk_at_the_same_moment_share_one_request():
+    service = KVKService()
+    gate = asyncio.Event()
+
+    async def slow(kingdom, opponent, limit):
+        await gate.wait()
+        return {"success": True, "data": RAW_MATCHES[:1]}
+
+    service._request_matches = AsyncMock(side_effect=slow)
+    waiting = [asyncio.ensure_future(service._fetch_matches(830)) for _ in range(3)]
+    await asyncio.sleep(0)
+    gate.set()
+    results = await asyncio.gather(*waiting)
+
+    assert all(result["success"] for result in results)
+    assert service._request_matches.await_count == 1

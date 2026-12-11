@@ -15,6 +15,7 @@ redemption and where is for owners.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -147,6 +148,36 @@ def _rows(schema, result) -> list:
     return [schema.model_validate(dict(row._mapping)) for row in result]
 
 
+# The key of ``session.info`` under which the API (``api/app.py``: ``_read``) puts the
+# ``DatabaseManager`` when independent reads may run at once, each on its own connection.
+PARALLEL = "parallel_reads"
+
+
+async def together(session, *reads):
+    """The answers of independent reads, in order. Each read is ``read(session)``.
+
+    The database is a round trip of ~40 ms away (CockroachDB Cloud), so a page that needs
+    six reads waits for one of them, not six: with ``PARALLEL`` set they run at once on
+    sessions of their own. Without it (tests, or a single read) they run one by one on
+    ``session``. A read session is autocommit, so they are never one snapshot either way.
+    """
+    db = getattr(session, "info", {}).get(PARALLEL)
+    if db is None or len(reads) < 2:
+        return [await read(session) for read in reads]
+
+    async def run(read):
+        async with db.read_session() as own:
+            own.info[PARALLEL] = db  # a read made of reads may run its own at once too
+            return await read(own)
+
+    return list(await asyncio.gather(*(run(read) for read in reads)))
+
+
+def _execute(statement):
+    """A read for ``together`` that runs one statement (its result is buffered)."""
+    return lambda session: session.execute(statement)
+
+
 # --- users -----------------------------------------------------------------------------
 
 
@@ -194,32 +225,36 @@ async def list_users(session) -> list[UserRow]:
 
 
 async def get_user(session, view: View, user_id: int) -> UserDetail | None:
-    row = (await session.execute(_user_select().where(User.id == user_id))).first()
+    found, players, translations, (ok, failed), guilds = await together(
+        session,
+        _execute(_user_select().where(User.id == user_id)),
+        _execute(
+            _player_select(view)
+            .where(RegisteredPlayer.added_by_user_id == user_id)
+            .order_by(RegisteredPlayer.created_at.desc())
+            .limit(500)
+        ),
+        _execute(
+            _translation_select()
+            .where(TranslationLog.user_id == user_id)
+            .order_by(TranslationLog.created_at.desc())
+            .limit(30)
+        ),
+        lambda own: _redemption_counts(own, GiftCodeRedemption.user_id == user_id),
+        _execute(
+            union(
+                select(TranslationLog.guild_id).where(
+                    TranslationLog.user_id == user_id, TranslationLog.guild_id.is_not(None)
+                ),
+                select(GiftCodeRedemption.guild_id).where(
+                    GiftCodeRedemption.user_id == user_id, GiftCodeRedemption.guild_id.is_not(None)
+                ),
+            )
+        ),
+    )
+    row = found.first()
     if row is None:
         return None
-    players = await session.execute(
-        _player_select(view)
-        .where(RegisteredPlayer.added_by_user_id == user_id)
-        .order_by(RegisteredPlayer.created_at.desc())
-        .limit(500)
-    )
-    translations = await session.execute(
-        _translation_select()
-        .where(TranslationLog.user_id == user_id)
-        .order_by(TranslationLog.created_at.desc())
-        .limit(30)
-    )
-    ok, failed = await _redemption_counts(session, GiftCodeRedemption.user_id == user_id)
-    guilds = await session.execute(
-        union(
-            select(TranslationLog.guild_id).where(
-                TranslationLog.user_id == user_id, TranslationLog.guild_id.is_not(None)
-            ),
-            select(GiftCodeRedemption.guild_id).where(
-                GiftCodeRedemption.user_id == user_id, GiftCodeRedemption.guild_id.is_not(None)
-            ),
-        )
-    )
     return UserDetail(
         user=UserRow.model_validate(dict(row._mapping)),
         players=_rows(PlayerRow, players),
@@ -334,40 +369,42 @@ async def list_players(
         elif parse_id(server) is not None:
             conditions.append(RegisteredPlayer.added_in_guild_id == parse_id(server))
 
-    total = (
-        await session.execute(
+    order = PLAYER_SORTS.get(sort, PLAYER_SORTS["created"])
+    players_in_kingdom = func.count().label("players")
+    reads = [
+        _execute(
             select(func.count())
             .select_from(RegisteredPlayer)
             .outerjoin(User, User.id == RegisteredPlayer.added_by_user_id)
             .where(*conditions)
-        )
-    ).scalar_one()
-    order = PLAYER_SORTS.get(sort, PLAYER_SORTS["created"])
-    rows = await session.execute(
+        ),
         # ``conditions`` repeat the scope ``_player_select`` already applies: harmless.
-        _player_select(view).where(*conditions).order_by(*order, RegisteredPlayer.id).limit(limit).offset(offset)
-    )
-    players_in_kingdom = func.count().label("players")
-    kingdoms = await session.execute(
-        select(RegisteredPlayer.kingdom, players_in_kingdom)
-        .where(RegisteredPlayer.kingdom.is_not(None), *scope)
-        .group_by(RegisteredPlayer.kingdom)
-        .order_by(players_in_kingdom.desc(), RegisteredPlayer.kingdom)
-    )
-    servers = []
+        _execute(
+            _player_select(view).where(*conditions).order_by(*order, RegisteredPlayer.id).limit(limit).offset(offset)
+        ),
+        _execute(
+            select(RegisteredPlayer.kingdom, players_in_kingdom)
+            .where(RegisteredPlayer.kingdom.is_not(None), *scope)
+            .group_by(RegisteredPlayer.kingdom)
+            .order_by(players_in_kingdom.desc(), RegisteredPlayer.kingdom)
+        ),
+    ]
     if view.is_owner and not _scoped(view):
         players_in_server = func.count().label("players")
-        servers = _rows(
-            ServerCount,
-            await session.execute(
+        reads.append(
+            _execute(
                 select(RegisteredPlayer.added_in_guild_id.label("id"), DiscordGuild.name, players_in_server)
                 .outerjoin(DiscordGuild, DiscordGuild.guild_id == RegisteredPlayer.added_in_guild_id)
                 .group_by(RegisteredPlayer.added_in_guild_id, DiscordGuild.name)
                 .order_by(players_in_server.desc())
-            ),
+            )
         )
+    total, rows, kingdoms, *by_server = await together(session, *reads)
     return PlayerList(
-        rows=_rows(PlayerRow, rows), total=total, kingdoms=_rows(KingdomCount, kingdoms), servers=servers
+        rows=_rows(PlayerRow, rows),
+        total=total.scalar_one(),
+        kingdoms=_rows(KingdomCount, kingdoms),
+        servers=_rows(ServerCount, by_server[0]) if by_server else [],
     )
 
 
@@ -378,16 +415,20 @@ async def get_player_row(session, view: View, player_id: str) -> PlayerRow | Non
 
 
 async def get_player(session, view: View, player_id: str) -> PlayerDetail | None:
-    player = await get_player_row(session, view, player_id)
+    # All at once; the redemptions of an account ``view`` does not cover are read and dropped.
+    player, (ok, failed), redemptions = await together(
+        session,
+        lambda own: get_player_row(own, view, player_id),
+        lambda own: _redemption_counts(own, GiftCodeRedemption.player_id == player_id),
+        _execute(
+            _redemption_select(view)
+            .where(GiftCodeRedemption.player_id == player_id)
+            .order_by(GiftCodeRedemption.created_at.desc())
+            .limit(60)
+        ),
+    )
     if player is None:
         return None
-    ok, failed = await _redemption_counts(session, GiftCodeRedemption.player_id == player_id)
-    redemptions = await session.execute(
-        _redemption_select(view)
-        .where(GiftCodeRedemption.player_id == player_id)
-        .order_by(GiftCodeRedemption.created_at.desc())
-        .limit(60)
-    )
     return PlayerDetail(
         player=player,
         ok=ok,
@@ -463,24 +504,23 @@ async def list_codes(session, view: View) -> list[CodeRow]:
 
 
 async def get_code(session, view: View, code: str) -> CodeDetail | None:
-    row = (await session.execute(_code_select(view).where(GiftCode.code == code))).first()
-    if row is None:
-        return None
     occurrences = func.count().label("count")
-    errors = await session.execute(
-        _redemptions_in(
-            view,
-            select(
-                GiftCodeRedemption.error_code,
-                occurrences,
-                func.min(GiftCodeRedemption.response_message).label("sample"),
-            ).select_from(GiftCodeRedemption),
-        )
-        .where(GiftCodeRedemption.gift_code == code, _FAILED)
-        .group_by(GiftCodeRedemption.error_code)
-        .order_by(occurrences.desc())
-    )
-    announcements = []
+    reads = [
+        _execute(_code_select(view).where(GiftCode.code == code)),
+        _execute(
+            _redemptions_in(
+                view,
+                select(
+                    GiftCodeRedemption.error_code,
+                    occurrences,
+                    func.min(GiftCodeRedemption.response_message).label("sample"),
+                ).select_from(GiftCodeRedemption),
+            )
+            .where(GiftCodeRedemption.gift_code == code, _FAILED)
+            .group_by(GiftCodeRedemption.error_code)
+            .order_by(occurrences.desc())
+        ),
+    ]
     if view.sees_who_added:
         posted = (
             select(
@@ -497,11 +537,15 @@ async def get_code(session, view: View, code: str) -> CodeDetail | None:
         if view.guild_id is not None:
             # Where the code was announced in this server, not in the others.
             posted = posted.where(DiscordChannel.guild_id == view.guild_id)
-        announcements = _rows(Announcement, await session.execute(posted))
+        reads.append(_execute(posted))
+    found, errors, *posted_in = await together(session, *reads)
+    row = found.first()
+    if row is None:
+        return None
     return CodeDetail(
         code=CodeRow.model_validate(dict(row._mapping)),
         errors=_rows(ErrorBreakdown, errors),
-        announcements=announcements,
+        announcements=_rows(Announcement, posted_in[0]) if posted_in else [],
     )
 
 
@@ -554,24 +598,27 @@ async def list_redemptions(
         counted = _redemptions_in(view, counted)
     else:
         counted = counted.outerjoin(RegisteredPlayer, RegisteredPlayer.player_id == GiftCodeRedemption.player_id)
-    total = (await session.execute(counted.where(*conditions))).scalar_one()
-    rows = await session.execute(
-        _redemption_select(view)
-        .where(*conditions)
-        .order_by(GiftCodeRedemption.created_at.desc(), GiftCodeRedemption.id.desc())
-        .limit(limit)
-        .offset(offset)
-    )
     occurrences = func.count().label("count")
-    error_codes = await session.execute(
-        _redemptions_in(view, select(GiftCodeRedemption.error_code, occurrences).select_from(GiftCodeRedemption))
-        .where(_FAILED, GiftCodeRedemption.error_code.is_not(None))
-        .group_by(GiftCodeRedemption.error_code)
-        .order_by(occurrences.desc())
-        .limit(40)
+    total, rows, error_codes = await together(
+        session,
+        _execute(counted.where(*conditions)),
+        _execute(
+            _redemption_select(view)
+            .where(*conditions)
+            .order_by(GiftCodeRedemption.created_at.desc(), GiftCodeRedemption.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ),
+        _execute(
+            _redemptions_in(view, select(GiftCodeRedemption.error_code, occurrences).select_from(GiftCodeRedemption))
+            .where(_FAILED, GiftCodeRedemption.error_code.is_not(None))
+            .group_by(GiftCodeRedemption.error_code)
+            .order_by(occurrences.desc())
+            .limit(40)
+        ),
     )
     return RedemptionList(
-        rows=_rows(RedemptionRow, rows), total=total, error_codes=_rows(ErrorCodeCount, error_codes)
+        rows=_rows(RedemptionRow, rows), total=total.scalar_one(), error_codes=_rows(ErrorCodeCount, error_codes)
     )
 
 
@@ -699,35 +746,37 @@ async def _guild_rows(session, guild_id: int | None = None) -> list[GuildRow]:
         .where(CommandUsageDaily.guild_id != 0)  # 0 stands for direct messages
         .group_by(CommandUsageDaily.guild_id)
     )
+    # A server's roster is the accounts added from it.
+    roster_query = (
+        select(RegisteredPlayer.added_in_guild_id, func.count().label("players"))
+        .where(RegisteredPlayer.added_in_guild_id.is_not(None))
+        .group_by(RegisteredPlayer.added_in_guild_id)
+    )
+    reminders_query = (
+        select(ScheduledReminder.guild_id, func.count().label("reminders"))
+        .where(ScheduledReminder.is_active.is_(True), ScheduledReminder.guild_id.is_not(None))
+        .group_by(ScheduledReminder.guild_id)
+    )
     if guild_id is not None:
         settings_query = settings_query.where(GuildConfiguration.guild_id == guild_id)
         usage_query = usage_query.where(CommandUsageDaily.guild_id == guild_id)
         names_query = names_query.where(DiscordGuild.guild_id == guild_id)
+        roster_query = roster_query.where(RegisteredPlayer.added_in_guild_id == guild_id)
+        reminders_query = reminders_query.where(ScheduledReminder.guild_id == guild_id)
 
-    settings = {entry.guild_id: entry for entry in (await session.execute(settings_query)).scalars()}
-    usage = {row.guild_id: row for row in await session.execute(usage_query)}
-    names = {entry.guild_id: entry for entry in (await session.execute(names_query)).scalars()}
+    # In one go: the counts are of every server, and only the listed ones are looked up.
+    settings, usage, names, roster, reminders = await together(
+        session,
+        *(_execute(query) for query in (settings_query, usage_query, names_query, roster_query, reminders_query)),
+    )
+    settings = {entry.guild_id: entry for entry in settings.scalars()}
+    usage = {row.guild_id: row for row in usage}
+    names = {entry.guild_id: entry for entry in names.scalars()}
+    roster = {row.added_in_guild_id: row.players for row in roster}
+    reminders = {row.guild_id: row.reminders for row in reminders}
     ids = set(settings) | set(usage) | {key for key, entry in names.items() if entry.bot_present}
     if not ids:
         return []
-
-    # A server's roster is the accounts added from it.
-    roster = {
-        row.added_in_guild_id: row.players
-        for row in await session.execute(
-            select(RegisteredPlayer.added_in_guild_id, func.count().label("players"))
-            .where(RegisteredPlayer.added_in_guild_id.in_(ids))
-            .group_by(RegisteredPlayer.added_in_guild_id)
-        )
-    }
-    reminders = {
-        row.guild_id: row.reminders
-        for row in await session.execute(
-            select(ScheduledReminder.guild_id, func.count().label("reminders"))
-            .where(ScheduledReminder.is_active.is_(True), ScheduledReminder.guild_id.in_(ids))
-            .group_by(ScheduledReminder.guild_id)
-        )
-    }
 
     rows = []
     for identifier in ids:
@@ -801,40 +850,36 @@ async def list_guilds(session) -> list[GuildRow]:
 
 
 async def get_guild(session, guild_id: int) -> GuildDetail | None:
-    rows = await _guild_rows(session, guild_id)
-    if not rows:
-        return None
     today = _now().date()
     uses = func.sum(CommandUsageDaily.uses).label("uses")
-    commands = await session.execute(
-        select(CommandUsageDaily.command_name.label("command"), uses)
-        .where(CommandUsageDaily.guild_id == guild_id)
-        .group_by(CommandUsageDaily.command_name)
-        .order_by(uses.desc())
-    )
-    usage_by_day = await session.execute(
-        select(CommandUsageDaily.usage_date.label("day"), uses)
-        .where(CommandUsageDaily.guild_id == guild_id, CommandUsageDaily.usage_date >= today - timedelta(days=29))
-        .group_by(CommandUsageDaily.usage_date)
-        .order_by(CommandUsageDaily.usage_date)
-    )
-    reminders = await session.execute(
-        _reminder_select().where(ScheduledReminder.guild_id == guild_id).order_by(*_REMINDER_ORDER)
-    )
-    translations = (
-        await session.execute(
-            select(func.count()).select_from(TranslationLog).where(TranslationLog.guild_id == guild_id)
-        )
-    ).scalar_one()
-    channels = await session.execute(_channel_select(guild_id))
-    roles = await session.execute(_role_select(guild_id))
-    people = (
-        await session.execute(
+    rows, commands, usage_by_day, reminders, translations, channels, roles, people = await together(
+        session,
+        lambda own: _guild_rows(own, guild_id),
+        _execute(
+            select(CommandUsageDaily.command_name.label("command"), uses)
+            .where(CommandUsageDaily.guild_id == guild_id)
+            .group_by(CommandUsageDaily.command_name)
+            .order_by(uses.desc())
+        ),
+        _execute(
+            select(CommandUsageDaily.usage_date.label("day"), uses)
+            .where(CommandUsageDaily.guild_id == guild_id, CommandUsageDaily.usage_date >= today - timedelta(days=29))
+            .group_by(CommandUsageDaily.usage_date)
+            .order_by(CommandUsageDaily.usage_date)
+        ),
+        _execute(_reminder_select().where(ScheduledReminder.guild_id == guild_id).order_by(*_REMINDER_ORDER)),
+        _execute(select(func.count()).select_from(TranslationLog).where(TranslationLog.guild_id == guild_id)),
+        _execute(_channel_select(guild_id)),
+        _execute(_role_select(guild_id)),
+        _execute(
             select(func.count(), func.count().filter(DiscordMember.is_manager.is_(True))).where(
                 DiscordMember.guild_id == guild_id
             )
-        )
-    ).one()
+        ),
+    )
+    if not rows:
+        return None
+    translations, people = translations.scalar_one(), people.one()
     return GuildDetail(
         guild=rows[0],
         channels=_rows(ChannelRow, channels),
@@ -896,31 +941,32 @@ async def get_overview(session, view: View) -> Overview:
         ).label("reminders_failing"),
         _count(TranslationLog).label("translations"),
     ]
-    totals = (await session.execute(select(*counts))).one()
-    by_day = await _redemptions_by_day(session, view, first_day)
-    recent_codes = _rows(
-        CodeRow, await session.execute(_code_select(view).order_by(GiftCode.discovered_at.desc()).limit(6))
-    )
     uses = func.sum(CommandUsageDaily.uses).label("uses")
-    commands = _rows(
-        CommandUse,
-        await session.execute(
+    totals, by_day, recent_codes, commands, failing_reminders, recent_users = await together(
+        session,
+        _execute(select(*counts)),
+        lambda own: _redemptions_by_day(own, view, first_day),
+        _execute(_code_select(view).order_by(GiftCode.discovered_at.desc()).limit(6)),
+        _execute(
             select(CommandUsageDaily.command_name.label("command"), uses)
             .where(CommandUsageDaily.usage_date >= first_day)
             .group_by(CommandUsageDaily.command_name)
             .order_by(uses.desc())
             .limit(10)
         ),
-    )
-    failing_reminders = _reminders(
-        await session.execute(
+        _execute(
             _reminder_select()
             .where(ScheduledReminder.is_active.is_(True), ScheduledReminder.last_error.is_not(None))
             .order_by(ScheduledReminder.reminder_time)
             .limit(10)
-        )
+        ),
+        _execute(_user_select().order_by(User.last_seen.desc()).limit(6)),
     )
-    recent_users = _rows(UserRow, await session.execute(_user_select().order_by(User.last_seen.desc()).limit(6)))
+    totals = totals.one()
+    recent_codes = _rows(CodeRow, recent_codes)
+    commands = _rows(CommandUse, commands)
+    failing_reminders = _reminders(failing_reminders)
+    recent_users = _rows(UserRow, recent_users)
     return Overview(
         totals=Totals(
             **dict(totals._mapping),
@@ -949,8 +995,9 @@ async def get_server_overview(
     counted = [here]
     if operator_ids:
         counted.append(RegisteredPlayer.added_by_user_id.not_in(sorted(operator_ids)))
-    totals = (
-        await session.execute(
+    totals, by_day, recent_codes = await together(
+        session,
+        _execute(
             select(
                 _count(RegisteredPlayer, here).label("players"),
                 _count(RegisteredPlayer, here, RegisteredPlayer.enabled.is_(True)).label("players_enabled"),
@@ -959,12 +1006,11 @@ async def get_server_overview(
                 _count(RegisteredPlayer, *counted).label("limit_used"),
                 *_code_counts(now),
             )
-        )
-    ).one()
-    by_day = await _redemptions_by_day(session, view, first_day)
-    recent_codes = _rows(
-        CodeRow, await session.execute(_code_select(view).order_by(GiftCode.discovered_at.desc()).limit(6))
+        ),
+        lambda own: _redemptions_by_day(own, view, first_day),
+        _execute(_code_select(view).order_by(GiftCode.discovered_at.desc()).limit(6)),
     )
+    totals, recent_codes = totals.one(), _rows(CodeRow, recent_codes)
     return (
         ServerTotals(
             **dict(totals._mapping),
@@ -994,16 +1040,18 @@ async def _search_guilds(session, term: str, number: int | None) -> list[SearchG
         .order_by(DiscordGuild.bot_present.desc(), func.lower(DiscordGuild.name))
         .limit(5)
     )
-    for row in _rows(SearchGuild, await session.execute(by_name)):
-        found[int(row.id)] = row
+    reads = [_execute(by_name)]
     if number is not None:
-        by_number = (
-            select(GuildConfiguration.guild_id.label("id"), DiscordGuild.name, GuildConfiguration.kingdom_id)
-            .outerjoin(DiscordGuild, DiscordGuild.guild_id == GuildConfiguration.guild_id)
-            .where(or_(GuildConfiguration.guild_id == number, GuildConfiguration.kingdom_id == number))
-            .limit(5)
+        reads.append(
+            _execute(
+                select(GuildConfiguration.guild_id.label("id"), DiscordGuild.name, GuildConfiguration.kingdom_id)
+                .outerjoin(DiscordGuild, DiscordGuild.guild_id == GuildConfiguration.guild_id)
+                .where(or_(GuildConfiguration.guild_id == number, GuildConfiguration.kingdom_id == number))
+                .limit(5)
+            )
         )
-        for row in _rows(SearchGuild, await session.execute(by_number)):
+    for result in await together(session, *reads):
+        for row in _rows(SearchGuild, result):
             found.setdefault(int(row.id), row)
     return list(found.values())[:5]
 
@@ -1018,7 +1066,7 @@ async def search(session, view: View, term: str) -> SearchResults:
     the owner's search of everything."""
     number = parse_id(term)
     name = func.lower(RegisteredPlayer.player_name)
-    players = await session.execute(
+    players_query = (
         select(RegisteredPlayer.player_id, RegisteredPlayer.player_name.label("name"), RegisteredPlayer.kingdom)
         .where(
             or_(_contains(RegisteredPlayer.player_name, term), _contains(RegisteredPlayer.player_id, term)),
@@ -1032,24 +1080,27 @@ async def search(session, view: View, term: str) -> SearchResults:
         )
         .limit(8)
     )
-    codes = await session.execute(
-        select(GiftCode.code).where(_contains(GiftCode.code, term)).order_by(GiftCode.discovered_at.desc()).limit(5)
-    )
-    users, guilds = [], []
+    reads = [
+        _execute(players_query),
+        _execute(
+            select(GiftCode.code).where(_contains(GiftCode.code, term)).order_by(GiftCode.discovered_at.desc()).limit(5)
+        ),
+    ]
     if view.is_owner and not _scoped(view):
         user_match = or_(_contains(User.username, term), _contains(User.display_name, term))
         if number is not None:
             user_match = or_(user_match, User.id == number)
-        users = _rows(
-            SearchUser,
-            await session.execute(
+        reads += [
+            _execute(
                 select(User.id, User.username, User.display_name, User.avatar_hash)
                 .where(user_match)
                 .order_by(User.last_seen.desc())
                 .limit(6)
             ),
-        )
-        guilds = await _search_guilds(session, term, number)
+            lambda own: _search_guilds(own, term, number),
+        ]
+    players, codes, *everything = await together(session, *reads)
+    users, guilds = (_rows(SearchUser, everything[0]), everything[1]) if everything else ([], [])
     return SearchResults(
         users=users,
         players=_rows(SearchPlayer, players),
@@ -1074,13 +1125,14 @@ async def get_stored_settings(session, guild_id: int) -> GuildSettings:
 async def get_server_facts(session, guild_id: int, *, may_change_manager_role: bool) -> ServerFacts:
     """The server's channels and roles as the bot wrote them down: what a settings form is
     checked against before the bot is asked (the bot checks again against Discord)."""
-    channels = await session.execute(
-        select(DiscordChannel.channel_id).where(
-            DiscordChannel.guild_id == guild_id, DiscordChannel.kind.in_(sorted(TEXT_CHANNEL_KINDS))
-        )
-    )
-    roles = await session.execute(
-        select(DiscordRole.role_id, DiscordRole.managed).where(DiscordRole.guild_id == guild_id)
+    channels, roles = await together(
+        session,
+        _execute(
+            select(DiscordChannel.channel_id).where(
+                DiscordChannel.guild_id == guild_id, DiscordChannel.kind.in_(sorted(TEXT_CHANNEL_KINDS))
+            )
+        ),
+        _execute(select(DiscordRole.role_id, DiscordRole.managed).where(DiscordRole.guild_id == guild_id)),
     )
     return ServerFacts(
         text_channel_ids=frozenset(row.channel_id for row in channels),
@@ -1090,9 +1142,13 @@ async def get_server_facts(session, guild_id: int, *, may_change_manager_role: b
 
 
 async def get_server_settings(session, guild_id: int, *, can_change_manager_role: bool) -> ServerSettings:
-    settings = await get_stored_settings(session, guild_id)
-    channels = await session.execute(_channel_select(guild_id))
-    roles = [dict(row._mapping) for row in await session.execute(_role_select(guild_id))]
+    settings, channels, roles = await together(
+        session,
+        lambda own: get_stored_settings(own, guild_id),
+        _execute(_channel_select(guild_id)),
+        _execute(_role_select(guild_id)),
+    )
+    roles = [dict(row._mapping) for row in roles]
     return ServerSettings(
         settings=settings_values(settings),
         can_change_manager_role=can_change_manager_role,
@@ -1135,13 +1191,14 @@ def _server_reminders(result, time_zone: str) -> list[ServerReminder]:
 
 
 async def list_server_reminders(session, guild_id: int, *, active_only: bool = True) -> ServerReminders:
-    time_zone = await get_time_zone(session, guild_id)
     statement = _reminder_select().where(_reminder_of(guild_id))
     if active_only:
         statement = statement.where(ScheduledReminder.is_active.is_(True))
-    reminders = await session.execute(statement.order_by(*_REMINDER_ORDER).limit(500))
-    channels = await session.execute(
-        _channel_select(guild_id).where(DiscordChannel.kind.in_(sorted(TEXT_CHANNEL_KINDS)))
+    time_zone, reminders, channels = await together(
+        session,
+        lambda own: get_time_zone(own, guild_id),
+        _execute(statement.order_by(*_REMINDER_ORDER).limit(500)),
+        _execute(_channel_select(guild_id).where(DiscordChannel.kind.in_(sorted(TEXT_CHANNEL_KINDS)))),
     )
     return ServerReminders(
         time_zone=time_zone,
@@ -1152,12 +1209,12 @@ async def list_server_reminders(session, guild_id: int, *, active_only: bool = T
 
 async def get_server_reminder(session, guild_id: int, reminder_id: int) -> ServerReminder | None:
     """One reminder of this server; None for another server's, as for one that is not there."""
-    found = _server_reminders(
-        await session.execute(
-            _reminder_select().where(ScheduledReminder.id == reminder_id, _reminder_of(guild_id))
-        ),
-        await get_time_zone(session, guild_id),
+    result, time_zone = await together(
+        session,
+        _execute(_reminder_select().where(ScheduledReminder.id == reminder_id, _reminder_of(guild_id))),
+        lambda own: get_time_zone(own, guild_id),
     )
+    found = _server_reminders(result, time_zone)
     return found[0] if found else None
 
 
@@ -1166,6 +1223,20 @@ async def get_kingdom(session, guild_id: int) -> int | None:
     return (
         await session.execute(select(GuildConfiguration.kingdom_id).where(GuildConfiguration.guild_id == guild_id))
     ).scalar_one_or_none()
+
+
+async def get_game_facts(session, guild_id: int) -> tuple[int | None, str]:
+    """The server's kingdom and time zone in one read: what every game page starts from."""
+    row = (
+        await session.execute(
+            select(GuildConfiguration.kingdom_id, GuildConfiguration.time_zone).where(
+                GuildConfiguration.guild_id == guild_id
+            )
+        )
+    ).first()
+    if row is None:
+        return None, DEFAULT_TIME_ZONE
+    return row.kingdom_id, canonical_time_zone(row.time_zone) or DEFAULT_TIME_ZONE
 
 
 async def get_calendar_ping_setting(session, guild_id: int) -> PingSettings | None:
@@ -1224,18 +1295,14 @@ async def is_text_channel_of(session, guild_id: int, channel_id: int) -> bool:
 async def get_rerun_state(session, code: str, guild_id: int, *, is_owner: bool) -> RerunState | None:
     """When this server's managers may run the code again: the bot's own rule, from the
     time it wrote down for this server. Another server's runs are not part of the answer."""
-    row = (
-        await session.execute(select(GiftCode.code, GiftCode.auto_redeem_status).where(GiftCode.code == code))
-    ).first()
+    found, last = await together(
+        session,
+        _execute(select(GiftCode.code, GiftCode.auto_redeem_status).where(GiftCode.code == code)),
+        _execute(select(GiftCodeRerun.rerun_at).where(GiftCodeRerun.gift_code == code, GiftCodeRerun.guild_id == guild_id)),
+    )
+    row, last = found.first(), last.scalar_one_or_none()
     if row is None:
         return None
-    last = (
-        await session.execute(
-            select(GiftCodeRerun.rerun_at).where(
-                GiftCodeRerun.gift_code == row.code, GiftCodeRerun.guild_id == guild_id
-            )
-        )
-    ).scalar_one_or_none()
     if last is not None and last.tzinfo is None:
         last = last.replace(tzinfo=timezone.utc)
     next_at = None

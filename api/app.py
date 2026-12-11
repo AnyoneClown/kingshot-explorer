@@ -18,12 +18,14 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from redis.exceptions import RedisError
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api import actions, images, queries
+from api.cache import Kept
 from api.access import Access, ServerAccess, View
 from api.auth import AuthSettings, DiscordAuth, SignInFailed, SiteUser
 from api.schemas import (
@@ -143,6 +145,15 @@ SLOW_REQUEST_SECONDS = 2.0
 MAX_OFFSET = 10_000
 # Pictures are files a page asks for by the dozen and the browser caches: not rate limited.
 PICTURE_PATH = re.compile(r"^/api/(players/[^/]+/photo|users/[^/]+/avatar|servers/[^/]+/icon)$")
+# How long a server's kingdom and time zone are kept in memory (api/cache.py). A change made
+# on the site forgets them at once; one made with /settings in Discord shows within this.
+GAME_FACTS_SECONDS = 30.0
+# The longest a fresh copy of game data is kept in memory; never past the moment it goes stale.
+SNAPSHOT_SECONDS = 60.0
+# Connections of the site's read pool kept open: a page's reads run at once (api/queries.py).
+READ_POOL_SIZE = 8
+# Answers smaller than this go out as they are. Starlette leaves pictures and fonts alone.
+GZIP_MINIMUM_BYTES = 1000
 # Why a job was not queued (services/site_jobs.py), in words for the page.
 JOB_REFUSALS = {
     "too_many_own": "You already have requests waiting for the bot. Wait until they are done.",
@@ -264,6 +275,8 @@ async def _read(request: Request, load):
     for last_try in (False, True):
         try:
             async with db.read_session() as session:
+                if getattr(db, "parallel_reads", False):
+                    session.info[queries.PARALLEL] = db
                 value = await load(session)
             break
         except DBAPIError as error:
@@ -652,6 +665,9 @@ async def server_job(job_id: str, request: Request):
         raise HTTPException(status_code=404, detail="Not found")
     if job.kind in MANAGER_KINDS and not server.manages:
         raise HTTPException(status_code=403, detail="Managers only")
+    if job.kind == UPDATE_SETTINGS and job.status == "done":
+        # The kingdom or the time zone may have changed: the game pages read them again.
+        request.app.state.kept.forget(("facts", server.id))
     return _job_view(job)
 
 
@@ -705,11 +721,12 @@ async def change_server_settings(body: SettingsChange, request: Request):
         return _refused("Nothing to change.", "nothing_to_change")
 
     async def check(session):
-        return plan_settings_change(
-            requested,
-            current=await queries.get_stored_settings(session, server.id),
-            facts=await queries.get_server_facts(session, server.id, may_change_manager_role=server.manages_server),
+        current, facts = await queries.together(
+            session,
+            lambda own: queries.get_stored_settings(own, server.id),
+            lambda own: queries.get_server_facts(own, server.id, may_change_manager_role=server.manages_server),
         )
+        return plan_settings_change(requested, current=current, facts=facts)
 
     plan = await _read(request, check)
     if plan.problems:
@@ -756,9 +773,11 @@ async def create_server_reminder(body: NewReminder, request: Request):
     guild_id = request.state.server.id
     channel_id = queries.parse_id(body.channel_id)
 
+    async def is_channel(session) -> bool:
+        return channel_id is not None and await queries.is_text_channel_of(session, guild_id, channel_id)
+
     async def load(session):
-        known = channel_id is not None and await queries.is_text_channel_of(session, guild_id, channel_id)
-        return known, await queries.get_time_zone(session, guild_id)
+        return await queries.together(session, is_channel, lambda own: queries.get_time_zone(own, guild_id))
 
     known, time_zone = await _read(request, load)
     if not known:
@@ -838,7 +857,17 @@ async def _game_data(request: Request, key: str | None, *, kingdom: int | None, 
         # In a tuple: ``_read`` answers 404 for None, and a missing copy is no 404.
         return (await game_snapshots.read_snapshot(session, key),)
 
-    (snapshot,) = await _read(request, lambda session: _always(load(session)))
+    def keep_for(found) -> float:
+        # Only a fresh copy is kept, and not past the moment it goes stale.
+        snapshot = found[0]
+        if snapshot is None or not snapshot.is_fresh(datetime.now(timezone.utc)):
+            return 0.0
+        left = (snapshot.fetched_at + game_snapshots.ttl_of(key) - datetime.now(timezone.utc)).total_seconds()
+        return min(SNAPSHOT_SECONDS, left)
+
+    (snapshot,) = await request.app.state.kept.get(
+        ("snapshot", key), lambda: _read(request, lambda session: _always(load(session))), keep_for
+    )
     answer = GameData(
         kingdom=kingdom,
         time_zone=time_zone,
@@ -870,12 +899,13 @@ async def _game_data(request: Request, key: str | None, *, kingdom: int | None, 
 
 
 async def _server_game_facts(request: Request) -> tuple[int | None, str]:
+    """The server's kingdom and time zone, kept for ``GAME_FACTS_SECONDS``."""
     guild_id = request.state.server.id
-
-    async def load(session):
-        return await queries.get_kingdom(session, guild_id), await queries.get_time_zone(session, guild_id)
-
-    return await _read(request, lambda session: _always(load(session)))
+    return await request.app.state.kept.get(
+        ("facts", guild_id),
+        lambda: _read(request, lambda session: _always(queries.get_game_facts(session, guild_id))),
+        lambda _: GAME_FACTS_SECONDS,
+    )
 
 
 @server_router.get("/calendar", response_model=GameData)
@@ -931,20 +961,18 @@ async def server_calendar_pings(request: Request):
     guild_id = request.state.server.id
     now = datetime.now(timezone.utc)
 
+    kingdom, time_zone = await _server_game_facts(request)
+
     async def load(session):
-        time_zone = await queries.get_time_zone(session, guild_id)
-        return (
-            await queries.get_kingdom(session, guild_id),
-            time_zone,
-            await queries.get_calendar_ping_setting(session, guild_id),
-            await queries.list_text_channels(session, guild_id),
-            await queries.list_roles(session, guild_id),
-            await queries.list_calendar_pings(session, guild_id, time_zone, now),
+        return await queries.together(
+            session,
+            lambda own: queries.get_calendar_ping_setting(own, guild_id),
+            lambda own: queries.list_text_channels(own, guild_id),
+            lambda own: queries.list_roles(own, guild_id),
+            lambda own: queries.list_calendar_pings(own, guild_id, time_zone, now),
         )
 
-    kingdom, time_zone, setting, channels, roles, upcoming = await _read(
-        request, lambda session: _always(load(session))
-    )
+    setting, channels, roles, upcoming = await _read(request, lambda session: _always(load(session)))
     calendar = await _game_data(
         request, game_snapshots.calendar_key(kingdom) if kingdom else None, kingdom=kingdom, time_zone=time_zone
     )
@@ -1019,11 +1047,15 @@ async def change_server_calendar_pings(body: CalendarPingsChange, request: Reque
     if problem:
         return _refused(problem, "invalid_events")
 
+    async def is_channel(session) -> bool:
+        return channel_id is not None and await queries.is_text_channel_of(session, guild_id, channel_id)
+
+    async def is_role(session) -> bool:
+        return not body.role_id or (role_id is not None and await queries.is_role_of(session, guild_id, role_id))
+
     async def load(session):
-        return (
-            await queries.get_kingdom(session, guild_id),
-            channel_id is not None and await queries.is_text_channel_of(session, guild_id, channel_id),
-            not body.role_id or (role_id is not None and await queries.is_role_of(session, guild_id, role_id)),
+        return await queries.together(
+            session, lambda own: queries.get_kingdom(own, guild_id), is_channel, is_role
         )
 
     kingdom, channel_known, role_known = await _read(request, lambda session: _always(load(session)))
@@ -1275,7 +1307,9 @@ def create_app(
             database_url = os.environ.get("COCKROACHDB_URL")
             if not database_url:
                 raise RuntimeError("COCKROACHDB_URL is not set")
-            created = app.state.db = DatabaseManager(database_url)
+            created = app.state.db = DatabaseManager(database_url, read_pool_size=READ_POOL_SIZE)
+            # The reads of one page run at once, each on its own connection (api/queries.py).
+            created.parallel_reads = True
         try:
             yield
         finally:
@@ -1297,6 +1331,8 @@ def create_app(
     # The Redis client behind ``jobs`` when the application made it (REDIS_URL).
     app.state.redis = None
     app.state.registry = None
+    # Answers shared by every visitor, kept for seconds (api/cache.py).
+    app.state.kept = Kept()
     settings = auth.settings
     if not settings.configured:
         logger.warning(
@@ -1318,6 +1354,7 @@ def create_app(
         if request.method not in SAFE_METHODS and not _from_this_site(request):
             return JSONResponse({"error": "Cross-site request refused"}, 403, headers={"Cache-Control": "no-store"})
 
+        request.state.site_file = False  # set by ``site`` for a file of the built site
         request.state.user = auth.read_session(request.cookies.get(auth.session_cookie))
         if request.state.user is None and _made_on_this_machine(request):
             request.state.user = auth.dev_user()
@@ -1349,9 +1386,18 @@ def create_app(
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif response.headers.get("Cache-Control") == images.BROWSER_CACHE and response.status_code == 200:
             pass  # a picture: its address changes with it (api/images.py)
+        elif request.state.site_file and response.status_code == 200:
+            # The page itself and the files beside it (favicon): it holds no data, so the
+            # browser may keep it (and the back button may restore the page), asking anew
+            # on every visit.
+            response.headers["Cache-Control"] = "no-cache"
         else:
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    # Outside ``gate``: what leaves the process is compressed. Cloudflare's tunnel carries
+    # the answer to its edge over the home connection as the process sent it.
+    app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_BYTES, compresslevel=6)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, error: StarletteHTTPException):
@@ -1453,8 +1499,9 @@ def create_app(
         root = site_dir.resolve()
 
         @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
-        async def site(path: str):
+        async def site(path: str, request: Request):
             # A file of the built site, or the page itself for any address the page routes.
+            request.state.site_file = True
             candidate = (root / path).resolve()
             if path and candidate.is_file() and candidate.is_relative_to(root):
                 return FileResponse(candidate)
