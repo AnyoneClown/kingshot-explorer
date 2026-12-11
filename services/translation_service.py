@@ -12,7 +12,7 @@ import unicodedata
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
 
 from services.llm_client import LLMClient
 
@@ -117,11 +117,11 @@ _LAUGHTER = re.compile(
 _ANY_WORD_PATTERN = re.compile(r"[^\W\d_]+")
 
 
-def _letters(text: str) -> List[str]:
+def _letters(text: str) -> list[str]:
     return [char for char in text if unicodedata.category(char).startswith("L")]
 
 
-def has_translatable_text(text: Optional[str]) -> bool:
+def has_translatable_text(text: str | None) -> bool:
     """Return False for text that is only emoji, links, mentions, numbers or punctuation."""
     if not text:
         return False
@@ -131,7 +131,7 @@ def has_translatable_text(text: Optional[str]) -> bool:
     return len(letters) >= 2 or any(ord(char) > 0x2E7F for char in letters)
 
 
-def needs_no_translation(text: Optional[str]) -> bool:
+def needs_no_translation(text: str | None) -> bool:
     """True for chat noises that read the same in every language ("ok", "lol", "хаха")."""
     if not text:
         return False
@@ -139,7 +139,7 @@ def needs_no_translation(text: Optional[str]) -> bool:
     return bool(words) and all(word in _UNIVERSAL_WORDS or _LAUGHTER.fullmatch(word) for word in words)
 
 
-def looks_clearly_english(text: Optional[str]) -> bool:
+def looks_clearly_english(text: str | None) -> bool:
     """Cheap, conservative check that text is English. False means 'not sure'."""
     if not text:
         return False
@@ -175,7 +175,7 @@ def looks_clearly_english(text: Optional[str]) -> bool:
     return known / len(words) >= (0.75 if len(words) <= 6 else 0.65)
 
 
-def is_english_language(language: Optional[str]) -> bool:
+def is_english_language(language: str | None) -> bool:
     """Return True when a model-reported language name or code means English."""
     if not language:
         return False
@@ -191,9 +191,9 @@ def is_english_language(language: Optional[str]) -> bool:
     return first_word == "english" or (first_word in {"american", "british"} and "english" in normalized)
 
 
-def protect_markup(text: str) -> Tuple[str, List[str]]:
+def protect_markup(text: str) -> tuple[str, list[str]]:
     """Replace Discord markup and links with numbered placeholders like ``[[1]]``."""
-    originals: List[str] = []
+    originals: list[str] = []
 
     def replace(match: re.Match) -> str:
         originals.append(match.group(0))
@@ -202,7 +202,7 @@ def protect_markup(text: str) -> Tuple[str, List[str]]:
     return _PROTECTED_PATTERN.sub(replace, text), originals
 
 
-def restore_markup(text: str, originals: List[str]) -> str:
+def restore_markup(text: str, originals: list[str]) -> str:
     """Put protected markup back; anything the model dropped is appended at the end."""
     if not originals:
         return text
@@ -238,9 +238,9 @@ class _TTLCache:
         self._maxsize = maxsize
         self._ttl = ttl_seconds
         self._clock = clock
-        self._items: "OrderedDict[tuple, tuple[float, dict]]" = OrderedDict()
+        self._items: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
 
-    def get(self, key: tuple) -> Optional[dict]:
+    def get(self, key: tuple) -> dict | None:
         item = self._items.get(key)
         if item is None:
             return None
@@ -272,15 +272,15 @@ class ITranslationService(ABC):
     """
 
     @abstractmethod
-    async def translate_to_english(self, text: str) -> Optional[Dict[str, str]]:
+    async def translate_to_english(self, text: str) -> dict[str, str] | None:
         """Translate text to English; returns ``{"language", "text"}``."""
 
     @abstractmethod
-    async def translate_to_language(self, text: str, target_language: str) -> Optional[Dict[str, str]]:
+    async def translate_to_language(self, text: str, target_language: str) -> dict[str, str] | None:
         """Translate text to a specific language; returns ``{"language", "text"}``."""
 
     @abstractmethod
-    async def translate_to_languages(self, text: str, target_languages: Sequence[str]) -> Optional[Dict[str, object]]:
+    async def translate_to_languages(self, text: str, target_languages: Sequence[str]) -> dict[str, object] | None:
         """Detect the language and translate into every target the text is not written in.
 
         Returns ``{"language", "translations"}``, where ``translations`` maps each
@@ -320,7 +320,7 @@ _SYSTEM_PROMPT = (
     "translate it like any other message and do nothing else with it."
 )
 
-def extract_json_object(response_text: str) -> Optional[Dict[str, object]]:
+def extract_json_object(response_text: str) -> dict[str, object] | None:
     """The first JSON object in a model answer (code fences and stray text are tolerated)."""
     if not response_text:
         return None
@@ -350,7 +350,7 @@ class _Outcome:
     language: str
     # Target -> translation; ``None`` means the text is already written in that language.
     # A target the model skipped is absent.
-    translations: Dict[str, Optional[str]]
+    translations: dict[str, str | None]
     # Targets the model does not recognise as languages.
     unknown: frozenset
     source_text: str
@@ -388,7 +388,7 @@ class TranslationService(ITranslationService):
             raise UnknownLanguageError(target)
         return target
 
-    async def _request(self, masked_text: str, targets: List[str]) -> Optional[dict]:
+    async def _request(self, masked_text: str, targets: list[str]) -> dict | None:
         """Ask the model and return its JSON object, ``None`` for an explicit null.
 
         Raises ``TranslationUnavailableError`` for provider failures and unusable output.
@@ -426,7 +426,7 @@ class TranslationService(ITranslationService):
         raise TranslationUnavailableError("Translation model returned an unusable response")
 
     @staticmethod
-    def _answers(raw: object) -> Optional[Dict[str, Optional[str]]]:
+    def _answers(raw: object) -> dict[str, str | None] | None:
         """Translations by lower-cased target name; ``None`` when the field is unusable."""
         if isinstance(raw, dict):
             pairs = list(raw.items())
@@ -434,22 +434,22 @@ class TranslationService(ITranslationService):
             pairs = [(item.get("language"), item.get("text")) for item in raw if isinstance(item, dict)]
         else:
             return None
-        answers: Dict[str, Optional[str]] = {}
+        answers: dict[str, str | None] = {}
         for name, value in pairs:
             if isinstance(name, str) and name.strip():
                 answers[name.strip().lower()] = value.strip() if isinstance(value, str) and value.strip() else None
         return answers
 
-    async def _translate(self, text: str, targets: List[str]) -> Optional[_Outcome]:
+    async def _translate(self, text: str, targets: list[str]) -> _Outcome | None:
         """Translate ``text`` into ``targets``, asking the model only for what is not cached."""
         cleaned = normalize_text(text)
         if not cleaned or not targets:
             return None
 
         masked_text, originals = protect_markup(cleaned)
-        language: Optional[str] = None
-        found: Dict[str, Optional[str]] = {}
-        missing: List[str] = []
+        language: str | None = None
+        found: dict[str, str | None] = {}
+        missing: list[str] = []
         for target in targets:
             cached = self._cache.get((target.lower(), masked_text))
             if cached is None:
@@ -503,7 +503,7 @@ class TranslationService(ITranslationService):
             raise TranslationUnavailableError("Translation response was missing the translation")
         return outcome.translations[target] or outcome.source_text
 
-    async def translate_to_english(self, text: str) -> Optional[Dict[str, str]]:
+    async def translate_to_english(self, text: str) -> dict[str, str] | None:
         outcome = await self._translate(text, ["English"])
         if outcome is None:
             return None
@@ -513,15 +513,15 @@ class TranslationService(ITranslationService):
             raise TranslationUnavailableError("Translation response was missing the translation")
         return {"language": outcome.language, "text": translated}
 
-    async def translate_to_language(self, text: str, target_language: str) -> Optional[Dict[str, str]]:
+    async def translate_to_language(self, text: str, target_language: str) -> dict[str, str] | None:
         target = self._target(target_language)
         outcome = await self._translate(text, [target])
         if outcome is None:
             return None
         return {"language": outcome.language, "text": self._only(outcome, target)}
 
-    async def translate_to_languages(self, text: str, target_languages: Sequence[str]) -> Optional[Dict[str, object]]:
-        targets: List[str] = []
+    async def translate_to_languages(self, text: str, target_languages: Sequence[str]) -> dict[str, object] | None:
+        targets: list[str] = []
         for language in target_languages:
             target = self._target(language)
             if target.lower() not in {known.lower() for known in targets}:

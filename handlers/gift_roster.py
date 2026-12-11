@@ -9,7 +9,7 @@ Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 import discord
 
@@ -302,7 +302,7 @@ class GiftRosterMixin:
     # ------------------------------------------------------------ add accounts
 
     @staticmethod
-    def _limit_hint(max_owned: Optional[int]) -> str:
+    def _limit_hint(max_owned: int | None) -> str:
         return f"You can add up to {max_owned} players yourself. Ask a server manager to add more."
 
     def _server_limit_hint(self) -> str:
@@ -523,7 +523,7 @@ class GiftRosterMixin:
 
     # ------------------------------------------------------ /giftadmin roster
 
-    async def _handle_list_players_slash(self, interaction: discord.Interaction, kingdom: Optional[int] = None):
+    async def _handle_list_players_slash(self, interaction: discord.Interaction, kingdom: int | None = None):
         """Managers: the accounts added in this server (operators: also every account of a kingdom)."""
         guild_id = interaction_guild_id(interaction)
         if guild_id is None:
@@ -590,7 +590,7 @@ class GiftRosterMixin:
                 ephemeral=True,
             )
 
-    async def _load_roster(self, guild_id: Optional[int], kingdom: Optional[str]) -> list[Any]:
+    async def _load_roster(self, guild_id: int | None, kingdom: str | None) -> list[Any]:
         """A server's accounts, or (operators, ``guild_id`` None) every account of a kingdom."""
         if guild_id is not None:
             return await self._player_registry_service.list_guild_roster(guild_id)
@@ -651,7 +651,7 @@ class GiftRosterMixin:
                 ephemeral=True,
             )
             return
-        kwargs: Dict[str, Any] = {"embed": self._build_roster_health_embed(report), "ephemeral": True}
+        kwargs: dict[str, Any] = {"embed": self._build_roster_health_embed(report), "ephemeral": True}
         health_view = None
         if report.failing_players:
             health_view = RosterHealthView(self, interaction.user.id, report.failing_players)

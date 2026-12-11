@@ -3,7 +3,7 @@
 The API is a fake that records every call; the database is SQLite."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -32,7 +32,7 @@ DAY_ENDS = [1796083200, 1796169600, 1796256000, 1796342400, 1796464800]
 
 
 def at(text: str) -> datetime:
-    return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+    return datetime.fromisoformat(text).replace(tzinfo=UTC)
 
 
 def ledger_matchup(*, winner=None, prep_observed=1796461218, observed=1796464822, with_prep=True):

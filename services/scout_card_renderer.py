@@ -18,7 +18,8 @@ import functools
 import logging
 import math
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 from PIL import Image, ImageDraw
 
@@ -99,7 +100,7 @@ class ScoutHero:
     hero_id: int
     level: int = 0
     stars: int = 0
-    weapon_id: Optional[int] = None
+    weapon_id: int | None = None
     weapon_level: int = 0
     gear: tuple[ScoutGear, ...] = ()
 
@@ -113,12 +114,12 @@ class ScoutPlayer:
     """
 
     name: str
-    rank: Optional[int] = None
+    rank: int | None = None
     tag: str = ""
     town_center: str = ""
     power: str = ""
     score: str = ""
-    heroes: Optional[tuple[ScoutHero, ...]] = None
+    heroes: tuple[ScoutHero, ...] | None = None
 
     @property
     def label(self) -> str:
@@ -139,7 +140,7 @@ def _order(value: Any, fallback: int = 999) -> int:
     return positive_int(value) or fallback
 
 
-def lineup_from_arena(heroes: Any) -> Optional[tuple[ScoutHero, ...]]:
+def lineup_from_arena(heroes: Any) -> tuple[ScoutHero, ...] | None:
     """The Arena ``heroes[]`` list of the Data API as a lineup; None when it is not a list.
 
     A hero that sits in the training camp reports ``lv`` 1 and its real level in
@@ -195,7 +196,7 @@ def card_filename(index: int) -> str:
 
 
 @functools.lru_cache(maxsize=512)
-def _artwork(path: str, width: int, height: int) -> Optional[Image.Image]:
+def _artwork(path: str, width: int, height: int) -> Image.Image | None:
     """A bundled picture scaled to exactly ``width`` x ``height``; None when it is missing."""
     try:
         with Image.open(path) as source:
@@ -234,7 +235,7 @@ def _badge(tile: Image.Image, text: str, colors: tuple[Rgba, Rgba], *, corner: s
 
 
 @functools.lru_cache(maxsize=64)
-def _stars(parts: int, width: int) -> Optional[Image.Image]:
+def _stars(parts: int, width: int) -> Image.Image | None:
     """Five stars with ``parts`` of their 30 parts lit, ``width`` pixels wide."""
     if parts <= 0:
         return None
@@ -354,9 +355,9 @@ def render_scout_card(
     players: Sequence[ScoutPlayer],
     *,
     note: str = "",
-    count: Optional[int | str] = None,
+    count: int | str | None = None,
     accent: Color = BLUE,
-    assets: Optional[AssetDirs] = None,
+    assets: AssetDirs | None = None,
 ) -> bytes:
     """One picture of a scout report: a block per player, at most ``PLAYERS_PER_CARD``.
 

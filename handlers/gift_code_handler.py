@@ -13,8 +13,9 @@ import asyncio
 import logging
 import socket
 import time
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Iterable, Sequence
 
 import discord
 from discord import app_commands
@@ -153,20 +154,20 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._polling_loop = None
         self._poll_backoff_until: datetime | None = None
         self._poll_backoff_delta = timedelta(minutes=2)
-        self._alliance_cache: Dict[
+        self._alliance_cache: dict[
             int,
-            tuple[float, List[Dict[str, Any]], bool],
+            tuple[float, list[dict[str, Any]], bool],
         ] = {}
-        self._alliance_refresh_tasks: Dict[
+        self._alliance_refresh_tasks: dict[
             int,
-            asyncio.Task[Optional[List[Dict[str, Any]]]],
+            asyncio.Task[list[dict[str, Any]] | None],
         ] = {}
-        self._alliance_completion_tasks: Dict[
+        self._alliance_completion_tasks: dict[
             int,
-            asyncio.Task[Optional[List[Dict[str, Any]]]],
+            asyncio.Task[list[dict[str, Any]] | None],
         ] = {}
-        self._alliance_completion_retry_after: Dict[int, float] = {}
-        self._alliance_prewarm_tasks: Dict[
+        self._alliance_completion_retry_after: dict[int, float] = {}
+        self._alliance_prewarm_tasks: dict[
             int,
             tuple[int, asyncio.Task[None]],
         ] = {}
@@ -217,10 +218,10 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._remote_runs = runs
 
     def _can_poll(self) -> bool:
-        return self._poll_backoff_until is None or datetime.now(timezone.utc) >= self._poll_backoff_until
+        return self._poll_backoff_until is None or datetime.now(UTC) >= self._poll_backoff_until
 
     def _mark_poll_backoff(self, error: Exception) -> None:
-        self._poll_backoff_until = datetime.now(timezone.utc) + self._poll_backoff_delta
+        self._poll_backoff_until = datetime.now(UTC) + self._poll_backoff_delta
         logger.warning("Gift code polling will retry after %s because of networking error: %s", self._poll_backoff_delta, describe_error(error))
 
     def register_commands(self):
@@ -269,7 +270,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         async def alliance_autocomplete(
             interaction: discord.Interaction,
             current: str,
-        ) -> List[app_commands.Choice[str]]:
+        ) -> list[app_commands.Choice[str]]:
             """Offer alliances from the kingdom option without exposing their IDs."""
             kid = getattr(interaction.namespace, "kid", None)
             return await self._get_alliance_autocomplete_choices(kid, current)
@@ -278,7 +279,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         async def kid_autocomplete(
             interaction: discord.Interaction,
             current: int,
-        ) -> List[app_commands.Choice[int]]:
+        ) -> list[app_commands.Choice[int]]:
             """Accept a positive kingdom ID while warming its alliance cache."""
             return await self._get_kid_autocomplete_choices(interaction, current)
 
@@ -286,7 +287,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         @app_commands.describe(kingdom="Bot operators only: every account of a kingdom, from any server")
         async def list_players(
             interaction: discord.Interaction,
-            kingdom: Optional[app_commands.Range[int, 1, 99999]] = None,
+            kingdom: app_commands.Range[int, 1, 99999] | None = None,
         ):
             """List the accounts added in this server."""
             await self._handle_list_players_slash(interaction, kingdom)
@@ -405,7 +406,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 dt_created = (
                     datetime.fromisoformat(created_at_api.replace("Z", "+00:00"))
                     if created_at_api
-                    else datetime.now(timezone.utc)
+                    else datetime.now(UTC)
                 )
                 dt_expires = datetime.fromisoformat(expires_at.replace("Z", "+00:00")) if expires_at else None
                 is_new, _ = await self._gift_code_service.add_or_update_gift_code(
@@ -491,8 +492,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             expires_at = getattr(code_row, "expires_at", None)
             if expires_at is not None:
                 if expires_at.tzinfo is None:
-                    expires_at = expires_at.replace(tzinfo=timezone.utc)
-                if expires_at <= datetime.now(timezone.utc):
+                    expires_at = expires_at.replace(tzinfo=UTC)
+                if expires_at <= datetime.now(UTC):
                     logger.info("Gift code '%s' expired before auto-redemption finished; marking it completed", code)
                     await self._gift_code_service.mark_gift_code_completed(code_row.id)
                     await self._finish_expired_code(code_row)
@@ -511,8 +512,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         if not isinstance(discovered_at, datetime):
             return False
         if discovered_at.tzinfo is None:
-            discovered_at = discovered_at.replace(tzinfo=timezone.utc)
-        return datetime.now(timezone.utc) - discovered_at > timedelta(hours=self.MAX_AUTO_PENDING_HOURS)
+            discovered_at = discovered_at.replace(tzinfo=UTC)
+        return datetime.now(UTC) - discovered_at > timedelta(hours=self.MAX_AUTO_PENDING_HOURS)
 
     async def _finish_expired_code(self, code_row: Any) -> None:
         """Turn the announcements of a code that expired mid-retry into a final summary.

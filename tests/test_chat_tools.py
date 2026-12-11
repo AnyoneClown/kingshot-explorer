@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 from services.chat_tools import (
@@ -15,7 +15,7 @@ from services.chat_tools import (
 )
 
 CONTEXT = ToolContext(guild_id=456, channel_id=789, user_id=1)
-NOW = datetime(2026, 11, 5, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
 
 
 def run(registry, name, arguments="{}", context=CONTEXT):
@@ -272,7 +272,7 @@ def test_knowledge_search_keeps_a_good_filtered_result_without_a_second_search()
 
 
 def test_event_calendar_tool_uses_the_servers_kingdom():
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from services.chat_tools import make_event_calendar_tool
     from services.kingshot_calendar_service import (
@@ -283,7 +283,7 @@ def test_event_calendar_tool_uses_the_servers_kingdom():
         KingdomNotTrackedError,
     )
 
-    now = datetime(2026, 11, 11, 8, tzinfo=timezone.utc)
+    now = datetime(2026, 11, 11, 8, tzinfo=UTC)
 
     def event(title, category, start_days, end_days, **kwargs):
         return CalendarEvent(

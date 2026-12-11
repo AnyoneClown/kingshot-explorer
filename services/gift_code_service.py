@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 import urllib.parse
 from abc import ABC, abstractmethod
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Callable
 
 import aiohttp
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -106,7 +106,7 @@ class IGiftCodeService(ABC):
         player_id: int,
         gift_code: str,
         kingdom_id: str | int | None = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Redeem a gift code for a player through the remote API only (one attempt)."""
 
     @abstractmethod
@@ -116,7 +116,7 @@ class IGiftCodeService(ABC):
         """Get set of player IDs who have already redeemed this gift code."""
 
     @abstractmethod
-    async def get_available_gift_codes(self) -> Dict[str, Any]:
+    async def get_available_gift_codes(self) -> dict[str, Any]:
         """Get available gift codes from the API."""
 
 
@@ -139,7 +139,7 @@ class GiftCodeService(IGiftCodeService):
         self._db_manager = db_manager
         self._proxy_urls = list(dict.fromkeys(proxy_urls or []))
         # Legacy single-client attribute kept for tests that poke _client directly.
-        self._client: Optional[KingshotAPIClient] = None
+        self._client: KingshotAPIClient | None = None
         self._clients: list[KingshotAPIClient] = []
         self._next_index = 0
         # Health of the proxied clients: failures in a row, and when a left-out one
@@ -312,7 +312,7 @@ class GiftCodeService(IGiftCodeService):
         code_id: int,
         code: str,
         created_at_api: Any,
-        expires_at: Optional[Any] = None,
+        expires_at: Any | None = None,
         session: AsyncSession | None = None,
     ) -> tuple[bool, Any]:
         """Track a gift code from the external API and return whether it was newly discovered.
@@ -373,7 +373,7 @@ class GiftCodeService(IGiftCodeService):
 
     async def purge_announcements(self, older_than_days: int = 14) -> int:
         """Forget announcement messages of codes that are long finished."""
-        cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
+        cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
 
         async def _inner(db_session: AsyncSession):
             return await GiftCodeAnnouncementRepository(db_session).delete_older_than(
@@ -424,7 +424,7 @@ class GiftCodeService(IGiftCodeService):
 
     async def purge_manager_reruns(self, older_than_days: int = 14) -> int:
         """Forget re-run times that no longer limit anything."""
-        cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
+        cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
 
         async def _inner(db_session: AsyncSession):
             return await GiftCodeRerunRepository(db_session).delete_older_than(cutoff)
@@ -464,7 +464,7 @@ class GiftCodeService(IGiftCodeService):
         player_id: int,
         gift_code: str,
         kingdom_id: str | int | None = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Redeem a gift code through the current kingdom-aware upstream API.
 
         Makes exactly one paced HTTP attempt. Retries (transient errors, rate limits)
@@ -689,7 +689,7 @@ class GiftCodeService(IGiftCodeService):
                 "error_code": "UNEXPECTED_ERROR",
             }
 
-    async def get_available_gift_codes(self) -> Dict[str, Any]:
+    async def get_available_gift_codes(self) -> dict[str, Any]:
         """
         Get available gift codes from kingshot.net API.
 
@@ -747,7 +747,7 @@ class GiftCodeService(IGiftCodeService):
                         "success": True,
                         "data": codes,
                     }
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # ClientTimeout(total=...) raises a bare TimeoutError, not an aiohttp.ClientError.
             # The polling loop retries every minute, so this is a warning, not a crash.
             logger.warning("Timed out fetching gift codes from kingshot.net")

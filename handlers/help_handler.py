@@ -8,7 +8,7 @@ help screen needs no buttons or forms of its own.
 import asyncio
 import logging
 import time
-from typing import Iterable
+from collections.abc import Iterable
 
 import discord
 from discord import app_commands

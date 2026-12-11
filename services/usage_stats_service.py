@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 
 from db.session import DatabaseManager, get_db
 from repositories.discord_repositories import CommandUsageRepository
@@ -39,7 +39,7 @@ class UsageStatsService:
         name = str(command_name or "").strip()[:MAX_COMMAND_NAME_LENGTH]
         if not name:
             return
-        day = (when or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+        day = (when or datetime.now(UTC)).astimezone(UTC).date()
         key = (day, int(guild_id) if guild_id else DM_GUILD_ID, name)
         if key not in self._buffer and len(self._buffer) >= MAX_BUFFERED_KEYS:
             return
@@ -75,7 +75,7 @@ class UsageStatsService:
     async def top_commands(
         self, days: int = 30, *, guild_id: int | None = None, limit: int = 10
     ) -> list[tuple[str, int]]:
-        since = datetime.now(timezone.utc).date() - timedelta(days=max(1, days) - 1)
+        since = datetime.now(UTC).date() - timedelta(days=max(1, days) - 1)
 
         async def operation(session):
             return await CommandUsageRepository(session).totals_since(since, guild_id=guild_id)
@@ -91,7 +91,7 @@ class UsageStatsService:
     async def purge_old(self) -> int:
         if self._retention_days <= 0:
             return 0
-        cutoff = datetime.now(timezone.utc).date() - timedelta(days=self._retention_days)
+        cutoff = datetime.now(UTC).date() - timedelta(days=self._retention_days)
 
         async def operation(session):
             return await CommandUsageRepository(session).delete_older_than(cutoff)

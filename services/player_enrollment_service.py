@@ -11,7 +11,8 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional
+from typing import Any
+from collections.abc import Iterable
 
 from services.player_info_service import PlayerLookupUnavailable, uploaded_photo
 from services.player_registry_service import RegistrationOutcome
@@ -46,11 +47,11 @@ class Enrollment:
     invalid: list[str] = field(default_factory=list)
     ignored: list[str] = field(default_factory=list)
     # Name and kingdom of the accounts looked up, by Governor ID.
-    names: dict[str, Optional[str]] = field(default_factory=dict)
-    kingdoms: dict[str, Optional[str]] = field(default_factory=dict)
+    names: dict[str, str | None] = field(default_factory=dict)
+    kingdoms: dict[str, str | None] = field(default_factory=dict)
     # How many accounts the person owns now, and may own (None: no personal limit).
-    owned_after: Optional[int] = None
-    max_owned: Optional[int] = None
+    owned_after: int | None = None
+    max_owned: int | None = None
     # Members may not add accounts on this bot at all.
     self_registration_off: bool = False
     # No ID was given.

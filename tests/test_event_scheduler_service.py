@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -47,7 +47,7 @@ class FakeDb:
 def make_service():
     engines = []
 
-    def build(persisted: bool, start=datetime(2026, 5, 11, 12, 0, tzinfo=timezone.utc)):
+    def build(persisted: bool, start=datetime(2026, 5, 11, 12, 0, tzinfo=UTC)):
         clock = Clock(start)
         db = None
         if persisted:
@@ -207,7 +207,7 @@ async def test_recording_does_not_clobber_an_edit_or_cancel_made_after_pickup(ma
 
 @pytest.mark.asyncio
 async def test_invalid_recurrence_is_rejected():
-    clock = Clock(datetime(2026, 5, 11, 12, 0, tzinfo=timezone.utc))
+    clock = Clock(datetime(2026, 5, 11, 12, 0, tzinfo=UTC))
     service = EventSchedulerService(now_provider=clock.now)
     event_time = clock.value + timedelta(minutes=5)
 

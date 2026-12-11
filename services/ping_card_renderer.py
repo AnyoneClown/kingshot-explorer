@@ -15,7 +15,7 @@ CPU-bound and synchronous: call it through ``asyncio.to_thread``. It holds
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Sequence
+from collections.abc import Sequence
 
 from PIL import Image, ImageDraw
 

@@ -78,7 +78,7 @@ class AuthSettings:
     dev_user_id: int | None = None
 
     @classmethod
-    def from_env(cls, env: dict[str, str]) -> "AuthSettings":
+    def from_env(cls, env: dict[str, str]) -> AuthSettings:
         dev_user = env.get("WEB_DEV_USER_ID", "").strip()
         days = env.get("WEB_SESSION_DAYS", "").strip()
         return cls(

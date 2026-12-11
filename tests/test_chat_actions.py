@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -25,7 +25,7 @@ from services.chatbot_service import ChatReply
 from services.player_info_service import PlayerInfoUnavailableError
 from tests.test_chat_reactions import BOT_USER, FakeTyping
 
-NOW = datetime(2026, 12, 6, 15, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 6, 15, 0, tzinfo=UTC)
 CAN_PING = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
 NO_PING_RIGHTS = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=False)
 
@@ -151,7 +151,7 @@ def test_a_manager_gets_a_preview_that_saves_only_when_they_press_save():
     )
     asyncio.run(preview.save.callback(press))
     assert service.schedule_event.call_args.args == (
-        789, datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc), ["everyone"], "Bear trap in 10 minutes!", 2,
+        789, datetime(2026, 12, 6, 18, 0, tzinfo=UTC), ["everyone"], "Bear trap in 10 minutes!", 2,
     )
     assert service.schedule_event.call_args.kwargs == {"guild_id": 456, "created_by_user_id": 10}
 

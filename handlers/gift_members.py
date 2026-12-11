@@ -7,8 +7,9 @@ Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, List, Sequence
+from datetime import datetime, UTC
+from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
 
 import discord
 
@@ -815,8 +816,8 @@ class GiftMembersMixin:
                 logger.warning("Could not read the re-run time of gift code %s", gift_code, exc_info=True)
         if isinstance(stored, datetime):
             if stored.tzinfo is None:
-                stored = stored.replace(tzinfo=timezone.utc)
-            since = (datetime.now(timezone.utc) - stored).total_seconds()
+                stored = stored.replace(tzinfo=UTC)
+            since = (datetime.now(UTC) - stored).total_seconds()
             wait = max(wait, self.MANAGER_RERUN_INTERVAL_SECONDS - since)
         return max(0.0, wait)
 
@@ -870,7 +871,7 @@ class GiftMembersMixin:
 
     # --------------------------------------------------------------- rosters
 
-    def _build_player_lines(self, players: Sequence[Any]) -> List[str]:
+    def _build_player_lines(self, players: Sequence[Any]) -> list[str]:
         """Format bounded, labeled roster rows with who added each; missing data stays unavailable."""
         lines = []
         for player in players:

@@ -4,7 +4,7 @@ that does the same, checked against the live server."""
 
 import asyncio
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -70,7 +70,7 @@ OPERATOR, ADMIN, STEWARD, MEMBER, STRANGER, BANNED, BOT = 900, 1, 2, 3, 4, 5, 99
 STEWARD_ROLE, FANS_ROLE, BOT_ROLE = 501, 502, 503
 GIFTS, CALENDAR, LOCKED, QUIET, VOICE, OTHER_CHANNEL = 601, 602, 603, 604, 605, 701
 KINGDOM = 830
-TOMORROW = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+TOMORROW = (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def permissions(**changed):
@@ -491,7 +491,7 @@ async def test_a_manager_schedules_a_reminder_in_the_servers_timezone(world):
     assert (result.saved, result.reminder_id, result.channel_id) == (True, str(saved.id), str(GIFTS))
     assert (result.local_time, result.time_zone) == (f"{TOMORROW} 12:00", "Europe/Kyiv")
     # Noon in Kyiv is 10:00 UTC in winter.
-    assert result.time == datetime.strptime(f"{TOMORROW} 10:00", "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+    assert result.time == datetime.strptime(f"{TOMORROW} 10:00", "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
     assert (saved.guild_id, saved.channel_id, saved.created_by_user_id) == (GUILD, GIFTS, ADMIN)
     assert (saved.role_names_json, saved.message, saved.repeat_every_days, saved.is_active) == (
         '["everyone"]', "Bear trap in 10 minutes", 2, True,
@@ -559,7 +559,7 @@ async def test_clock_changes_are_not_guessed(world):
 @pytest.mark.asyncio
 async def test_a_reminder_is_edited_in_place_and_keeps_its_time_and_pings_unless_changed(world):
     await world.scheduler.schedule_event(
-        GIFTS, datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc), ["Fans"], "Old text", 7,
+        GIFTS, datetime(2099, 1, 1, 12, 0, tzinfo=UTC), ["Fans"], "Old text", 7,
         guild_id=GUILD, created_by_user_id=MEMBER,
     )
     (stored,) = world.reminders()
@@ -593,7 +593,7 @@ async def test_a_reminder_is_edited_in_place_and_keeps_its_time_and_pings_unless
 
 @pytest.mark.asyncio
 async def test_a_reminder_that_is_gone_or_belongs_elsewhere_cannot_be_edited(world):
-    when = datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc)
+    when = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     await world.scheduler.schedule_event(OTHER_CHANNEL, when, ["everyone"], "Theirs", guild_id=OTHER_GUILD)
     await world.scheduler.schedule_event(GIFTS, when, ["everyone"], "Cancelled", guild_id=GUILD)
     theirs, cancelled = world.reminders()
@@ -611,7 +611,7 @@ async def test_a_reminder_that_is_gone_or_belongs_elsewhere_cannot_be_edited(wor
 @pytest.mark.asyncio
 async def test_a_reminder_is_cancelled_by_a_manager_who_may_write_in_its_channel(world):
     await world.settings.update_for_guild(GUILD, manager_role_id=STEWARD_ROLE)
-    when = datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc)
+    when = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     for channel_id, guild_id in ((LOCKED, GUILD), (GIFTS, GUILD), (QUIET, None), (OTHER_CHANNEL, OTHER_GUILD)):
         await world.scheduler.schedule_event(channel_id, when, ["everyone"], f"In {channel_id}", guild_id=guild_id)
     locked, gifts, quiet, theirs = world.reminders()
@@ -798,7 +798,7 @@ async def test_a_manager_runs_a_code_again_for_the_servers_accounts_once_an_hour
     await world.gift._gift_code_service.mark_gift_code_completed(1)
     soon = RerunResult.model_validate((await world.ask(RERUN_CODE, ADMIN, {"code": "WINTER"})).result)
     assert (soon.status, soon.missing, soon.total) == ("too_soon", 2, 2)
-    wait = (soon.next_rerun_at - datetime.now(timezone.utc)).total_seconds()
+    wait = (soon.next_rerun_at - datetime.now(UTC)).total_seconds()
     assert 3500 < wait <= 3600 and soon.summary_channel_id == str(GIFTS)
 
     # The hour is this server's: another server runs the code for its own accounts at

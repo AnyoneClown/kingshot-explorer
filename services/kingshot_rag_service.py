@@ -6,7 +6,8 @@ import json
 import logging
 import math
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 from openai import AsyncOpenAI
 from sqlalchemy import delete, select, text
@@ -27,8 +28,8 @@ class KingshotChunkInput:
     """Input shape for a Kingshot knowledge chunk."""
 
     content: str
-    metadata: Optional[dict[str, Any]] = None
-    source: Optional[str] = None
+    metadata: dict[str, Any] | None = None
+    source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class KingshotRetrievedChunk:
     entity_data: dict[str, Any]
     content: str
     metadata: dict[str, Any]
-    source: Optional[str]
+    source: str | None
     distance: float
 
 
@@ -166,7 +167,7 @@ class KingshotRAGService:
         slug: str,
         name: str,
         data: dict[str, Any],
-        source: Optional[str] = None,
+        source: str | None = None,
     ) -> KingshotEntity:
         """Create or update a structured Kingshot entity."""
         async with self._db_manager.session() as session:
@@ -180,7 +181,7 @@ class KingshotRAGService:
         name: str,
         data: dict[str, Any],
         chunks: Sequence[KingshotChunkInput | dict[str, Any]],
-        source: Optional[str] = None,
+        source: str | None = None,
         replace_chunks: bool = True,
     ) -> KingshotEntity:
         """Create or update an entity and its embedded chunks."""
@@ -259,8 +260,8 @@ class KingshotRAGService:
         query: str,
         *,
         limit: int = 5,
-        entity_type: Optional[str] = None,
-        max_distance: Optional[float] = None,
+        entity_type: str | None = None,
+        max_distance: float | None = None,
     ) -> list[KingshotRetrievedChunk]:
         """Retrieve similar Kingshot chunks using exact cosine vector search.
 
@@ -352,7 +353,7 @@ class KingshotRAGService:
         question: str,
         *,
         limit: int = 5,
-        entity_type: Optional[str] = None,
+        entity_type: str | None = None,
     ) -> str:
         """Answer a question using retrieved Kingshot context.
 
@@ -420,7 +421,7 @@ class KingshotRAGService:
         slug: str,
         name: str,
         data: dict[str, Any],
-        source: Optional[str],
+        source: str | None,
     ) -> KingshotEntity:
         entity_type = self._require_text(entity_type, "entity_type")
         slug = self._require_text(slug, "slug")

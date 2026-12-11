@@ -1,6 +1,6 @@
 """Audit regressions: gift-code Discord UI deadlines, shutdown races and alliance tags."""
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -116,7 +116,7 @@ async def test_disable_failing_players_is_acknowledged_before_the_database_write
     with Session(db.engine) as session, session.begin():
         for index, code in enumerate(("NEW", "OLD")):
             session.add(GiftCode(id=index + 1, code=code, auto_redeem_status="completed",
-                                 created_at_api=datetime(2026, 11, 2 - index, tzinfo=timezone.utc)))
+                                 created_at_api=datetime(2026, 11, 2 - index, tzinfo=UTC)))
             session.add(GiftCodeRedemption(user_id=BOT_ID, player_id="602", gift_code=code, success=False,
                                            error_code="INVALID_PLAYER_ID"))
     manager = interaction(MANAGER, manage=True)

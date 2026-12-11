@@ -13,7 +13,7 @@ import asyncio
 import logging
 import re
 from pathlib import Path
-from typing import Optional, Sequence
+from collections.abc import Sequence
 
 import discord
 
@@ -124,7 +124,7 @@ class UpdateNewsHandler:
         guild_configuration_service,
         translation_service=None,
         *,
-        notes: Optional[Sequence[UpdateNote]] = None,
+        notes: Sequence[UpdateNote] | None = None,
         pictures_dir: Path = UPDATE_NEWS_PICTURES,
     ):
         self._bot = bot
@@ -133,7 +133,7 @@ class UpdateNewsHandler:
         self._notes = tuple(notes) if notes is not None else None
         self._pictures_dir = pictures_dir
         # (text, language code) -> its translation, or None when it could not be made.
-        self._translations: dict[tuple[str, str], Optional[str]] = {}
+        self._translations: dict[tuple[str, str], str | None] = {}
         self._task: asyncio.Task | None = None
 
     @property
@@ -249,13 +249,13 @@ class UpdateNewsHandler:
             return note.title, note.text, NEWS_FOOTER
         return title or note.title, text, footer.replace("`", "") if footer else NEWS_FOOTER
 
-    async def _translate(self, text: str, language: Language) -> Optional[str]:
+    async def _translate(self, text: str, language: Language) -> str | None:
         key = (text, language.code)
         if key not in self._translations:
             self._translations[key] = await self._request_translation(text, language)
         return self._translations[key]
 
-    async def _request_translation(self, text: str, language: Language) -> Optional[str]:
+    async def _request_translation(self, text: str, language: Language) -> str | None:
         if self._translation_service is None:
             return None
         try:

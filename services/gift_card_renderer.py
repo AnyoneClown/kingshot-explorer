@@ -14,8 +14,8 @@ from __future__ import annotations
 import functools
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Iterable, Mapping, Optional
+from datetime import datetime, UTC
+from collections.abc import Iterable, Mapping
 
 from PIL import Image
 
@@ -71,7 +71,7 @@ STATUS_STYLE: dict[str, tuple[str, Color]] = {
 class KingdomStat:
     """Results of the accounts of one kingdom. ``kingdom`` is None when it is unknown."""
 
-    kingdom: Optional[str]
+    kingdom: str | None
     counts: Mapping[str, int]
     # How many kingdoms this row stands for (more than one for the "other" row).
     kingdoms: int = 1
@@ -128,7 +128,7 @@ def _status(result: Mapping) -> str:
     return status if status in STATUS_STYLE else STATUS_API_REJECTED
 
 
-def _kingdom(value) -> Optional[str]:
+def _kingdom(value) -> str | None:
     text = str(value).strip() if value is not None else ""
     return text if text and text.lower() not in {"none", "unknown", "unavailable"} else None
 
@@ -136,7 +136,7 @@ def _kingdom(value) -> Optional[str]:
 def build_redemption_stats(
     gift_code: str,
     results: Iterable[Mapping],
-    kingdoms_by_player: Optional[Mapping[str, object]] = None,
+    kingdoms_by_player: Mapping[str, object] | None = None,
 ) -> RedemptionStats:
     """Count results by status, overall and per kingdom.
 
@@ -145,7 +145,7 @@ def build_redemption_stats(
     """
     kingdoms_by_player = kingdoms_by_player or {}
     counts = _empty_counts()
-    by_kingdom: dict[Optional[str], dict[str, int]] = {}
+    by_kingdom: dict[str | None, dict[str, int]] = {}
     for result in results:
         status = _status(result)
         counts[status] += 1
@@ -185,7 +185,7 @@ def kingdom_rows(stats: RedemptionStats, limit: int = MAX_KINGDOM_ROWS) -> list[
 
 
 @functools.lru_cache(maxsize=4)
-def _gift_icon(size: int) -> Optional[Image.Image]:
+def _gift_icon(size: int) -> Image.Image | None:
     try:
         with Image.open(GIFT_ICON_PATH) as source:
             icon = source.convert("RGBA")
@@ -272,16 +272,16 @@ def render_redemption_card(
     *,
     title: str = "Gift code redeemed",
     accent: Color = GOOD,
-    expires_at: Optional[datetime] = None,
-    now: Optional[datetime] = None,
+    expires_at: datetime | None = None,
+    now: datetime | None = None,
 ) -> bytes:
     """Draw the result card and return it as PNG bytes."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     detail = ""
     if isinstance(expires_at, datetime):
         if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        expires_at = expires_at.astimezone(timezone.utc)
+            expires_at = expires_at.replace(tzinfo=UTC)
+        expires_at = expires_at.astimezone(UTC)
         if expires_at > now:
             detail = f"expires {expires_at:%b} {expires_at.day}, {expires_at:%H:%M} UTC"
     rows = kingdom_rows(stats)

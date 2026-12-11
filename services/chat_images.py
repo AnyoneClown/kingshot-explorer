@@ -17,7 +17,6 @@ import io
 import logging
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Optional
 from urllib.parse import urlsplit
 
 import httpx
@@ -48,7 +47,7 @@ class MediaRef:
     # Identifies the picture across requests (the URL itself carries an expiring signature).
     key: str
     name: str = ""
-    size: Optional[int] = None
+    size: int | None = None
 
 
 @dataclass(frozen=True)
@@ -91,7 +90,7 @@ def _shrunk_frame(image: Image.Image, side: int) -> Image.Image:
     return _flatten(frame)
 
 
-def render_image(raw: bytes, *, key: str, max_side: int) -> Optional[ChatImage]:
+def render_image(raw: bytes, *, key: str, max_side: int) -> ChatImage | None:
     """Shrink a downloaded picture to ``max_side`` pixels and encode it as JPEG.
 
     Returns ``None`` for anything that is not a picture Pillow can open safely.
@@ -141,7 +140,7 @@ class ChatImageLoader:
     def __init__(
         self,
         *,
-        client: Optional[httpx.AsyncClient] = None,
+        client: httpx.AsyncClient | None = None,
         max_download_bytes: int = 12 * 1024 * 1024,
         timeout_seconds: float = 8.0,
         cache_size: int = 48,
@@ -150,7 +149,7 @@ class ChatImageLoader:
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False)
         self._max_download_bytes = max_download_bytes
         # The same picture stays in the chat history of the next replies in a channel.
-        self._cache: "OrderedDict[tuple[str, int], ChatImage]" = OrderedDict()
+        self._cache: OrderedDict[tuple[str, int], ChatImage] = OrderedDict()
         self._cache_size = cache_size
         # One picture is decoded at a time: a reply may carry four, and each can take
         # tens of megabytes while it is decoded.
@@ -164,7 +163,7 @@ class ChatImageLoader:
             host == allowed or host.endswith("." + allowed) for allowed in cls.ALLOWED_HOSTS
         )
 
-    async def load(self, ref: MediaRef, *, max_side: int) -> Optional[ChatImage]:
+    async def load(self, ref: MediaRef, *, max_side: int) -> ChatImage | None:
         """The picture behind ``ref``, or ``None`` when it cannot be shown. Never raises."""
         cache_key = (ref.key, max_side)
         cached = self._cache.get(cache_key)
@@ -194,7 +193,7 @@ class ChatImageLoader:
                 self._cache.popitem(last=False)
         return image
 
-    async def _download(self, url: str) -> Optional[bytes]:
+    async def _download(self, url: str) -> bytes | None:
         chunks: list[bytes] = []
         total = 0
         async with self._client.stream("GET", url) as response:

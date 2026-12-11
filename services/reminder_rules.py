@@ -10,7 +10,7 @@ Discord at that moment.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -62,7 +62,7 @@ def parse_event_time(date: str, time: str, time_zone: str) -> datetime:
         ) from None
     candidates = set()
     for fold in (0, 1):
-        candidate = local.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
+        candidate = local.replace(tzinfo=zone, fold=fold).astimezone(UTC)
         if candidate.astimezone(zone).replace(tzinfo=None) == local:
             candidates.add(candidate)
     if not candidates:
@@ -114,7 +114,7 @@ def check_reminder(
             f"Repeat interval must be between 1 and {MAX_REPEAT_DAYS} days, or blank for a one-time reminder.",
         )
     reminder_time = keep_time or parse_event_time(date, time, time_zone)
-    if reminder_time <= (now or datetime.now(timezone.utc)):
+    if reminder_time <= (now or datetime.now(UTC)):
         raise ReminderProblem("time_in_past", "The reminder must be in the future. Choose a later date or time.")
     return message, reminder_time
 

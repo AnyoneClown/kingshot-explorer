@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 
 import discord
 from discord.channel import _guild_channel_factory
@@ -77,7 +77,7 @@ class RestDiscord(discord.Client):
             seen.add(partial.id)
             try:
                 guild = await self._read_guild(partial.id)
-            except (discord.HTTPException, asyncio.TimeoutError, OSError) as error:
+            except (TimeoutError, discord.HTTPException, OSError) as error:
                 logger.warning("Could not read server %s over REST: %s", partial.id, error)
                 continue
             state._add_guild(guild)

@@ -27,7 +27,6 @@ import threading
 import unicodedata
 from datetime import timedelta
 from pathlib import Path
-from typing import Optional
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
@@ -109,7 +108,7 @@ def get_font(size: float, weight: int) -> ImageFont.FreeTypeFont:
     return loaded
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _probe(path: str):
     """A small instance of a font file and how it draws a character it does not have."""
     font = ImageFont.truetype(path, 24)
@@ -357,7 +356,7 @@ class Card:
         height: float,
         fill: Color,
         *,
-        radius: Optional[float] = None,
+        radius: float | None = None,
         candy: bool = False,
     ) -> None:
         """A rounded bar. ``candy`` marks a value bar, which a festive theme stripes like a candy cane."""
@@ -432,7 +431,7 @@ class Card:
         return width
 
     def header(
-        self, top: float, title: str, color: Color, *, count: Optional[int | str] = None, note: str = ""
+        self, top: float, title: str, color: Color, *, count: int | str | None = None, note: str = ""
     ) -> None:
         middle = top + HEADER_HEIGHT / 2
         if FESTIVE:
@@ -474,7 +473,7 @@ def compact_number(value) -> str:
     return f"{int(number):,}"
 
 
-def as_number(value) -> Optional[float]:
+def as_number(value) -> float | None:
     """A number from an API value, or None when it is missing or not numeric."""
     if value is None or isinstance(value, bool):
         return None

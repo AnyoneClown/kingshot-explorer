@@ -1,7 +1,7 @@
 """Database models for the bot."""
 
 from datetime import date, datetime
-from typing import Any, List, Optional
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -49,9 +49,9 @@ class User(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Discord user ID
     username: Mapped[str] = mapped_column(String(255), nullable=False)
     discriminator: Mapped[str] = mapped_column(String(10), nullable=True)
-    display_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    display_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Discord's avatar hash (cdn.discordapp.com/avatars/{id}/{hash}); None means the default avatar.
-    avatar_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    avatar_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -62,11 +62,11 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
 
     # Relationships
-    translation_logs: Mapped[List["TranslationLog"]] = relationship("TranslationLog", back_populates="user")
-    gift_code_redemptions: Mapped[List["GiftCodeRedemption"]] = relationship(
+    translation_logs: Mapped[list["TranslationLog"]] = relationship("TranslationLog", back_populates="user")
+    gift_code_redemptions: Mapped[list["GiftCodeRedemption"]] = relationship(
         "GiftCodeRedemption", back_populates="user"
     )
-    registered_players: Mapped[List["RegisteredPlayer"]] = relationship("RegisteredPlayer", back_populates="added_by")
+    registered_players: Mapped[list["RegisteredPlayer"]] = relationship("RegisteredPlayer", back_populates="added_by")
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, username={self.username})>"
@@ -84,9 +84,9 @@ class TranslationLog(Base):
         nullable=False,
         index=True,
     )
-    guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
-    channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    source_language: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    source_language: Mapped[str | None] = mapped_column(String(50), nullable=True)
     target_language: Mapped[str] = mapped_column(String(50), nullable=False)
     original_text: Mapped[str] = mapped_column(Text, nullable=False)
     translated_text: Mapped[str] = mapped_column(Text, nullable=False)
@@ -117,16 +117,16 @@ class RegisteredPlayer(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     player_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
-    player_uid: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, unique=True, index=True)
-    player_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    kingdom: Mapped[Optional[str]] = mapped_column(String(100), nullable=True, index=True)
-    castle_level: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    player_uid: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
+    player_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    kingdom: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    castle_level: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # The photo the player uploaded in the game (KingShot Data API ``avatar_url``); None for
     # the game's own portraits. ``avatar_checked_at`` is when the bot last asked.
-    avatar_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
-    avatar_checked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    avatar_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Someone opened the player on the web site: the bot checks the photo within minutes.
-    avatar_wanted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    avatar_wanted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     enabled: Mapped[bool] = mapped_column(default=True, nullable=False, index=True)
     added_by_user_id: Mapped[int] = mapped_column(
         BigInteger,
@@ -137,7 +137,7 @@ class RegisteredPlayer(Base):
     # The Discord server the account was added from. None for accounts added before the
     # bot recorded it: the bot's operators and whoever added the account see and manage
     # those, until an operator moves them to a server on the web site.
-    added_in_guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    added_in_guild_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     # Added on the web site by someone outside the bot's servers (the public sign-up,
     # ``services/public_signup.py``). Such an account has no server; the owners can stop the
     # codes of all of them at once. False for every account added in a server.
@@ -173,7 +173,7 @@ class SiteSetting(Base):
 
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     value: Mapped[str] = mapped_column(String(256), nullable=False)
-    updated_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    updated_by_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -203,13 +203,13 @@ class GiftCodeRedemption(Base):
         nullable=False,
         index=True,
     )
-    guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     player_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     gift_code: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     success: Mapped[bool] = mapped_column(default=False, nullable=False)
-    response_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    error_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    response_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
     )
@@ -228,7 +228,7 @@ class GiftCode(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Using ID from API
     code: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
-    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at_api: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     discovered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     # "pending" until the automatic redemption run for this code has processed every
@@ -238,7 +238,7 @@ class GiftCode(Base):
     auto_redeem_status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="pending", server_default="completed"
     )
-    auto_redeem_completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_redeem_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     def __repr__(self) -> str:
         return f"<GiftCode(id={self.id}, code={self.code})>"
@@ -291,24 +291,24 @@ class ScheduledReminder(Base):
     __tablename__ = "scheduled_reminders"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     channel_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
     reminder_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     role_names_json: Mapped[str] = mapped_column(Text, nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
-    repeat_every_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    repeat_every_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
-    created_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
-    last_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     # A ping before calendar events (``services/calendar_ping_service.py``): a JSON list of
     # the occurrences it announces, "<event>@<start>". None for a reminder someone wrote.
-    calendar_events: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    calendar_events: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Not posted at or after this moment (a calendar ping: when its events start).
-    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # A calendar ping: what its post shows (JSON: each event's name, category, artwork, start
     # and end), so it can be drawn when it is sent. None for older pings and other reminders.
-    calendar_details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    calendar_details: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -337,14 +337,14 @@ class CalendarPingSetting(Base):
     lead_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     # The role asked for (None: @everyone), and the targets the author was allowed to ping,
     # as a reminder stores them (JSON: a role id, "everyone" or "nobody").
-    role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    role_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     role_names_json: Mapped[str] = mapped_column(Text, nullable=False)
     # JSON list of event ids ("castle-battle", "kingdom-of-power:battle"); [] is off.
     events_json: Mapped[str] = mapped_column(Text, nullable=False)
     # JSON list of the alliance's Bear Traps: {"trap": 1 or 2, "start": one opening, UTC ISO}.
     # Each opens again every two days; a trap that is not listed is not set.
-    bear_traps_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    bear_traps_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
@@ -362,11 +362,11 @@ class GameDataSnapshot(Base):
     __tablename__ = "game_data_snapshots"
 
     key: Mapped[str] = mapped_column(String(120), primary_key=True)
-    payload: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON, as the API serves it
+    payload: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON, as the API serves it
     # When the payload was fetched; when the bot last tried, and why that try failed.
-    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
-    error: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
 
 class KvkSeason(Base):
@@ -384,21 +384,21 @@ class KvkSeason(Base):
     kingdom: Mapped[int] = mapped_column(Integer, primary_key=True)
     # The API's season number (kingshot.net numbers the same KvK three lower).
     season: Mapped[int] = mapped_column(Integer, primary_key=True)
-    opponent: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    group_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    attack_side: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    winner: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    opponent: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    group_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attack_side: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    winner: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Unix seconds of the seven stage boundaries, as the API sends them (JSON list).
-    stage_times: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    battle_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    stage_times: Mapped[str | None] = mapped_column(Text, nullable=True)
+    battle_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # JSON: both sides' points in total and per day (``kvk_tracker.parse_prep``).
-    prep: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    prep_observed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    prep: Mapped[str | None] = mapped_column(Text, nullable=True)
+    prep_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # JSON: ``{"<day>": {"capturedAt", "final", "entries": [...]}}``, the top of each prep day.
-    boards: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    boards: Mapped[str | None] = mapped_column(Text, nullable=True)
     # When the API last saw the pairing (its ``observed_at``).
-    observed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -412,27 +412,27 @@ class GuildConfiguration(Base):
     guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)  # Discord guild ID
     use_random_replies: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Members with this role can manage the bot in this guild (besides Manage Server).
-    manager_role_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    manager_role_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Where gift-code redemption summaries for this guild's roster are posted.
-    gift_code_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    gift_code_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # The kingdom this server plays in (one per server).
-    kingdom_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    kingdom_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Where the daily event calendar of that kingdom is posted.
-    calendar_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    calendar_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # UTC day of the last calendar post, so a restart does not post the same day twice.
-    calendar_last_posted_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    calendar_last_posted_on: Mapped[date | None] = mapped_column(Date, nullable=True)
     # IANA timezone the server's managers enter reminder times in; unset means UTC.
-    time_zone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    time_zone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Language codes chat is translated between ("en,uk"); empty is off, NULL is never chosen.
-    translation_languages: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    translation_languages: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Whether the bot posts its update news in this guild.
     update_news_enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=true(), nullable=False
     )
     # Where update news is posted; unset means the guild's general channel.
-    update_news_channel_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    update_news_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Id of the newest update note this guild was given (see ``services.update_news``).
-    update_news_last_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    update_news_last_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -456,8 +456,8 @@ class DiscordGuild(Base):
     guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     # cdn.discordapp.com/icons/{guild_id}/{hash}; None when the server has no icon.
-    icon_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    member_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    icon_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    member_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # False once the bot is removed; the row stays so old logs keep a name.
     bot_present: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -475,11 +475,11 @@ class DiscordChannel(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     # text, voice, category, news, stage, forum, media
     kind: Mapped[str] = mapped_column(String(20), nullable=False)
-    category_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    category_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     # Whether the bot may post embeds there (View Channel, Send Messages, Embed Links);
     # None for a category and for rows saved before the bot recorded it.
-    bot_can_post: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    bot_can_post: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -538,7 +538,7 @@ class KingshotEntity(Base):
     slug: Mapped[str] = mapped_column(String, nullable=False, unique=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
     data: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    source: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -547,7 +547,7 @@ class KingshotEntity(Base):
         nullable=False,
     )
 
-    chunks: Mapped[List["KingshotChunk"]] = relationship(
+    chunks: Mapped[list["KingshotChunk"]] = relationship(
         "KingshotChunk",
         back_populates="entity",
         cascade="all, delete-orphan",
@@ -571,7 +571,7 @@ class KingshotChunk(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[Any] = mapped_column(Vector(2048), nullable=False)
     metadata_json: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, nullable=False, server_default="{}")
-    source: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    source: Mapped[str | None] = mapped_column(String, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

@@ -20,23 +20,23 @@ import asyncio
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from anthropic import AsyncAnthropic  # noqa: E402
-from dotenv import load_dotenv  # noqa: E402
-from openai import AsyncOpenAI  # noqa: E402
+from anthropic import AsyncAnthropic
+from dotenv import load_dotenv
+from openai import AsyncOpenAI
 
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageDraw
 
-from services.chat_images import render_image  # noqa: E402
-from services.chat_tools import ChatTool, ChatToolRegistry, ToolContext  # noqa: E402
-from services.chatbot_service import ChatbotService  # noqa: E402
-from services.claude_chatbot_service import ClaudeChatbotService  # noqa: E402
-from services.llm_client import ClaudeLLM, LLMUsageTracker, NvidiaLLM  # noqa: E402
-from services.translation_service import TranslationService  # noqa: E402
+from services.chat_images import render_image
+from services.chat_tools import ChatTool, ChatToolRegistry, ToolContext
+from services.chatbot_service import ChatbotService
+from services.claude_chatbot_service import ClaudeChatbotService
+from services.llm_client import ClaudeLLM, LLMUsageTracker, NvidiaLLM
+from services.translation_service import TranslationService
 
 TRANSLATIONS = [
     ("Хто веде ралі на ведмедя о 19:00? <@123456789012345678> ти з нами?", ["English", "Spanish"]),
@@ -202,7 +202,7 @@ async def main() -> int:
     args = parser.parse_args()
     load_dotenv(args.env_file)
 
-    now = lambda: datetime(2026, 11, 27, 10, 5, tzinfo=timezone.utc)  # noqa: E731
+    now = lambda: datetime(2026, 11, 27, 10, 5, tzinfo=UTC)  # noqa: E731
     tools = knowledge_registry()
     results = []
 

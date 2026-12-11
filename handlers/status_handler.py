@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any, Protocol
 
 import discord
@@ -88,10 +88,10 @@ class StatusHandler:
             component="daily calendar posts",
         )
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         started_at = self._started_at
         if started_at.tzinfo is None:
-            started_at = started_at.replace(tzinfo=timezone.utc)
+            started_at = started_at.replace(tzinfo=UTC)
         uptime_seconds = max(0, int((now - started_at).total_seconds()))
 
         required_checks = [not self._bot.is_closed(), db_ok]
@@ -255,8 +255,8 @@ class StatusHandler:
         last_success = getattr(health, "last_success_at", None)
         if last_success is not None:
             if last_success.tzinfo is None:
-                last_success = last_success.replace(tzinfo=timezone.utc)
-            if (datetime.now(timezone.utc) - last_success).total_seconds() > 300:
+                last_success = last_success.replace(tzinfo=UTC)
+            if (datetime.now(UTC) - last_success).total_seconds() > 300:
                 text = f"⚠️ No successful run for over 5 minutes\n{text}"
         return text
 

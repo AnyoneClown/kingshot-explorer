@@ -4,7 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-import parse_kingshot_net as parser  # noqa: E402
+import parse_kingshot_net as parser
 
 
 def page_html(main: str, *, faq=None, payload=None) -> str:

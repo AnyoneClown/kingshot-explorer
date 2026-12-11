@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -54,7 +54,7 @@ def labels(view):
 
 
 def test_timezone_conversion_rejects_dst_gaps_overlaps_and_bad_zones():
-    assert parse_event_time("2099-01-01", "18:30", "Europe/Kyiv") == datetime(2099, 1, 1, 16, 30, tzinfo=timezone.utc)
+    assert parse_event_time("2099-01-01", "18:30", "Europe/Kyiv") == datetime(2099, 1, 1, 16, 30, tzinfo=UTC)
     for date, time, zone, reason in [
         ("2026-03-08", "02:30", "America/New_York", "does not exist"),
         ("2026-11-01", "01:30", "America/New_York", "occurs twice"),
@@ -99,7 +99,7 @@ async def test_creating_requires_preview_confirmation_and_rechecks_authorization
     assert sent["ephemeral"] and sent["embed"].title == "Preview reminder"
     assert await service.get_events_for_channel(123) == []
     # The reminder is posted at the entered time, not some minutes before it.
-    assert preview.event.event_time == datetime(2099, 1, 1, 18, 30, tzinfo=timezone.utc)
+    assert preview.event.event_time == datetime(2099, 1, 1, 18, 30, tzinfo=UTC)
     handler._access = AccessPolicy(set())
     await preview.save.callback(interaction())
     assert await service.get_events_for_channel(123) == []
@@ -150,7 +150,7 @@ async def test_reminder_times_are_entered_in_the_servers_timezone():
     submitted = guild_interaction(7)
     await modal.on_submit(submitted)
     sent = submitted.response.send_message.call_args.kwargs
-    assert sent["view"].event.event_time == datetime(2099, 1, 1, 16, 30, tzinfo=timezone.utc)
+    assert sent["view"].event.event_time == datetime(2099, 1, 1, 16, 30, tzinfo=UTC)
     fields = {field.name: field.value for field in sent["embed"].fields}
     assert fields["Server time"] == "2099-01-01 18:30 EET · Europe/Kyiv"
     assert "Europe/Kyiv" in sent["embed"].footer.text and "/settings" in sent["embed"].footer.text
@@ -188,7 +188,7 @@ async def test_an_untouched_time_inside_a_clock_change_hour_can_still_be_saved()
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7}, guild_configuration_service=zone_settings("America/New_York"))
     # 01:30 local time happens twice on 2099-11-01; this is the second one.
-    ambiguous = datetime(2099, 11, 1, 6, 30, tzinfo=timezone.utc)
+    ambiguous = datetime(2099, 11, 1, 6, 30, tzinfo=UTC)
     await service.schedule_event(123, ambiguous, ["everyone"], "Bear Trap")
     (event,) = await service.get_events_for_channel(123)
     view = EventListView(handler, 7, 123, [event], True)
@@ -214,7 +214,7 @@ async def test_an_untouched_time_inside_a_clock_change_hour_can_still_be_saved()
 async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7})
-    time = datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc)
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     for index in range(26):
         await service.schedule_event(123, time + timedelta(hours=index), ["everyone"], "x" * 1900)
     events = await service.get_events_for_channel(123)
@@ -252,7 +252,7 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     preview = submitted.response.send_message.call_args.kwargs["view"]
     assert submitted.response.send_message.call_args.kwargs["embed"].title == "Preview reminder changes"
     assert preview.event.id == events[0].id
-    assert preview.event.event_time == datetime(2099, 1, 3, 12, 0, tzinfo=timezone.utc)
+    assert preview.event.event_time == datetime(2099, 1, 3, 12, 0, tzinfo=UTC)
     await service.cancel_event(123, events[0].id)
     await preview.save.callback(interaction())
     assert len(await service.get_events_for_channel(123)) == 25
@@ -326,7 +326,7 @@ async def test_saved_reminders_record_guild_and_creator():
     preview = submitted.response.send_message.call_args.kwargs["view"]
     await preview.save.callback(guild_interaction(manage_guild=True))
     assert service.schedule_event.call_args.args == (
-        123, datetime(2099, 2, 1, 18, 30, tzinfo=timezone.utc), ["everyone"], "Bear Trap", None,
+        123, datetime(2099, 2, 1, 18, 30, tzinfo=UTC), ["everyone"], "Bear Trap", None,
     )
     assert service.schedule_event.call_args.kwargs == {"guild_id": 10, "created_by_user_id": 8}
 
@@ -352,7 +352,7 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
     sent = failed.followup.send.call_args.kwargs
     assert sent["ephemeral"] and sent["embed"].title == "Reminders unavailable"
 
-    time = datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc)
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     service.get_events_for_channel = AsyncMock(return_value=[
         SimpleNamespace(
             id=12, event_time=time, role_names=["Officers"], message="Bear Trap", repeat_every_days=None,
@@ -435,7 +435,7 @@ async def test_a_channel_without_reminders_still_offers_create_and_fills_in_afte
 async def test_saving_from_the_panel_selects_the_saved_reminder_and_survives_a_failed_reload():
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7})
-    time = datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc)
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     await service.schedule_event(123, time, ["everyone"], "First")
     panel = EventListView(handler, 7, 123, await service.get_events_for_channel(123), True)
     panel.message = SimpleNamespace(edit=AsyncMock())
@@ -455,7 +455,7 @@ async def test_saving_from_the_panel_selects_the_saved_reminder_and_survives_a_f
 
 @pytest.mark.asyncio
 async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(monkeypatch):
-    time = datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc)
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     events = [
         SimpleNamespace(
             id=index, event_time=time + timedelta(days=index), role_names=[], message=f"Reminder {index}",
@@ -546,7 +546,7 @@ async def test_a_manager_cannot_schedule_posts_where_they_cannot_write():
 async def test_an_editor_who_cannot_ping_turns_the_ping_off_only_after_seeing_it():
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7})
-    await service.schedule_event(123, datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc), ["everyone"], "Old")
+    await service.schedule_event(123, datetime(2099, 1, 1, 12, 0, tzinfo=UTC), ["everyone"], "Old")
     (event,) = await service.get_events_for_channel(123)
     quiet = discord.Permissions(view_channel=True, send_messages=True)
     preview, embed = await _preview(handler, interaction(permissions=quiet), event=event)

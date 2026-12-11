@@ -8,8 +8,8 @@ import logging
 import os
 import signal
 import sys
-from datetime import datetime, timezone
-from typing import Awaitable, Callable
+from datetime import datetime, UTC
+from collections.abc import Awaitable, Callable
 
 import discord
 from anthropic import AsyncAnthropic
@@ -228,7 +228,7 @@ class TranslatorBot:
             redis: Redis client for the jobs (tests); by default one for ``REDIS_URL``
         """
         self.config = config
-        self.started_at = datetime.now(timezone.utc)
+        self.started_at = datetime.now(UTC)
         self._has_logged_ready = False
         self._has_synced_commands = False
         logger.info("Initializing TranslatorBot")

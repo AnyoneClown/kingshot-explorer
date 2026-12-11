@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 from handlers.kvk_handler import KVKCompareView, KVKHandler
 from handlers.ui import EmbedColors
+from datetime import UTC
 
 
 def _interaction(guild_id=None):
@@ -386,12 +387,12 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
 
 
 def test_history_shows_the_running_kvk_and_prep_points_from_the_data_api():
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from services.kvk_tracker import KvkRecord
 
     async def check():
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         start = now - timedelta(days=1, hours=6)  # preparation day 2
         battle = start + timedelta(days=4, hours=10)
         stages = [start - timedelta(days=3), start - timedelta(days=2), start - timedelta(days=1), start, battle,

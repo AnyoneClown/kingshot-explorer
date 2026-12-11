@@ -2,7 +2,7 @@
 server, within three rules, and the owners can close it or stop its codes at any time
 (services/public_signup.py, docs/web.md "Public sign-up")."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import httpx
@@ -28,7 +28,7 @@ from services.site_jobs import ADD_PUBLIC_PLAYERS, CATCH_UP_CODES, Job, JobFaile
 from tests.redis_helpers import all_jobs, queue_for
 from tests.sqlite_helpers import SqliteDb
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 SITE = "https://kingshot.test"
 FROM_SITE = {"Origin": SITE}
 

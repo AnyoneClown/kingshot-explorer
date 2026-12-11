@@ -17,8 +17,9 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Iterable, Optional
+from datetime import date, datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Awaitable, Callable, Iterable
 
 from services.kingshot_calendar_service import KingdomNotTrackedError
 
@@ -38,7 +39,7 @@ class ChatPost:
     embeds: list = field(default_factory=list)
     files: list = field(default_factory=list)
     view: Any = None
-    on_sent: Optional[Callable[[Any], None]] = None
+    on_sent: Callable[[Any], None] | None = None
 
 
 class ChatOutbox:
@@ -82,10 +83,10 @@ class ToolContext:
     """
 
     guild_id: int
-    channel_id: Optional[int] = None
-    user_id: Optional[int] = None
+    channel_id: int | None = None
+    user_id: int | None = None
     message: Any = field(default=None, compare=False, repr=False)
-    outbox: Optional[ChatOutbox] = field(default=None, compare=False, repr=False)
+    outbox: ChatOutbox | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -95,7 +96,7 @@ class ChatTool:
     parameters: dict
     handler: ToolHandler
     # Overrides the registry's limit for a tool that draws a picture or waits on slow lookups.
-    timeout_seconds: Optional[float] = None
+    timeout_seconds: float | None = None
 
     def definition(self) -> dict:
         return {
@@ -170,7 +171,7 @@ class ChatToolRegistry:
             payload = {"ok": True, "data": data}
         except ToolError as exc:
             payload = {"ok": False, "error": str(exc)}
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning("Chat tool %s timed out in guild %s", name, context.guild_id)
             payload = {"ok": False, "error": "The data source did not answer in time."}
         except Exception:
@@ -223,21 +224,21 @@ def _field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
-def _iso(value: Any) -> Optional[str]:
+def _iso(value: Any) -> str | None:
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc).isoformat(timespec="minutes")
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).isoformat(timespec="minutes")
     if isinstance(value, date):
         return value.isoformat()
     return str(value) if value is not None else None
 
 
-def _discord_timestamp(value: Any) -> Optional[str]:
+def _discord_timestamp(value: Any) -> str | None:
     if not isinstance(value, datetime):
         return None
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
+        value = value.replace(tzinfo=UTC)
     return f"<t:{int(value.timestamp())}:F>"
 
 
@@ -246,7 +247,7 @@ def _clip(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _int_or_none(value: Any) -> Optional[int]:
+def _int_or_none(value: Any) -> int | None:
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -259,7 +260,7 @@ def _int_or_none(value: Any) -> Optional[int]:
 
 
 def make_reminders_tool(event_scheduler_service: Any, *, now_provider=None, limit: int = 10) -> ChatTool:
-    now_provider = now_provider or (lambda: datetime.now(timezone.utc))
+    now_provider = now_provider or (lambda: datetime.now(UTC))
 
     # Channel scope only: a server-wide listing would reveal reminders from private
     # channels (e.g. officer chats) to anyone who can mention the bot.
@@ -275,7 +276,7 @@ def make_reminders_tool(event_scheduler_service: Any, *, now_provider=None, limi
         for event in events or []:
             when = _field(event, "event_time")
             if isinstance(when, datetime):
-                aware = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+                aware = when if when.tzinfo else when.replace(tzinfo=UTC)
                 if aware < now:
                     continue
             upcoming.append(event)
@@ -390,7 +391,7 @@ def make_governor_lookup_tool(kingshot_data_service: Any) -> ChatTool:
 FILTER_FALLBACK_DISTANCE = 0.55
 
 
-def make_knowledge_search_tool(rag_service: Any, *, max_distance: Optional[float] = None, limit: int = 4) -> ChatTool:
+def make_knowledge_search_tool(rag_service: Any, *, max_distance: float | None = None, limit: int = 4) -> ChatTool:
     cutoff = max_distance if max_distance is not None else getattr(rag_service, "max_distance", 0.7)
 
     async def handler(_context: ToolContext, arguments: dict) -> Any:
@@ -467,9 +468,9 @@ def make_event_calendar_tool(
     limit: int = 20,
     upcoming_days: int = 14,
 ) -> ChatTool:
-    now_provider = now_provider or (lambda: datetime.now(timezone.utc))
+    now_provider = now_provider or (lambda: datetime.now(UTC))
 
-    def status(value: Any) -> Optional[dict]:
+    def status(value: Any) -> dict | None:
         if value is None:
             return None
         target = _field(value, "target")
@@ -557,7 +558,7 @@ def build_chat_tool_registry(
     gift_code_service: Any = None,
     kingshot_data_service: Any = None,
     rag_service: Any = None,
-    rag_max_distance: Optional[float] = None,
+    rag_max_distance: float | None = None,
     calendar_service: Any = None,
     guild_configuration_service: Any = None,
 ) -> ChatToolRegistry:

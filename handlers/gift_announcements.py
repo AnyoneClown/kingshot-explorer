@@ -8,9 +8,10 @@ progress edit that message. Part of ``GiftCodeHandler`` (see ``handlers.gift_cod
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from io import BytesIO
-from typing import Any, Sequence
+from typing import Any
+from collections.abc import Sequence
 
 import discord
 
@@ -63,8 +64,8 @@ class GiftAnnouncementsMixin:
         value = f"`{gift_code}`"
         if isinstance(expires_at, datetime):
             if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-            if expires_at > datetime.now(timezone.utc):
+                expires_at = expires_at.replace(tzinfo=UTC)
+            if expires_at > datetime.now(UTC):
                 value += f" · expires <t:{int(expires_at.timestamp())}:R>"
         return value
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, UTC
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import BigInteger, Date, String, and_, case, false, func, null, or_, select, true, union
@@ -108,11 +108,11 @@ def parse_id(value: str) -> int | None:
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _start_of_day(day: date) -> datetime:
-    return datetime.combine(day, time.min, tzinfo=timezone.utc)
+    return datetime.combine(day, time.min, tzinfo=UTC)
 
 
 class utc_day(FunctionElement):
@@ -1347,7 +1347,7 @@ async def get_rerun_state(session, code: str, guild_id: int, *, is_owner: bool) 
     if row is None:
         return None
     if last is not None and last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
+        last = last.replace(tzinfo=UTC)
     next_at = None
     if last is not None and not is_owner:
         allowed_at = last + timedelta(seconds=MANAGER_RERUN_INTERVAL_SECONDS)

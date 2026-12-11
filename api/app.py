@@ -11,7 +11,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -916,7 +916,7 @@ async def _always(awaitable):
 async def _game_data(request: Request, key: str | None, *, kingdom: int | None, time_zone: str) -> GameData:
     if key is None:
         return GameData(kingdom=kingdom, time_zone=time_zone)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     request_payload = game_snapshots.request_for(key) or {}
 
     async def load(session):
@@ -926,9 +926,9 @@ async def _game_data(request: Request, key: str | None, *, kingdom: int | None, 
     def keep_for(found) -> float:
         # Only a fresh copy is kept, and not past the moment it goes stale.
         snapshot = found[0]
-        if snapshot is None or not snapshot.is_fresh(datetime.now(timezone.utc)):
+        if snapshot is None or not snapshot.is_fresh(datetime.now(UTC)):
             return 0.0
-        left = (snapshot.fetched_at + game_snapshots.ttl_of(key) - datetime.now(timezone.utc)).total_seconds()
+        left = (snapshot.fetched_at + game_snapshots.ttl_of(key) - datetime.now(UTC)).total_seconds()
         return min(SNAPSHOT_SECONDS, left)
 
     (snapshot,) = await request.app.state.kept.get(
@@ -1025,7 +1025,7 @@ async def server_leaderboard(request: Request, board: int = DEFAULT_BOARD.type, 
 async def server_calendar_pings(request: Request):
     """What ``/calendar`` -> Event pings shows a manager: the choice, and what to choose from."""
     guild_id = request.state.server.id
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     kingdom, time_zone = await _server_game_facts(request)
 
@@ -1089,7 +1089,7 @@ async def change_server_calendar_pings(body: CalendarPingsChange, request: Reque
     role_id = queries.parse_id(body.role_id) if body.role_id else None
     bear_traps = None
     if body.bear_traps is not None:
-        bear_traps, now = [], datetime.now(timezone.utc)
+        bear_traps, now = [], datetime.now(UTC)
         for change in body.bear_traps:
             if change.trap not in BEAR_TRAPS or any(item["trap"] == change.trap for item in bear_traps):
                 return _refused("Bear Trap 1 or 2.", "invalid_bear_trap")

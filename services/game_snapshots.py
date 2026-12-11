@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Callable
 
 from sqlalchemy import delete, select
 
@@ -66,11 +67,11 @@ def compare_key(kingdom: int, opponent: int) -> str:
     return f"{KVK_COMPARE}:{kingdom}:{opponent}"
 
 
-def board_key(board: int, kingdom: Optional[int]) -> str:
+def board_key(board: int, kingdom: int | None) -> str:
     return f"{LEADERBOARD}:{board}:{kingdom if kingdom is not None else 'all'}"
 
 
-def request_for(key: str) -> Optional[dict[str, Any]]:
+def request_for(key: str) -> dict[str, Any] | None:
     """The job payload that refreshes ``key`` (the inverse of the ``*_key`` functions)."""
     parts = key.split(":")
     try:
@@ -85,7 +86,7 @@ def request_for(key: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def key_for(request: Any) -> Optional[str]:
+def key_for(request: Any) -> str | None:
     """The key a job payload refreshes, or None when the payload is not a valid request."""
     if not isinstance(request, dict):
         return None
@@ -110,19 +111,19 @@ def ttl_of(key: str) -> timedelta:
 # ------------------------------------------------------------------ copies
 
 
-def _utc(value: Optional[datetime]) -> Optional[datetime]:
+def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 @dataclass(frozen=True)
 class Snapshot:
     key: str
-    payload: Optional[dict[str, Any]]
-    fetched_at: Optional[datetime]
+    payload: dict[str, Any] | None
+    fetched_at: datetime | None
     checked_at: datetime
-    error: Optional[str]
+    error: str | None
 
     def is_fresh(self, now: datetime) -> bool:
         return self.payload is not None and self.fetched_at is not None and now - self.fetched_at < ttl_of(self.key)
@@ -131,7 +132,7 @@ class Snapshot:
         return self.error is not None and now - self.checked_at < RETRY_AFTER
 
     @classmethod
-    def from_row(cls, row: GameDataSnapshot) -> "Snapshot":
+    def from_row(cls, row: GameDataSnapshot) -> Snapshot:
         try:
             payload = json.loads(row.payload) if row.payload else None
         except ValueError:
@@ -145,7 +146,7 @@ class Snapshot:
         )
 
 
-async def read_snapshot(session, key: str) -> Optional[Snapshot]:
+async def read_snapshot(session, key: str) -> Snapshot | None:
     row = (await session.execute(select(GameDataSnapshot).where(GameDataSnapshot.key == key))).scalar_one_or_none()
     return Snapshot.from_row(row) if row is not None else None
 
@@ -155,16 +156,16 @@ class SnapshotStore:
 
     def __init__(self, db_manager, *, clock: Callable[[], datetime] | None = None):
         self._db = db_manager
-        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._clock = clock or (lambda: datetime.now(UTC))
 
     def now(self) -> datetime:
         return self._clock()
 
-    async def get(self, key: str) -> Optional[Snapshot]:
+    async def get(self, key: str) -> Snapshot | None:
         async with self._db.session() as session:
             return await read_snapshot(session, key)
 
-    async def save(self, key: str, payload: Optional[dict[str, Any]], error: Optional[str] = None) -> None:
+    async def save(self, key: str, payload: dict[str, Any] | None, error: str | None = None) -> None:
         """Save a fresh copy, or (``payload`` None) a failed try that keeps the old copy."""
         now = self._clock()
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str) if payload is not None else None
@@ -194,15 +195,15 @@ class SnapshotStore:
 # ------------------------------------------------------------------ what a copy holds
 
 
-def _iso(value: Optional[datetime]) -> Optional[str]:
-    return value.astimezone(timezone.utc).isoformat() if value is not None else None
+def _iso(value: datetime | None) -> str | None:
+    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
 def calendar_payload(calendar: Any) -> dict[str, Any]:
     """A ``KingdomCalendar`` as the Calendar page reads it. Times are UTC: a game day
     runs from 00:00 UTC, and the page shows them in the server's timezone."""
 
-    def status(value: Any) -> Optional[dict[str, Any]]:
+    def status(value: Any) -> dict[str, Any] | None:
         if value is None:
             return None
         return {
@@ -271,7 +272,7 @@ def kvk_summary(summary: dict[str, Any], history_limit: int = HISTORY_LIMIT) -> 
     return result
 
 
-def kvk_payload(summary: dict[str, Any], details: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def kvk_payload(summary: dict[str, Any], details: dict[str, Any] | None = None) -> dict[str, Any]:
     """The record and history; ``details``: the newest KvK from the KingShot Data API
     (``kvk_tracker.details_payload``), which the page shows when it is recent."""
     payload = kvk_summary(summary)
@@ -313,7 +314,7 @@ def board_payload(snapshot: Any) -> dict[str, Any]:
     }
 
 
-def calendar_from_payload(payload: Optional[dict[str, Any]]) -> Any:
+def calendar_from_payload(payload: dict[str, Any] | None) -> Any:
     """The events of a saved calendar copy as ``KingdomCalendar`` (for the ping choices)."""
     from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
 
@@ -339,7 +340,7 @@ def calendar_from_payload(payload: Optional[dict[str, Any]]) -> Any:
             continue
     return KingdomCalendar(
         kingdom=int(payload.get("kingdom") or 0),
-        fetched_at=datetime.now(timezone.utc),
+        fetched_at=datetime.now(UTC),
         current_week=int(payload.get("currentWeek") or 0),
         events=tuple(events),
     )

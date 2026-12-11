@@ -1,6 +1,6 @@
 """The rules of a settings change that ``/settings`` and the web site share."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -145,7 +145,7 @@ def test_a_form_sends_the_moment_in_one_piece():
 
 
 def test_a_reminder_whose_time_was_not_touched_keeps_its_stored_moment():
-    stored = datetime.now(timezone.utc) + timedelta(days=2)
+    stored = datetime.now(UTC) + timedelta(days=2)
 
     assert check_reminder(" Hi ", None, date="", time="", time_zone="Europe/Kyiv", keep_time=stored) == ("Hi", stored)
     with pytest.raises(ReminderProblem) as passed:

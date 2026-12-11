@@ -1,5 +1,5 @@
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 from PIL import Image
@@ -9,7 +9,7 @@ from services.kingshot_calendar_service import CalendarEvent, build_digest, buil
 
 
 def utc(day, hour=0, minute=0, month=11):
-    return datetime(2026, month, day, hour, minute, tzinfo=timezone.utc)
+    return datetime(2026, month, day, hour, minute, tzinfo=UTC)
 
 
 NOW = utc(11, 8)

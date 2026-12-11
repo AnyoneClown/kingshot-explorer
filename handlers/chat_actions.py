@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
 import discord
@@ -156,7 +157,7 @@ def reminder_local_time(
 
 
 def make_create_reminder_tool(event_handler: Any, *, now_provider=None) -> ChatTool:
-    now_provider = now_provider or (lambda: datetime.now(timezone.utc))
+    now_provider = now_provider or (lambda: datetime.now(UTC))
 
     async def handler(context: ToolContext, arguments: dict) -> Any:
         message, outbox = _require_post_target(context)
@@ -362,7 +363,7 @@ def register_chat_actions(
 
 async def send_chat_posts(
     message: Any,
-    text: Optional[str],
+    text: str | None,
     posts: list[ChatPost],
     *,
     allowed_mentions: Any = None,

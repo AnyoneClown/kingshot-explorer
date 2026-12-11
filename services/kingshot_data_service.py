@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 import httpx
 
@@ -20,10 +20,10 @@ logger = logging.getLogger(__name__)
 class _RankedAllianceBatch:
     """One reusable leaderboard snapshot and its in-flight metadata resolutions."""
 
-    status_code: Optional[int]
-    candidates: list[Dict[str, int]]
-    tasks: list[asyncio.Task[Optional[Dict[str, Any]]]]
-    cleanup_handle: Optional[asyncio.TimerHandle] = None
+    status_code: int | None
+    candidates: list[dict[str, int]]
+    tasks: list[asyncio.Task[dict[str, Any] | None]]
+    cleanup_handle: asyncio.TimerHandle | None = None
 
 
 class KingshotDataService:
@@ -48,8 +48,8 @@ class KingshotDataService:
         self._base_url = base_url.rstrip("/")
         self._timeout_seconds = timeout_seconds
         self._max_retries = max_retries
-        self._client: Optional[httpx.AsyncClient] = None
-        self._ranked_alliance_batches: Dict[tuple[str, int], _RankedAllianceBatch] = {}
+        self._client: httpx.AsyncClient | None = None
+        self._ranked_alliance_batches: dict[tuple[str, int], _RankedAllianceBatch] = {}
 
     async def __aenter__(self):
         """Initialize shared async client for context-manager usage."""
@@ -95,19 +95,19 @@ class KingshotDataService:
             )
         return self._client
 
-    async def get_health(self) -> Dict[str, Any]:
+    async def get_health(self) -> dict[str, Any]:
         """Fetch unauthenticated KingShot Data API and gateway health."""
         return await self._request("GET", "/healthz", require_api_key=False)
 
-    async def get_arena(self, uid: str) -> Dict[str, Any]:
+    async def get_arena(self, uid: str) -> dict[str, Any]:
         """Fetch arena team for internal player uid."""
         return await self._request("GET", f"/v1/arena/{uid}")
 
-    async def get_player(self, uid: str | int) -> Dict[str, Any]:
+    async def get_player(self, uid: str | int) -> dict[str, Any]:
         """Fetch player profile by internal player uid."""
         return await self._request("GET", f"/v1/players/{uid}")
 
-    async def get_alliance(self, aid: str | int, kid: int | str) -> Dict[str, Any]:
+    async def get_alliance(self, aid: str | int, kid: int | str) -> dict[str, Any]:
         """Fetch alliance summary and roster."""
         return await self._request("GET", f"/v1/alliances/{aid}", params={"kid": str(kid)})
 
@@ -115,7 +115,7 @@ class KingshotDataService:
     # for big alliances: give it a long read timeout and never repeat it on timeout.
     FULL_ROSTER_TIMEOUT_SECONDS = 85.0
 
-    async def get_alliance_full(self, aid: str | int, kid: int | str) -> Dict[str, Any]:
+    async def get_alliance_full(self, aid: str | int, kid: int | str) -> dict[str, Any]:
         """Fetch alliance summary and full member profiles."""
         return await self._request(
             "GET",
@@ -131,7 +131,7 @@ class KingshotDataService:
         limit: int = 25,
         *,
         exhaustive: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Fetch ranked alliances, optionally waiting for every metadata resolution.
 
         Bounded calls retain unfinished work. A prompt exhaustive call with the same
@@ -171,7 +171,7 @@ class KingshotDataService:
         kid: int | str,
         requested_limit: int,
         batch_key: tuple[str, int],
-    ) -> _RankedAllianceBatch | Dict[str, Any]:
+    ) -> _RankedAllianceBatch | dict[str, Any]:
         """Fetch a leaderboard and start reusable alliance-resolution tasks."""
         board_result = await self.get_kingdom_board(
             self._ALLIANCE_POWER_BOARD_TYPE,
@@ -187,7 +187,7 @@ class KingshotDataService:
         if not isinstance(entries, list):
             entries = []
 
-        candidates_by_aid: Dict[int, Dict[str, int]] = {}
+        candidates_by_aid: dict[int, dict[str, int]] = {}
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -210,7 +210,7 @@ class KingshotDataService:
         )[:requested_limit]
         semaphore = asyncio.Semaphore(self._ALLIANCE_RESOLUTION_CONCURRENCY)
 
-        async def resolve(candidate: Dict[str, int]) -> Optional[Dict[str, Any]]:
+        async def resolve(candidate: dict[str, int]) -> dict[str, Any] | None:
             try:
                 async with asyncio.timeout(self._ALLIANCE_RESOLVER_MAX_LIFETIME_SECONDS):
                     async with semaphore:
@@ -256,7 +256,7 @@ class KingshotDataService:
         self,
         batch_key: tuple[str, int],
         batch: _RankedAllianceBatch,
-        task: asyncio.Task[Optional[Dict[str, Any]]],
+        task: asyncio.Task[dict[str, Any] | None],
     ) -> None:
         """Consume task failures and retain a completed batch briefly for a waiter."""
         if not task.cancelled():
@@ -303,7 +303,7 @@ class KingshotDataService:
         batch.cleanup_handle = None
 
     @staticmethod
-    def _ranked_alliance_batch_result(batch: _RankedAllianceBatch) -> Dict[str, Any]:
+    def _ranked_alliance_batch_result(batch: _RankedAllianceBatch) -> dict[str, Any]:
         """Build a backward-compatible envelope with resolution progress metadata."""
         alliances = []
         resolved_count = 0
@@ -332,9 +332,9 @@ class KingshotDataService:
 
     async def _resolve_ranked_alliance(
         self,
-        candidate: Dict[str, int],
+        candidate: dict[str, int],
         kid: int | str,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         aid = candidate["aid"]
         alliance_result = await self.get_alliance(aid, kid)
         if not alliance_result.get("success"):
@@ -387,7 +387,7 @@ class KingshotDataService:
                 return self._ranked_alliance(candidate, tag, alliance.get("name"), member_count)
         return self._ranked_alliance(candidate, None, fallback_name, member_count)
 
-    async def get_alliance_identity(self, aid: int | str, kid: int | str) -> Optional[Dict[str, Any]]:
+    async def get_alliance_identity(self, aid: int | str, kid: int | str) -> dict[str, Any] | None:
         """Tag, name and member count of one alliance; None when they cannot be found.
 
         The alliance endpoint often returns the roster without tag and name, which are
@@ -403,11 +403,11 @@ class KingshotDataService:
 
     @staticmethod
     def _ranked_alliance(
-        candidate: Dict[str, int],
-        tag: Optional[str],
+        candidate: dict[str, int],
+        tag: str | None,
         name: Any,
-        member_count: Optional[int],
-    ) -> Dict[str, Any]:
+        member_count: int | None,
+    ) -> dict[str, Any]:
         readable_name = name.strip() if isinstance(name, str) and name.strip() else None
         return {
             **candidate,
@@ -417,13 +417,13 @@ class KingshotDataService:
         }
 
     @staticmethod
-    def _alliance_tag(value: Any) -> Optional[str]:
+    def _alliance_tag(value: Any) -> str | None:
         if not isinstance(value, str) or len(value) != 3 or not value.isalnum():
             return None
         return value
 
     @staticmethod
-    def _nonnegative_int(value: Any) -> Optional[int]:
+    def _nonnegative_int(value: Any) -> int | None:
         if isinstance(value, bool):
             return None
         try:
@@ -432,7 +432,7 @@ class KingshotDataService:
             return None
         return parsed if parsed >= 0 else None
 
-    async def get_player_by_fid(self, fid: str | int) -> Dict[str, Any]:
+    async def get_player_by_fid(self, fid: str | int) -> dict[str, Any]:
         """Fetch player profile by Governor ID (fid)."""
         return await self._request("GET", f"/v1/players/by-fid/{fid}")
 
@@ -442,7 +442,7 @@ class KingshotDataService:
         kid: int | str,
         limit: int = 100,
         resolve: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Fetch kingdom leaderboard for a board type."""
         return await self._request(
             "GET",
@@ -455,7 +455,7 @@ class KingshotDataService:
         board_type: int | str,
         limit: int = 100,
         resolve: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Fetch global leaderboard for a board type."""
         return await self._request(
             "GET",
@@ -471,7 +471,7 @@ class KingshotDataService:
         *,
         aid: int | str = 0,
         rank_id: int | str = 0,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Search one player's leaderboard entry."""
         return await self._request(
             "GET",
@@ -493,7 +493,7 @@ class KingshotDataService:
         kvk: bool = False,
         resolve: bool = False,
         aid: int | str | None = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Fetch a kingdom's castle snapshot (``KingdomCastle``).
 
         Current king and castle owner (``owner_kid``/``foreign_owner``); with
@@ -510,7 +510,7 @@ class KingshotDataService:
             params["aid"] = str(aid)
         return await self._request("GET", f"/v1/kingdoms/{kid}/castle", params=params)
 
-    async def get_kingdom_kings(self, kid: int | str, *, resolve: bool = False) -> Dict[str, Any]:
+    async def get_kingdom_kings(self, kid: int | str, *, resolve: bool = False) -> dict[str, Any]:
         """Fetch a kingdom's throne reign history and per-player king tally."""
         return await self._request(
             "GET",
@@ -524,7 +524,7 @@ class KingshotDataService:
         *,
         kid: int | str | None = None,
         resolve: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Fetch one player's reign tally from a kingdom's hall.
 
         Without ``kid`` the API reads the player's home-kingdom hall, which does
@@ -540,26 +540,26 @@ class KingshotDataService:
     # log a character in to the kingdom ("live"), which costs the API's operator a login:
     # services/kvk_tracker.py calls them sparingly, around the event only.
 
-    async def get_kvk_matchups(self, *, season: int | None = None, kid: int | str | None = None) -> Dict[str, Any]:
+    async def get_kvk_matchups(self, *, season: int | None = None, kid: int | str | None = None) -> dict[str, Any]:
         """Every pairing of a season on record (the newest season without ``season``)."""
-        params: Dict[str, str] = {}
+        params: dict[str, str] = {}
         if season is not None:
             params["season"] = str(season)
         if kid is not None:
             params["kid"] = str(kid)
         return await self._request("GET", "/v1/kvk/matchups", params=params)
 
-    async def get_kingdom_kvk(self, kid: int | str, *, refresh: bool = False) -> Dict[str, Any]:
+    async def get_kingdom_kvk(self, kid: int | str, *, refresh: bool = False) -> dict[str, Any]:
         """A kingdom's pairing this season: from the ledger while it runs, else live."""
         return await self._request("GET", f"/v1/kingdoms/{kid}/kvk", params={"refresh": self._bool_param(refresh)})
 
-    async def get_kingdom_kvk_prep(self, kid: int | str, *, refresh: bool = False) -> Dict[str, Any]:
+    async def get_kingdom_kvk_prep(self, kid: int | str, *, refresh: bool = False) -> dict[str, Any]:
         """A kingdom's preparation points against its opponent, per day and in total."""
         return await self._request(
             "GET", f"/v1/kingdoms/{kid}/kvk/prep", params={"refresh": self._bool_param(refresh)}
         )
 
-    async def get_kvk_leaderboard(self, kid: int | str, *, rtype: int, limit: int = 100) -> Dict[str, Any]:
+    async def get_kvk_leaderboard(self, kid: int | str, *, rtype: int, limit: int = 100) -> dict[str, Any]:
         """A KvK match's personal top N of both kingdoms (always live, never stored by the API).
 
         ``rtype`` 1–5 are the boards of preparation days 1–5.
@@ -574,7 +574,7 @@ class KingshotDataService:
     def _bool_param(value: bool) -> str:
         return "true" if value else "false"
 
-    def _build_headers(self) -> Dict[str, str]:
+    def _build_headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
         if self._api_key:
             headers["X-API-Key"] = self._api_key
@@ -585,11 +585,11 @@ class KingshotDataService:
         method: str,
         path: str,
         *,
-        params: Dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
         require_api_key: bool = True,
         timeout: float | None = None,
         retry_on_timeout: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         if require_api_key and not self._api_key:
             logger.warning("KingShot Data API request blocked: missing API key")
             return {

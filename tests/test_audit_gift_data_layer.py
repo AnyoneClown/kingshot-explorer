@@ -82,7 +82,7 @@ def _serve(monkeypatch, request):
 async def test_gift_code_list_timeout_is_a_network_failure_not_an_unexpected_error(monkeypatch, caplog):
     # aiohttp's ClientTimeout(total=...) raises a bare TimeoutError, which is not an
     # aiohttp.ClientError: it used to be logged as "Unexpected error" with a traceback.
-    _serve(monkeypatch, _FakeRequest(error=asyncio.TimeoutError()))
+    _serve(monkeypatch, _FakeRequest(error=TimeoutError()))
 
     with caplog.at_level(logging.WARNING, logger=gift_code_module.__name__):
         result = await GiftCodeService().get_available_gift_codes()

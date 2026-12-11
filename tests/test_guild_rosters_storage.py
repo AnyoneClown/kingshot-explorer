@@ -1,7 +1,7 @@
 """The shared gift-code list, target selection and gift-code state queries against a real (SQLite) database."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -426,7 +426,7 @@ async def test_switching_accounts_on_and_off_counts_only_the_accounts_that_chang
 @pytest.mark.asyncio
 async def test_new_codes_are_pending_until_completed_and_duplicate_strings_are_tolerated(db):
     service = GiftCodeService(db)
-    created = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    created = datetime(2026, 11, 1, tzinfo=UTC)
 
     is_new, code = await service.add_or_update_gift_code(1, "NEWCODE", created)
     assert is_new and code.auto_redeem_status == "pending"
@@ -481,7 +481,7 @@ async def test_recorded_outcomes_pick_the_best_row_and_successful_lookup_tolerat
 
 @pytest.mark.asyncio
 async def test_purge_old_translation_logs_deletes_in_batches(db, monkeypatch):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with Session(db.engine) as session, session.begin():
         for index in range(7):
             session.add(TranslationLog(user_id=1, original_text="a", translated_text="b", target_language="en",

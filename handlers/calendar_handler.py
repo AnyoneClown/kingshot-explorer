@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, UTC
 from io import BytesIO
-from typing import Iterable, Optional
+from collections.abc import Iterable
 
 import discord
 from discord import app_commands
@@ -55,10 +55,10 @@ from services.kingshot_calendar_service import (
 logger = logging.getLogger(__name__)
 
 # When the daily summary is posted (game time is UTC; the game day starts at 00:00).
-DAILY_POST_TIME = time(hour=8, minute=0, tzinfo=timezone.utc)
+DAILY_POST_TIME = time(hour=8, minute=0, tzinfo=UTC)
 # The loop wakes up on these marks: exactly at the post time, and every ten minutes to
 # catch up after a restart, an outage of kingshot.net or a channel that was fixed.
-_TICK_TIMES = [time(hour=hour, minute=minute, tzinfo=timezone.utc) for hour in range(24) for minute in range(0, 60, 10)]
+_TICK_TIMES = [time(hour=hour, minute=minute, tzinfo=UTC) for hour in range(24) for minute in range(0, 60, 10)]
 
 # Under Discord's 15-minute interaction token, so expired controls can still be disabled.
 PANEL_TIMEOUT_SECONDS = 840.0
@@ -135,7 +135,7 @@ def _fit_embed(embed: discord.Embed) -> discord.Embed:
     return embed
 
 
-def _status_line(status: Optional[CalendarStatus]) -> Optional[str]:
+def _status_line(status: CalendarStatus | None) -> str | None:
     """One line for the running or next KvK or transfer."""
     if status is None:
         return None
@@ -216,7 +216,7 @@ def _has_estimates(events: Iterable[CalendarEvent]) -> bool:
 def build_today_embed(
     calendar: KingdomCalendar,
     now: datetime,
-    categories: Optional[Iterable[str]] = None,
+    categories: Iterable[str] | None = None,
     *,
     daily: bool = False,
     pictures: bool = False,
@@ -306,7 +306,7 @@ def build_week_embed(
     calendar: KingdomCalendar,
     week_start: datetime,
     now: datetime,
-    categories: Optional[Iterable[str]] = None,
+    categories: Iterable[str] | None = None,
     *,
     pictures: bool = False,
 ) -> discord.Embed:
@@ -373,7 +373,7 @@ def build_calendar_embed(
     calendar: KingdomCalendar,
     tab: str,
     now: datetime,
-    categories: Optional[Iterable[str]] = None,
+    categories: Iterable[str] | None = None,
     *,
     daily: bool = False,
     pictures: bool = False,
@@ -389,7 +389,7 @@ def render_calendar_cards(
     calendar: KingdomCalendar,
     tab: str,
     now: datetime,
-    categories: Optional[Iterable[str]] = None,
+    categories: Iterable[str] | None = None,
     extra_icons=None,
 ) -> list[bytes]:
     """PNG cards for a view. Synchronous and CPU-bound: run it in a thread."""
@@ -448,7 +448,7 @@ class CalendarTabButton(
     """Button under a daily post. The kingdom travels in the ``custom_id``, so the
     button of a post from weeks ago still opens the right calendar after a restart."""
 
-    handler: Optional["CalendarHandler"] = None
+    handler: CalendarHandler | None = None
 
     def __init__(self, tab: str, kingdom: int):
         super().__init__(
@@ -491,7 +491,7 @@ class CalendarView(OwnedView):
 
     def __init__(
         self,
-        handler: "CalendarHandler",
+        handler: CalendarHandler,
         calendar: KingdomCalendar,
         author_id: int,
         tab: str = TAB_TODAY,
@@ -543,7 +543,7 @@ class CalendarView(OwnedView):
         for option in self.category_select.options:
             option.default = option.value in self.categories
 
-    def _selected_categories(self) -> Optional[set[str]]:
+    def _selected_categories(self) -> set[str] | None:
         return None if len(self.categories) == len(CATEGORIES) else set(self.categories)
 
     async def build_message(self, calendar: KingdomCalendar) -> tuple[list[discord.Embed], list[discord.File]]:
@@ -597,7 +597,7 @@ class CalendarHandler:
         bot: commands.Bot,
         *,
         guild_configuration_service=None,
-        access_policy: Optional[AccessPolicy] = None,
+        access_policy: AccessPolicy | None = None,
         now_provider=None,
         ping_service=None,
     ):
@@ -607,7 +607,7 @@ class CalendarHandler:
         self._bot = bot
         self._guild_configuration_service = guild_configuration_service
         self._access = access_policy or AccessPolicy(guild_configuration_service=guild_configuration_service)
-        self._now_provider = now_provider or (lambda: datetime.now(timezone.utc))
+        self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._persistent_views_registered = False
         self._post_lock = asyncio.Lock()
         # Day of the last post per server, kept in memory too: if saving it fails the
@@ -629,7 +629,7 @@ class CalendarHandler:
         calendar: KingdomCalendar,
         tab: str,
         now: datetime,
-        categories: Optional[Iterable[str]] = None,
+        categories: Iterable[str] | None = None,
     ) -> list[bytes]:
         """The view as PNG cards, or an empty list when they cannot be drawn."""
         key = (
@@ -660,9 +660,9 @@ class CalendarHandler:
         self,
         calendar: KingdomCalendar,
         tab: str = TAB_TODAY,
-        categories: Optional[Iterable[str]] = None,
+        categories: Iterable[str] | None = None,
         *,
-        now: Optional[datetime] = None,
+        now: datetime | None = None,
         daily: bool = False,
         pictures: bool = True,
     ) -> tuple[list[discord.Embed], list[discord.File]]:
@@ -685,7 +685,7 @@ class CalendarHandler:
         @app_commands.checks.cooldown(4, 30.0)
         async def calendar(
             interaction: discord.Interaction,
-            kingdom: Optional[app_commands.Range[int, 1, MAX_KINGDOM_NUMBER]] = None,
+            kingdom: app_commands.Range[int, 1, MAX_KINGDOM_NUMBER] | None = None,
         ):
             await self._handle_calendar(interaction, kingdom)
 
@@ -698,7 +698,7 @@ class CalendarHandler:
         add_dynamic_items(CalendarTabButton)
         self._persistent_views_registered = True
 
-    async def _settings(self, guild_id: Optional[int]):
+    async def _settings(self, guild_id: int | None):
         if guild_id is None or self._guild_configuration_service is None:
             return None
         try:
@@ -707,7 +707,7 @@ class CalendarHandler:
             logger.warning("Could not load calendar settings for guild %s", guild_id, exc_info=True)
             return None
 
-    async def _handle_calendar(self, interaction: discord.Interaction, kingdom: Optional[int] = None) -> None:
+    async def _handle_calendar(self, interaction: discord.Interaction, kingdom: int | None = None) -> None:
         guild_id = interaction_guild_id(interaction)
         # Acknowledge first: the settings lookup below may wait on the database.
         await interaction.response.defer(thinking=True, ephemeral=True)
@@ -767,7 +767,7 @@ class CalendarHandler:
             embeds=embeds, files=files, view=view, ephemeral=True, wait=True
         )
 
-    def _offers_pings(self, guild_id: Optional[int]) -> bool:
+    def _offers_pings(self, guild_id: int | None) -> bool:
         return self.ping_service is not None and guild_id is not None
 
     async def open_pings(self, interaction: discord.Interaction) -> None:
@@ -791,8 +791,8 @@ class CalendarHandler:
         """Raise ``CalendarError`` when the kingdom's calendar cannot be loaded."""
         await self.service.get_calendar(kingdom)
 
-    def next_post_time(self, now: Optional[datetime] = None) -> datetime:
-        now = (now or self.now()).astimezone(timezone.utc)
+    def next_post_time(self, now: datetime | None = None) -> datetime:
+        now = (now or self.now()).astimezone(UTC)
         today = datetime.combine(now.date(), DAILY_POST_TIME)
         return today if now < today else today + timedelta(days=1)
 
@@ -813,11 +813,11 @@ class CalendarHandler:
             return False, f"Could not post the calendar: {problem}"
         return True, f"Posted today's calendar in <#{channel_id}>."
 
-    async def post_due_digests(self, now: Optional[datetime] = None) -> int:
+    async def post_due_digests(self, now: datetime | None = None) -> int:
         """Post today's summary to every server that is due. Returns how many were posted."""
         if self._guild_configuration_service is None:
             return 0
-        now = (now or self.now()).astimezone(timezone.utc)
+        now = (now or self.now()).astimezone(UTC)
         if now.timetz() < DAILY_POST_TIME:
             return 0
         today = now.date()
@@ -836,7 +836,7 @@ class CalendarHandler:
                     posted += 1
         return posted
 
-    async def _post_digest(self, guild_id: int, channel_id: int, kingdom: int, now: datetime) -> Optional[str]:
+    async def _post_digest(self, guild_id: int, channel_id: int, kingdom: int, now: datetime) -> str | None:
         """Send the summary and record the day. Returns the problem, or None on success."""
         problem = await self._send_digest(guild_id, channel_id, kingdom, now)
         if problem is not None:
@@ -852,7 +852,7 @@ class CalendarHandler:
             logger.warning("Could not record the calendar post for guild %s", guild_id, exc_info=True)
         return None
 
-    async def _send_digest(self, guild_id: int, channel_id: int, kingdom: int, now: datetime) -> Optional[str]:
+    async def _send_digest(self, guild_id: int, channel_id: int, kingdom: int, now: datetime) -> str | None:
         try:
             calendar = await self.service.get_calendar(kingdom)
         except KingdomNotTrackedError:

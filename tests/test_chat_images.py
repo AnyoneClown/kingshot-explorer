@@ -1,7 +1,7 @@
 import asyncio
 import base64
 import io
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from types import SimpleNamespace
 
 import httpx
@@ -269,7 +269,7 @@ def test_pictures_are_sent_to_each_provider_in_its_own_format():
 
 def test_both_chat_services_send_the_pictures_with_the_question():
     shot = image("shot")
-    now = lambda: datetime(2026, 11, 27, 10, 5, tzinfo=timezone.utc)  # noqa: E731
+    now = lambda: datetime(2026, 11, 27, 10, 5, tzinfo=UTC)  # noqa: E731
 
     class ClaudeMessages:
         calls = []
@@ -355,7 +355,7 @@ def chat_message(content="", *, author="Alice", attachments=(), embeds=(), stick
         stickers=list(stickers),
         mentions=list(mentions),
         reference=reference,
-        created_at=datetime(2026, 11, 27, 10, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 11, 27, 10, 0, tzinfo=UTC),
     )
 
 

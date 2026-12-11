@@ -21,8 +21,9 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
-from typing import Any, Iterable, Optional
+from datetime import date, datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Iterable
 
 import aiohttp
 
@@ -114,10 +115,10 @@ class CalendarStatus:
     kind: str  # "kvk" or "transfer"
     phase: str
     phase_name: str
-    number: Optional[int] = None
+    number: int | None = None
     icon: str = ""
     # When the current phase ends (for "countdown": when the next one starts).
-    target: Optional[datetime] = None
+    target: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -126,8 +127,8 @@ class KingdomCalendar:
     fetched_at: datetime
     current_week: int
     events: tuple[CalendarEvent, ...] = ()
-    kvk: Optional[CalendarStatus] = None
-    transfer: Optional[CalendarStatus] = None
+    kvk: CalendarStatus | None = None
+    transfer: CalendarStatus | None = None
     # False when the week after the current one could not be loaded.
     includes_next_week: bool = True
 
@@ -135,7 +136,7 @@ class KingdomCalendar:
 # --------------------------------------------------------------------- parsing
 
 
-def _parse_time(value: Any) -> Optional[datetime]:
+def _parse_time(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -143,8 +144,8 @@ def _parse_time(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _exclusive_end(inclusive_end: datetime) -> datetime:
@@ -154,7 +155,7 @@ def _exclusive_end(inclusive_end: datetime) -> datetime:
     return inclusive_end
 
 
-def parse_event(raw: Any) -> Optional[CalendarEvent]:
+def parse_event(raw: Any) -> CalendarEvent | None:
     """Read one calendar entry; entries without a usable title or dates are skipped."""
     if not isinstance(raw, dict):
         return None
@@ -180,7 +181,7 @@ def parse_event(raw: Any) -> Optional[CalendarEvent]:
     )
 
 
-def parse_status(raw: Any, kind: str, timestamp: Optional[datetime]) -> Optional[CalendarStatus]:
+def parse_status(raw: Any, kind: str, timestamp: datetime | None) -> CalendarStatus | None:
     if not isinstance(raw, dict):
         return None
     phase = str(raw.get("phase") or "").strip().lower()
@@ -248,12 +249,12 @@ class KingshotCalendarService:
         self._cache: dict[int, _CacheEntry] = {}
         self._loading: dict[int, asyncio.Task] = {}
         self._limit = asyncio.Semaphore(max_concurrent_requests)
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._session: aiohttp.ClientSession | None = None
         self._icon_url = icon_url
         self._missing_icon_ttl_seconds = missing_icon_ttl_seconds
         self._max_cached_icons = max_cached_icons
         # key -> (stored at, PNG bytes, or None when the site has no such picture)
-        self._icons: dict[str, tuple[float, Optional[bytes]]] = {}
+        self._icons: dict[str, tuple[float, bytes | None]] = {}
 
     async def close(self) -> None:
         if self._session is not None:
@@ -306,7 +307,7 @@ class KingshotCalendarService:
         calendar = payload.get("calendar")
         if not isinstance(calendar, dict):
             raise CalendarUnavailableError("kingshot.net sent a calendar in an unknown format")
-        timestamp = _parse_time(payload.get("timestamp")) or datetime.now(timezone.utc)
+        timestamp = _parse_time(payload.get("timestamp")) or datetime.now(UTC)
         current_week = calendar.get("currentWeek")
         if not isinstance(current_week, int) or isinstance(current_week, bool):
             current_week = 1
@@ -347,7 +348,7 @@ class KingshotCalendarService:
             self._cache.pop(next(iter(self._cache)))
         self._cache[calendar.kingdom] = _CacheEntry(time.monotonic(), calendar)
 
-    async def _fetch(self, kingdom: int, week: Optional[int] = None) -> dict:
+    async def _fetch(self, kingdom: int, week: int | None = None) -> dict:
         params = {"kingdom": str(kingdom)}
         if week is not None:
             params["week"] = str(week)
@@ -361,7 +362,7 @@ class KingshotCalendarService:
                     if response.status != 200:
                         raise CalendarUnavailableError(f"kingshot.net answered with HTTP {response.status}")
                     data = await response.json(content_type=None)
-        except asyncio.TimeoutError as error:
+        except TimeoutError as error:
             # ClientTimeout(total=...) raises a bare TimeoutError, not an aiohttp.ClientError.
             raise CalendarUnavailableError("kingshot.net timed out") from error
         except aiohttp.ClientError as error:
@@ -389,7 +390,7 @@ class KingshotCalendarService:
         loaded = await asyncio.gather(*(self._get_event_icon(key) for key in wanted), return_exceptions=True)
         return {key: data for key, data in zip(wanted, loaded) if isinstance(data, bytes)}
 
-    async def _get_event_icon(self, key: str) -> Optional[bytes]:
+    async def _get_event_icon(self, key: str) -> bytes | None:
         cached = self._icons.get(key)
         if cached is not None:
             stored_at, data = cached
@@ -402,7 +403,7 @@ class KingshotCalendarService:
         self._icons[key] = (time.monotonic(), data)
         return data
 
-    async def _fetch_icon(self, key: str) -> Optional[bytes]:
+    async def _fetch_icon(self, key: str) -> bytes | None:
         try:
             async with self._limit:
                 if self._session is None:
@@ -415,7 +416,7 @@ class KingshotCalendarService:
                         data += chunk
                         if len(data) > MAX_ICON_BYTES:
                             return None
-        except (asyncio.TimeoutError, aiohttp.ClientError):
+        except (TimeoutError, aiohttp.ClientError):
             logger.debug("Could not download artwork for event %s", key, exc_info=True)
             return None
         return data if data.startswith(_PNG_SIGNATURE) else None
@@ -425,7 +426,7 @@ class KingshotCalendarService:
 
 
 def start_of_day(moment: datetime) -> datetime:
-    return moment.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return moment.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def start_of_week(moment: datetime) -> datetime:
@@ -434,7 +435,7 @@ def start_of_week(moment: datetime) -> datetime:
     return day - timedelta(days=day.weekday())
 
 
-def filter_categories(events: Iterable[CalendarEvent], categories: Optional[Iterable[str]]) -> list[CalendarEvent]:
+def filter_categories(events: Iterable[CalendarEvent], categories: Iterable[str] | None) -> list[CalendarEvent]:
     if categories is None:
         return list(events)
     allowed = set(categories)

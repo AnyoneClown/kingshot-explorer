@@ -2,7 +2,7 @@
 posted once per start, never after the start, and kept in step with the server's choice."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +26,7 @@ from services.kingshot_calendar_service import CalendarEvent, CalendarUnavailabl
 from tests.sqlite_helpers import SqliteDb
 
 GUILD, CHANNEL, OTHER_CHANNEL, ROLE = 10, 601, 602, 501
-NOW = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 NOON = NOW.replace(hour=12)
 TOMORROW = NOW + timedelta(days=1)
 
@@ -107,7 +107,7 @@ class World:
 
 
 def utc(value):
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 # --- what is planned ---------------------------------------------------------------------
@@ -341,14 +341,14 @@ def test_a_bear_trap_time_is_read_in_game_time_and_repeats_every_two_days():
     # NOW is 10:00 UTC: 19:30 is later today, 09:15 is tomorrow.
     assert parse_bear_trap_time("19:30", NOW) == NOW.replace(hour=19, minute=30)
     assert parse_bear_trap_time("9.15", NOW) == TOMORROW.replace(hour=9, minute=15)
-    assert parse_bear_trap_time("2026-12-11 08:00", NOW) == datetime(2026, 12, 11, 8, tzinfo=timezone.utc)
+    assert parse_bear_trap_time("2026-12-11 08:00", NOW) == datetime(2026, 12, 11, 8, tzinfo=UTC)
     for wrong in ("25:00", "tomorrow", "2027-06-01 10:00"):
         with pytest.raises(ValueError):
             parse_bear_trap_time(wrong, NOW)
-    trap = BearTrap(1, datetime(2026, 12, 1, 19, 30, tzinfo=timezone.utc))
-    assert trap.next_start(NOW) == datetime(2026, 12, 9, 19, 30, tzinfo=timezone.utc)
+    trap = BearTrap(1, datetime(2026, 12, 1, 19, 30, tzinfo=UTC))
+    assert trap.next_start(NOW) == datetime(2026, 12, 9, 19, 30, tzinfo=UTC)
     assert trap.openings(NOW, NOW + timedelta(days=4)) == [
-        datetime(2026, 12, 9, 19, 30, tzinfo=timezone.utc), datetime(2026, 12, 11, 19, 30, tzinfo=timezone.utc),
+        datetime(2026, 12, 9, 19, 30, tzinfo=UTC), datetime(2026, 12, 11, 19, 30, tzinfo=UTC),
     ]
 
 

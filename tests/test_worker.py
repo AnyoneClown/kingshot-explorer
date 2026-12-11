@@ -2,7 +2,7 @@
 bot reaches through Redis. Redis is fakeredis; Discord is never called."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -85,7 +85,7 @@ async def test_a_holder_that_cannot_reach_redis_for_its_whole_lease_stops():
 @pytest.mark.asyncio
 async def test_the_bot_answers_status_from_the_workers_report_until_it_expires():
     redis = fake_redis()
-    checked = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
+    checked = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
     health = SchedulerHealth(
         running=True, last_run_at=checked, last_success_at=checked, last_error="timeout", last_error_at=checked,
         failed_count=1, sent_count=12, missed_count=0,
@@ -120,7 +120,7 @@ async def test_status_reads_the_workers_report_once_before_it_answers():
     status.refresh_status = AsyncMock()
     handler = StatusHandler(
         SimpleNamespace(), SimpleNamespace(), event_handler=status, gift_code_handler=status, calendar_handler=status,
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
     )
 
     await handler._refresh_components()

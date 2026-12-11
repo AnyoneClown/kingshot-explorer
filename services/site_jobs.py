@@ -36,8 +36,9 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Awaitable, Callable
 
 from redis.exceptions import RedisError
 
@@ -141,7 +142,7 @@ class Job:
     pickup_timeout: timedelta = PICKUP_TIMEOUT
 
     @classmethod
-    def from_hash(cls, data: dict[str, str]) -> "Job":
+    def from_hash(cls, data: dict[str, str]) -> Job:
         return cls(
             id=int(data["id"]),
             kind=data.get("kind", ""),
@@ -183,11 +184,11 @@ def _moment(text: str | None) -> datetime | None:
     if not text:
         return None
     value = datetime.fromisoformat(text)
-    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def consumer_of(kind: str) -> str:
@@ -536,7 +537,7 @@ class SiteJobRunner:
             except JobFailed as refusal:
                 logger.info("Job %s (%s) for user %s failed: %s", job.id, job.kind, job.requested_by_user_id, refusal.code)
                 await self._queue.fail(job.id, refusal.code, refusal.message)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("Job %s (%s) ran longer than %s s", job.id, job.kind, timeout)
                 await self._queue.fail(job.id, TIMED_OUT)
             except Exception:

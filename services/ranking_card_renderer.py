@@ -10,7 +10,7 @@ CPU-bound and synchronous: callers on the event loop go through ``asyncio.to_thr
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from collections.abc import Sequence
 
 from services.card_drawing import (
     AMBER,
@@ -50,9 +50,9 @@ class RankedRow:
     """One line of a ranking. ``value`` drives the bar; ``text`` is what is printed."""
 
     name: str
-    value: Optional[float] = None
+    value: float | None = None
     text: str = ""
-    rank: Optional[int] = None
+    rank: int | None = None
     tag: str = ""
 
     @property
@@ -89,8 +89,8 @@ def render_leaderboard_card(
     *,
     note: str = "",
     accent: Color = BLUE,
-    scale: Optional[float] = None,
-    count: Optional[int | str] = None,
+    scale: float | None = None,
+    count: int | str | None = None,
 ) -> bytes:
     """A ranked list with a bar per row; the first three places get podium colors.
 
@@ -138,8 +138,8 @@ class VersusSection:
 
     title: str
     note: str = ""
-    rows_a: Optional[Sequence[RankedRow]] = None
-    rows_b: Optional[Sequence[RankedRow]] = None
+    rows_a: Sequence[RankedRow] | None = None
+    rows_b: Sequence[RankedRow] | None = None
 
     @property
     def row_count(self) -> int:
@@ -157,7 +157,7 @@ def _versus_column(
     width: float,
     title: str,
     color: Color,
-    rows: Optional[Sequence[RankedRow]],
+    rows: Sequence[RankedRow] | None,
     largest: float,
 ) -> None:
     card.text(left + PADDING, top + 14, title, get_font(10, 700), color)

@@ -11,10 +11,10 @@ from dataclasses import dataclass, field
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Iterable
+from collections.abc import Iterable
 from urllib.parse import urljoin, urlparse
 
-import requests
+import httpx
 
 
 DEFAULT_HEROES_INDEX = "https://www.kingshotguide.org/heroes"
@@ -25,8 +25,8 @@ USER_AGENT = "ds-translator-kingshot-parser/1.0"
 class Node:
     tag: str
     attrs: dict[str, str] = field(default_factory=dict)
-    parent: "Node | None" = None
-    children: list["Node | str"] = field(default_factory=list)
+    parent: Node | None = None
+    children: list[Node | str] = field(default_factory=list)
 
     def text(self) -> str:
         parts: list[str] = []
@@ -44,7 +44,7 @@ class Node:
     def classes(self) -> set[str]:
         return set((self.attrs.get("class") or "").split())
 
-    def descendants(self, tag: str | None = None) -> Iterable["Node"]:
+    def descendants(self, tag: str | None = None) -> Iterable[Node]:
         for child in self.children:
             if not isinstance(child, Node):
                 continue
@@ -52,14 +52,14 @@ class Node:
                 yield child
             yield from child.descendants(tag)
 
-    def direct_children(self, tag: str | None = None) -> list["Node"]:
+    def direct_children(self, tag: str | None = None) -> list[Node]:
         return [
             child
             for child in self.children
             if isinstance(child, Node) and (tag is None or child.tag == tag)
         ]
 
-    def first_descendant(self, tag: str, text: str | None = None) -> "Node | None":
+    def first_descendant(self, tag: str, text: str | None = None) -> Node | None:
         for node in self.descendants(tag):
             if text is None or node.text() == text:
                 return node
@@ -93,7 +93,7 @@ class TreeBuilder(HTMLParser):
 
 
 def fetch_url(url: str, timeout: int = 30) -> str:
-    response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+    response = httpx.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, follow_redirects=True)
     response.raise_for_status()
     return response.text
 

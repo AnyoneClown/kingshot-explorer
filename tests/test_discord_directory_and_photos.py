@@ -1,6 +1,6 @@
 """The bot saves server and channel names, avatars and in-game photos for the web site."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import httpx
@@ -23,7 +23,7 @@ from services.player_avatar_service import PlayerAvatarService
 from services.player_info_service import uploaded_photo
 from tests.sqlite_helpers import SqliteDb
 
-LONG_AGO = datetime(2026, 1, 1, tzinfo=timezone.utc)
+LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 HASH = "0123456789abcdef0123456789abcdef"
 PHOTO = "https://got-global-avatar.akamaized.net/avatar/2026/03/25/1qAkl0_1774421068.png"
 
@@ -116,7 +116,7 @@ async def test_avatars_are_saved_for_known_users_without_touching_last_seen():
 
     users = {row.id: row for row in await rows(db, User)}
     assert [users[key].avatar_hash for key in (1, 2, 3)] == [HASH, None, HASH]
-    assert {users[key].last_seen.replace(tzinfo=timezone.utc) for key in users} == {LONG_AGO}
+    assert {users[key].last_seen.replace(tzinfo=UTC) for key in users} == {LONG_AGO}
     assert sorted(users) == [1, 2, 3]
 
 
@@ -165,7 +165,7 @@ class FakeDataApi:
 @pytest.mark.asyncio
 async def test_the_photo_job_checks_unchecked_players_and_stops_when_the_service_struggles():
     db = SqliteDb()
-    recent = datetime.now(timezone.utc) - timedelta(days=1)
+    recent = datetime.now(UTC) - timedelta(days=1)
     async with db.session() as session:
         session.add(User(id=1, username="anna"))
         session.add_all(
@@ -193,7 +193,7 @@ async def test_the_photo_job_checks_unchecked_players_and_stops_when_the_service
     assert [players[key].avatar_url for key in "1234"] == [PHOTO, None, None, None]
     assert [players[key].avatar_checked_at is not None for key in "1234"] == [True, True, True, False]
     # A photo is not a change of the profile.
-    assert {players[key].updated_at.replace(tzinfo=timezone.utc) for key in "1234"} == {LONG_AGO}
+    assert {players[key].updated_at.replace(tzinfo=UTC) for key in "1234"} == {LONG_AGO}
 
 
 @pytest.mark.asyncio
@@ -306,8 +306,8 @@ async def test_the_photo_job_brings_the_folder_up_to_date(tmp_path):
         session.add(User(id=1, username="anna"))
         session.add_all(
             [
-                RegisteredPlayer(player_id="1", added_by_user_id=1, avatar_url=PHOTO, avatar_checked_at=datetime.now(timezone.utc)),
-                RegisteredPlayer(player_id="2", added_by_user_id=1, avatar_checked_at=datetime.now(timezone.utc)),
+                RegisteredPlayer(player_id="1", added_by_user_id=1, avatar_url=PHOTO, avatar_checked_at=datetime.now(UTC)),
+                RegisteredPlayer(player_id="2", added_by_user_id=1, avatar_checked_at=datetime.now(UTC)),
             ]
         )
     (tmp_path / "players" / "2").mkdir(parents=True)
@@ -323,7 +323,7 @@ async def test_the_photo_job_brings_the_folder_up_to_date(tmp_path):
 @pytest.mark.asyncio
 async def test_players_opened_on_the_site_are_checked_and_downloaded_first(tmp_path):
     db = SqliteDb()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     async with db.session() as session:
         session.add(User(id=1, username="anna"))
         session.add_all(
@@ -342,7 +342,7 @@ async def test_players_opened_on_the_site_are_checked_and_downloaded_first(tmp_p
     assert files(tmp_path) == [f"players/1/{photo_version(PHOTO)}.png"]
     players = {row.player_id: row for row in await rows(db, RegisteredPlayer)}
     assert players["1"].avatar_wanted_at is None and players["1"].avatar_url == PHOTO
-    assert players["1"].updated_at.replace(tzinfo=timezone.utc) == LONG_AGO
+    assert players["1"].updated_at.replace(tzinfo=UTC) == LONG_AGO
     assert players["2"].avatar_checked_at is None
 
 

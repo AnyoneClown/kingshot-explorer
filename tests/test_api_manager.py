@@ -2,7 +2,7 @@
 code again. Each address against every role and against another server's objects."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 import pytest_asyncio
@@ -51,7 +51,7 @@ from tests.test_api_servers import (  # noqa: F401  (db is the fixture the one h
 
 A_NEWS, A_VOICE, A_CATEGORY = 555000000000000011, 555000000000000012, 555000000000000013
 A_ROLE, A_BOT_ROLE, B_ROLE = 666000000000000001, 666000000000000002, 666000000000000003
-FUTURE = datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc)
+FUTURE = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
 # Reminders: two of A, one of A made before reminders recorded their server, one stopped, two of B.
 OF_A, LEGACY_A, STOPPED_A, OF_B, LEGACY_B = 1, 2, 3, 4, 5
 
@@ -536,7 +536,7 @@ async def ran_again(database, ago: timedelta | None, status="completed", server=
             delete(GiftCodeRerun).where(GiftCodeRerun.gift_code == "WINTER", GiftCodeRerun.guild_id == server)
         )
         if ago is not None:
-            session.add(GiftCodeRerun(gift_code="WINTER", guild_id=server, rerun_at=datetime.now(timezone.utc) - ago))
+            session.add(GiftCodeRerun(gift_code="WINTER", guild_id=server, rerun_at=datetime.now(UTC) - ago))
 
 
 @pytest.mark.asyncio
@@ -549,7 +549,7 @@ async def test_the_page_sees_when_a_code_may_be_run_again(site):
     # A server has one run an hour per code; owners never wait.
     await ran_again(site, timedelta(minutes=10))
     soon = RerunState.model_validate(await get(site, ALMA, f"/servers/{A}/codes/WINTER/rerun"))
-    wait = (soon.next_rerun_at - datetime.now(timezone.utc)).total_seconds()
+    wait = (soon.next_rerun_at - datetime.now(UTC)).total_seconds()
     assert soon.can_rerun is False and 49 * 60 < wait <= 50 * 60 and soon.last_rerun_at is not None
     owner = RerunState.model_validate(await get(site, OWNER, f"/servers/{A}/codes/WINTER/rerun"))
     assert (owner.can_rerun, owner.next_rerun_at) == (True, None) and owner.last_rerun_at is not None
@@ -582,7 +582,7 @@ async def test_one_servers_re_run_neither_holds_up_another_server_nor_is_shown_t
     # And B's own hour says nothing to A, whose wait is still its own.
     await ran_again(site, timedelta(minutes=1), server=B)
     mine = RerunState.model_validate(await get(site, ALMA, f"/servers/{A}/codes/WINTER/rerun"))
-    wait = (mine.next_rerun_at - datetime.now(timezone.utc)).total_seconds()
+    wait = (mine.next_rerun_at - datetime.now(UTC)).total_seconds()
     assert 49 * 60 < wait <= 50 * 60
     assert (await send(site, BELA, "POST", f"/servers/{B}/codes/WINTER/rerun")).status_code == 409
 
@@ -595,7 +595,7 @@ async def test_a_re_run_inside_the_hour_is_refused_at_once_except_to_an_owner(si
     assert refused.status_code == 409
     answer = refused.json()
     assert (answer["code"], answer["error"]) == ("too_soon", "This code was run again less than an hour ago.")
-    wait = (datetime.fromisoformat(answer["nextRerunAt"]) - datetime.now(timezone.utc)).total_seconds()
+    wait = (datetime.fromisoformat(answer["nextRerunAt"]) - datetime.now(UTC)).total_seconds()
     assert 49 * 60 < wait <= 50 * 60
     assert await jobs_of(site) == []
 

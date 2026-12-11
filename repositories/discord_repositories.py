@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timezone
-from typing import Any, Iterable, Iterator, Optional, Sequence, Set
+from datetime import date, datetime, UTC
+from typing import Any
+from collections.abc import Iterable, Iterator, Sequence
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,15 +52,15 @@ class UserRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def get_by_id(self, user_id: int) -> Optional[User]:
+    async def get_by_id(self, user_id: int) -> User | None:
         result = await self._session.execute(select(User).where(User.id == user_id))
         return result.scalar_one_or_none()
 
-    async def upsert(self, user_id: int, username: str, discriminator: Optional[str], display_name: Optional[str]) -> User:
+    async def upsert(self, user_id: int, username: str, discriminator: str | None, display_name: str | None) -> User:
         user = await self.get_by_id(user_id)
 
         if user:
-            user.last_seen = datetime.now(timezone.utc)
+            user.last_seen = datetime.now(UTC)
             user.username = username
             user.discriminator = discriminator
             if display_name:
@@ -102,10 +103,10 @@ class TranslationLogRepository:
         original_text: str,
         translated_text: str,
         target_language: str,
-        source_language: Optional[str] = None,
+        source_language: str | None = None,
         translation_type: str = "manual",
-        guild_id: Optional[int] = None,
-        channel_id: Optional[int] = None,
+        guild_id: int | None = None,
+        channel_id: int | None = None,
     ) -> TranslationLog:
         log = TranslationLog(
             user_id=user_id,
@@ -129,7 +130,7 @@ class GuildConfigurationRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def get(self, guild_id: int) -> Optional[GuildConfiguration]:
+    async def get(self, guild_id: int) -> GuildConfiguration | None:
         result = await self._session.execute(select(GuildConfiguration).where(GuildConfiguration.guild_id == guild_id))
         return result.scalar_one_or_none()
 
@@ -154,7 +155,7 @@ class GuildConfigurationRepository:
         await self._session.flush()
         return guild_config
 
-    async def move_update_news_marker(self, guild_id: int, seen_id: Optional[str], new_id: Optional[str]) -> bool:
+    async def move_update_news_marker(self, guild_id: int, seen_id: str | None, new_id: str | None) -> bool:
         """Set the guild's update-news marker to ``new_id`` if it still is ``seen_id``."""
         marker = GuildConfiguration.update_news_last_id
         result = await self._session.execute(
@@ -166,12 +167,12 @@ class GuildConfigurationRepository:
         return result.rowcount == 1
 
 
-def _set_avatar(player: RegisteredPlayer, avatar_url: Optional[str]) -> None:
+def _set_avatar(player: RegisteredPlayer, avatar_url: str | None) -> None:
     """Store a fresh look at the player's photo: a URL, ``""`` for none, ``None`` for not looked."""
     if avatar_url is None:
         return
     player.avatar_url = avatar_url[:512] or None
-    player.avatar_checked_at = datetime.now(timezone.utc)
+    player.avatar_checked_at = datetime.now(UTC)
 
 
 class RegisteredPlayerRepository:
@@ -180,11 +181,11 @@ class RegisteredPlayerRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def _get(self, player_id: str) -> Optional[RegisteredPlayer]:
+    async def _get(self, player_id: str) -> RegisteredPlayer | None:
         result = await self._session.execute(select(RegisteredPlayer).where(RegisteredPlayer.player_id == player_id))
         return result.scalar_one_or_none()
 
-    async def get_by_uid(self, player_uid: str) -> Optional[RegisteredPlayer]:
+    async def get_by_uid(self, player_uid: str) -> RegisteredPlayer | None:
         result = await self._session.execute(
             select(RegisteredPlayer).where(RegisteredPlayer.player_uid == player_uid)
         )
@@ -200,7 +201,7 @@ class RegisteredPlayerRepository:
         )
         return {str(player.player_uid): player for player in result.scalars().all() if player.player_uid}
 
-    async def _assign_uid_if_available(self, player: RegisteredPlayer, player_uid: Optional[str]) -> None:
+    async def _assign_uid_if_available(self, player: RegisteredPlayer, player_uid: str | None) -> None:
         if player_uid in (None, "", "0", 0):
             return
 
@@ -220,7 +221,7 @@ class RegisteredPlayerRepository:
     @staticmethod
     def _assign_uid_from_maps(
         player: RegisteredPlayer,
-        player_uid: Optional[str],
+        player_uid: str | None,
         uid_map: dict[str, RegisteredPlayer],
     ) -> None:
         if player_uid in (None, "", "0", 0):
@@ -244,13 +245,13 @@ class RegisteredPlayerRepository:
     def _apply_profile_updates(
         player: RegisteredPlayer,
         *,
-        player_name: Optional[str],
-        kingdom: Optional[str],
-        castle_level: Optional[str],
-        enabled: Optional[bool],
-        added_by_user_id: Optional[int],
+        player_name: str | None,
+        kingdom: str | None,
+        castle_level: str | None,
+        enabled: bool | None,
+        added_by_user_id: int | None,
         overwrite_owner: bool,
-        avatar_url: Optional[str] = None,
+        avatar_url: str | None = None,
     ) -> None:
         _set_avatar(player, avatar_url)
         if player_name:
@@ -267,15 +268,15 @@ class RegisteredPlayerRepository:
     async def upsert_profile(
         self,
         player_id: str,
-        player_uid: Optional[str] = None,
-        player_name: Optional[str] = None,
-        kingdom: Optional[str] = None,
-        castle_level: Optional[str] = None,
-        enabled: Optional[bool] = None,
-        added_by_user_id: Optional[int] = None,
+        player_uid: str | None = None,
+        player_name: str | None = None,
+        kingdom: str | None = None,
+        castle_level: str | None = None,
+        enabled: bool | None = None,
+        added_by_user_id: int | None = None,
         overwrite_owner: bool = False,
-        avatar_url: Optional[str] = None,
-    ) -> Optional[RegisteredPlayer]:
+        avatar_url: str | None = None,
+    ) -> RegisteredPlayer | None:
         player = await self._get(player_id)
         if player is None and player_uid not in (None, "", "0", 0):
             player = await self.get_by_uid(str(player_uid))
@@ -328,17 +329,17 @@ class RegisteredPlayerRepository:
         logger.info("Retrieved %s registered players (enabled_only=%s)", len(players), enabled_only)
         return list(players)
 
-    async def get(self, player_id: str) -> Optional[RegisteredPlayer]:
+    async def get(self, player_id: str) -> RegisteredPlayer | None:
         return await self._get(player_id)
 
     async def add_or_update(
         self,
         player_id: str,
         added_by_user_id: int,
-        player_uid: Optional[str] = None,
-        player_name: Optional[str] = None,
-        kingdom: Optional[str] = None,
-        castle_level: Optional[str] = None,
+        player_uid: str | None = None,
+        player_name: str | None = None,
+        kingdom: str | None = None,
+        castle_level: str | None = None,
         enabled: bool = True,
     ) -> RegisteredPlayer:
         player = await self.upsert_profile(
@@ -543,7 +544,7 @@ class RegisteredPlayerRepository:
             changed += int(result.rowcount or 0)
         return changed
 
-    async def set_guild_many(self, player_ids: Sequence[str], guild_id: Optional[int]) -> int:
+    async def set_guild_many(self, player_ids: Sequence[str], guild_id: int | None) -> int:
         """Move these profiles to a server (None: to no server); returns how many moved."""
         moved = 0
         for chunk in _chunks(_unique(str(player_id) for player_id in player_ids)):
@@ -583,7 +584,7 @@ class RegisteredPlayerRepository:
         logger.warning("Attempted to remove non-existent player %s", player_id)
         return False
 
-    async def toggle(self, player_id: str) -> Optional[bool]:
+    async def toggle(self, player_id: str) -> bool | None:
         player = await self._get(player_id)
         if not player:
             logger.warning("Attempted to toggle non-existent player %s", player_id)
@@ -597,11 +598,11 @@ class RegisteredPlayerRepository:
     async def sync_metadata(
         self,
         player_id: str,
-        player_uid: Optional[str] = None,
-        player_name: Optional[str] = None,
-        kingdom: Optional[str] = None,
-        castle_level: Optional[str] = None,
-        added_by_user_id: Optional[int] = None,
+        player_uid: str | None = None,
+        player_name: str | None = None,
+        kingdom: str | None = None,
+        castle_level: str | None = None,
+        added_by_user_id: int | None = None,
     ) -> bool:
         player = await self.upsert_profile(
             player_id=player_id,
@@ -703,11 +704,11 @@ class GiftCodeRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def get(self, code_id: int) -> Optional[GiftCode]:
+    async def get(self, code_id: int) -> GiftCode | None:
         result = await self._session.execute(select(GiftCode).where(GiftCode.id == code_id))
         return result.scalar_one_or_none()
 
-    async def get_by_code(self, code: str) -> Optional[GiftCode]:
+    async def get_by_code(self, code: str) -> GiftCode | None:
         result = await self._session.execute(select(GiftCode).where(GiftCode.code == code))
         return result.scalar_one_or_none()
 
@@ -716,7 +717,7 @@ class GiftCodeRepository:
         code_id: int,
         code: str,
         created_at_api: datetime,
-        expires_at: Optional[datetime] = None,
+        expires_at: datetime | None = None,
     ) -> tuple[bool, GiftCode]:
         """Track a code from the upstream list; new codes start ``pending`` auto-redemption."""
         # The code text identifies a code. The upstream list occasionally re-issues a
@@ -731,7 +732,7 @@ class GiftCodeRepository:
             # The ID belongs to another code already: store this one under a local ID
             # (negative, like member-submitted codes) instead of dropping it.
             logger.warning("Upstream gift code ID %s was reused for a new code %s", code_id, code)
-            code_id = -int(datetime.now(timezone.utc).timestamp() * 1000)
+            code_id = -int(datetime.now(UTC).timestamp() * 1000)
 
         new_code = GiftCode(
             id=code_id,
@@ -756,7 +757,7 @@ class GiftCodeRepository:
         existing_code = await self.get_by_code(code)
         if existing_code is not None:
             return False, existing_code
-        submitted_at = submitted_at or datetime.now(timezone.utc)
+        submitted_at = submitted_at or datetime.now(UTC)
         new_code = GiftCode(
             id=-int(submitted_at.timestamp() * 1000),
             code=code,
@@ -793,7 +794,7 @@ class GiftCodeRepository:
             .where(GiftCode.id == code_id)
             .values(
                 auto_redeem_status=AUTO_REDEEM_COMPLETED,
-                auto_redeem_completed_at=completed_at or datetime.now(timezone.utc),
+                auto_redeem_completed_at=completed_at or datetime.now(UTC),
             )
         )
         return bool(result.rowcount)
@@ -824,10 +825,10 @@ class GiftCodeRedemptionRepository:
         player_id: str,
         gift_code: str,
         success: bool,
-        response_message: Optional[str] = None,
-        error_code: Optional[str] = None,
-        guild_id: Optional[int] = None,
-        channel_id: Optional[int] = None,
+        response_message: str | None = None,
+        error_code: str | None = None,
+        guild_id: int | None = None,
+        channel_id: int | None = None,
     ) -> GiftCodeRedemption:
         log = GiftCodeRedemption(
             user_id=user_id,
@@ -913,7 +914,7 @@ class GiftCodeRedemptionRepository:
             rows.extend(result.all())
         return rows
 
-    async def redeemed_player_ids(self, gift_code: str) -> Set[str]:
+    async def redeemed_player_ids(self, gift_code: str) -> set[str]:
         result = await self._session.execute(
             select(GiftCodeRedemption.player_id)
             .where(GiftCodeRedemption.gift_code == gift_code)
@@ -977,7 +978,7 @@ class GiftCodeRerunRepository:
 
     async def mark(self, gift_code: str, guild_id: int, at: datetime | None = None) -> None:
         """Note that this server's manager ran the code again just now."""
-        at = at or datetime.now(timezone.utc)
+        at = at or datetime.now(UTC)
         result = await self._session.execute(
             select(GiftCodeRerun).where(GiftCodeRerun.gift_code == gift_code, GiftCodeRerun.guild_id == guild_id)
         )

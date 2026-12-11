@@ -3,9 +3,10 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from itertools import count
-from typing import Awaitable, Callable, Dict, List, Optional, TypeVar
+from typing import TypeVar
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy import and_, select, update
 
@@ -32,22 +33,22 @@ Feeder = Callable[[datetime], Awaitable[object]]
 class ScheduledEvent:
     """A Discord reminder; event_time is its trigger time, not the original event time."""
 
-    id: Optional[int]
+    id: int | None
     event_time: datetime
-    role_names: List[str]
+    role_names: list[str]
     message: str
-    repeat_every_days: Optional[int] = None
-    channel_id: Optional[int] = None
-    guild_id: Optional[int] = None
-    created_by_user_id: Optional[int] = None
-    last_sent_at: Optional[datetime] = None
-    last_error: Optional[str] = None
+    repeat_every_days: int | None = None
+    channel_id: int | None = None
+    guild_id: int | None = None
+    created_by_user_id: int | None = None
+    last_sent_at: datetime | None = None
+    last_error: str | None = None
     # Not posted at or after this moment: a calendar ping is useless once its event started.
-    expires_at: Optional[datetime] = None
+    expires_at: datetime | None = None
     # A ping the bot made from the server's calendar pings (``calendar_ping_service``).
     from_calendar: bool = False
     # What a calendar ping's post shows (JSON, ``calendar_ping_service.ping_details``).
-    calendar_details: Optional[str] = None
+    calendar_details: str | None = None
 
     @property
     def is_recurring(self) -> bool:
@@ -64,8 +65,8 @@ class DueReminders:
     they were overdue by more than the grace window; they must not be posted.
     """
 
-    due: List[ScheduledEvent] = field(default_factory=list)
-    missed: List[ScheduledEvent] = field(default_factory=list)
+    due: list[ScheduledEvent] = field(default_factory=list)
+    missed: list[ScheduledEvent] = field(default_factory=list)
 
 
 class IEventSchedulerService(ABC):
@@ -76,18 +77,18 @@ class IEventSchedulerService(ABC):
         self,
         channel_id: int,
         event_time: datetime,
-        role_names: List[str],
+        role_names: list[str],
         message: str,
-        repeat_every_days: Optional[int] = None,
+        repeat_every_days: int | None = None,
         *,
-        guild_id: Optional[int] = None,
-        created_by_user_id: Optional[int] = None,
+        guild_id: int | None = None,
+        created_by_user_id: int | None = None,
     ) -> bool:
         """Schedule a new event."""
         pass
 
     @abstractmethod
-    async def get_events_for_channel(self, channel_id: int) -> List[ScheduledEvent]:
+    async def get_events_for_channel(self, channel_id: int) -> list[ScheduledEvent]:
         """Get all events for a specific channel."""
         pass
 
@@ -102,7 +103,7 @@ class IEventSchedulerService(ABC):
         event: ScheduledEvent,
         *,
         delivered: bool,
-        error: Optional[str] = None,
+        error: str | None = None,
         retry: bool = False,
         deactivate: bool = False,
     ) -> bool:
@@ -121,9 +122,9 @@ class IEventSchedulerService(ABC):
         event_id: int,
         event_time: datetime,
         message: str,
-        repeat_every_days: Optional[int] = None,
+        repeat_every_days: int | None = None,
         *,
-        role_names: Optional[List[str]] = None,
+        role_names: list[str] | None = None,
     ) -> bool:
         """Update an active reminder without changing its ID; its targets change only when given."""
         pass
@@ -141,15 +142,15 @@ class EventSchedulerService(IEventSchedulerService):
 
     def __init__(
         self,
-        db_manager: Optional[DatabaseManager] = None,
-        now_provider: Optional[Callable[[], datetime]] = None,
+        db_manager: DatabaseManager | None = None,
+        now_provider: Callable[[], datetime] | None = None,
     ):
         """Initialize the event scheduler."""
         self._db_manager = db_manager
-        self._now_provider = now_provider or (lambda: datetime.now(timezone.utc))
-        self._scheduled_events: Dict[int, List[ScheduledEvent]] = {}
+        self._now_provider = now_provider or (lambda: datetime.now(UTC))
+        self._scheduled_events: dict[int, list[ScheduledEvent]] = {}
         self._event_ids = count(1)
-        self._feeders: List[Feeder] = []
+        self._feeders: list[Feeder] = []
         logger.info("EventSchedulerService initialized")
 
     def add_feeder(self, feeder: Feeder) -> None:
@@ -166,7 +167,7 @@ class EventSchedulerService(IEventSchedulerService):
             try:
                 # A slow source must not hold back the reminders that are due.
                 await asyncio.wait_for(feeder(now), timeout=FEED_TIMEOUT_SECONDS)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("A reminder feeder took longer than %ss; skipped this pass", FEED_TIMEOUT_SECONDS)
             except Exception:
                 logger.exception("A reminder feeder failed; the reminders already saved are still delivered")
@@ -183,12 +184,12 @@ class EventSchedulerService(IEventSchedulerService):
         self,
         channel_id: int,
         event_time: datetime,
-        role_names: List[str],
+        role_names: list[str],
         message: str,
-        repeat_every_days: Optional[int] = None,
+        repeat_every_days: int | None = None,
         *,
-        guild_id: Optional[int] = None,
-        created_by_user_id: Optional[int] = None,
+        guild_id: int | None = None,
+        created_by_user_id: int | None = None,
     ) -> bool:
         """
         Schedule a new event.
@@ -246,11 +247,11 @@ class EventSchedulerService(IEventSchedulerService):
         logger.info(f"Event scheduled for channel {channel_id} at {event_time}: {message[:50]}...")
         return True
 
-    async def get_events_for_channel(self, channel_id: int) -> List[ScheduledEvent]:
+    async def get_events_for_channel(self, channel_id: int) -> list[ScheduledEvent]:
         """Return the channel's active reminders ordered by their next trigger time."""
         if self._db_manager:
 
-            async def load(session) -> List[ScheduledEvent]:
+            async def load(session) -> list[ScheduledEvent]:
                 result = await session.execute(
                     select(ScheduledReminder)
                     .where(
@@ -347,7 +348,7 @@ class EventSchedulerService(IEventSchedulerService):
         event: ScheduledEvent,
         *,
         delivered: bool,
-        error: Optional[str] = None,
+        error: str | None = None,
         retry: bool = False,
         deactivate: bool = False,
     ) -> bool:
@@ -443,9 +444,9 @@ class EventSchedulerService(IEventSchedulerService):
         event_id: int,
         event_time: datetime,
         message: str,
-        repeat_every_days: Optional[int] = None,
+        repeat_every_days: int | None = None,
         *,
-        role_names: Optional[List[str]] = None,
+        role_names: list[str] | None = None,
     ) -> bool:
         """Update a channel's active reminder, preserving its identity.
 
@@ -488,11 +489,11 @@ class EventSchedulerService(IEventSchedulerService):
                 return True
         return False
 
-    def _cleanup_channel(self, channel_id: Optional[int]) -> None:
+    def _cleanup_channel(self, channel_id: int | None) -> None:
         if channel_id is not None and not self._scheduled_events.get(channel_id, True):
             del self._scheduled_events[channel_id]
 
-    def _valid_schedule(self, event_time: datetime, message: str, repeat_every_days: Optional[int]) -> bool:
+    def _valid_schedule(self, event_time: datetime, message: str, repeat_every_days: int | None) -> bool:
         return (
             event_time > self._now()
             and bool(message.strip())
@@ -582,5 +583,5 @@ class EventSchedulerService(IEventSchedulerService):
         """Return a timezone-aware UTC datetime."""
         now = value
         if now.tzinfo is None:
-            return now.replace(tzinfo=timezone.utc)
-        return now.astimezone(timezone.utc)
+            return now.replace(tzinfo=UTC)
+        return now.astimezone(UTC)

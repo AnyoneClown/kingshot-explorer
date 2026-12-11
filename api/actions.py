@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from sqlalchemy import or_, select, update
 
@@ -45,7 +45,7 @@ class ListLimits:
     max_players_per_server: int | None = 500
 
     @classmethod
-    def from_env(cls, env: dict[str, str]) -> "ListLimits":
+    def from_env(cls, env: dict[str, str]) -> ListLimits:
         def number(name: str, default: int) -> int:
             value = env.get(name, "").strip()
             return int(value) if value.isdigit() else default
@@ -173,7 +173,7 @@ async def want_player_photo(db, player_id: str) -> bool | None:
     Changes only ``avatar_wanted_at``: the bot reads it, checks the photo with the game's
     data service and downloads it; the site itself asks no one.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     async def change(session) -> bool | None:
         found = (

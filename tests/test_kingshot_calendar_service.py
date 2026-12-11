@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 
 import pytest
 
@@ -18,7 +18,7 @@ from services.kingshot_calendar_service import (
 
 
 def utc(day, hour=0, minute=0, month=11):
-    return datetime(2026, month, day, hour, minute, tzinfo=timezone.utc)
+    return datetime(2026, month, day, hour, minute, tzinfo=UTC)
 
 
 def raw_event(title, kind, start, end, *, main=False, confidence="confirmed", phase="event", precision="time"):

@@ -6,6 +6,14 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 
 
+def _id_set(raw: str, error: str) -> set[int]:
+    """Comma-separated Discord IDs; ``error`` is raised when one is not a number."""
+    try:
+        return {int(value.strip()) for value in raw.split(",") if value.strip()}
+    except ValueError:
+        raise ValueError(error) from None
+
+
 def _env_number(name: str, default, convert):
     """Read a numeric setting; an empty value means "use the default"."""
     raw = os.getenv(name)
@@ -163,48 +171,17 @@ class BotConfig:
             ]
             if value
         )
-        admin_user_ids = set()
-        if admin_users_str.strip():
-            try:
-                admin_user_ids = set(
-                    int(user_id.strip())
-                    for user_id in admin_users_str.split(",")
-                    if user_id.strip()
-                )
-            except ValueError:
-                raise ValueError(
-                    "ADMIN_USER_ID/ADMIN_USER_IDS must contain Discord user IDs (integers)"
-                )
-
-        # Parse banned players from environment variable (comma-separated user IDs)
-        banned_players_str = os.getenv("BANNED_PLAYERS", "")
-        banned_players = set()
-        if banned_players_str.strip():
-            try:
-                banned_players = set(
-                    int(user_id.strip())
-                    for user_id in banned_players_str.split(",")
-                    if user_id.strip()
-                )
-            except ValueError:
-                raise ValueError(
-                    "BANNED_PLAYERS must contain comma-separated user IDs (integers)"
-                )
-
-        # Parse auto redeem announcement channels from environment variable (comma-separated channel IDs)
-        auto_redeem_channels_str = os.getenv("AUTO_REDEEM_CHANNELS", "")
-        auto_redeem_channels = set()
-        if auto_redeem_channels_str.strip():
-            try:
-                auto_redeem_channels = set(
-                    int(channel_id.strip())
-                    for channel_id in auto_redeem_channels_str.split(",")
-                    if channel_id.strip()
-                )
-            except ValueError:
-                raise ValueError(
-                    "AUTO_REDEEM_CHANNELS must contain comma-separated channel IDs (integers)"
-                )
+        admin_user_ids = _id_set(
+            admin_users_str, "ADMIN_USER_ID/ADMIN_USER_IDS must contain Discord user IDs (integers)"
+        )
+        banned_players = _id_set(
+            os.getenv("BANNED_PLAYERS", ""), "BANNED_PLAYERS must contain comma-separated user IDs (integers)"
+        )
+        # Gift-code announcement channels for auto-redeem.
+        auto_redeem_channels = _id_set(
+            os.getenv("AUTO_REDEEM_CHANNELS", ""),
+            "AUTO_REDEEM_CHANNELS must contain comma-separated channel IDs (integers)",
+        )
 
         # Parse gift-code proxy URLs from GIFT_PROXY_URLS (comma-separated
         # ``http://user:pass@host:port`` values).

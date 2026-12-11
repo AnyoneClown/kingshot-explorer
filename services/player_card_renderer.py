@@ -35,7 +35,8 @@ import struct
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
+from collections.abc import Iterable, Sequence
 
 from services.card_theme import THEME
 from services.text_utils import positive_int
@@ -102,7 +103,7 @@ class _Canvas:
         self.pixels = bytearray(pixels) if pixels is not None else bytearray(width * height * 4)
 
     @classmethod
-    def from_image(cls, image: Image) -> "_Canvas":
+    def from_image(cls, image: Image) -> _Canvas:
         return cls(image.width, image.height, image.pixels)
 
     def freeze(self) -> Image:

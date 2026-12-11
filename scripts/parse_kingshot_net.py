@@ -31,7 +31,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 BASE_URL = "https://kingshot.net"
 USER_AGENT = "Mozilla/5.0 (compatible; kingshot-knowledge-parser/1.0)"
@@ -118,16 +118,16 @@ class Block:
 class MainContentParser(HTMLParser):
     """Collect headings, text blocks and tables (nested ones too) from the page's <main>."""
 
-    def __init__(self, tab_labels: Optional[list[str]] = None) -> None:
+    def __init__(self, tab_labels: list[str] | None = None) -> None:
         super().__init__(convert_charrefs=True)
         self._tab_labels = list(tab_labels or [])  # tab button texts, in the order of their panels
         self.blocks: list[Block] = []
         self._main_depth = 0
         self._skip_depth = 0
         self._buffer: list[str] = []
-        self._heading: Optional[int] = None
+        self._heading: int | None = None
         self._tables: list[dict[str, Any]] = []
-        self._title: Optional[list[Any]] = None  # [tag, exact value, used]
+        self._title: list[Any] | None = None  # [tag, exact value, used]
 
     def _flush_text(self) -> None:
         text = tidy("".join(self._buffer))
@@ -141,10 +141,10 @@ class MainContentParser(HTMLParser):
         else:
             self.blocks.append(Block("p", text=text))
 
-    def _cell(self) -> Optional[list[str]]:
+    def _cell(self) -> list[str] | None:
         return self._tables[-1]["cell"] if self._tables else None
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "main":
             self._main_depth += 1
             return
@@ -364,7 +364,7 @@ def describe_skill_levels(levels: list[dict[str, Any]]) -> str:
     return f"{text} ({details})"
 
 
-def parse_page(path: str, html: str) -> Optional[Page]:
+def parse_page(path: str, html: str) -> Page | None:
     tabs = [tidy(label) for label in re.findall(r'role="tab"[^>]*>([^<]+)<', html)]
     parser = MainContentParser(tab_labels=tabs)
     parser.feed(html)
@@ -464,8 +464,8 @@ def join_parts(parts: list[str], joiner: str) -> str:
 @dataclass
 class TableContext:
     page_name: str
-    bonus_name: Optional[str] = None  # alliance research tables call the stat just "Bonus"
-    note: Optional[str] = None
+    bonus_name: str | None = None  # alliance research tables call the stat just "Bonus"
+    note: str | None = None
     downsample: bool = False
 
 
@@ -517,7 +517,7 @@ def table_groups(block: Block, ctx: TableContext) -> tuple[str, list[tuple[str, 
 
 
 def table_chunks(prefix: str, title: str, block: Block, ctx: TableContext, meta: dict[str, Any],
-                 section_note: Optional[str] = None) -> list[tuple[str, dict]]:
+                 section_note: str | None = None) -> list[tuple[str, dict]]:
     chunks: list[tuple[str, dict]] = []
     key, groups = table_groups(block, ctx)
     note_text = (ctx.note if re.search(r"level|breakthrough", title, re.I) else None) or section_note
@@ -526,7 +526,7 @@ def table_chunks(prefix: str, title: str, block: Block, ctx: TableContext, meta:
         full_title = f"{title} — {group_label}" if group_label else title
         head_len = len(prefix) + len(full_title) + len(note) + 40
 
-        def emit(group: list[tuple[str, str]]) -> None:
+        def emit(group: list[tuple[str, str]], full_title: str = full_title) -> None:
             first, last = group[0][0], group[-1][0]
             span = f" ({first} to {last})" if first != last else (f" ({first})" if first else "")
             body = "; ".join(text for _, text in group)
@@ -549,9 +549,9 @@ def section_chunks(prefix: str, section: Section, ctx: TableContext, skills: dic
     meta = {"section": section.title}
     # Text under each sub-heading stays together (one skill = one part); a level-4 heading
     # carries its level-3 group: "Expedition — Dissolution".
-    groups: list[tuple[Optional[str], list[str], Optional[str]]] = [(None, [], None)]
-    current_h3: Optional[str] = None
-    current_sub: Optional[str] = None
+    groups: list[tuple[str | None, list[str], str | None]] = [(None, [], None)]
+    current_h3: str | None = None
+    current_sub: str | None = None
     has_table = any(item.kind == "table" for item in section.items)
     tables: list[tuple[str, Block]] = []
     items = section.items
@@ -659,7 +659,7 @@ def faq_chunks(prefix: str, faq: list[tuple[str, str]]) -> list[tuple[str, dict]
     return chunks
 
 
-def classify(path: str) -> Optional[tuple[str, str, str, bool, str]]:
+def classify(path: str) -> tuple[str, str, str, bool, str] | None:
     """Return (section key, entity_type, label, is_index, slug_tail) for a page path."""
     clean, _, query = path.partition("?")
     parts = clean.strip("/").split("/")
@@ -682,7 +682,7 @@ def classify(path: str) -> Optional[tuple[str, str, str, bool, str]]:
     return key, entity_type, label, is_index, tail
 
 
-def build_entity(page: Page) -> Optional[dict[str, Any]]:
+def build_entity(page: Page) -> dict[str, Any] | None:
     info = classify(page.path)
     if not info:
         return None

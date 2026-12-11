@@ -2,7 +2,7 @@ import asyncio
 import hashlib
 import time
 import urllib.parse
-from typing import Any, Dict, Optional
+from typing import Any
 
 import aiohttp
 
@@ -23,10 +23,10 @@ class KingshotAPIClient:
     """Client for original Kingshot gift code and player API."""
 
     def __init__(self, *, proxy_url: str | None = None):
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._session: aiohttp.ClientSession | None = None
         self._proxy_url = proxy_url
         self._request_slot_lock = asyncio.Lock()
-        self._last_request_started_at: Optional[float] = None
+        self._last_request_started_at: float | None = None
 
     @property
     def proxy_url(self) -> str | None:
@@ -54,7 +54,7 @@ class KingshotAPIClient:
             await self._session.close()
             self._session = None
 
-    def _sign(self, params: Dict[str, str]) -> str:
+    def _sign(self, params: dict[str, str]) -> str:
         """Sign parameters using MD5 and SALT."""
         sorted_keys = sorted(params.keys())
         query_string = "&".join(f"{k}={params[k]}" for k in sorted_keys)
@@ -75,7 +75,7 @@ class KingshotAPIClient:
 
             self._last_request_started_at = now
 
-    async def _request(self, path: str, params: Dict[str, str]) -> Dict[str, Any]:
+    async def _request(self, path: str, params: dict[str, str]) -> dict[str, Any]:
         """Make a signed POST request to the API."""
         params_with_sign = params.copy()
         params_with_sign["sign"] = self._sign(params)
@@ -135,14 +135,14 @@ class KingshotAPIClient:
                     ) from e
         except ValueError:
             raise
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             raise ValueError(f"HTTP request failed: {e or type(e).__name__}") from e
         except Exception as e:
             raise ValueError(f"Unexpected request error: {e}") from e
 
     async def redeem_code(
         self, player_id: str, kingdom_id: str, gift_code: str
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Redeem a gift code using the current kingdom-aware API payload."""
         timestamp = str(int(time.time()))
         params = {
