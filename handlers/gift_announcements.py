@@ -15,7 +15,7 @@ from typing import Any, Sequence
 import discord
 
 from handlers.setup_prompts import bot_can_attach
-from handlers.ui import EmbedColors
+from handlers.ui import EmbedColors, site_view
 from services import gift_card_renderer
 from services.card_drawing import AMBER, BLUE, GOOD, MUTED
 from services.gift_redemption_service import (
@@ -378,11 +378,13 @@ class GiftAnnouncementsMixin:
                 return []
             return [discord.File(BytesIO(card), filename=gift_card_renderer.CARD_FILENAME)]
 
+        # Under every summary: the site, where anyone can sign up for the codes.
+        view = site_view("Get codes for any account", "/me/players")
         posted = await self._load_announcements(gift_code)
         previous = posted.get(channel_id)
         if previous is not None:
             try:
-                await previous.edit(embed=embed, attachments=attachments())
+                await previous.edit(embed=embed, attachments=attachments(), view=view)
                 return "updated"
             except discord.HTTPException:
                 # The first summary was deleted (or cannot be edited any more): post the
@@ -391,7 +393,9 @@ class GiftAnnouncementsMixin:
         if update_only:
             return "skipped"
         files = attachments()
-        message = await (channel.send(embed=embed, files=files) if files else channel.send(embed=embed))
+        message = await (
+            channel.send(embed=embed, files=files, view=view) if files else channel.send(embed=embed, view=view)
+        )
         posted[channel_id] = message
         message_id = getattr(message, "id", None)
         saver = getattr(self._gift_code_service, "save_announcement", None)

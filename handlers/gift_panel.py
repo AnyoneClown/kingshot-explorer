@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import discord
 
-from handlers.ui import EmbedColors, send_ui_error
+from handlers.ui import EmbedColors, send_ui_error, site_button
 
 PANEL_ADD_ID = "giftpanel:add"
 PANEL_MINE_ID = "giftpanel:mine"
@@ -32,6 +32,8 @@ def build_panel_embed(max_self_registered: int) -> discord.Embed:
         "**Active codes** — codes that work right now, ready to copy.",
         "**Submit a code** — found a code the bot has not posted yet? Send it here; "
         "if it works, everyone on the list gets it.",
+        "**Web site** — the same on the web, and friends who are not in this server can "
+        "add their own accounts there to get every code too.",
     ]
     embed = discord.Embed(title="🎁 Gift codes", description="\n".join(lines), color=EmbedColors.SUCCESS)
     embed.set_footer(text="Your Governor ID is in the game: tap your avatar, the ID is under your name.")
@@ -86,6 +88,8 @@ class GiftPanelView(discord.ui.View):
     def __init__(self, handler):
         super().__init__(timeout=None)
         self._handler = handler
+        # A link needs no custom_id: it survives restarts like the buttons above it.
+        self.add_item(site_button("Web site", "/me/players"))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return not await self._handler._reject_banned(interaction)

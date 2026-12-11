@@ -533,8 +533,10 @@ async def test_gift_panel_is_posted_by_managers_and_claims_an_unset_channel(db):
     assert panel["embed"].title == "🎁 Gift codes" and "up to 2 accounts" in panel["embed"].description
     assert isinstance(panel["view"], GiftPanelView) and panel["view"].is_persistent()
     assert [item.label for item in panel["view"].children] == [
-        "Add my ID", "My accounts", "Active codes", "Submit a code",
+        "Add my ID", "My accounts", "Active codes", "Submit a code", "Web site",
     ]
+    # The last is a link to the site's "My accounts", where anyone can add accounts.
+    assert panel["view"].children[-1].url.endswith("/me/players")
     assert updates == [(GUILD, {"gift_code_channel_id": 789})]
     assert "announcements will be posted in <#789>" in manager.followup.sent[0]["embed"].description
 

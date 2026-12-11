@@ -15,7 +15,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from handlers.permissions import AccessPolicy
-from handlers.ui import EmbedColors
+from handlers.ui import EmbedColors, site_url
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +157,15 @@ class HelpHandler:
                 ),
                 inline=False,
             )
+        embed.add_field(
+            name="🖥️ Web site",
+            value=(
+                f"{site_url()} — sign in with Discord. Your server's gift-code list, every code's results, "
+                "KvK, rankings and the calendar. Anyone, in a server with the bot or not, can add their own "
+                "game accounts there and get every gift code."
+            ),
+            inline=False,
+        )
         embed.set_footer(text=KINGDOM_HINT)
         return embed
 

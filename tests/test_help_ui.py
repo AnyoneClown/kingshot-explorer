@@ -71,7 +71,7 @@ def test_help_lists_only_registered_commands_and_keeps_manager_commands_for_mana
     handler = HelpHandler(make_bot(), {1})
     shown = fields(handler.build_embed(in_guild=True, is_manager=True))
     # Nothing of a feature that is not registered, and no empty section.
-    assert set(shown) == {"🔎 Players and kingdoms", "ℹ️ Bot"}
+    assert set(shown) == {"🔎 Players and kingdoms", "ℹ️ Bot", "🖥️ Web site"}
     assert "`/player`" in shown["🔎 Players and kingdoms"] and "`/kvk`" in shown["🔎 Players and kingdoms"]
     assert "scout" not in shown["🔎 Players and kingdoms"]
 
@@ -205,3 +205,15 @@ async def test_panel_edit_falls_back_to_bot_token_after_interaction_token_expire
     message.flags.ephemeral = True
     with pytest.raises(discord.HTTPException):
         await edit_panel_message(message, view=None)
+
+
+@pytest.mark.asyncio  # a discord View needs a running loop
+async def test_the_site_address_comes_from_the_sites_setting_or_defaults_to_the_live_site(monkeypatch):
+    from handlers.ui import site_url, site_view
+
+    monkeypatch.delenv("WEB_PUBLIC_URL", raising=False)
+    assert site_url("/me/players") == "https://kingshot.anyoneclown.com/me/players"
+    monkeypatch.setenv("WEB_PUBLIC_URL", "http://localhost:8100/")
+    assert site_url() == "http://localhost:8100"
+    (button,) = site_view("Get codes", "/me/players").children
+    assert (button.label, button.url) == ("Get codes", "http://localhost:8100/me/players")
