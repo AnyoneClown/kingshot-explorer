@@ -235,7 +235,8 @@ class TranslatorBot:
 
         # Initialize database
         logger.info("Initializing database...")
-        self.db_manager = init_db(config.database_url)
+        # Its connections stay open between commands (start_keep_warm in on_ready).
+        self.db_manager = init_db(config.database_url, keep_warm=True)
         logger.info("Database manager initialized")
 
         # Setup Discord bot
@@ -577,6 +578,8 @@ class TranslatorBot:
 
         @self.bot.event
         async def on_ready():
+            # Once (again on a reconnect it does nothing): keep the database connections open.
+            self.db_manager.start_keep_warm()
             guilds_summary = ", ".join(
                 f"{guild.name}({guild.id})" for guild in self.bot.guilds
             )
