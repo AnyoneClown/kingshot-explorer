@@ -24,6 +24,34 @@ export interface Me {
   isOwner: boolean; // a bot operator: every address answers them, in every server
   servers: ServerRef[]; // may be empty
   limits: Limits;
+  publicSignup: PublicSignup;
+}
+
+/** The public sign-up as it is for the visitor: accounts added without a server (docs/web.md). */
+export interface PublicSignup {
+  open: boolean; // new accounts may be added without a server
+  redeem: boolean; // codes are redeemed for such accounts
+  maxAccounts: number; // per person, counted over every account they added anywhere
+  minAccountDays: number; // the Discord account's age
+  minCastleLevel: number; // the lowest Town Center level of a game account
+  owned: number; // accounts the visitor added, anywhere
+  accountAllowedFrom: string; // when their Discord account is old enough
+  canAdd: boolean; // open, old enough and with room (always for an owner)
+}
+
+/** The owners' page of the public sign-up. */
+export interface PublicSignupSettings {
+  open: boolean;
+  redeem: boolean;
+  updatedAt: string | null;
+  updatedById: string | null;
+  updatedByName: string | null;
+  maxAccounts: number;
+  minAccountDays: number;
+  minCastleLevel: number;
+  accounts: number; // the public accounts
+  enabled: number; // of them switched on
+  people: number; // who added them
 }
 
 export interface DayCount {
@@ -115,6 +143,7 @@ export interface PlayerRow {
   updatedAt: string;
   serverId: string | null; // the server the account belongs to; null: none
   serverName: string | null;
+  public: boolean; // added through the public sign-up, and still without a server
   mine: boolean; // the visitor added it
   canManage: boolean; // the visitor may switch and remove it
   // Who added the account: for the server's managers and for owners; null for a member.
@@ -210,7 +239,7 @@ export interface PlayerList {
   total: number;
   kingdoms: { kingdom: string; players: number }[];
   // Accounts per server (id null: of no server): only in the owner's list of everything.
-  servers: { id: string | null; name: string | null; players: number }[];
+  servers: { id: string | null; name: string | null; players: number }[]; // id null: no server; "public": the public sign-up
   // Only in a server's list: the server and the visitor's role in it at this request.
   server: ServerRef | null;
 }
@@ -303,6 +332,8 @@ export interface AddPlayersResult {
   overLimit: string[]; // over the visitor's own limit
   overServerLimit: string[];
   notFound: string[]; // the game knows no such player
+  castleTooLow?: string[]; // public sign-up: the Town Center is below minCastleLevel
+  minCastleLevel?: number | null;
   unchecked: string[]; // the game's lookup did not answer
   invalid: string[]; // not a number
   ignored: string[]; // more than one request takes

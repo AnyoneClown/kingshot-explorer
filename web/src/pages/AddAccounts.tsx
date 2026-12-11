@@ -3,13 +3,13 @@
 // …/jobs/{id} every two seconds until it is done or failed (docs/web.md, "Adding accounts").
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
-import type { AddPlayersResult, JobView, ServerOverview } from "../types";
+import type { AddPlayersResult, JobView, PublicSignup, ServerOverview } from "../types";
 import { ApiError, access, send, useJob } from "../api";
 import { Button, Modal, Spinner, TextArea, useToast } from "../components/ui";
-import { num, plural } from "../format";
+import { date, num, plural } from "../format";
 import { t } from "../i18n";
 import { tooManyJobs, whyJobFailed } from "../jobs";
-import { useScope } from "../me";
+import { useMe, useScope } from "../me";
 
 /** The bot takes this many IDs of one request (services/player_enrollment_service.py). */
 const AT_A_TIME = 50;
@@ -20,8 +20,10 @@ const LONGEST_ID = 32;
 const accounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
 
 interface Props {
-  /** Start of the server's API addresses: "/servers/<id>". */
+  /** Start of the API addresses: "/servers/<id>" for a server's list, "/me" for the public sign-up. */
   api: string;
+  /** Adding without a server, through the public sign-up (`api` is "/me"): its rules and state. */
+  publicSignup?: PublicSignup;
   open: boolean;
   onOpen: () => void;
   onClose: () => void;
@@ -56,7 +58,74 @@ const OWN_FAILURES: Record<string, string> = {
   ),
   not_member: t("Discord says you are not in this server any more, so nothing was added.", "За даними Discord вас уже немає на цьому сервері, тож нічого не додано."),
   not_found: t("The bot is not in this server any more, so nothing was added.", "Бота вже немає на цьому сервері, тож нічого не додано."),
+  signup_closed: t(
+    "The bot's owners have closed the sign-up without a server for now, so nothing was added. Try again later.",
+    "Власники бота поки що закрили реєстрацію без сервера, тож нічого не додано. Спробуйте пізніше.",
+  ),
+  account_too_new: t(
+    "Your Discord account is too new to add accounts without a server, so nothing was added.",
+    "Ваш Discord-акаунт ще надто новий, щоб додавати акаунти без сервера, тож нічого не додано.",
+  ),
 };
+
+/**
+ * Why the visitor can't add an account without a server now, in words; undefined when they can.
+ * The server decides; this only says it before the form is sent.
+ */
+function publicBlock(signup: PublicSignup, owner: boolean): string | undefined {
+  if (owner) return undefined;
+  if (!signup.open) {
+    return t(
+      "The bot's owners have closed the sign-up without a server for now. Accounts already added keep getting codes. To add one now, join a Discord server that has the bot and add it there.",
+      "Власники бота поки що закрили реєстрацію без сервера. Уже додані акаунти й далі отримують коди. Щоб додати акаунт зараз, приєднайтеся до Discord-сервера з ботом і додайте його там.",
+    );
+  }
+  if (new Date(signup.accountAllowedFrom).getTime() > Date.now()) {
+    return t(
+      `To keep out throwaway accounts, a Discord account must be at least ${signup.minAccountDays} days old to sign up. Yours can from ${date(signup.accountAllowedFrom)}.`,
+      `Щоб відсіяти одноразові акаунти, Discord-акаунт для реєстрації має бути щонайменше ${signup.minAccountDays} днів. Ваш зможе з ${date(signup.accountAllowedFrom)}.`,
+    );
+  }
+  if (signup.owned >= signup.maxAccounts) {
+    return t(
+      `You have added ${accounts(signup.owned)}, and one person may add ${num(signup.maxAccounts)}, counted with those added in servers. Remove one you no longer need to add another.`,
+      `Ви додали ${accounts(signup.owned)}, а одна людина може додати ${num(signup.maxAccounts)}, разом із доданими на серверах. Щоб додати інший, вилучіть непотрібний.`,
+    );
+  }
+  return undefined;
+}
+
+/** On "My accounts": the public sign-up's rules, or why it is not open to this visitor. */
+export function PublicSignupNote() {
+  const me = useMe();
+  const signup = me.publicSignup;
+  if (me.isOwner) return null;
+  const blocked = publicBlock(signup, false);
+  return (
+    <>
+      {!signup.redeem && (
+        <p className="form-notice warn">
+          {t(
+            "The bot's owners have paused the codes for accounts added without a server. They stay on the list and get codes again once it is back on.",
+            "Власники бота призупинили коди для акаунтів, доданих без сервера. Вони лишаються у списку й знову отримуватимуть коди, щойно це ввімкнуть.",
+          )}
+        </p>
+      )}
+      {blocked && (signup.open || signup.owned > 0) ? (
+        <p className="form-notice">{blocked}</p>
+      ) : (
+        signup.open && (
+          <p className="form-notice">
+            {t(
+              `You have added ${num(signup.owned)} of ${num(signup.maxAccounts)}. The bot takes accounts with a Town Center of level ${num(signup.minCastleLevel)} or higher.`,
+              `Ви додали ${num(signup.owned)} з ${num(signup.maxAccounts)}. Бот приймає акаунти з ратушею рівня ${num(signup.minCastleLevel)} і вище.`,
+            )}
+          </p>
+        )
+      )}
+    </>
+  );
+}
 
 const whyFailed = (job: JobView<AddPlayersResult>): string => whyJobFailed(job, OWN_FAILURES);
 
@@ -68,6 +137,7 @@ function summary(result: AddPlayersResult): string {
     result.overLimit.length +
     result.overServerLimit.length +
     result.notFound.length +
+    (result.castleTooLow?.length ?? 0) +
     result.unchecked.length +
     result.invalid.length +
     result.ignored.length;
@@ -77,8 +147,9 @@ function summary(result: AddPlayersResult): string {
   return rest > 0 ? `${added} ${t(`${num(rest)} were not added.`, `Не додано: ${num(rest)}.`)}` : added;
 }
 
-export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, onRunning }: Props) {
+export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview, onChanged, onRunning }: Props) {
   const scope = useScope();
+  const me = useMe();
   const toast = useToast();
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -130,6 +201,9 @@ export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, o
         const tooMany = tooManyJobs(problem);
         if (tooMany) {
           setRefusal(tooMany);
+        } else if (publicSignup && problem instanceof ApiError && problem.status === 403) {
+          // Closed meanwhile, or the Discord account is too new: the server says which.
+          setRefusal(publicBlock({ ...publicSignup, open: problem.code !== "signup_closed" }, false) ?? problem.message);
         } else if (problem instanceof ApiError && (problem.status === 404 || problem.status === 403)) {
           setRefusal(t("You can't add accounts to this server any more.", "Ви більше не можете додавати акаунти на цей сервер."));
         } else {
@@ -156,7 +230,8 @@ export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, o
   const limits = overview?.limits;
   const ownRoom = member && limits && overview ? Math.max(0, limits.maxOwned - overview.totals.myOwned) : null;
   const serverRoom = scope.role !== "owner" && limits && overview && limits.serverLimit !== null ? Math.max(0, limits.serverLimit - overview.totals.limitUsed) : null;
-  const cannot = member && limits?.maxOwned === 0;
+  const blocked = publicSignup ? publicBlock(publicSignup, me.isOwner) : undefined;
+  const cannot = publicSignup ? Boolean(blocked) : member && limits?.maxOwned === 0;
 
   let body: ReactNode;
   let footer: ReactNode;
@@ -166,10 +241,11 @@ export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, o
       <div className="form">
         {cannot ? (
           <p className="form-notice warn">
-            {t(
-              "On this bot members can't add accounts themselves. Ask a manager of your server to add yours.",
-              "На цьому боті учасники не можуть самі додавати акаунти. Попросіть менеджера свого сервера додати ваш.",
-            )}
+            {blocked ??
+              t(
+                "On this bot members can't add accounts themselves. Ask a manager of your server to add yours.",
+                "На цьому боті учасники не можуть самі додавати акаунти. Попросіть менеджера свого сервера додати ваш.",
+              )}
           </p>
         ) : (
           <>
@@ -200,6 +276,14 @@ export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, o
                 {t(
                   `The bot takes ${AT_A_TIME} IDs at a time: the first ${AT_A_TIME} are added now, and the dialog will offer the rest after.`,
                   `Бот бере по ${AT_A_TIME} ID за раз: перші ${AT_A_TIME} буде додано зараз, решту діалог запропонує після цього.`,
+                )}
+              </p>
+            )}
+            {publicSignup && !me.isOwner && (
+              <p className="form-notice">
+                {t(
+                  `You can add ${num(Math.max(0, publicSignup.maxAccounts - publicSignup.owned))} more. The bot takes accounts with a Town Center of level ${num(publicSignup.minCastleLevel)} or higher; it checks each one in the game.`,
+                  `Ви можете додати ще ${num(Math.max(0, publicSignup.maxAccounts - publicSignup.owned))}. Бот приймає акаунти з ратушею рівня ${num(publicSignup.minCastleLevel)} і вище; кожен він перевіряє в грі.`,
                 )}
               </p>
             )}
@@ -276,7 +360,7 @@ export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, o
   } else if (job?.status === "done" && job.result) {
     const result = job.result;
     const retry = [...result.unchecked, ...result.ignored];
-    body = <Result result={result} />;
+    body = <Result result={result} isPublic={Boolean(publicSignup)} />;
     footer = (
       <>
         {retry.length > 0 ? (
@@ -317,14 +401,24 @@ export function AddAccounts({ api, open, onOpen, onClose, overview, onChanged, o
   }
 
   return (
-    <Modal open={open} wide title={t("Add accounts to this server's list", "Додати акаунти до списку цього сервера")} onClose={() => !sending && close()} footer={footer}>
+    <Modal
+      open={open}
+      wide
+      title={
+        publicSignup
+          ? t("Add your KingShot accounts", "Додати свої акаунти KingShot")
+          : t("Add accounts to this server's list", "Додати акаунти до списку цього сервера")
+      }
+      onClose={() => !sending && close()}
+      footer={footer}
+    >
       {body}
     </Modal>
   );
 }
 
 /** What became of each ID: every one the visitor sent is in exactly one group. */
-function Result({ result }: { result: AddPlayersResult }) {
+function Result({ result, isPublic }: { result: AddPlayersResult; isPublic: boolean }) {
   const scope = useScope();
   if (result.selfRegistrationOff) {
     return (
@@ -364,14 +458,17 @@ function Result({ result }: { result: AddPlayersResult }) {
       )}
       <Group
         ids={result.alreadyHere}
-        title={t("Already on this server's list", "Уже у списку цього сервера")}
+        title={isPublic ? t("Already among your accounts", "Уже серед ваших акаунтів") : t("Already on this server's list", "Уже у списку цього сервера")}
         note={t("Nothing to do: the bot redeems codes for them if they are switched on.", "Нічого робити не треба: бот активує для них коди, якщо їх увімкнено.")}
       />
       <Group
         tone="warn"
         ids={result.alreadyElsewhere}
         title={t("Already on another list", "Уже в іншому списку")}
-        note={t(
+        note={isPublic ? t(
+          "Someone else already added this account to the bot's list, so codes are redeemed for it all the same. Nothing more is shown about it.",
+          "Хтось інший уже додав цей акаунт до списку бота, тож коди для нього активуються й так. Більше про нього нічого не показано.",
+        ) : t(
           "An account can be on one list only, and this one was added from another Discord server or before lists belonged to servers. Codes are redeemed for it all the same. If it should be on this server's list, whoever added it can remove it there and add it here, or the bot's owner can move it.",
           "Акаунт може бути лише в одному списку, а цей додано з іншого Discord-сервера або до того, як списки стали належати серверам. Коди для нього активуються так само. Якщо він має бути у списку цього сервера, той, хто його додав, може вилучити його там і додати тут, або власник бота може його перенести.",
         )}
@@ -381,7 +478,12 @@ function Result({ result }: { result: AddPlayersResult }) {
         ids={result.overLimit}
         title={t("Over your limit", "Понад ваш ліміт")}
         note={
-          result.maxOwned !== null
+          result.maxOwned !== null && isPublic
+            ? t(
+                `One person may add ${accounts(result.maxOwned)}, counted with those added in servers. Remove one you no longer need to add another.`,
+                `Одна людина може додати ${accounts(result.maxOwned)}, разом із доданими на серверах. Щоб додати інший, вилучіть непотрібний.`,
+              )
+            : result.maxOwned !== null
             ? t(
                 `A member may add ${accounts(result.maxOwned)}, counted over all servers. Remove one you no longer need, or ask a manager of this server to add these.`,
                 `Учасник може додати ${accounts(result.maxOwned)}, разом на всіх серверах. Вилучіть непотрібний або попросіть менеджера цього сервера додати ці.`,
@@ -401,6 +503,15 @@ function Result({ result }: { result: AddPlayersResult }) {
               )
             : undefined
         }
+      />
+      <Group
+        tone="warn"
+        ids={result.castleTooLow ?? []}
+        title={t("Town Center too low", "Замала ратуша")}
+        note={t(
+          `The bot takes accounts with a Town Center of level ${num(result.minCastleLevel ?? 0)} or higher. Add this one once it gets there.`,
+          `Бот приймає акаунти з ратушею рівня ${num(result.minCastleLevel ?? 0)} і вище. Додайте цей, щойно він його досягне.`,
+        )}
       />
       <Group
         tone="bad"

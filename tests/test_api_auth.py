@@ -14,7 +14,8 @@ from api.access import Access
 from api.actions import ListLimits
 from api.app import RateLimiter, create_app
 from api.auth import AuthSettings, DiscordAuth, SignInFailed
-from db.models import DiscordGuild, DiscordMember, User
+from db.models import DiscordGuild, DiscordMember, RegisteredPlayer, User
+from services import public_signup
 from tests.sqlite_helpers import SqliteDb
 
 SITE = "https://kingshot.anyoneclown.com"
@@ -273,10 +274,14 @@ async def test_the_whole_sign_in_through_the_site():
     for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", f"Max-Age={30 * 86400}"):
         assert flag in session
     assert "Domain" not in session
-    assert who.json() == {
+    me = who.json()
+    public = me.pop("publicSignup")
+    assert me == {
         "id": str(OWNER), "name": "Owner", "avatar": None, "isOwner": True, "servers": [],
         "limits": {"maxOwned": 3, "serverLimit": 500},
     }
+    # An owner may always add accounts without a server.
+    assert (public["open"], public["redeem"], public["canAdd"], public["owned"]) == (True, True, True, 0)
     assert after.status_code == 401
 
 
@@ -377,7 +382,7 @@ async def sign_in(db, identity):
 
 
 @pytest.mark.asyncio
-async def test_only_members_of_a_server_the_bot_is_in_can_sign_in_and_owners_always_can():
+async def test_with_the_sign_up_closed_only_members_of_a_server_the_bot_is_in_can_sign_in_and_owners_always_can():
     db = SqliteDb()
     member = {"id": str(MEMBER), "username": "member", "global_name": "Member Name"}
     async with db.session() as session:
@@ -386,9 +391,23 @@ async def test_only_members_of_a_server_the_bot_is_in_can_sign_in_and_owners_alw
         session.add(DiscordGuild(guild_id=SERVER, name="Kingdom 830", bot_present=True))
         session.add(DiscordGuild(guild_id=LEFT_SERVER, name="Left", bot_present=False))
         session.add(DiscordMember(guild_id=LEFT_SERVER, user_id=MEMBER, is_manager=True))
+        await public_signup.save_state(session, user_id=OWNER, open=False)
 
     landing, who = await sign_in(db, member)
-    assert (landing, who.status_code) == ("/?signin=no_server", 401)
+    assert (landing, who.status_code) == ("/?signin=signup_closed", 401)
+
+    # While the sign-up is open, anyone may sign in to add their own accounts.
+    async with db.session() as session:
+        await public_signup.save_state(session, user_id=OWNER, open=True)
+    landing, who = await sign_in(db, member)
+    assert (landing, who.status_code, who.json()["servers"]) == ("/", 200, [])
+
+    # After it closes, someone who added an account that way still signs in to see it.
+    async with db.session() as session:
+        await public_signup.save_state(session, user_id=OWNER, open=False)
+        session.add(RegisteredPlayer(player_id="77", enabled=True, added_by_user_id=MEMBER, public_signup=True))
+    landing, who = await sign_in(db, member)
+    assert (landing, who.status_code, who.json()["publicSignup"]["canAdd"]) == ("/", 200, False)
 
     async with db.session() as session:
         session.add(DiscordMember(guild_id=SERVER, user_id=MEMBER, is_manager=False))

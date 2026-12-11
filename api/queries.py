@@ -20,7 +20,7 @@ import json
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import BigInteger, Date, String, case, false, func, null, or_, select, true, union
+from sqlalchemy import BigInteger, Date, String, and_, case, false, func, null, or_, select, true, union
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
@@ -282,6 +282,10 @@ def _in_view(view: View) -> list:
     return conditions
 
 
+# An account of the public sign-up that no owner has given to a server since.
+_PUBLIC = and_(RegisteredPlayer.public_signup.is_(True), RegisteredPlayer.added_in_guild_id.is_(None))
+
+
 def _player_select(view: View):
     mine = func.coalesce(RegisteredPlayer.added_by_user_id == view.user_id, false())
     if view.is_owner:
@@ -306,6 +310,7 @@ def _player_select(view: View):
             RegisteredPlayer.avatar_url,
             RegisteredPlayer.added_in_guild_id.label("server_id"),
             DiscordGuild.name.label("server_name"),
+            _PUBLIC.label("public"),
             mine.label("mine"),
             can_manage.label("can_manage"),
             (RegisteredPlayer.added_by_user_id if shown else null().cast(BigInteger)).label("added_by_id"),
@@ -326,8 +331,10 @@ PLAYER_SORTS = {
     "kingdom": (RegisteredPlayer.kingdom.asc().nulls_last(), _PLAYER_NAME_ORDER),
     "updated": (RegisteredPlayer.updated_at.desc(),),
 }
-# The owner's filter for accounts that belong to no server.
+# The owner's filters for accounts that belong to no server: added before servers were
+# recorded, and added through the public sign-up (services/public_signup.py).
 NO_SERVER = "none"
+PUBLIC = "public"
 
 
 async def list_players(
@@ -365,7 +372,9 @@ async def list_players(
         conditions.append(RegisteredPlayer.added_by_user_id == view.user_id)
     if view.is_owner and view.guild_id is None:
         if server == NO_SERVER:
-            conditions.append(RegisteredPlayer.added_in_guild_id.is_(None))
+            conditions.append(and_(RegisteredPlayer.added_in_guild_id.is_(None), ~_PUBLIC))
+        elif server == PUBLIC:
+            conditions.append(_PUBLIC)
         elif parse_id(server) is not None:
             conditions.append(RegisteredPlayer.added_in_guild_id == parse_id(server))
 
@@ -391,11 +400,12 @@ async def list_players(
     ]
     if view.is_owner and not _scoped(view):
         players_in_server = func.count().label("players")
+        public = _PUBLIC.label("public")
         reads.append(
             _execute(
-                select(RegisteredPlayer.added_in_guild_id.label("id"), DiscordGuild.name, players_in_server)
+                select(RegisteredPlayer.added_in_guild_id.label("id"), DiscordGuild.name, public, players_in_server)
                 .outerjoin(DiscordGuild, DiscordGuild.guild_id == RegisteredPlayer.added_in_guild_id)
-                .group_by(RegisteredPlayer.added_in_guild_id, DiscordGuild.name)
+                .group_by(RegisteredPlayer.added_in_guild_id, DiscordGuild.name, public)
                 .order_by(players_in_server.desc())
             )
         )
@@ -404,7 +414,11 @@ async def list_players(
         rows=_rows(PlayerRow, rows),
         total=total.scalar_one(),
         kingdoms=_rows(KingdomCount, kingdoms),
-        servers=_rows(ServerCount, by_server[0]) if by_server else [],
+        servers=[
+            ServerCount(id=PUBLIC if row.public else row.id, name=row.name, players=row.players) for row in by_server[0]
+        ]
+        if by_server
+        else [],
     )
 
 
@@ -1020,6 +1034,35 @@ async def get_server_overview(
         by_day,
         recent_codes,
     )
+
+
+async def count_owned(session, user_id: int) -> int:
+    """Every account one person added, in any server or none: what the per-person limits count."""
+    found = await session.execute(
+        select(func.count()).select_from(RegisteredPlayer).where(RegisteredPlayer.added_by_user_id == user_id)
+    )
+    return int(found.scalar_one())
+
+
+async def public_signup_counts(session) -> tuple[int, int, int]:
+    """The public sign-up's accounts: (all, switched on, people who added them)."""
+    row = (
+        await session.execute(
+            select(
+                func.count(),
+                func.count().filter(RegisteredPlayer.enabled.is_(True)),
+                func.count(func.distinct(RegisteredPlayer.added_by_user_id)),
+            ).where(_PUBLIC)
+        )
+    ).one()
+    return int(row[0]), int(row[1] or 0), int(row[2] or 0)
+
+
+async def user_name(session, user_id: int) -> str | None:
+    """A Discord account's name as the bot or the site recorded it."""
+    return (
+        await session.execute(select(func.coalesce(User.display_name, User.username)).where(User.id == user_id))
+    ).scalar_one_or_none()
 
 
 async def is_present_server(session, guild_id: int) -> bool:

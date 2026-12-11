@@ -46,6 +46,8 @@ logger = logging.getLogger(__name__)
 # The job kinds. What each does is in ``handlers/site_jobs.py`` (the bot) and
 # ``worker.py`` (the worker); the site only names them.
 ADD_PLAYERS = "players.add"
+# The public sign-up: someone adds their own accounts without a server (services/public_signup.py).
+ADD_PUBLIC_PLAYERS = "players.add_public"
 CATCH_UP_CODES = "codes.catch_up"
 UPDATE_SETTINGS = "settings.update"
 SAVE_REMINDER = "reminders.save"

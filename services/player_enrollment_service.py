@@ -1,8 +1,9 @@
 """Adding accounts to the gift-code list by Governor ID.
 
-One implementation for the two places a person does it: **Add my ID** in Discord
+One implementation for the places a person does it: **Add my ID** in Discord
 (``handlers/gift_roster.py``) and the web site, whose request the bot runs as a job
-(``handlers/site_jobs.py``). Both get the same limits and the same answer.
+(``handlers/site_jobs.py``): in a server, or without one through the public sign-up
+(``services/public_signup.py``). All get the same limits and the same answer.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Any, Iterable, Optional
 
 from services.player_info_service import PlayerLookupUnavailable, uploaded_photo
 from services.player_registry_service import RegistrationOutcome
+from services.public_signup import PublicSignupRules
 from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
@@ -36,6 +38,8 @@ class Enrollment:
     over_server_limit: list[str] = field(default_factory=list)
     # The game knows no such player.
     not_found: list[str] = field(default_factory=list)
+    # Public sign-up only: the account's Town Center is below the rule's level.
+    castle_too_low: list[str] = field(default_factory=list)
     # The lookup service did not answer: try these again later.
     unchecked: list[str] = field(default_factory=list)
     # Not a number, and more IDs than one request takes.
@@ -83,15 +87,21 @@ async def add_players_by_id(
     registry: Any,
     player_info_service: Any,
     user_id: int,
-    guild_id: int,
+    guild_id: int | None,
     is_manager: bool,
     max_self_registered: int,
+    public: PublicSignupRules | None = None,
 ) -> Enrollment:
     """Look the Governor IDs up in the game and add them to ``guild_id``'s list.
 
     A member may own ``max_self_registered`` accounts (0: members cannot add any); a
     manager has no personal limit. The server's own limit holds for both. The caller
     makes sure ``user_id`` has a ``users`` row first (the new accounts point at it).
+
+    With ``public`` (and no ``guild_id``) the accounts are added through the public
+    sign-up: without a server, within ``public.max_accounts`` per person (an owner, passed
+    as ``is_manager``, has none), and only with a Town Center of ``public.min_castle_level``
+    or more. "Already here" then means already among the person's own accounts.
     """
     raw = split_governor_ids(raw_ids)
     result = Enrollment(empty=not raw)
@@ -102,6 +112,9 @@ async def add_players_by_id(
     result.ignored = candidates[MAX_IDS_PER_REQUEST:]
     candidates = candidates[:MAX_IDS_PER_REQUEST]
 
+    if public is not None:
+        guild_id = None
+        max_self_registered = public.max_accounts
     max_owned = None if is_manager else max_self_registered
     result.max_owned = max_owned
     if max_owned == 0:
@@ -114,17 +127,28 @@ async def add_players_by_id(
     owned = await registry.count_owned(user_id) if max_owned is not None else 0
     capacity = len(candidates) if max_owned is None else max(0, max_owned - owned)
     server_room = await registry.server_room(user_id, guild_id)
-    here = {
-        player_id for player_id, entry in existing.items() if getattr(entry, "added_in_guild_id", None) == guild_id
-    }
+    if public is not None:
+        here = {
+            player_id for player_id, entry in existing.items() if getattr(entry, "added_by_user_id", None) == user_id
+        }
+    else:
+        here = {
+            player_id for player_id, entry in existing.items() if getattr(entry, "added_in_guild_id", None) == guild_id
+        }
     new_ids = [player_id for player_id in candidates if player_id not in existing]
-    to_lookup, over_limit = new_ids[:capacity], new_ids[capacity:]
+    # The public sign-up refuses some accounts only after their lookup (a low Town Center),
+    # so it looks IDs up until the person's room is filled rather than taking the first few.
+    fill_room = public is not None and max_owned is not None
+    to_lookup, over_limit = (new_ids, []) if fill_room else (new_ids[:capacity], new_ids[capacity:])
     over_server_limit: list[str] = []
     if server_room is not None:
         to_lookup, over_server_limit = to_lookup[:server_room], to_lookup[server_room:]
 
     profiles: list[dict[str, Any]] = []
     for index, player_id in enumerate(to_lookup):
+        if fill_room and len(profiles) >= capacity:
+            over_limit = to_lookup[index:]
+            break
         try:
             player_info = await player_info_service.get_player_info(player_id)
         except PlayerLookupUnavailable as error:
@@ -134,12 +158,20 @@ async def add_players_by_id(
         if player_info is None:
             result.not_found.append(player_id)
             continue
-        profiles.append(profile_from_lookup(player_id, player_info))
+        profile = profile_from_lookup(player_id, player_info)
+        if public is not None and not is_manager and not public.castle_level_ok(profile.get("castle_level")):
+            result.castle_too_low.append(player_id)
+            continue
+        profiles.append(profile)
 
     outcome = RegistrationOutcome()
     if profiles:
         outcome = await registry.register_players(
-            profiles, added_by_user_id=user_id, added_in_guild_id=guild_id, max_owned=max_owned
+            profiles,
+            added_by_user_id=user_id,
+            added_in_guild_id=guild_id,
+            max_owned=max_owned,
+            public_signup=public is not None,
         )
     # An account listed between the check above and the transaction is in the outcome.
     here.update(getattr(outcome, "already_here", ()))

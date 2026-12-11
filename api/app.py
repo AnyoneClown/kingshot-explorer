@@ -55,6 +55,9 @@ from api.schemas import (
     PlayerDetail,
     PlayerList,
     PlayerRow,
+    PublicSignup,
+    PublicSignupChange,
+    PublicSignupSettings,
     Queued,
     RedemptionList,
     ReminderEdit,
@@ -88,10 +91,13 @@ from services.calendar_ping_service import (
 from services.leaderboard_service import BOARDS, BOARDS_BY_TYPE, DEFAULT_BOARD
 from services.picture_store import PLAYERS, SERVERS, USERS
 from services.player_registry_service import PlayerRegistryService
+from services import public_signup
+from services.public_signup import PublicSignupRules
 from services.reminder_rules import ReminderProblem, check_reminder, split_when
 from services.server_roles import MEMBER, OWNER
 from services.server_settings import SETTING_FIELDS, plan_settings_change
 from services.site_jobs import (
+    ADD_PUBLIC_PLAYERS,
     CANCEL_REMINDER,
     GAME_REFRESH,
     IMPORT_ALLIANCE,
@@ -440,10 +446,15 @@ router = APIRouter(prefix="/api", dependencies=[Depends(signed_in)])
 async def me(request: Request):
     user = signed_in(request)
     servers = await request.app.state.access.servers(request.app.state.db, user)
-    try:
-        avatar_hash = await _read(request, lambda session: queries.user_avatar_hash(session, user.id))
-    except HTTPException:
-        avatar_hash = None  # no picture, or the bot has not met them yet
+
+    async def load(session):
+        return (
+            await queries.user_avatar_hash(session, user.id),
+            await public_signup.read_state(session),
+            await queries.count_owned(session, user.id),
+        )
+
+    avatar_hash, state, owned = await _read(request, load)
     return Me(
         id=user.id,
         name=user.name,
@@ -451,7 +462,60 @@ async def me(request: Request):
         is_owner=user.is_owner,
         servers=[_server_ref(server) for server in servers],
         limits=_limits(request),
+        public_signup=_public_signup(request, user, state, owned),
     )
+
+
+def _public_signup(request: Request, user: SiteUser, state, owned: int) -> PublicSignup:
+    """The public sign-up as it is for this visitor; an owner is held to none of its rules."""
+    rules: PublicSignupRules = request.app.state.public_rules
+    can_add = user.is_owner or (
+        state.open and rules.account_old_enough(user.id) and owned < rules.max_accounts
+    )
+    return PublicSignup(
+        open=state.open,
+        redeem=state.redeem,
+        max_accounts=rules.max_accounts,
+        min_account_days=rules.min_account_days,
+        min_castle_level=rules.min_castle_level,
+        owned=owned,
+        account_allowed_from=rules.account_allowed_from(user.id),
+        can_add=can_add,
+    )
+
+
+@router.post("/me/players", response_model=JobView, status_code=202)
+async def add_my_players(body: AddPlayers, request: Request):
+    """Add the visitor's own Governor IDs without a server: the public sign-up
+    (services/public_signup.py). The bot looks them up in the game, as for a server."""
+    user = signed_in(request)
+    rules: PublicSignupRules = request.app.state.public_rules
+    if not user.is_owner:
+        state = await _read(request, public_signup.read_state)
+        if not state.open:
+            return _refused("The public sign-up is closed right now. Try again later.", "signup_closed", 403)
+        if not rules.account_old_enough(user.id):
+            return _refused(
+                f"Your Discord account must be at least {rules.min_account_days} days old to sign up.",
+                "account_too_new",
+                403,
+                allowedFrom=rules.account_allowed_from(user.id).isoformat(),
+            )
+    try:
+        job = await actions.ask_bot(_jobs(request), ADD_PUBLIC_PLAYERS, user, None, {"playerIds": list(dict.fromkeys(body.player_ids))})
+    except JobRefused as refusal:
+        return _not_queued(refusal)
+    return _job_view(job)
+
+
+@router.get("/me/jobs/{job_id}", response_model=JobView)
+async def my_job(job_id: str, request: Request):
+    """A request of the visitor's own that belongs to no server (the public sign-up's)."""
+    user = signed_in(request)
+    job = _found(await _jobs(request).get(_id(job_id)))
+    if job.guild_id is not None or job.kind != ADD_PUBLIC_PLAYERS or job.requested_by_user_id != user.id:
+        raise HTTPException(status_code=404, detail="Not found")
+    return _job_view(job)
 
 
 @router.get("/me/players", response_model=PlayerList)
@@ -1129,12 +1193,63 @@ async def overview(request: Request):
     return await _read(request, lambda session: queries.get_overview(session, view))
 
 
+@owner_router.get("/public-signup", response_model=PublicSignupSettings)
+async def public_signup_settings(request: Request):
+    """The public sign-up: the two switches, the rules and its accounts."""
+    rules: PublicSignupRules = request.app.state.public_rules
+
+    async def load(session):
+        state = await public_signup.read_state(session)
+        counts = await queries.public_signup_counts(session)
+        name = await queries.user_name(session, state.updated_by_user_id) if state.updated_by_user_id else None
+        return state, counts, name
+
+    state, (accounts, enabled, people), name = await _read(request, load)
+    return PublicSignupSettings(
+        open=state.open,
+        redeem=state.redeem,
+        updated_at=state.updated_at,
+        updated_by_id=state.updated_by_user_id,
+        updated_by_name=name,
+        max_accounts=rules.max_accounts,
+        min_account_days=rules.min_account_days,
+        min_castle_level=rules.min_castle_level,
+        accounts=accounts,
+        enabled=enabled,
+        people=people,
+    )
+
+
+@owner_router.put("/public-signup", response_model=PublicSignupSettings)
+async def change_public_signup(body: PublicSignupChange, request: Request):
+    """Open or close the public sign-up, and switch the codes of its accounts on or off.
+
+    The bot and the worker read the switches on every use: the next code run, and the next
+    request to add an account, follow them. Switching codes on asks for the codes active now.
+    """
+    owner = owner_only(request)
+
+    async def save(session):
+        return await public_signup.save_state(session, user_id=owner.id, open=body.open, redeem=body.redeem)
+
+    changed = await request.app.state.db.run_in_transaction(save)
+    if changed:
+        logger.info(
+            "Site: owner %s (%s) set the public sign-up: %s",
+            owner.id, owner.name, ", ".join(f"{key}={'on' if getattr(body, key.rsplit('.', 1)[-1]) else 'off'}" for key in changed),
+        )
+    if public_signup.REDEEM_KEY in changed and body.redeem:
+        await _catch_up(request, owner)
+    return await public_signup_settings(request)
+
+
 @owner_router.get("/players", response_model=PlayerList)
 async def players(
     request: Request, q: str = "", kingdom: str = "", state: str = "", sort: str = "created",
     server: str = "", limit: int = 50, offset: int = 0,
 ):
-    """Every account. ``server`` narrows it to one server's (its id) or to those of none (``none``)."""
+    """Every account. ``server`` narrows it to one server's (its id), to those added before
+    servers were recorded (``none``) or to the public sign-up's (``public``)."""
     return await _players(request, _owner_view(request), q, kingdom, state, sort, limit, offset, server=server)
 
 
@@ -1287,6 +1402,7 @@ def create_app(
     access: Access | None = None,
     limits: actions.ListLimits | None = None,
     jobs: SiteJobQueue | None = None,
+    public_rules: PublicSignupRules | None = None,
 ) -> FastAPI:
     """Build the application.
 
@@ -1330,6 +1446,8 @@ def create_app(
     limiter = limiter or RateLimiter()
     access = app.state.access = access or Access()
     app.state.limits = limits or actions.ListLimits.from_env(dict(os.environ))
+    # The public sign-up's rules; the bot reads the same variables (services/public_signup.py).
+    app.state.public_rules = public_rules or PublicSignupRules.from_env(os.environ)
     # Made on first use: the database may be opened only when the application starts.
     app.state.jobs = jobs
     # The Redis client behind ``jobs`` when the application made it (REDIS_URL).
@@ -1463,14 +1581,20 @@ def create_app(
         except SignInFailed as failure:
             # The page explains the code in words (web/src/components/SignIn.tsx).
             return back_to_site(f"/?signin={failure}")
-        # The site is for the people of the servers the bot is in: an owner, or a member of
-        # at least one of them. Asked afresh, not from what was remembered a moment ago.
+        # The site is for the people of the servers the bot is in (an owner, or a member of
+        # at least one of them) and, while the public sign-up is open, for anyone else who
+        # comes to add their own accounts. Someone who added accounts that way keeps signing
+        # in to see them after it closes. Asked afresh, not from what was remembered.
         access.forget(user.id)
         try:
             servers = await access.servers(request.app.state.db, user)
             if not servers and not user.is_owner:
-                logger.info("Sign-in refused, in no server with the bot: %s (%s)", user.id, user.name)
-                return back_to_site("/?signin=no_server")
+                async with request.app.state.db.read_session() as session:
+                    state = await public_signup.read_state(session)
+                    owned = await queries.count_owned(session, user.id) if not state.open else 0
+                if not state.open and owned == 0:
+                    logger.info("Sign-in refused, in no server with the bot and the sign-up is closed: %s (%s)", user.id, user.name)
+                    return back_to_site("/?signin=signup_closed")
             # Before anything they do on the site can point at their row in ``users``.
             await actions.remember_user(request.app.state.db, user)
         except SQLAlchemyError as error:

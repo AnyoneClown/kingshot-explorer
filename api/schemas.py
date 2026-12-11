@@ -81,6 +81,25 @@ class Limits(ApiModel):
     server_limit: int | None
 
 
+class PublicSignup(ApiModel):
+    """The public sign-up as it is for this visitor (``services/public_signup.py``)."""
+
+    # New accounts may be added without a server, and codes are redeemed for them.
+    open: bool
+    redeem: bool
+    # The rules: accounts per person (counted over every account they added), the age of
+    # the Discord account in days, and the lowest Town Center level of a game account.
+    max_accounts: int
+    min_account_days: int
+    min_castle_level: int
+    # Accounts the visitor added, anywhere; when their Discord account is old enough.
+    owned: int
+    account_allowed_from: Timestamp
+    # Whether this visitor may add an account without a server now: the sign-up is open,
+    # their Discord account is old enough and they have room. Always true for an owner.
+    can_add: bool
+
+
 class Me(ApiModel):
     id: str
     name: str
@@ -90,6 +109,31 @@ class Me(ApiModel):
     # The servers the bot is in and the visitor is in (for an owner: all the bot is in).
     servers: list[ServerRef]
     limits: Limits
+    public_signup: PublicSignup
+
+
+class PublicSignupSettings(ApiModel):
+    """The owners' page of the public sign-up: its switches and its accounts."""
+
+    open: bool
+    redeem: bool
+    updated_at: Timestamp | None = None
+    updated_by_id: str | None = None
+    updated_by_name: str | None = None
+    max_accounts: int
+    min_account_days: int
+    min_castle_level: int
+    # The public accounts: all, switched on, and how many people added them.
+    accounts: int
+    enabled: int
+    people: int
+
+
+class PublicSignupChange(ApiModel):
+    """Switches to change; one left out stays as it is."""
+
+    open: bool | None = None
+    redeem: bool | None = None
 
 
 class DayCount(ApiModel):
@@ -176,6 +220,8 @@ class PlayerRow(ApiModel):
     # The server the account belongs to (it was added from it); null: none.
     server_id: str | None = None
     server_name: str | None = None
+    # Added through the public sign-up, and still without a server.
+    public: bool = False
     # The visitor added this account.
     mine: bool = False
     # The visitor may switch it on and off and remove it.
@@ -333,7 +379,7 @@ class KingdomCount(ApiModel):
 
 
 class ServerCount(ApiModel):
-    # null: the accounts that belong to no server.
+    # null: the accounts that belong to no server; "public": the public sign-up's.
     id: str | None
     name: str | None = None
     players: int
@@ -521,6 +567,9 @@ class AddPlayersResult(ApiModel):
     over_server_limit: list[str]
     # The game knows no such player.
     not_found: list[str]
+    # Public sign-up: the Town Center is below ``min_castle_level`` (null in a server).
+    castle_too_low: list[str] = []
+    min_castle_level: int | None = None
     # The game's lookup did not answer: try these again later.
     unchecked: list[str]
     # Not a number, and more IDs than one request takes.
@@ -542,7 +591,8 @@ class JobView(ApiModel):
     status: Literal["pending", "running", "done", "failed"]
     # While a long job runs: how far it is (``alliances.import``: JobProgress); else null.
     progress: dict[str, Any] | None = None
-    # When done: an object whose shape depends on ``kind`` (``players.add``: AddPlayersResult,
+    # When done: an object whose shape depends on ``kind`` (``players.add`` and
+    # ``players.add_public``: AddPlayersResult,
     # ``settings.update``: SettingsResult, ``reminders.save``: ReminderResult,
     # ``reminders.cancel``: ReminderCancelled, ``alliances.list``: AllianceList,
     # ``alliances.import``: AllianceImportResult, ``codes.rerun``: RerunResult).

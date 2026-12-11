@@ -14,6 +14,7 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     String,
     Text,
+    false,
     func,
     true,
 )
@@ -137,6 +138,10 @@ class RegisteredPlayer(Base):
     # bot recorded it: the bot's operators and whoever added the account see and manage
     # those, until an operator moves them to a server on the web site.
     added_in_guild_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True, index=True)
+    # Added on the web site by someone outside the bot's servers (the public sign-up,
+    # ``services/public_signup.py``). Such an account has no server; the owners can stop the
+    # codes of all of them at once. False for every account added in a server.
+    public_signup: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -154,6 +159,27 @@ class RegisteredPlayer(Base):
             f"player_uid={self.player_uid}, kingdom={self.kingdom}, castle_level={self.castle_level}, "
             f"enabled={self.enabled})>"
         )
+
+
+class SiteSetting(Base):
+    """A setting of the whole bot that the owners change on the web site, one row per key.
+
+    Read by the site, the bot and the worker on every use (no restart): today the two
+    switches of the public sign-up (``services/public_signup.py``). A key without a row has
+    its default there.
+    """
+
+    __tablename__ = "site_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(String(256), nullable=False)
+    updated_by_user_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
 
 
 class GiftCodeRedemption(Base):

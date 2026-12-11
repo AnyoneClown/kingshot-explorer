@@ -78,3 +78,11 @@ text = """
 - The bot keeps all of this for the kingdom set in `/settings`, so it stays after the game clears its lists. During preparation it is updated every 2 hours.
 
 Below: your kingdom's last KvK on the site and in `/kvk`."""
+
+[[update]]
+id = "2026-12-codes-for-everyone"
+title = "Gift codes for any KingShot player, even outside this server"
+text = """
+- **Anyone can now get every gift code redeemed automatically**, without joining a Discord server with the bot. Send your friends and alliance mates to https://kingshot.anyoneclown.com: they sign in with Discord, open `My accounts`, press `Add accounts` and enter their Governor ID.
+- Up to 3 game accounts per person, a Discord account at least 30 days old, and a Town Center of level 10 or higher.
+- Nothing changes for this server: your accounts stay on its list, and codes are still redeemed for them first."""

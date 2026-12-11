@@ -21,6 +21,8 @@ from typing import Any, Iterable, List, Optional
 
 from db.session import DatabaseManager, get_db
 from repositories.discord_repositories import RegisteredPlayerRepository
+from services.public_signup import is_public_account
+from services.public_signup import read_state as read_public_signup
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
@@ -249,14 +251,29 @@ class PlayerRegistryService:
         for, automatically or by hand (see ``cap_per_server``).
 
         With ``self_registered_max`` the run is ordered so members' own accounts go
-        first (see ``order_redeem_targets``).
+        first (see ``order_redeem_targets``). The public sign-up's accounts always go last,
+        and are left out while the owners have their codes switched off
+        (``services/public_signup.py``).
         """
         async with self._session(session) as db_session:
             targets = await RegisteredPlayerRepository(db_session).list_auto_redeem_targets()
+            public = await read_public_signup(db_session)
+        if not public.redeem:
+            skipped = sum(1 for player in targets if is_public_account(player))
+            if skipped:
+                logger.info("Public sign-up codes are switched off: %s public account(s) are not redeemed", skipped)
+            targets = [player for player in targets if not is_public_account(player)]
         targets = cap_per_server(targets, self._server_limit, self._operator_ids)
-        if self_registered_max is None or self_registered_max <= 0:
-            return targets
-        return order_redeem_targets(targets, self_registered_max)
+        if self_registered_max is not None and self_registered_max > 0:
+            targets = order_redeem_targets(targets, self_registered_max)
+        # The servers' accounts first: a code with a claim limit reaches them before the
+        # public sign-up's. ``sorted`` keeps the order within each group.
+        return sorted(targets, key=is_public_account)
+
+    async def get_public_signup_state(self, session: Optional[Any] = None):
+        """The owners' switches of the public sign-up (``services/public_signup.py``)."""
+        async with self._session(session) as db_session:
+            return await read_public_signup(db_session)
 
     # ------------------------------------------------------------------- rosters
 
@@ -337,6 +354,7 @@ class PlayerRegistryService:
         added_in_guild_id: int | None = None,
         max_owned: int | None = None,
         enable_existing: bool = False,
+        public_signup: bool = False,
         session: Optional[Any] = None,
     ) -> RegistrationOutcome:
         """Add accounts to the list from a server, within the member's own limit and the
@@ -354,7 +372,8 @@ class PlayerRegistryService:
         ``added_by_user_id`` may own and ``server_limit`` how many members may add in one
         server; both are counted and the rows inserted in one SERIALIZABLE transaction,
         so two concurrent additions cannot overshoot them together. A caller-supplied
-        ``session`` keeps its own isolation level.
+        ``session`` keeps its own isolation level. ``public_signup`` marks the new rows as
+        added through the public sign-up (``services/public_signup.py``): they have no server.
         """
         unique_profiles: dict[str, dict[str, Any]] = {}
         for profile in profiles:
@@ -413,6 +432,7 @@ class PlayerRegistryService:
                     "added_by_user_id": added_by_user_id,
                     "added_in_guild_id": added_in_guild_id,
                     "enabled": True,
+                    "public_signup": public_signup and added_in_guild_id is None,
                 }
                 for profile in accepted
             ] + [

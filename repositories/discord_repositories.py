@@ -433,6 +433,7 @@ class RegisteredPlayerRepository:
                     enabled=row.get("enabled") is not False,
                     added_by_user_id=row["added_by_user_id"],
                     added_in_guild_id=row.get("added_in_guild_id"),
+                    public_signup=bool(row.get("public_signup")),
                 )
                 _set_avatar(player, row.get("avatar_url"))
                 self._session.add(player)

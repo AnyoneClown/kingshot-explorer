@@ -47,6 +47,9 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
   it among their own accounts. Nothing was backfilled: most of them are of one kingdom
   that three servers share, and no rule says whose they are. An owner gives chosen
   accounts to a server (`POST /api/players/move`).
+- Since 2026-12-11 anyone signed in with Discord may also add their own accounts with no
+  server: the **public sign-up** ("Public sign-up" below). Those accounts are marked
+  `registered_players.public_signup` and are not the old accounts of no server.
 - Redemption is not scoped: a code is redeemed for every enabled account within each
   server's limit. What a server is *shown* about it (summaries in Discord, counts and logs
   on the site) covers its own accounts.
@@ -57,7 +60,7 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 | A server's overview | Its accounts (all, enabled, the visitor's own), the two limits and how much of each is used, redemptions for its accounts per day for 30 days, the newest codes with its accounts' results | The same | The same |
 | A server's accounts | List, search by name or Governor ID, kingdom and state filters, detail with the redemption history; `mine` marks the visitor's own; **not** who added the others | Also who added each account (Discord name and avatar), and search by that person | The same |
 | Changing accounts | Add by Governor ID (up to `MAX_SELF_REGISTERED_PLAYERS` over all servers); switch on/off and remove the ones they added | Add without a personal limit; switch and remove any account of the server | The same, in every server; move accounts between servers |
-| "My accounts" (`/api/me/players`) | Everything the visitor added, in any server or none | The same | The same |
+| "My accounts" (`/api/me/players`) | Everything the visitor added, in any server or none; adding through the public sign-up while it is open | The same | The same; an owner adds there with no limit, even while it is closed |
 | Codes | The game's codes (they are the same for everyone) with the results of this server's accounts and its failures by error code | Also the channels of this server where the bot announced the code | Also in the global view: every channel |
 | Redemption log | This server's accounts, with filters by code, player, result and error code | The same | Also who asked for a redemption and from which server |
 | Search | This server's accounts and the codes | The same | Global search also finds Discord users and servers |
@@ -103,6 +106,52 @@ data (docs/ai-providers.md): change it when that changes.
 
 The UI is in English by default. A switch in the top bar (and on the sign-in page) changes
 it to Ukrainian; the choice is remembered in the browser.
+
+## Public sign-up
+
+Asked for by the owner on 2026-12-11: gift codes for any KingShot player, not only the
+players of servers the bot is in, with a switch in the owner's part of the site against
+spam. Anyone who signs in with Discord adds their own Governor IDs on "My accounts"
+(`/me/players`); the accounts belong to no server.
+
+The rules (decided with the owner), `services/public_signup.py::PublicSignupRules`:
+
+| Rule | Default | Setting |
+|---|---|---|
+| Accounts one person may have added, counted with those they added in servers | 3 | `PUBLIC_SIGNUP_MAX_ACCOUNTS` |
+| How old the Discord account must be, from its id (a snowflake holds its creation time) | 30 days | `PUBLIC_SIGNUP_MIN_ACCOUNT_DAYS` |
+| The lowest Town Center level the bot takes, read from the game when the account is looked up ("TG3" counts as 33; an unknown level passes) | 10 | `PUBLIC_SIGNUP_MIN_CASTLE_LEVEL` |
+| How many public accounts in all | No limit | — |
+
+An owner is held to none of them. The bot and the site read the same three settings;
+give both the same values.
+
+Two switches, in `site_settings` (key and value), changed by an owner on the Overview
+("Sign-up without a server") through `PUT /api/public-signup`. Both are on until an owner
+turns one off:
+
+- **Open to new accounts** (`public_signup.open`). Off: nobody but an owner can add an
+  account without a server, and someone in no server with the bot cannot sign in unless
+  they added an account before (they keep their list and can switch or remove it).
+- **Redeem codes for these accounts** (`public_signup.redeem`). Off: every public account
+  is left out of the code runs (`PlayerRegistryService.get_auto_redeem_targets`), whatever
+  its own switch says. Nothing is removed. Turning it back on queues `codes.catch_up`, so
+  the codes still valid are redeemed for them.
+
+Public accounts come last in every code run, after every server's accounts. With about 2 s
+an account, a run over a long list reaches them last, and a code that runs out first
+reaches the servers' players first.
+
+How an addition goes: `POST /api/me/players` checks the switch and the Discord account's
+age (403 `signup_closed` / `account_too_new`), then queues `players.add_public` for the
+bot. The bot checks both again, looks the IDs up in the game as for a server, and refuses
+an ID whose Town Center is too low (`castleTooLow`). The person's room is filled with the
+IDs the bot takes: an ID refused after the look-up does not use up a place. An ID already
+on the list (in a server or not) is not added again, and nothing more is said about
+another person's account.
+
+The 715 accounts with no server from before servers were recorded are not public
+accounts: neither switch touches them, and they stay in the owner's filter "No server".
 
 ## Names and pictures
 
@@ -281,7 +330,8 @@ Rules:
   | Kind | Asked by | Runs | May take |
   |---|---|---|---|
   | `players.add` | Server people: **Add my ID** | `services/player_enrollment_service.py::add_players_by_id`, as the Discord button | 5 min |
-  | `codes.catch_up` | The site itself, after it switched accounts on or moved them | The worker: `catch_up_new_accounts`, the codes active now for those accounts, as after the same change in Discord | 1 min |
+  | `players.add_public` | Anyone signed in: **Add accounts** on "My accounts" (the public sign-up) | `add_players_by_id` with no server and the public rules, after the bot checks the switch and the Discord account's age again | 5 min |
+  | `codes.catch_up` | The site itself, after it switched accounts on or moved them, or an owner switched the public accounts' codes back on | The worker: `catch_up_new_accounts`, the codes active now for those accounts, as after the same change in Discord | 1 min |
   | `settings.update` | Managers | `services/server_settings.py` (`plan_settings_change`, `apply_settings_change`), the rules `/settings` uses | 90 s |
   | `reminders.save` | Managers | `services/reminder_rules.py` and `EventSchedulerService`, as the `/reminders` form and its preview | 30 s |
   | `reminders.cancel` | Managers | `EventSchedulerService.cancel_event`, as **Cancel** in `/reminders`, after the same check of the manager's permissions in the reminder's channel as for a change | 30 s |
@@ -659,9 +709,10 @@ refresh of the same kingdom ask kingshot.net once.
 2. Discord sends the visitor back to `/auth/callback`. The API checks `state` against the
    cookie, exchanges the code for a token, asks Discord who this is (id and names), revokes
    the token and keeps nothing else from Discord.
-3. The API checks, in its own database, that the visitor is an owner or is in at least one
-   server the bot is in (`discord_members`, written by the bot). Anyone else is sent back
-   with `no_server`. Discord is not asked for the visitor's servers: the scope stays
+3. The API checks, in its own database, that the visitor is an owner, is in at least one
+   server the bot is in (`discord_members`, written by the bot), or may use the public
+   sign-up: it is open, or they added an account before. Anyone else is sent back with
+   `signup_closed`. Discord is not asked for the visitor's servers: the scope stays
    `identify`.
 4. The API makes sure the visitor has a row in `users` (id, user name, display name),
    because accounts they add will point at it. Someone the bot has met keeps the row the
@@ -683,13 +734,16 @@ Nothing about roles or servers is stored in the session. On every request:
   stops working.
 
 A visitor who still holds a session but is in no server any more stays signed in and sees
-no server: `/api/me` answers with an empty `servers`, and the page says so.
+no server: `/api/me` answers with an empty `servers`. While the public sign-up is open, or
+when they added an account, the home page is "My accounts"; otherwise the page says they
+are in no server.
 
 When sign-in fails, the visitor returns to `/?signin=<code>` and the page explains it:
 `unavailable` (not configured), `expired` (took over ten minutes), `mismatch` (the answer
-came to another browser), `declined`, `discord` (Discord did not confirm), `no_server` (the
-account signed in with Discord but is in no server with the bot; until 2026-12-06 this was
-`unknown`), `refused` (banned), `busy` (the database did not answer the check).
+came to another browser), `declined`, `discord` (Discord did not confirm), `signup_closed` (the
+account is in no server with the bot and the public sign-up is closed; until 2026-12-11
+this was `no_server`, and until 2026-12-06 `unknown`), `refused` (banned), `busy` (the
+database did not answer the check).
 
 ## Security
 
@@ -770,6 +824,7 @@ account signed in with Discord but is in no server with the bot; until 2026-12-0
 | `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot's operators (same variables as the bot): they are the site's owners |
 | `BANNED_PLAYERS` | Optional, the bot's banned Discord accounts: they cannot sign in |
 | `MAX_SELF_REGISTERED_PLAYERS`, `MAX_PLAYERS_PER_SERVER` | Optional (3 and 500, the bot's defaults): the gift-code list's limits. The bot enforces them when an account is added; the site shows them and checks the owner's move against the second. Give the site the bot's values when the bot's are not the defaults |
+| `PUBLIC_SIGNUP_MAX_ACCOUNTS`, `PUBLIC_SIGNUP_MIN_ACCOUNT_DAYS`, `PUBLIC_SIGNUP_MIN_CASTLE_LEVEL` | Optional (3, 30, 10): the public sign-up's rules ("Public sign-up"). The bot reads them too; give both the same values |
 | `WEB_SESSION_DAYS` | Optional, 30 by default |
 | `WEB_DEV_USER_ID` | Development only, see below |
 | `PICTURES_DIR` | Optional: the picture folder, `pictures` by default (`/app/pictures` in the container, the `pictures` volume) |
@@ -1061,6 +1116,8 @@ used as an `<img src>` as they are.
 |---|---|
 | `GET /api/me` | `Me` |
 | `GET /api/me/players` | `PlayerList`: the accounts the visitor added, in any server or none |
+| `POST /api/me/players` | Body `{"playerIds": string[]}` → `202` and a `JobView` of `players.add_public` (the public sign-up). `403 {"error", "code": "signup_closed"}` while it is closed, `403 {"error", "code": "account_too_new", "allowedFrom": iso}` for a Discord account too young; an owner is never refused either. `429` as every job |
+| `GET /api/me/jobs/{jobId}` | `JobView` of a `players.add_public` the visitor asked for; 404 for any other job |
 | `GET /api/me/players/{playerId}` | `PlayerDetail`; 404 unless the visitor added it |
 | `PATCH /api/me/players/{playerId}` | Body `{"enabled": boolean}` → the changed `PlayerRow`; 404 unless the visitor added it |
 | `DELETE /api/me/players/{playerId}` | `204`, no body; 404 unless the visitor added it |
@@ -1070,13 +1127,23 @@ used as an `<img src>` as they are.
 ```ts
 Me { id: string, name: string, avatar: string | null, isOwner: boolean,
      servers: ServerRef[],    // by name; for an owner every server the bot is in, each with role "owner"
-     limits: Limits }
+     limits: Limits,
+     publicSignup: PublicSignup }
+PublicSignup { open: boolean, redeem: boolean,         // the owners' two switches
+               maxAccounts: number, minAccountDays: number, minCastleLevel: number,
+               owned: number,                           // accounts the visitor added, in any server or none
+               accountAllowedFrom: string,              // when their Discord account is old enough (iso)
+               canAdd: boolean }                        // open, old enough and under maxAccounts; always for an owner
 ```
+
+The result of `players.add_public` is the `AddPlayersResult` of a server's addition, plus
+`castleTooLow: string[]` (IDs whose Town Center is under `minCastleLevel`) and
+`minCastleLevel`. `alreadyHere` means already among the visitor's own accounts.
 
 `GET /api/me/players` takes `q`, `kingdom`, `state`, `sort`, `limit`, `offset` as the
 server's list below. Its rows have `mine: true`, `canManage: true`, and `serverId` /
-`serverName` say where each account belongs. There is no adding here: an account is added
-to a server.
+`serverName` say where each account belongs; `public: true` marks an account of the public
+sign-up.
 
 `servers` may be empty (a visitor whose servers the bot has left, or an owner before the
 bot's first pass): show "no servers", not an error.
@@ -1677,6 +1744,8 @@ Per kind, in addition:
 | Kind | `error` | Meaning |
 |---|---|---|
 | `players.add` | — | None: what became of each Governor ID is in the result |
+| `players.add_public` | `signup_closed` | An owner closed the public sign-up meanwhile |
+| | `account_too_new` | The Discord account is younger than `PUBLIC_SIGNUP_MIN_ACCOUNT_DAYS` |
 | every manager kind | `not_manager` | The visitor does not manage the server any more |
 | `settings.update` | `invalid` | The payload is not a settings form (not reachable from the site's address). Wrong values are not failures: the job is `done` with `saved: false` and `problems` |
 | `reminders.save` | `channel_gone` | The channel is not in the server any more |
@@ -1719,7 +1788,9 @@ All of these answer `403 {"error": "Owners only"}` to anyone who is not an owner
 | Method and address | Answer |
 |---|---|
 | `GET /api/overview` | `Overview`: totals over everything, redemptions per day, commands used, newest codes, failing reminders, recent users |
-| `GET /api/players` | `PlayerList` over every account. Parameters as a server's list (without `mine`), plus `server`: a server id, or `none` for the accounts of no server. `servers` in the answer counts the accounts per server (`id: null` for none) |
+| `GET /api/players` | `PlayerList` over every account. Parameters as a server's list (without `mine`), plus `server`: a server id, `none` for the old accounts of no server, or `public` for the public sign-up's. `servers` in the answer counts the accounts per server (`id: null` for none, `"public"` for the public sign-up) |
+| `GET /api/public-signup` | `PublicSignupSettings`: the two switches, when and by whom they last changed (`updatedAt`, `updatedById`, `updatedByName`), the rules, and `accounts`, `enabled`, `people` of the public sign-up |
+| `PUT /api/public-signup` | Body `{"open"?: boolean, "redeem"?: boolean}` → `PublicSignupSettings`. Turning `redeem` on queues `codes.catch_up` |
 | `POST /api/players/bulk` | As a server's, over every account |
 | `POST /api/players/move` | Body `{"playerIds": string[], "serverId": string \| null}` → `{"moved": string[], "notFound": string[]}` |
 | `GET /api/players/{playerId}` · `PATCH` · `DELETE` | As a server's, for any account |
@@ -1747,7 +1818,7 @@ All of these answer `403 {"error": "Owners only"}` to anyone who is not an owner
 An owner's servers in `GET /api/me` all have `role: "owner"`, and every server address
 answers an owner as it answers a manager, plus the owner-only columns (`userId`,
 `guildId` of a redemption). An owner adds accounts through a server's address too
-(`POST /api/servers/{id}/players`); there is no adding without a server.
+(`POST /api/servers/{id}/players`), or without a server through `POST /api/me/players`.
 
 `GET /api/reminders` and `POST /api/reminders/{reminderId}/cancel` stay the owner's view
 over every server; a server's own reminders are in the managers' part above.
@@ -1848,6 +1919,12 @@ names the file's version and the browser may keep the picture for 30 days.
   are in the owner's log only.
 - Adding accounts needs the bot: while it is down, an addition fails after 2 minutes with
   `bot_unavailable`. Switching and removing work without it.
+- The public sign-up keeps out throwaway Discord accounts and new game accounts, not a
+  determined person: someone with several old Discord accounts can add 3 game accounts
+  with each. "Open to new accounts" stops new ones, and "Redeem codes" pauses all of them;
+  an owner removes chosen ones from the filter "Public sign-up" of Players.
+- The Town Center level is checked once, when the account is added. An account whose level
+  the game did not give is taken.
 - The API's first check of a form uses the bot's last picture of the server and the
   bot's second one uses Discord: a form the API accepted can still come back from the bot
   with a problem, and the page must show both.
@@ -1902,6 +1979,9 @@ site). It was replaced by sign-in with Discord before Access was ever switched o
 site's visitors are the bot's Discord users, roles follow the bot's own operator list, and
 the Cloudflare account needed no extra product.
 
+Until 2026-12-11 a visitor in no server with the bot could not sign in (`no_server`): the
+public sign-up opened the site, and the gift codes, to any KingShot player.
+
 Until 2026-12-06 the site had two global roles: a `user` (anyone the bot had ever met)
 saw every account, code and redemption without Discord names, and an `admin` (a bot
 operator) saw and changed everything. The owner's rule replaced it: the people of a
@@ -1912,6 +1992,27 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 `/giftadmin roster` lists the accounts added in the server.
 
 ## Verification performed
+
+### Public sign-up (2026-12-11)
+
+- `tests/test_public_signup.py` (21): the account age from the snowflake, the castle level
+  parser, the rules from settings, the switches' defaults and saving; `/api/me` `canAdd`
+  for a stranger, a new Discord account, a member and an owner; `POST /api/me/players`
+  queues a job only its asker can read; closed sign-up and too-new account refused, owners
+  never; an owner's switches (403 to anyone else), a catch-up when codes come back on; the
+  owner's filters `public` and `none`; public accounts last in a code run and left out
+  while codes are off; the bot's job (castle too low does not use a place, over the limit,
+  already added, the switch and the age checked again, the owner exempt).
+- Changed: the sign-in tests (`signup_closed` instead of `no_server`; an open sign-up lets
+  a visitor of no server in, a closed one only someone who added an account before), the
+  `/api/me` shape, the job kinds. The whole suite: 1401 passed. Ruff clean, the site
+  type-checks and builds.
+- The migration applied on a fresh local CockroachDB (every revision to `20261211160000`).
+  Against it, in the browser: a stranger of no server lands on "My accounts" with the rules,
+  queues an addition (`202`, the job read back at `/api/me/jobs/{id}`); an owner sees the
+  card on the Overview, turns the sign-up off (saved, with who and when), and the stranger
+  then sees no **Add** button and why; the owner's filter "Public sign-up" lists the
+  account. Not run: an addition by the real bot (no bot against that database).
 
 ### Speed and caching (2026-12-11)
 

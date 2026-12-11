@@ -19,6 +19,7 @@ server: an account listed elsewhere is only "already on another list". The shape
 from __future__ import annotations
 
 import logging
+import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -32,6 +33,7 @@ from handlers.setup_prompts import bot_can_post
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
 from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from services.player_enrollment_service import Enrollment, add_players_by_id
+from services.public_signup import PublicSignupRules
 from services.reminder_rules import (
     NO_PING,
     ReminderProblem,
@@ -54,6 +56,7 @@ from services.server_settings import (
 )
 from services.site_jobs import (
     ADD_PLAYERS,
+    ADD_PUBLIC_PLAYERS,
     CANCEL_REMINDER,
     IMPORT_ALLIANCE,
     LIST_ALLIANCES,
@@ -72,6 +75,7 @@ logger = logging.getLogger(__name__)
 # which servers the bot is in.
 NOT_IN_SERVER = "You are not in this server any more."
 NOT_A_MANAGER = "Only this server's managers can do this."
+SIGNUP_CLOSED = "The public sign-up is closed right now. Try again later."
 # A running job says how far it is at most this often (each time is a database write).
 PROGRESS_EVERY_SECONDS = 1.0
 # Discord's autocomplete narrows a kingdom's alliances as the manager types; a page gets
@@ -101,7 +105,13 @@ def _text(value: Any) -> str | None:
     return None if value is None else str(value)
 
 
-def enrollment_result(enrollment: Enrollment, *, server_limit: int | None, catching_up: bool) -> dict[str, Any]:
+def enrollment_result(
+    enrollment: Enrollment,
+    *,
+    server_limit: int | None,
+    catching_up: bool,
+    min_castle_level: int | None = None,
+) -> dict[str, Any]:
     """The answer of ``players.add`` as the site shows it (``api/schemas.py``: ``AddPlayersResult``)."""
     return {
         "added": [
@@ -113,6 +123,8 @@ def enrollment_result(enrollment: Enrollment, *, server_limit: int | None, catch
         "overLimit": enrollment.over_limit,
         "overServerLimit": enrollment.over_server_limit,
         "notFound": enrollment.not_found,
+        "castleTooLow": enrollment.castle_too_low,
+        "minCastleLevel": min_castle_level,
         "unchecked": enrollment.unchecked,
         "invalid": enrollment.invalid,
         "ignored": enrollment.ignored,
@@ -154,6 +166,7 @@ class SiteJobs:
         calendar_handler=None,
         scheduler_service=None,
         queue: SiteJobQueue | None = None,
+        public_signup_rules: PublicSignupRules | None = None,
     ):
         self._bot = bot
         self._access = access_policy
@@ -168,10 +181,14 @@ class SiteJobs:
         self._scheduler = scheduler_service
         # Where a long job says how far it is.
         self._queue = queue
+        # The public sign-up's rules, read from the same variables as the site's.
+        self._public = public_signup_rules or PublicSignupRules.from_env(os.environ)
 
     def register(self, runner: SiteJobRunner) -> None:
         # Fifty lookups in the game take well under these five minutes.
         runner.register(ADD_PLAYERS, self.add_players, timeout=300)
+        # At most a few IDs (the public sign-up's per-person limit), looked up the same way.
+        runner.register(ADD_PUBLIC_PLAYERS, self.add_public_players, timeout=300)
         # A kingdom is checked with the event calendar and today's calendar may be posted.
         runner.register(UPDATE_SETTINGS, self.update_settings, timeout=90)
         runner.register(SAVE_REMINDER, self.save_reminder, timeout=30)
@@ -248,6 +265,47 @@ class SiteJobs:
             job.requested_by_user_id, len(enrollment.added), job.guild_id,
         )
         return enrollment_result(enrollment, server_limit=self._registry.server_limit, catching_up=catching_up)
+
+    async def add_public_players(self, job: Job) -> dict[str, Any]:
+        """Add someone's own Governor IDs without a server: the public sign-up
+        (``services/public_signup.py``). Payload as ``players.add``.
+
+        The site checked the switch and the Discord account's age; both are checked again
+        here, as they are when the bot takes the job. An owner is held to neither rule.
+        """
+        user_id = job.requested_by_user_id
+        if self._access.is_banned(user_id):
+            raise JobFailed("forbidden", "You can't use this bot.")
+        is_owner = self._access.is_super_admin(user_id)
+        if not is_owner:
+            state = await self._registry.get_public_signup_state()
+            if not state.open:
+                raise JobFailed("signup_closed", SIGNUP_CLOSED)
+            if not self._public.account_old_enough(user_id):
+                raise JobFailed(
+                    "account_too_new",
+                    f"Your Discord account must be at least {self._public.min_account_days} days old to sign up.",
+                )
+        person = self._bot.get_user(user_id)
+        await self._track(job, person)
+        enrollment = await add_players_by_id(
+            job.payload.get("playerIds") or [],
+            registry=self._registry,
+            player_info_service=self._player_info,
+            user_id=user_id,
+            guild_id=None,
+            is_manager=is_owner,
+            max_self_registered=self._public.max_accounts,
+            public=self._public,
+        )
+        catching_up = bool(enrollment.added) and await self._gift.catch_up_new_accounts() > 0
+        logger.info(
+            "User %s added %s players to the gift-code list through the public sign-up (%s too low)",
+            user_id, len(enrollment.added), len(enrollment.castle_too_low),
+        )
+        return enrollment_result(
+            enrollment, server_limit=None, catching_up=catching_up, min_castle_level=self._public.min_castle_level
+        )
 
     # --- settings -----------------------------------------------------------------------
 

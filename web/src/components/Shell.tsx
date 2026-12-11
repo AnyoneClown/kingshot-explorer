@@ -30,9 +30,10 @@ const EVERYTHING: Section[] = [
 ];
 
 /** The sections of what is shown: one server's, or an owner's view of everything. */
-function sectionsOf(scope: Scope): Section[] {
+function sectionsOf(scope: Scope, publicOnly: boolean): Section[] {
   if (scope.kind === "all") return EVERYTHING;
-  if (scope.kind === "none") return [{ to: "/", label: t("Overview", "Огляд"), end: true }];
+  // In no server, the home page is "My accounts" itself (the public sign-up): nothing more to list.
+  if (scope.kind === "none") return publicOnly ? [] : [{ to: "/", label: t("Overview", "Огляд"), end: true }];
   return [
     { to: scope.base, label: t("Overview", "Огляд"), end: true },
     { to: `${scope.base}/players`, label: t("Players", "Гравці") },
@@ -118,6 +119,7 @@ export function Shell({ children }: { children: ReactNode }) {
     [me],
   );
   const all = scope.kind === "all";
+  const shownSections = sectionsOf(scope, me.publicSignup.open || me.publicSignup.owned > 0);
 
   return (
     <div className="app">
@@ -125,13 +127,13 @@ export function Shell({ children }: { children: ReactNode }) {
       <div className="rail sky">
         {brand}
         <nav className="nav" ref={sections} aria-label={t("Sections", "Розділи")}>
-          {sectionsOf(scope).map((section) => (
+          {shownSections.map((section) => (
             <NavLink key={section.to} to={section.to} end={section.end}>
               {section.label}
             </NavLink>
           ))}
           {/* What the visitor added themselves, in any server or none. */}
-          <span className="nav-sep" aria-hidden="true" />
+          {shownSections.length > 0 && <span className="nav-sep" aria-hidden="true" />}
           <NavLink to="/me/players">{t("My accounts", "Мої акаунти")}</NavLink>
         </nav>
         <KeepScene crop="keep" className="scene rail-scene" />
