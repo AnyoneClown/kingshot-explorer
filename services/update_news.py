@@ -19,7 +19,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence
+from collections.abc import Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,7 @@ def load_update_news() -> tuple[UpdateNote, ...]:
         return ()
 
 
-def picture_path(name: str, kingdom: Optional[int], folder: Path = UPDATE_NEWS_PICTURES) -> Optional[Path]:
+def picture_path(name: str, kingdom: int | None, folder: Path = UPDATE_NEWS_PICTURES) -> Path | None:
     """The file of picture ``name`` for a server of ``kingdom``: its kingdom's version when
     there is one, else the general one; None when neither exists."""
     candidates = [folder / f"{name}-{kingdom}.png"] if kingdom else []
@@ -100,11 +100,11 @@ def picture_path(name: str, kingdom: Optional[int], folder: Path = UPDATE_NEWS_P
     return next((path for path in candidates if path.is_file()), None)
 
 
-def latest_id(notes: Sequence[UpdateNote]) -> Optional[str]:
+def latest_id(notes: Sequence[UpdateNote]) -> str | None:
     return notes[-1].id if notes else None
 
 
-def pending_notes(notes: Sequence[UpdateNote], last_id: Optional[str], limit: int = MAX_PENDING) -> list[UpdateNote]:
+def pending_notes(notes: Sequence[UpdateNote], last_id: str | None, limit: int = MAX_PENDING) -> list[UpdateNote]:
     """The notes a server has not been given yet, oldest first.
 
     A server without a marker is new to update news and gets the newest note only. A

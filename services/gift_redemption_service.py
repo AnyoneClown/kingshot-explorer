@@ -28,7 +28,8 @@ import logging
 import random
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterable, Optional, Sequence
+from typing import Any
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 
 from services.player_info_service import uploaded_photo
 
@@ -360,7 +361,7 @@ class CodeReach:
 @dataclass
 class FailingPlayer:
     player_id: str
-    player_name: Optional[str]
+    player_name: str | None
     failed_codes: int
     error_code: str
 

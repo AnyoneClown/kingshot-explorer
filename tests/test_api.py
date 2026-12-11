@@ -5,7 +5,7 @@ only. What the people of one server get is in ``tests/test_api_servers.py``.
 """
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import httpx
 import pytest
@@ -28,7 +28,7 @@ from db.models import (
 )
 from tests.sqlite_helpers import SqliteDb
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 TODAY = NOW.date()
 ANNA, BORYS, NOBODY = 111111111111111111, 222222222222222222, 333333333333333333
 FKA_SERVER, QUIET_SERVER = 900000000000000001, 900000000000000002

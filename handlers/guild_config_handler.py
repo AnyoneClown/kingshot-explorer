@@ -79,7 +79,7 @@ class ServerKingdomModal(discord.ui.Modal, title="Server kingdom"):
         max_length=5,
     )
 
-    def __init__(self, view: "GuildConfigView", *, current: int | None = None, pending_channel_id: int | None = None):
+    def __init__(self, view: GuildConfigView, *, current: int | None = None, pending_channel_id: int | None = None):
         super().__init__(timeout=300)
         self._view = view
         self._pending_channel_id = pending_channel_id
@@ -103,7 +103,7 @@ class ServerTimezoneModal(discord.ui.Modal, title="Server timezone"):
         max_length=64,
     )
 
-    def __init__(self, view: "GuildConfigView", *, current: str | None = None):
+    def __init__(self, view: GuildConfigView, *, current: str | None = None):
         super().__init__(timeout=300)
         self._view = view
         self.time_zone.default = current or DEFAULT_TIME_ZONE

@@ -16,8 +16,9 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from datetime import datetime, UTC
+from typing import Any
+from collections.abc import Callable, Sequence
 
 from anthropic import AsyncAnthropic
 
@@ -66,7 +67,7 @@ class ClaudeChatbotService(IChatbotService):
         *,
         model: str = "claude-sonnet-5-5",
         gate_model: str = "claude-haiku-5-5",
-        tools: Optional[ChatToolRegistry] = None,
+        tools: ChatToolRegistry | None = None,
         max_chat_response_chars: int = 500,
         max_tokens: int = 4096,
         effort: str = "low",
@@ -74,8 +75,8 @@ class ClaudeChatbotService(IChatbotService):
         max_tool_calls_per_round: int = 4,
         max_concurrent_requests: int = 3,
         reply_timeout_seconds: float = 45.0,
-        usage: Optional[LLMUsageTracker] = None,
-        now_provider: Optional[Callable[[], datetime]] = None,
+        usage: LLMUsageTracker | None = None,
+        now_provider: Callable[[], datetime] | None = None,
     ):
         self._client = client
         self._model = model
@@ -89,7 +90,7 @@ class ClaudeChatbotService(IChatbotService):
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent_requests))
         self._reply_timeout_seconds = reply_timeout_seconds
         self._usage = usage
-        self._now = now_provider or (lambda: datetime.now(timezone.utc))
+        self._now = now_provider or (lambda: datetime.now(UTC))
         self._gate = ClaudeLLM(client, gate_model, usage=usage)
         logger.info(
             "ClaudeChatbotService initialized: chat_model=%s gate_model=%s tools=%s",
@@ -101,17 +102,17 @@ class ClaudeChatbotService(IChatbotService):
     async def generate_contextual_reply(
         self,
         message: str,
-        conversation_context: List[Dict[str, object]],
+        conversation_context: list[dict[str, object]],
         *,
         force_reply: bool = False,
-        reply_context: Optional[Dict[str, object]] = None,
-        tool_context: Optional[ToolContext] = None,
-        author: Optional[str] = None,
-        attachments: Optional[Sequence[object]] = None,
+        reply_context: dict[str, object] | None = None,
+        tool_context: ToolContext | None = None,
+        author: str | None = None,
+        attachments: Sequence[object] | None = None,
         allow_reaction: bool = False,
         allow_reply: bool = True,
         named: bool = False,
-    ) -> Optional[ChatReply]:
+    ) -> ChatReply | None:
         cleaned_message = clean_chat_text(message)
         if not cleaned_message:
             if not force_reply:
@@ -124,7 +125,7 @@ class ClaudeChatbotService(IChatbotService):
             return None
         try:
             await asyncio.wait_for(self._semaphore.acquire(), timeout=self.QUEUE_WAIT_SECONDS)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             if not force_reply:
                 return None
             raise LLMError("Claude chat is busy") from None
@@ -177,12 +178,12 @@ class ClaudeChatbotService(IChatbotService):
     async def _ambient_decision(
         self,
         cleaned_message: str,
-        lines: List[str],
+        lines: list[str],
         *,
         allow_reply: bool,
         allow_reaction: bool,
         named: bool = False,
-        author: Optional[str] = None,
+        author: str | None = None,
     ) -> AmbientDecision:
         """The small model's call on a message nobody addressed to the bot."""
         prompt = build_gate_prompt(
@@ -198,15 +199,15 @@ class ClaudeChatbotService(IChatbotService):
     async def _converse(
         self,
         prompt: ChatPrompt,
-        tool_context: Optional[ToolContext],
+        tool_context: ToolContext | None,
         *,
-        json_schema: Optional[dict] = None,
+        json_schema: dict | None = None,
     ) -> str:
         """Ask the chat model, running its tool calls, and return the text of its final answer."""
-        output_config: Dict[str, Any] = {"effort": self._effort}
+        output_config: dict[str, Any] = {"effort": self._effort}
         if json_schema is not None:
             output_config["format"] = {"type": "json_schema", "schema": json_schema}
-        request: Dict[str, Any] = {
+        request: dict[str, Any] = {
             "model": self._model,
             "max_tokens": self._max_tokens,
             "system": claude_system(prompt.system),
@@ -220,8 +221,8 @@ class ClaudeChatbotService(IChatbotService):
 
         request_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
-        messages: List[Dict[str, Any]] = [{"role": "user", "content": claude_user_content(prompt)}]
-        tool_names: List[str] = []
+        messages: list[dict[str, Any]] = [{"role": "user", "content": claude_user_content(prompt)}]
+        tool_names: list[str] = []
         totals = LLMUsage()
         rounds = 0
         try:
@@ -272,19 +273,19 @@ class ClaudeChatbotService(IChatbotService):
                 time.monotonic() - started,
             )
 
-    async def _run_tool(self, index: int, call: Any, tool_context: ToolContext) -> Dict[str, Any]:
+    async def _run_tool(self, index: int, call: Any, tool_context: ToolContext) -> dict[str, Any]:
         if index < self._max_tool_calls_per_round:
             result = await self._tools.execute(call.name, call.input, tool_context)
         else:
             result = json.dumps({"ok": False, "error": "Too many tool calls in one step."})
-        block: Dict[str, Any] = {"type": "tool_result", "tool_use_id": call.id, "content": result}
+        block: dict[str, Any] = {"type": "tool_result", "tool_use_id": call.id, "content": result}
         if result.startswith('{"ok": false'):
             block["is_error"] = True
         return block
 
     # ------------------------------------------------------------------ answers
 
-    def _reply(self, text: str, *, language: Optional[str], reaction: Optional[str] = None) -> ChatReply:
+    def _reply(self, text: str, *, language: str | None, reaction: str | None = None) -> ChatReply:
         text = (text or "").strip()
         if not text and not reaction:
             raise LLMError(f"{self._model} returned an empty reply")
@@ -292,7 +293,7 @@ class ClaudeChatbotService(IChatbotService):
             truncate_cleanly(text, self._max_chat_response_chars), language=language, reaction=reaction
         )
 
-    def _random_reply(self, text: str) -> Optional[ChatReply]:
+    def _random_reply(self, text: str) -> ChatReply | None:
         """The model's decision on a random candidate; ``None`` when it stays out."""
         try:
             payload = json.loads(text)

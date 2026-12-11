@@ -1,7 +1,7 @@
 """Work the web site hands to the bot: the queue in Redis, its limits and time-outs, and the job kinds."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -42,7 +42,7 @@ OPERATOR, MANAGER, MEMBER, STRANGER, BANNED = 900, 2, 3, 4, 5
 
 class Clock:
     def __init__(self):
-        self.now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+        self.now = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 
     def __call__(self):
         return self.now

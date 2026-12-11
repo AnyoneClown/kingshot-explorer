@@ -1,8 +1,7 @@
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import logging
-from typing import Optional
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -70,7 +69,7 @@ class DeliveryOutcome:
     """Result of one attempt to post a reminder."""
 
     delivered: bool
-    error: Optional[str] = None
+    error: str | None = None
     retry: bool = False
     # The channel is gone for good: stop the reminder even if it repeats.
     deactivate: bool = False
@@ -81,10 +80,10 @@ class SchedulerHealth:
     """Reminder scheduler state since the bot process started."""
 
     running: bool
-    last_run_at: Optional[datetime]
-    last_success_at: Optional[datetime]
-    last_error: Optional[str]
-    last_error_at: Optional[datetime]
+    last_run_at: datetime | None
+    last_success_at: datetime | None
+    last_error: str | None
+    last_error_at: datetime | None
     failed_count: int
     sent_count: int
     missed_count: int
@@ -411,7 +410,7 @@ class EventListView(OwnedView):
         card = await render_card(
             reminder_card_renderer.render_reminders_card,
             self.card_rows(),
-            datetime.now(timezone.utc),
+            datetime.now(UTC),
             selected=self.index,
         )
         embed = self.embed(pictures=bool(card))
@@ -1048,7 +1047,7 @@ class EventHandler:
     def _note_failure(self, message: str):
         self._failed_count += 1
         self._last_error = message[:500]
-        self._last_error_at = datetime.now(timezone.utc)
+        self._last_error_at = datetime.now(UTC)
 
     async def run_scheduler_iteration(self) -> None:
         """One scheduler pass. Never raises: every failure is logged and recorded."""
@@ -1059,7 +1058,7 @@ class EventHandler:
             self._iteration_active = False
 
     async def _run_scheduler_iteration(self) -> None:
-        self._last_run_at = datetime.now(timezone.utc)
+        self._last_run_at = datetime.now(UTC)
         try:
             batch = await self._scheduler_service.claim_due_events(self.GRACE_PERIOD)
         except Exception as error:
@@ -1085,7 +1084,7 @@ class EventHandler:
             except Exception as error:
                 self._note_failure(f"Reminder #{event.id}: {error}")
                 logger.exception("Unexpected failure while delivering reminder #%s", event.id)
-        self._last_success_at = datetime.now(timezone.utc)
+        self._last_success_at = datetime.now(UTC)
 
     async def _deliver(self, event: ScheduledEvent) -> None:
         key = (event.id, event.event_time)
@@ -1134,7 +1133,7 @@ class EventHandler:
             return None, DeliveryOutcome(False, "The bot can no longer access this channel.", retry=False)
         except discord.HTTPException as error:
             return None, self._http_failure(error, "loading the channel")
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as error:
+        except (TimeoutError, aiohttp.ClientError, OSError) as error:
             return None, DeliveryOutcome(False, f"Network error while loading the channel: {error}", retry=True)
 
     @staticmethod
@@ -1162,7 +1161,7 @@ class EventHandler:
             return DeliveryOutcome(False, "The channel no longer exists.", deactivate=True)
         except discord.HTTPException as error:
             return self._http_failure(error, "sending the reminder")
-        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as error:
+        except (TimeoutError, aiohttp.ClientError, OSError) as error:
             return DeliveryOutcome(False, f"Network error while sending the reminder: {error}", retry=True)
         except Exception as error:
             logger.exception("Unexpected error while sending reminder #%s", event.id)
@@ -1208,7 +1207,7 @@ class EventHandler:
         channel: discord.abc.Messageable,
         role_names: list[str],
         message: str,
-    ) -> Optional[str]:
+    ) -> str | None:
         """Post a reminder pinging its roles (or @everyone). Returns a warning, if any."""
         mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
         content = f"{mentions}\n{message}" if mentions else message
@@ -1229,7 +1228,7 @@ class EventHandler:
             warnings.append(f"Role(s) not found, so they were not pinged: {', '.join(missing)}")
         return " ".join(warnings)[:500] or None
 
-    async def _send_calendar_ping(self, channel, role_names: list[str], details) -> Optional[str]:
+    async def _send_calendar_ping(self, channel, role_names: list[str], details) -> str | None:
         """Post a calendar ping with its picture (``handlers/calendar_ping_post.py``)."""
         mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
         post = await build_post(details, mentions)
@@ -1255,7 +1254,7 @@ class EventHandler:
         return f"<t:{unix_ts}:F> (<t:{unix_ts}:R>)"
 
     @staticmethod
-    def _format_repeat(repeat_every_days: Optional[int]) -> str:
+    def _format_repeat(repeat_every_days: int | None) -> str:
         if repeat_every_days is None:
             return "Does not repeat"
         interval = "Every day" if repeat_every_days == 1 else f"Every {repeat_every_days} days"

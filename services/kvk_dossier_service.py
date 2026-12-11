@@ -23,7 +23,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any
+from collections.abc import Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +44,11 @@ _ERROR_LABELS = {
 }
 
 
-def section_ok(data: Any) -> Dict[str, Any]:
+def section_ok(data: Any) -> dict[str, Any]:
     return {"ok": True, "data": data, "error": None}
 
 
-def section_error(message: str) -> Dict[str, Any]:
+def section_error(message: str) -> dict[str, Any]:
     return {"ok": False, "data": None, "error": message}
 
 
@@ -74,11 +75,11 @@ class KvKDossierService:
         self._data = kingshot_data_service
         self._kvk = kvk_service
         self._clock = clock
-        self._cache: Dict[tuple, tuple[float, Any]] = {}
-        self._inflight: Dict[tuple, asyncio.Task] = {}
+        self._cache: dict[tuple, tuple[float, Any]] = {}
+        self._inflight: dict[tuple, asyncio.Task] = {}
         self._data_api_slots = asyncio.Semaphore(self.DATA_API_CONCURRENCY)
 
-    async def build_dossier(self, kingdom_a: int, kingdom_b: int) -> Dict[str, Any]:
+    async def build_dossier(self, kingdom_a: int, kingdom_b: int) -> dict[str, Any]:
         """Assemble both kingdoms' intel and their direct match history."""
         intel_a, intel_b, head_to_head = await asyncio.gather(
             self.get_kingdom_intel(kingdom_a),
@@ -87,7 +88,7 @@ class KvKDossierService:
         )
         return {"kingdom_a": intel_a, "kingdom_b": intel_b, "head_to_head": head_to_head}
 
-    async def get_kingdom_intel(self, kid: int) -> Dict[str, Any]:
+    async def get_kingdom_intel(self, kid: int) -> dict[str, Any]:
         return await self._cached(
             ("kingdom", int(kid)),
             lambda: self._load_kingdom(int(kid)),
@@ -95,7 +96,7 @@ class KvKDossierService:
             lambda intel: all(intel[name]["ok"] and not intel[name].get("partial") for name in KINGDOM_SECTIONS),
         )
 
-    async def get_head_to_head(self, kingdom_a: int, kingdom_b: int) -> Dict[str, Any]:
+    async def get_head_to_head(self, kingdom_a: int, kingdom_b: int) -> dict[str, Any]:
         return await self._cached(
             ("head_to_head", int(kingdom_a), int(kingdom_b)),
             lambda: self._guard("KvK head-to-head", self._load_head_to_head(int(kingdom_a), int(kingdom_b))),
@@ -143,7 +144,7 @@ class KvKDossierService:
             self._cache.pop(next(iter(self._cache)))
         self._cache[key] = (now + ttl, value)
 
-    async def _guard(self, label: str, work: Awaitable[Dict[str, Any]]) -> Dict[str, Any]:
+    async def _guard(self, label: str, work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
         """Bound one source by time and turn any failure into an error section."""
         try:
             async with asyncio.timeout(self.SOURCE_TIMEOUT_SECONDS):
@@ -157,7 +158,7 @@ class KvKDossierService:
 
     # ---------------------------------------------------------------- loaders
 
-    async def _load_kingdom(self, kid: int) -> Dict[str, Any]:
+    async def _load_kingdom(self, kid: int) -> dict[str, Any]:
         castle, alliances, top_power, top_kills, kvk_history = await asyncio.gather(
             self._guard(f"castle K{kid}", self._load_castle(kid)),
             self._guard(f"alliances K{kid}", self._load_alliances(kid)),
@@ -175,13 +176,13 @@ class KvKDossierService:
             "kvk_history": kvk_history,
         }
 
-    async def _data_call(self, method: str, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+    async def _data_call(self, method: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
         if self._data is None:
             return {"success": False, "error_code": "MISSING_API_KEY"}
         async with self._data_api_slots:
             return await getattr(self._data, method)(*args, **kwargs)
 
-    async def _load_castle(self, kid: int) -> Dict[str, Any]:
+    async def _load_castle(self, kid: int) -> dict[str, Any]:
         result = await self._data_call("get_kingdom_castle", kid, kvk=True, resolve=True)
         kvk_included = True
         if not result.get("success") and result.get("status_code") in {500, 502}:
@@ -196,7 +197,7 @@ class KvKDossierService:
             return section_error("unexpected response")
         return section_ok(self._normalize_castle(kid, payload, kvk_included))
 
-    async def _load_alliances(self, kid: int) -> Dict[str, Any]:
+    async def _load_alliances(self, kid: int) -> dict[str, Any]:
         result = await self._data_call("get_ranked_alliances", kid, self.TOP_LIMIT, exhaustive=True)
         if not result.get("success"):
             return section_error(self._error_label(result))
@@ -218,7 +219,7 @@ class KvKDossierService:
             section["partial"] = True
         return section
 
-    async def _load_board(self, kid: int, board_type: int) -> Dict[str, Any]:
+    async def _load_board(self, kid: int, board_type: int) -> dict[str, Any]:
         result = await self._data_call("get_kingdom_board", board_type, kid, limit=self.TOP_LIMIT, resolve=True)
         if not result.get("success"):
             return section_error(self._error_label(result))
@@ -240,14 +241,14 @@ class KvKDossierService:
         rows.sort(key=lambda row: row["rank"])
         return section_ok(rows[: self.TOP_LIMIT])
 
-    async def _load_kvk_history(self, kid: int) -> Dict[str, Any]:
+    async def _load_kvk_history(self, kid: int) -> dict[str, Any]:
         result = await self._kvk.get_kingdom_stats(kid)
         if not result.get("success"):
             return section_error("match history unavailable")
         summary = result.get("data") if isinstance(result.get("data"), dict) else {}
         return section_ok(_match_summary(summary, recent=1))
 
-    async def _load_head_to_head(self, kingdom_a: int, kingdom_b: int) -> Dict[str, Any]:
+    async def _load_head_to_head(self, kingdom_a: int, kingdom_b: int) -> dict[str, Any]:
         result = await self._kvk.get_head_to_head(kingdom_a, kingdom_b)
         if not result.get("success"):
             return section_error("match history unavailable")
@@ -267,7 +268,7 @@ class KvKDossierService:
     # ------------------------------------------------------------- normalizers
 
     @classmethod
-    def _normalize_castle(cls, kid: int, payload: Dict[str, Any], kvk_included: bool) -> Dict[str, Any]:
+    def _normalize_castle(cls, kid: int, payload: dict[str, Any], kvk_included: bool) -> dict[str, Any]:
         owner_kid = _int(payload.get("owner_kid"))
         foreign_owner = payload.get("foreign_owner")
         if not isinstance(foreign_owner, bool):
@@ -343,7 +344,7 @@ class KvKDossierService:
         }
 
     @staticmethod
-    def _error_label(result: Dict[str, Any]) -> str:
+    def _error_label(result: dict[str, Any]) -> str:
         label = _ERROR_LABELS.get(str(result.get("error_code")))
         if label:
             return label
@@ -351,7 +352,7 @@ class KvKDossierService:
         return f"HTTP {status_code}" if status_code else "request failed"
 
 
-def _match_summary(summary: Dict[str, Any], *, recent: int) -> Dict[str, Any]:
+def _match_summary(summary: dict[str, Any], *, recent: int) -> dict[str, Any]:
     keys = ("matchCount", "wins", "losses", "prepWins", "prepLosses", "winRate", "prepWinRate", "currentStreak")
     result = {key: summary.get(key) for key in keys}
     history = summary.get("history") if isinstance(summary.get("history"), list) else []
@@ -359,7 +360,7 @@ def _match_summary(summary: Dict[str, Any], *, recent: int) -> Dict[str, Any]:
     return result
 
 
-def _int(value: Any) -> Optional[int]:
+def _int(value: Any) -> int | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
@@ -368,7 +369,7 @@ def _int(value: Any) -> Optional[int]:
         return None
 
 
-def _text(value: Any) -> Optional[str]:
+def _text(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
     value = value.strip()

@@ -3,7 +3,7 @@ managers. The site serves the bot's copies and asks the bot for
 new ones; it never asks the game."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 from sqlalchemy import delete, update
@@ -30,7 +30,7 @@ from tests.test_api_servers import (  # noqa: F401  (db is the fixture site buil
     send,
 )
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 
 
 def calendar_copy(start: datetime) -> dict:

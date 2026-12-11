@@ -1,5 +1,5 @@
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 from PIL import Image
@@ -8,7 +8,7 @@ from services import card_drawing
 from services import reminder_card_renderer as renderer
 from services.reminder_card_renderer import ReminderRow, countdown, moment_label, render_reminders_card, visible_rows
 
-NOW = datetime(2026, 11, 11, 21, 20, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 11, 21, 20, tzinfo=UTC)
 
 
 def row(index, **kwargs):

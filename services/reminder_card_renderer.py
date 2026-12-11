@@ -11,8 +11,8 @@ CPU-bound and synchronous: callers on the event loop go through ``asyncio.to_thr
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Optional, Sequence
+from datetime import datetime, timedelta, UTC
+from collections.abc import Sequence
 
 from services.card_drawing import (
     AMBER,
@@ -46,10 +46,10 @@ WEEK_DAYS = 7
 class ReminderRow:
     """One reminder as the card shows it. ``when`` is its trigger time."""
 
-    reminder_id: Optional[int]
+    reminder_id: int | None
     when: datetime
     message: str
-    repeat_every_days: Optional[int] = None
+    repeat_every_days: int | None = None
     targets: str = "@everyone"
     has_problem: bool = False
 
@@ -71,8 +71,8 @@ class ReminderRow:
 
 def _utc(moment: datetime) -> datetime:
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc)
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC)
 
 
 def countdown(when: datetime, now: datetime) -> str:

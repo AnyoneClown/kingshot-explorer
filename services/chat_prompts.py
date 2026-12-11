@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Sequence
+from datetime import datetime, UTC
+from collections.abc import Sequence
 
 from services.chat_images import ChatImage
 from services.chat_reactions import REACTION_LIST, normalize_reaction
@@ -156,7 +156,7 @@ class AmbientDecision:
 
     # "none", "reply" or "react"
     action: str = "none"
-    reaction: Optional[str] = None
+    reaction: str | None = None
 
 
 def parse_ambient_decision(answer: str, *, allow_reply: bool, allow_reaction: bool) -> AmbientDecision:
@@ -172,7 +172,7 @@ def parse_ambient_decision(answer: str, *, allow_reply: bool, allow_reaction: bo
     return AmbientDecision()
 
 
-def split_reaction(text: str) -> tuple[Optional[str], str]:
+def split_reaction(text: str) -> tuple[str | None, str]:
     """Take a leading ``REACTION: <emoji>`` line off a plain-text answer.
 
     Returns the allowed emoji (or ``None``) and the rest of the text. The line is
@@ -196,8 +196,8 @@ class _Pictures:
     """Numbers the pictures of one prompt in the order they are mentioned."""
 
     def __init__(self) -> None:
-        self.shown: List[ChatImage] = []
-        self._numbers: Dict[str, int] = {}
+        self.shown: list[ChatImage] = []
+        self._numbers: dict[str, int] = {}
 
     def number(self, image: ChatImage) -> int:
         # The replied-to message is usually also in the history: one picture, one number.
@@ -207,7 +207,7 @@ class _Pictures:
         return self._numbers[image.key]
 
 
-def _markers(attachments: object, pictures: Optional[_Pictures]) -> str:
+def _markers(attachments: object, pictures: _Pictures | None) -> str:
     """Markers for what was posted with a message: a ``ChatImage`` or a short description."""
     markers = []
     for item in attachments if isinstance(attachments, (list, tuple)) else ():
@@ -238,7 +238,7 @@ def clean_chat_text(text: str) -> str:
 
 def _as_data(text: str) -> str:
     """Stop chat content from opening or closing the prompt's data tags."""
-    return _DATA_TAG.sub(lambda match: f"<​{match.group(1)}{match.group(2)}", text)
+    return _DATA_TAG.sub(lambda match: f"<\u200b{match.group(1)}{match.group(2)}", text)
 
 
 def _short_time(timestamp: object) -> str:
@@ -250,11 +250,11 @@ def _short_time(timestamp: object) -> str:
     except ValueError:
         return str(timestamp)
     if moment.tzinfo is not None:
-        moment = moment.astimezone(timezone.utc)
+        moment = moment.astimezone(UTC)
     return moment.strftime("%m-%d %H:%M")
 
 
-def _line(entry: Dict[str, object], pictures: Optional[_Pictures] = None) -> Optional[str]:
+def _line(entry: dict[str, object], pictures: _Pictures | None = None) -> str | None:
     content = " ".join(
         part
         for part in (clean_chat_text(str(entry.get("content", ""))), _markers(entry.get("attachments"), pictures))
@@ -269,8 +269,8 @@ def _line(entry: Dict[str, object], pictures: Optional[_Pictures] = None) -> Opt
 
 
 def history_lines(
-    conversation_context: List[Dict[str, object]], pictures: Optional[_Pictures] = None
-) -> List[str]:
+    conversation_context: list[dict[str, object]], pictures: _Pictures | None = None
+) -> list[str]:
     """Recent chat, oldest first, one ``[time] author: text`` line per message.
 
     Without ``pictures`` every picture is marked as not shown.
@@ -296,17 +296,17 @@ def reply_system_prompt(
 
 def build_reply_prompt(
     message: str,
-    conversation_context: List[Dict[str, object]],
-    reply_context: Optional[Dict[str, object]],
+    conversation_context: list[dict[str, object]],
+    reply_context: dict[str, object] | None,
     *,
     force_reply: bool,
     with_tools: bool,
     json_output: bool,
     max_reply_chars: int,
-    author: Optional[str] = None,
-    attachments: Optional[Sequence[object]] = None,
+    author: str | None = None,
+    attachments: Sequence[object] | None = None,
     allow_reaction: bool = False,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
 ) -> ChatPrompt:
     """Instructions plus the conversation to answer.
 
@@ -325,7 +325,7 @@ def build_reply_prompt(
     latest = " ".join(part for part in (_as_data(message), _markers(list(attachments or ()), pictures)) if part)
     parts += [f"<latest_message from={_as_data(name)!r}>", latest, "</latest_message>"]
     if now is not None:
-        parts += ["", f"Current time: {now.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC"]
+        parts += ["", f"Current time: {now.astimezone(UTC):%Y-%m-%d %H:%M} UTC"]
     return ChatPrompt(
         system=reply_system_prompt(
             force_reply=force_reply,
@@ -343,7 +343,7 @@ def claude_user_content(prompt: ChatPrompt) -> object:
     """The user turn for the Claude Messages API: the pictures, each under its number, then the text."""
     if not prompt.images:
         return prompt.user
-    blocks: List[Dict[str, object]] = []
+    blocks: list[dict[str, object]] = []
     for number, image in enumerate(prompt.images, 1):
         blocks.append({"type": "text", "text": f"Image {number}:"})
         blocks.append(
@@ -357,7 +357,7 @@ def openai_user_content(prompt: ChatPrompt) -> object:
     """The same user turn for an OpenAI-compatible chat API."""
     if not prompt.images:
         return prompt.user
-    blocks: List[Dict[str, object]] = []
+    blocks: list[dict[str, object]] = []
     for number, image in enumerate(prompt.images, 1):
         blocks.append({"type": "text", "text": f"Image {number}:"})
         blocks.append(
@@ -369,12 +369,12 @@ def openai_user_content(prompt: ChatPrompt) -> object:
 
 def build_gate_prompt(
     message: str,
-    lines: List[str],
+    lines: list[str],
     *,
     allow_reply: bool = True,
     allow_reaction: bool = False,
     named: bool = False,
-    author: Optional[str] = None,
+    author: str | None = None,
 ) -> ChatPrompt:
     """The cheap question asked about a message nobody addressed to the bot.
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from sqlalchemy import or_, select, update
 
@@ -102,7 +102,7 @@ class PlayerAvatarService:
             return 0
 
     async def _due(self) -> list[tuple[int, str, str | None]]:
-        cutoff = datetime.now(timezone.utc) - STALE_AFTER
+        cutoff = datetime.now(UTC) - STALE_AFTER
         async with self._db.session() as session:
             rows = await session.execute(
                 select(RegisteredPlayer.id, RegisteredPlayer.player_id, RegisteredPlayer.player_uid)
@@ -126,7 +126,7 @@ class PlayerAvatarService:
 
     async def _store(self, row_id: int, photo: str | None) -> None:
         values = {
-            "avatar_checked_at": datetime.now(timezone.utc),
+            "avatar_checked_at": datetime.now(UTC),
             "avatar_wanted_at": None,
             # A photo is not a change of the player's profile on the site.
             "updated_at": RegisteredPlayer.updated_at,

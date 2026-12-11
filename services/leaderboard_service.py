@@ -12,7 +12,8 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Sequence
+from typing import Any
+from collections.abc import Callable, Sequence
 
 from services.card_drawing import compact_number
 from services.text_utils import positive_int
@@ -45,7 +46,7 @@ class Board:
     def band(self) -> int:
         return (self.type - 20) * TOWER_BAND if 21 <= self.type <= 26 else 0
 
-    def value(self, score: Any) -> Optional[float]:
+    def value(self, score: Any) -> float | None:
         """The number players see in the game, or None when the score is unreadable."""
         number = _number(score)
         if number is None:
@@ -54,7 +55,7 @@ class Board:
             number -= self.band
         return number
 
-    def text(self, value: Optional[float]) -> str:
+    def text(self, value: float | None) -> str:
         if value is None:
             return "–"
         if self.town_center:
@@ -106,7 +107,7 @@ def town_center_label(level: int) -> str:
     return f"{base}-{step}" if step else base
 
 
-def guessed_alliance_kingdom(aid: int) -> Optional[int]:
+def guessed_alliance_kingdom(aid: int) -> int | None:
     """The kingdom an alliance was founded in, read from its id.
 
     Alliance ids look like ``(kingdom + 9) * 100000 + n`` (seen for kingdoms 240, 271,
@@ -121,12 +122,12 @@ class BoardEntry:
     """One row of a board. ``id`` is a player uid, or an alliance id on alliance boards."""
 
     rank: int
-    id: Optional[int]
-    value: Optional[float]
+    id: int | None
+    value: float | None
     text: str
     name: str = ""
     tag: str = ""
-    alliance_id: Optional[int] = None
+    alliance_id: int | None = None
     # An alliance whose name was looked up already, found or not.
     lookup_done: bool = False
 
@@ -136,7 +137,7 @@ class BoardSnapshot:
     """A board as it was fetched. ``kingdom`` is None for the board of all kingdoms."""
 
     board: Board
-    kingdom: Optional[int]
+    kingdom: int | None
     entries: list[BoardEntry] = field(default_factory=list)
     error: str = ""
 
@@ -166,10 +167,10 @@ class LeaderboardService:
     def __init__(self, kingshot_data_service, *, clock: Callable[[], float] = time.monotonic):
         self._data = kingshot_data_service
         self._clock = clock
-        self._boards: dict[tuple[int, Optional[int]], tuple[float, BoardSnapshot]] = {}
+        self._boards: dict[tuple[int, int | None], tuple[float, BoardSnapshot]] = {}
         self._alliance_names: dict[int, tuple[str, str]] = {}
 
-    async def get_board(self, board: Board, kingdom: Optional[int]) -> BoardSnapshot:
+    async def get_board(self, board: Board, kingdom: int | None) -> BoardSnapshot:
         """The board of ``kingdom``, or of all kingdoms when it is None."""
         key = (board.type, kingdom)
         cached = self._boards.get(key)
@@ -183,7 +184,7 @@ class LeaderboardService:
             self._boards[key] = (self._clock(), snapshot)
         return snapshot
 
-    async def _fetch(self, board: Board, kingdom: Optional[int]) -> BoardSnapshot:
+    async def _fetch(self, board: Board, kingdom: int | None) -> BoardSnapshot:
         snapshot = BoardSnapshot(board=board, kingdom=kingdom)
         # Resolving an alliance board would look its alliance ids up as players.
         resolve = not board.alliance
@@ -299,7 +300,7 @@ class LeaderboardService:
         return complete
 
 
-def _number(value: Any) -> Optional[float]:
+def _number(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     try:

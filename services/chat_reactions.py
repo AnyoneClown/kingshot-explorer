@@ -7,7 +7,6 @@ Discord, so a model cannot make the bot react with something unexpected.
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 REACTIONS: tuple[str, ...] = (
     "😂", "🤣", "😅", "😭", "💀", "❤️", "🙏", "🤝", "👍", "👏",
@@ -20,7 +19,7 @@ _MODIFIERS = re.compile("[︎️\U0001f3fb-\U0001f3ff]")
 _BY_BASE = {_MODIFIERS.sub("", emoji): emoji for emoji in REACTIONS}
 
 
-def normalize_reaction(value: object) -> Optional[str]:
+def normalize_reaction(value: object) -> str | None:
     """The allowed emoji a model answer means, or ``None``."""
     if not isinstance(value, str):
         return None

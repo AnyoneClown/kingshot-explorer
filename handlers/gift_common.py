@@ -1,7 +1,8 @@
 """Constants and small helpers shared by the gift-code modules."""
 
 import re
-from typing import Any, Iterable, Optional
+from typing import Any
+from collections.abc import Iterable
 
 import discord
 
@@ -57,6 +58,6 @@ def bounded_join(
     return joined
 
 
-def _player_label(player_id: str, name: Optional[str]) -> str:
+def _player_label(player_id: str, name: str | None) -> str:
     safe_name = discord.utils.escape_markdown(str(name)[:60]) if name else None
     return f"`{player_id}`" + (f" ({safe_name})" if safe_name else "")

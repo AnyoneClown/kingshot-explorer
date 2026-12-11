@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
 
 from db.session import DatabaseManager, get_db
 from repositories.discord_repositories import (
@@ -69,14 +69,14 @@ class InteractionTrackingService:
         original_text: str,
         translated_text: str,
         target_language: str,
-        source_language: Optional[str] = None,
+        source_language: str | None = None,
         translation_type: str = "manual",
-        guild_id: Optional[int] = None,
-        channel_id: Optional[int] = None,
-        username: Optional[str] = None,
-        discriminator: Optional[str] = None,
-        display_name: Optional[str] = None,
-        session: Optional[Any] = None,
+        guild_id: int | None = None,
+        channel_id: int | None = None,
+        username: str | None = None,
+        discriminator: str | None = None,
+        display_name: str | None = None,
+        session: Any | None = None,
     ):
         async def operation(db_session):
             if username is not None:
@@ -103,7 +103,7 @@ class InteractionTrackingService:
         """
         if older_than_days < 1:
             raise ValueError("older_than_days must be >= 1")
-        cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
+        cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
 
         async def operation(db_session) -> int:
             return await TranslationLogRepository(db_session).delete_older_than(
@@ -124,18 +124,18 @@ class InteractionTrackingService:
         self,
         user_id: int,
         player_id: str,
-        player_uid: Optional[str] = None,
-        player_name: Optional[str] = None,
-        kingdom: Optional[str] = None,
-        castle_level: Optional[str] = None,
-        avatar_url: Optional[str] = None,
+        player_uid: str | None = None,
+        player_name: str | None = None,
+        kingdom: str | None = None,
+        castle_level: str | None = None,
+        avatar_url: str | None = None,
         success: bool = True,
-        guild_id: Optional[int] = None,
-        channel_id: Optional[int] = None,
-        username: Optional[str] = None,
-        discriminator: Optional[str] = None,
-        display_name: Optional[str] = None,
-        session: Optional[Any] = None,
+        guild_id: int | None = None,
+        channel_id: int | None = None,
+        username: str | None = None,
+        discriminator: str | None = None,
+        display_name: str | None = None,
+        session: Any | None = None,
     ):
         """Record a lookup: refresh the user and, when the player is on the gift-code list, its profile.
 
@@ -176,12 +176,12 @@ class InteractionTrackingService:
     async def sync_player_metadata(
         self,
         player_id: str,
-        player_uid: Optional[str] = None,
-        player_name: Optional[str] = None,
-        kingdom: Optional[str] = None,
-        castle_level: Optional[str] = None,
-        added_by_user_id: Optional[int] = None,
-        session: Optional[Any] = None,
+        player_uid: str | None = None,
+        player_name: str | None = None,
+        kingdom: str | None = None,
+        castle_level: str | None = None,
+        added_by_user_id: int | None = None,
+        session: Any | None = None,
     ) -> bool:
         async def operation(db_session):
             return await RegisteredPlayerRepository(db_session).sync_metadata(
@@ -198,7 +198,7 @@ class InteractionTrackingService:
     async def sync_player_metadata_many(
         self,
         players: list[dict[str, Any]],
-        session: Optional[Any] = None,
+        session: Any | None = None,
     ) -> int:
         async def operation(db_session):
             return await RegisteredPlayerRepository(db_session).sync_metadata_many(players)
@@ -208,7 +208,7 @@ class InteractionTrackingService:
     async def log_gift_code_redemptions_many(
         self,
         rows: list[dict[str, Any]],
-        session: Optional[Any] = None,
+        session: Any | None = None,
     ):
         async def operation(db_session):
             return await GiftCodeRedemptionRepository(db_session).create_many(rows)

@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -39,7 +39,7 @@ def _role(role_id, name):
     return SimpleNamespace(id=role_id, name=name, mention=f"<@&{role_id}>", is_default=lambda: False)
 
 
-def _setup(channels, start=datetime(2026, 5, 11, 12, 0, tzinfo=timezone.utc)):
+def _setup(channels, start=datetime(2026, 5, 11, 12, 0, tzinfo=UTC)):
     clock = Clock(start)
     service = EventSchedulerService(now_provider=clock.now)
     by_id = {channel.id: channel for channel in channels}

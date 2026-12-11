@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Mapping
 
 from sqlalchemy import select
 
@@ -52,7 +53,7 @@ class PublicSignupRules:
     min_castle_level: int = DEFAULT_MIN_CASTLE_LEVEL
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str]) -> "PublicSignupRules":
+    def from_env(cls, env: Mapping[str, str]) -> PublicSignupRules:
         def number(name: str, default: int) -> int:
             value = str(env.get(name, "") or "").strip()
             return int(value) if value.isdigit() else default
@@ -67,8 +68,8 @@ class PublicSignupRules:
         """When this Discord account is old enough to sign up."""
         return discord_created_at(user_id) + timedelta(days=self.min_account_days)
 
-    def account_old_enough(self, user_id: int, now: Optional[datetime] = None) -> bool:
-        return (now or datetime.now(timezone.utc)) >= self.account_allowed_from(user_id)
+    def account_old_enough(self, user_id: int, now: datetime | None = None) -> bool:
+        return (now or datetime.now(UTC)) >= self.account_allowed_from(user_id)
 
     def castle_level_ok(self, level: Any) -> bool:
         """Whether a game account's Town Center is high enough. An unknown level passes:
@@ -83,19 +84,19 @@ class PublicSignupState:
 
     open: bool = True
     redeem: bool = True
-    updated_at: Optional[datetime] = None
-    updated_by_user_id: Optional[int] = None
+    updated_at: datetime | None = None
+    updated_by_user_id: int | None = None
 
 
 def discord_created_at(user_id: int) -> datetime:
     """When a Discord account was made, read from its id."""
-    return datetime.fromtimestamp(((int(user_id) >> 22) + DISCORD_EPOCH_MS) / 1000, tz=timezone.utc)
+    return datetime.fromtimestamp(((int(user_id) >> 22) + DISCORD_EPOCH_MS) / 1000, tz=UTC)
 
 
 _LEADING_NUMBER = re.compile(r"\d+")
 
 
-def castle_level_number(level: Any) -> Optional[int]:
+def castle_level_number(level: Any) -> int | None:
     """A stored Town Center level as a number: ``"25"`` is 25; past 30 the game counts on
     (``"55"``), and a Truegold label (``"TG3"``) is above every plain level."""
     if level is None:
@@ -112,14 +113,14 @@ def castle_level_number(level: Any) -> Optional[int]:
     return int(found.group()) if found else None
 
 
-def _aware(moment: Optional[datetime]) -> datetime:
+def _aware(moment: datetime | None) -> datetime:
     """A time to compare: none is the earliest, and one without a zone is UTC (SQLite)."""
     if moment is None:
-        return datetime.min.replace(tzinfo=timezone.utc)
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=timezone.utc)
+        return datetime.min.replace(tzinfo=UTC)
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
-def _as_bool(value: Optional[str], default: bool) -> bool:
+def _as_bool(value: str | None, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() in ("1", "true", "yes", "on")
@@ -141,7 +142,7 @@ async def read_state(session) -> PublicSignupState:
 
 
 async def save_state(
-    session, *, user_id: int, open: Optional[bool] = None, redeem: Optional[bool] = None
+    session, *, user_id: int, open: bool | None = None, redeem: bool | None = None
 ) -> list[str]:
     """Set the switches that are given; returns the keys that changed."""
     wanted = {key: value for key, value in ((OPEN_KEY, open), (REDEEM_KEY, redeem)) if value is not None}
@@ -153,7 +154,7 @@ async def save_state(
             await session.execute(select(SiteSetting).where(SiteSetting.key.in_(list(wanted))))
         ).scalars().all()
     }
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     changed: list[str] = []
     for key, value in wanted.items():
         text = "true" if value else "false"

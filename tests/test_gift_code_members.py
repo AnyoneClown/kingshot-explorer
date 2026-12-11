@@ -1,6 +1,6 @@
 """Member-facing gift-code features and the automatic run's reliability rules."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -242,8 +242,8 @@ async def test_a_pending_code_without_expiry_is_given_up_after_the_time_limit(db
     await register(handler, GUILD, MANAGER, "971", "972")
     with Session(db.engine) as session, session.begin():
         session.add(GiftCode(
-            id=5, code="STALE", created_at_api=datetime.now(timezone.utc) - timedelta(days=5),
-            discovered_at=datetime.now(timezone.utc) - timedelta(hours=handler.MAX_AUTO_PENDING_HOURS + 1),
+            id=5, code="STALE", created_at_api=datetime.now(UTC) - timedelta(days=5),
+            discovered_at=datetime.now(UTC) - timedelta(hours=handler.MAX_AUTO_PENDING_HOURS + 1),
             expires_at=None, auto_redeem_status="pending",
         ))
     code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]
@@ -403,7 +403,7 @@ async def test_a_member_submitted_code_is_checked_with_their_account_and_queued(
 
     # When the upstream list publishes the same code later, it is the same row.
     is_new, row = await handler._gift_code_service.add_or_update_gift_code(
-        code_id=77, code="FOUND2026", created_at_api=datetime.now(timezone.utc)
+        code_id=77, code="FOUND2026", created_at_api=datetime.now(UTC)
     )
     assert is_new is False and row.id == stored.id
 
@@ -666,9 +666,9 @@ async def test_outage_passes_never_complete_a_code_that_has_not_expired(db):  # 
     await register(handler, GUILD, MEMBER, "991")
     with Session(db.engine) as session, session.begin():
         session.add(GiftCode(
-            id=9, code="WEEKLONG", created_at_api=datetime.now(timezone.utc) - timedelta(days=4),
-            discovered_at=datetime.now(timezone.utc) - timedelta(hours=handler.MAX_AUTO_PENDING_HOURS + 5),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=3), auto_redeem_status="pending",
+            id=9, code="WEEKLONG", created_at_api=datetime.now(UTC) - timedelta(days=4),
+            discovered_at=datetime.now(UTC) - timedelta(hours=handler.MAX_AUTO_PENDING_HOURS + 5),
+            expires_at=datetime.now(UTC) + timedelta(days=3), auto_redeem_status="pending",
         ))
     for _ in range(handler.MAX_AUTO_TRANSIENT_PASSES + 2):
         code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]

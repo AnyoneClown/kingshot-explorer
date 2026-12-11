@@ -1,7 +1,7 @@
 """/calendar → Event pings: anyone sees what the server is pinged about, a manager gets the controls."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -14,7 +14,7 @@ from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
 from tests.test_calendar_handler import make_handler, make_interaction
 
 GUILD, CHANNEL, ROLE = 1234, 5678, 91
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 CALENDAR = KingdomCalendar(
     kingdom=795, fetched_at=NOW, current_week=1,
     events=(

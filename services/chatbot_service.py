@@ -20,8 +20,9 @@ import re
 import time
 import uuid
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from datetime import datetime, UTC
+from typing import Any
+from collections.abc import Callable, Sequence
 
 from openai import (
     APIConnectionError,
@@ -59,17 +60,17 @@ class ChatReply(str):
     empty when the reaction is the whole answer.
     """
 
-    language: Optional[str]
+    language: str | None
     is_fallback: bool
-    reaction: Optional[str]
+    reaction: str | None
 
     def __new__(
         cls,
         text: str,
         *,
-        language: Optional[str] = None,
+        language: str | None = None,
         is_fallback: bool = False,
-        reaction: Optional[str] = None,
+        reaction: str | None = None,
     ):
         reply = super().__new__(cls, text)
         reply.language = language
@@ -85,17 +86,17 @@ class IChatbotService(ABC):
     async def generate_contextual_reply(
         self,
         message: str,
-        conversation_context: List[Dict[str, object]],
+        conversation_context: list[dict[str, object]],
         *,
         force_reply: bool = False,
-        reply_context: Optional[Dict[str, object]] = None,
-        tool_context: Optional[ToolContext] = None,
-        author: Optional[str] = None,
-        attachments: Optional[Sequence[object]] = None,
+        reply_context: dict[str, object] | None = None,
+        tool_context: ToolContext | None = None,
+        author: str | None = None,
+        attachments: Sequence[object] | None = None,
         allow_reaction: bool = False,
         allow_reply: bool = True,
         named: bool = False,
-    ) -> Optional[str]:
+    ) -> str | None:
         """Generate a short chat reply based on recent conversation context.
 
         ``author`` is the display name of whoever wrote ``message``. ``attachments``
@@ -151,19 +152,19 @@ class ChatbotService(IChatbotService):
         top_p: float = 0.95,
         max_tokens: int = 4096,
         enable_thinking: bool = True,
-        tool_model: Optional[str] = None,
-        tools: Optional[ChatToolRegistry] = None,
+        tool_model: str | None = None,
+        tools: ChatToolRegistry | None = None,
         max_tool_rounds: int = 3,
         max_tool_calls_per_round: int = 4,
         tool_max_tokens: int = 4096,
-        gate_model: Optional[str] = None,
+        gate_model: str | None = None,
         gate_max_tokens: int = 512,
         max_concurrent_requests: int = 2,
         reply_timeout_seconds: float = 40.0,
         tool_retry_after_seconds: float = 600.0,
-        seed: Optional[int] = None,
-        now_provider: Optional[Callable[[], datetime]] = None,
-        usage: Optional[LLMUsageTracker] = None,
+        seed: int | None = None,
+        now_provider: Callable[[], datetime] | None = None,
+        usage: LLMUsageTracker | None = None,
     ):
         self._client = client
         self._usage = usage
@@ -185,7 +186,7 @@ class ChatbotService(IChatbotService):
         self._tool_retry_after_seconds = tool_retry_after_seconds
         self._tools_disabled_until = 0.0
         self._seed = seed
-        self._now = now_provider or (lambda: datetime.now(timezone.utc))
+        self._now = now_provider or (lambda: datetime.now(UTC))
         logger.info(
             "ChatbotService initialized: chat_model=%s tool_model=%s tools=%s gate_model=%s",
             model,
@@ -200,7 +201,7 @@ class ChatbotService(IChatbotService):
         """Normalize text while keeping multilingual content intact."""
         return clean_chat_text(text)
 
-    def _extract_json_payload(self, response_text: str) -> Optional[Dict[str, object]]:
+    def _extract_json_payload(self, response_text: str) -> dict[str, object] | None:
         """Extract the first JSON object from a model response."""
         if not response_text:
             return None
@@ -224,7 +225,7 @@ class ChatbotService(IChatbotService):
                     return payload
         return None
 
-    def _extract_truncated_contextual_reply_payload(self, response_text: str) -> Optional[Dict[str, object]]:
+    def _extract_truncated_contextual_reply_payload(self, response_text: str) -> dict[str, object] | None:
         """Recover replies when the model truncates the closing JSON quote/brace."""
         reply_match = re.search(r'"reply"\s*:\s*"((?:\\.|[^"\\])*)', response_text, flags=re.DOTALL)
         if not reply_match:
@@ -242,7 +243,7 @@ class ChatbotService(IChatbotService):
             "reply": reply,
         }
 
-    def _extract_plain_reply(self, response_text: str) -> Optional[str]:
+    def _extract_plain_reply(self, response_text: str) -> str | None:
         """Extract a usable plain-text answer when a forced reply omits JSON."""
         if not response_text:
             return None
@@ -294,15 +295,15 @@ class ChatbotService(IChatbotService):
     def _build_messages(
         self,
         cleaned_message: str,
-        conversation_context: List[Dict[str, object]],
-        reply_context: Optional[Dict[str, object]],
+        conversation_context: list[dict[str, object]],
+        reply_context: dict[str, object] | None,
         *,
         force_reply: bool,
         with_tools: bool,
-        author: Optional[str] = None,
-        attachments: Optional[Sequence[object]] = None,
+        author: str | None = None,
+        attachments: Sequence[object] | None = None,
         allow_reaction: bool = False,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         prompt = build_reply_prompt(
             cleaned_message,
             conversation_context,
@@ -325,10 +326,10 @@ class ChatbotService(IChatbotService):
 
     async def _stream_completion(
         self,
-        messages: List[Dict[str, Any]],
+        messages: list[dict[str, Any]],
         *,
-        enable_thinking: Optional[bool] = None,
-        request_id: Optional[str] = None,
+        enable_thinking: bool | None = None,
+        request_id: str | None = None,
         attempt: int = 1,
     ) -> str:
         """Stream a reply from the chat model and keep only the final answer content.
@@ -338,7 +339,7 @@ class ChatbotService(IChatbotService):
         logs one INFO summary, also when the stream raises.
         """
         thinking = self._enable_thinking if enable_thinking is None else enable_thinking
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "temperature": self._temperature,
@@ -352,7 +353,7 @@ class ChatbotService(IChatbotService):
             kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": thinking}}
 
         content_parts: list[str] = []
-        stats: Dict[str, Any] = {
+        stats: dict[str, Any] = {
             "chunks": 0,
             "reasoning_chunks": 0,
             "reasoning_chars": 0,
@@ -421,7 +422,7 @@ class ChatbotService(IChatbotService):
                 time.monotonic() - started,
             )
 
-    def _record_usage(self, model: Optional[str], usage: Any) -> None:
+    def _record_usage(self, model: str | None, usage: Any) -> None:
         """Count one answered request for ``/status`` (token counts when the provider sent them)."""
         if self._usage is None or not model:
             return
@@ -436,7 +437,7 @@ class ChatbotService(IChatbotService):
             else None,
         )
 
-    def _tools_available(self, tool_context: Optional[ToolContext]) -> bool:
+    def _tools_available(self, tool_context: ToolContext | None) -> bool:
         return bool(
             tool_context is not None
             and getattr(tool_context, "guild_id", None)
@@ -446,13 +447,13 @@ class ChatbotService(IChatbotService):
             and time.monotonic() >= self._tools_disabled_until
         )
 
-    async def _run_tool_loop(self, messages: List[Dict[str, Any]], tool_context: ToolContext) -> str:
+    async def _run_tool_loop(self, messages: list[dict[str, Any]], tool_context: ToolContext) -> str:
         """Let the tool-capable model call read-only tools, then return its final content."""
-        conversation: List[Dict[str, Any]] = list(messages)
+        conversation: list[dict[str, Any]] = list(messages)
         definitions = self._tools.definitions()
         for round_index in range(self._max_tool_rounds + 1):
             offer_tools = round_index < self._max_tool_rounds
-            kwargs: Dict[str, Any] = {
+            kwargs: dict[str, Any] = {
                 "model": self._tool_model,
                 "messages": conversation,
                 "temperature": 0.6,
@@ -514,12 +515,12 @@ class ChatbotService(IChatbotService):
     async def _ambient_decision(
         self,
         cleaned_message: str,
-        lines: List[str],
+        lines: list[str],
         *,
         allow_reply: bool,
         allow_reaction: bool,
         named: bool = False,
-        author: Optional[str] = None,
+        author: str | None = None,
     ) -> AmbientDecision:
         """Cheap check of a message nobody addressed to the bot: nothing, a reaction, or a reply.
 
@@ -558,17 +559,17 @@ class ChatbotService(IChatbotService):
     async def generate_contextual_reply(
         self,
         message: str,
-        conversation_context: List[Dict[str, object]],
+        conversation_context: list[dict[str, object]],
         *,
         force_reply: bool = False,
-        reply_context: Optional[Dict[str, object]] = None,
-        tool_context: Optional[ToolContext] = None,
-        author: Optional[str] = None,
-        attachments: Optional[Sequence[object]] = None,
+        reply_context: dict[str, object] | None = None,
+        tool_context: ToolContext | None = None,
+        author: str | None = None,
+        attachments: Sequence[object] | None = None,
         allow_reaction: bool = False,
         allow_reply: bool = True,
         named: bool = False,
-    ) -> Optional[str]:
+    ) -> str | None:
         cleaned_message = self._clean_text(message)
         if not cleaned_message:
             if force_reply:
@@ -592,12 +593,12 @@ class ChatbotService(IChatbotService):
 
         request_id = uuid.uuid4().hex[:12]
         used_tool_model = False
-        failure: Optional[str] = None
+        failure: str | None = None
         try:
             # Bounded: with both slots busy on slow replies, a third mention must not
             # wait for minutes before the user hears anything.
             await asyncio.wait_for(self._semaphore.acquire(), timeout=self.QUEUE_WAIT_SECONDS)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             if not force_reply:
                 return None
             logger.warning("Sending chat fallback reply (request_id=%s, category=model busy)", request_id)
@@ -735,7 +736,7 @@ class ChatbotService(IChatbotService):
         return ChatReply(truncate_cleanly(self.UNAVAILABLE_REPLY, self._max_chat_response_chars), is_fallback=True)
 
     @staticmethod
-    def _provider_status(exc: BaseException) -> Optional[int]:
+    def _provider_status(exc: BaseException) -> int | None:
         status = getattr(exc, "status_code", None)
         if isinstance(status, int):
             return status
@@ -770,7 +771,7 @@ class ChatbotService(IChatbotService):
         force_reply: bool,
         allow_fallback: bool = True,
         allow_reaction: bool = False,
-    ) -> Optional[ChatReply]:
+    ) -> ChatReply | None:
         """Parse a model answer; ``None`` means no usable reply (or a declined random reply).
 
         With ``allow_fallback`` a forced reply with no usable content becomes the
@@ -826,17 +827,17 @@ class FallbackChatbotService(IChatbotService):
     async def generate_contextual_reply(
         self,
         message: str,
-        conversation_context: List[Dict[str, object]],
+        conversation_context: list[dict[str, object]],
         *,
         force_reply: bool = False,
-        reply_context: Optional[Dict[str, object]] = None,
-        tool_context: Optional[ToolContext] = None,
-        author: Optional[str] = None,
-        attachments: Optional[Sequence[object]] = None,
+        reply_context: dict[str, object] | None = None,
+        tool_context: ToolContext | None = None,
+        author: str | None = None,
+        attachments: Sequence[object] | None = None,
         allow_reaction: bool = False,
         allow_reply: bool = True,
         named: bool = False,
-    ) -> Optional[str]:
+    ) -> str | None:
         options = {
             "force_reply": force_reply,
             "reply_context": reply_context,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 import discord
 from discord import app_commands
@@ -47,11 +46,11 @@ class LeaderboardView(OwnedView):
 
     def __init__(
         self,
-        handler: "LeaderboardHandler",
+        handler: LeaderboardHandler,
         author_id: int,
         *,
         board: Board,
-        kingdom: Optional[int],
+        kingdom: int | None,
         global_scope: bool,
     ):
         super().__init__(author_id, timeout=BROWSE_PANEL_TIMEOUT_SECONDS)
@@ -244,9 +243,9 @@ class LeaderboardHandler:
         @app_commands.checks.cooldown(4, 30.0)
         async def leaderboard(
             interaction: discord.Interaction,
-            board: Optional[app_commands.Choice[int]] = None,
-            kingdom: Optional[app_commands.Range[int, 1, MAX_KINGDOM_NUMBER]] = None,
-            scope: Optional[app_commands.Choice[str]] = None,
+            board: app_commands.Choice[int] | None = None,
+            kingdom: app_commands.Range[int, 1, MAX_KINGDOM_NUMBER] | None = None,
+            scope: app_commands.Choice[str] | None = None,
         ):
             await self._handle_leaderboard(
                 interaction,
@@ -255,7 +254,7 @@ class LeaderboardHandler:
                 scope.value if scope is not None else None,
             )
 
-    async def _server_kingdom(self, guild_id: Optional[int]) -> Optional[int]:
+    async def _server_kingdom(self, guild_id: int | None) -> int | None:
         if guild_id is None or self._guild_configuration_service is None:
             return None
         try:
@@ -268,9 +267,9 @@ class LeaderboardHandler:
     async def _handle_leaderboard(
         self,
         interaction: discord.Interaction,
-        board_type: Optional[int] = None,
-        kingdom: Optional[int] = None,
-        scope: Optional[str] = None,
+        board_type: int | None = None,
+        kingdom: int | None = None,
+        scope: str | None = None,
     ) -> None:
         guild_id = interaction_guild_id(interaction)
         # Acknowledge first: the settings lookup below may wait on the database.

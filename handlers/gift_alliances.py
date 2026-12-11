@@ -10,7 +10,8 @@ import logging
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any
+from collections.abc import Callable, Sequence
 
 import discord
 from discord import app_commands
@@ -46,7 +47,7 @@ _KINGDOM_KEYS = ("kid", "kingdom", "serverid", "server_id")
 _WRAPPER_KEYS = ("data", "result", "payload")
 
 
-def _field(row: Dict[str, Any], keys: Sequence[str], accept: Callable[[Any], bool]) -> Optional[str]:
+def _field(row: dict[str, Any], keys: Sequence[str], accept: Callable[[Any], bool]) -> str | None:
     """The first accepted value under ``keys``: in the row itself, then in its nested ``player``."""
     for source in (row, row.get("player")):
         if isinstance(source, dict):
@@ -65,29 +66,29 @@ def _is_given(value: Any) -> bool:
     return value is not None
 
 
-def row_fid(row: Dict[str, Any]) -> Optional[str]:
+def row_fid(row: dict[str, Any]) -> str | None:
     """The Governor ID in a roster row or a player profile."""
     return _field(row, _FID_KEYS, _is_id)
 
 
-def row_uid(row: Dict[str, Any]) -> Optional[str]:
+def row_uid(row: dict[str, Any]) -> str | None:
     """The game's internal player ID in a roster row or a player profile."""
     return _field(row, _UID_KEYS, _is_id)
 
 
-def row_name(row: Dict[str, Any]) -> Optional[str]:
+def row_name(row: dict[str, Any]) -> str | None:
     return _field(row, _NAME_KEYS, bool)
 
 
-def row_castle_level(row: Dict[str, Any]) -> Optional[str]:
+def row_castle_level(row: dict[str, Any]) -> str | None:
     return _field(row, _CASTLE_KEYS, _is_given)
 
 
-def row_kingdom(row: Dict[str, Any]) -> Optional[str]:
+def row_kingdom(row: dict[str, Any]) -> str | None:
     return _field(row, _KINGDOM_KEYS, _is_given)
 
 
-def alliance_members(payload: Any) -> List[Dict[str, Any]]:
+def alliance_members(payload: Any) -> list[dict[str, Any]]:
     """The member rows of an alliance response, whichever of the known shapes it has."""
     if isinstance(payload, list):
         return [member for member in payload if isinstance(member, dict)]
@@ -108,7 +109,7 @@ def alliance_members(payload: Any) -> List[Dict[str, Any]]:
     return []
 
 
-def player_profile(payload: Any) -> Optional[Dict[str, Any]]:
+def player_profile(payload: Any) -> dict[str, Any] | None:
     """The player object of a lookup response, unwrapped from its envelope."""
     if not isinstance(payload, dict):
         return None
@@ -121,7 +122,7 @@ def player_profile(payload: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def alliance_name(payload: Any) -> Optional[str]:
+def alliance_name(payload: Any) -> str | None:
     if not isinstance(payload, dict):
         return None
     for key in ("name", "allianceName", "alliance_name", "tag", "abbr"):
@@ -139,15 +140,15 @@ def alliance_name(payload: Any) -> Optional[str]:
 class AllianceRoster:
     """The accounts found in an alliance roster, and where their Governor IDs came from."""
 
-    profiles: List[Dict[str, Any]] = field(default_factory=list)
-    names: Dict[str, Optional[str]] = field(default_factory=dict)
+    profiles: list[dict[str, Any]] = field(default_factory=list)
+    names: dict[str, str | None] = field(default_factory=dict)
     # Members no source could give a Governor ID for.
-    skipped: List[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
     from_cache: int = 0
     from_lookup: int = 0
     from_roster_source: int = 0
     # The alliance's name according to the second roster source.
-    alliance_name: Optional[str] = None
+    alliance_name: str | None = None
 
 
 # What became of a look at a kingdom's alliances (``look_up_alliances``).
@@ -175,8 +176,8 @@ class AllianceLookup:
     """A kingdom's alliances as the import offers them, and the one that was picked."""
 
     status: str
-    alliances: List[Dict[str, Any]] = field(default_factory=list)
-    selected: Optional[Dict[str, Any]] = None
+    alliances: list[dict[str, Any]] = field(default_factory=list)
+    selected: dict[str, Any] | None = None
 
 
 @dataclass
@@ -189,7 +190,7 @@ class AllianceImport:
     outcome: RegistrationOutcome = field(default_factory=RegistrationOutcome)
     catching_up: bool = False
     # The data service's own words when the roster could not be fetched.
-    error_message: Optional[str] = None
+    error_message: str | None = None
 
 
 class GiftAlliancesMixin:
@@ -203,12 +204,12 @@ class GiftAlliancesMixin:
     ALLIANCE_COMPLETION_RETRY_SECONDS = 30.0
 
     @staticmethod
-    def _normalize_ranked_alliances(payload: Any) -> List[Dict[str, Any]]:
+    def _normalize_ranked_alliances(payload: Any) -> list[dict[str, Any]]:
         """Validate and consistently order ranked-alliance API rows."""
         if not isinstance(payload, list):
             return []
 
-        alliances_by_aid: Dict[str, Dict[str, Any]] = {}
+        alliances_by_aid: dict[str, dict[str, Any]] = {}
         for row in payload:
             if not isinstance(row, dict):
                 continue
@@ -222,8 +223,8 @@ class GiftAlliancesMixin:
             else:
                 abbr = abbr.strip()
 
-            power: Optional[int]
-            rank: Optional[int]
+            power: int | None
+            rank: int | None
             try:
                 power = int(row["power"]) if row.get("power") is not None else None
             except (TypeError, ValueError):
@@ -233,7 +234,7 @@ class GiftAlliancesMixin:
             except (TypeError, ValueError):
                 rank = None
 
-            name: Optional[str] = None
+            name: str | None = None
             raw_name = row.get("name")
             if isinstance(raw_name, str):
                 printable_name = "".join(
@@ -244,7 +245,7 @@ class GiftAlliancesMixin:
                 if normalized_name:
                     name = normalized_name
 
-            member_count: Optional[int] = None
+            member_count: int | None = None
             raw_member_count = row.get("member_count")
             if not isinstance(raw_member_count, bool):
                 try:
@@ -281,7 +282,7 @@ class GiftAlliancesMixin:
     def _get_cached_alliances(
         self,
         kid: int,
-    ) -> tuple[Optional[List[Dict[str, Any]]], bool, bool]:
+    ) -> tuple[list[dict[str, Any]] | None, bool, bool]:
         """Return a cached snapshot plus its freshness and resolution state."""
         cached = self._alliance_cache.get(kid)
         if cached is None:
@@ -340,7 +341,7 @@ class GiftAlliancesMixin:
     def _start_alliance_refresh(
         self,
         kid: int,
-    ) -> asyncio.Task[Optional[List[Dict[str, Any]]]]:
+    ) -> asyncio.Task[list[dict[str, Any]] | None]:
         """Return the one in-flight bounded alliance lookup for a kingdom."""
         existing = self._alliance_refresh_tasks.get(kid)
         if existing is not None and not existing.done():
@@ -360,7 +361,7 @@ class GiftAlliancesMixin:
     def _start_alliance_completion(
         self,
         kid: int,
-    ) -> Optional[asyncio.Task[Optional[List[Dict[str, Any]]]]]:
+    ) -> asyncio.Task[list[dict[str, Any]] | None] | None:
         """Continue one kingdom's retained service batch without duplicate requests."""
         existing = self._alliance_completion_tasks.get(kid)
         if existing is not None and not existing.done():
@@ -383,7 +384,7 @@ class GiftAlliancesMixin:
         kid: int,
         *,
         exhaustive: bool,
-    ) -> Optional[List[Dict[str, Any]]]:
+    ) -> list[dict[str, Any]] | None:
         """Fetch and cache one bounded or exhaustive ranked-alliance snapshot."""
         current_task = asyncio.current_task()
         task_registry = (
@@ -499,7 +500,7 @@ class GiftAlliancesMixin:
     async def _get_alliances_for_autocomplete(
         self,
         kid: int,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Serve fresh/stale cache data without exceeding Discord's response window."""
         started_at = time.monotonic()
         cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
@@ -516,7 +517,7 @@ class GiftAlliancesMixin:
                 asyncio.shield(refresh),
                 timeout=self.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             elapsed = time.monotonic() - started_at
             logger.warning(
                 "Alliance autocomplete timed out for kingdom %s after %.2fs "
@@ -541,7 +542,7 @@ class GiftAlliancesMixin:
         if completion is not None and not completion.done() and remaining > 0:
             try:
                 await asyncio.wait_for(asyncio.shield(completion), timeout=remaining)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.debug(
                     "Serving %s partial alliance choices for kingdom %s while exhaustive "
                     "resolution continues",
@@ -556,7 +557,7 @@ class GiftAlliancesMixin:
         self,
         kid: Any,
         current: str,
-    ) -> List[app_commands.Choice[str]]:
+    ) -> list[app_commands.Choice[str]]:
         """Build Discord autocomplete choices for a valid kingdom option."""
         if isinstance(kid, bool):
             return []
@@ -609,7 +610,7 @@ class GiftAlliancesMixin:
         )
 
     @classmethod
-    def _format_alliance_choice_name(cls, alliance: Dict[str, Any]) -> str:
+    def _format_alliance_choice_name(cls, alliance: dict[str, Any]) -> str:
         """Render one safe Discord choice label while preserving its suffix."""
         tag = alliance.get("abbr")
         full_name = alliance.get("name")
@@ -636,7 +637,7 @@ class GiftAlliancesMixin:
         self,
         interaction: discord.Interaction,
         current: Any,
-    ) -> List[app_commands.Choice[int]]:
+    ) -> list[app_commands.Choice[int]]:
         """Echo a positive KID immediately and debounce its cache prewarm."""
         user_id = getattr(getattr(interaction, "user", None), "id", None)
         if isinstance(current, bool):
@@ -662,9 +663,9 @@ class GiftAlliancesMixin:
 
     @staticmethod
     def _find_alliance_selection(
-        alliances: List[Dict[str, Any]],
+        alliances: list[dict[str, Any]],
         selection: str,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Resolve a hidden autocomplete ID or an exact manually entered tag."""
         value = selection.strip()
         # Three characters are always a typed tag (tags such as "777" are digits too);
@@ -688,7 +689,7 @@ class GiftAlliancesMixin:
 
     # ----------------------------------------------------------- /giftadmin import
 
-    async def look_up_alliances(self, kid: Any, selection: Optional[str] = None) -> AllianceLookup:
+    async def look_up_alliances(self, kid: Any, selection: str | None = None) -> AllianceLookup:
         """The alliances of a kingdom, and with ``selection`` the one it names.
 
         ``selection`` is an alliance ID from the list or an exact 3-character tag. Used by
@@ -703,7 +704,7 @@ class GiftAlliancesMixin:
             return AllianceLookup(ALLIANCES_LOADING)
 
         cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
-        refresh: Optional[asyncio.Task[Optional[List[Dict[str, Any]]]]] = None
+        refresh: asyncio.Task[list[dict[str, Any]] | None] | None = None
         if cached is None:
             refresh = self._alliance_completion_tasks.get(kid)
             if refresh is None or refresh.done():
@@ -727,7 +728,7 @@ class GiftAlliancesMixin:
                 # A page shows names, not IDs: give the names a moment to arrive.
                 try:
                     refreshed = await asyncio.wait_for(asyncio.shield(refresh), timeout=ALLIANCE_LIST_WAIT_SECONDS)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     refreshed = None
                 alliances = refreshed or alliances
             return AllianceLookup(ALLIANCES_FOUND if alliances else ALLIANCES_NONE, list(alliances))
@@ -819,8 +820,8 @@ class GiftAlliancesMixin:
         *,
         user_id: int,
         guild_id: int,
-        alliance_label: Optional[str] = None,
-        progress: Optional[Callable[[str, int, int], Any]] = None,
+        alliance_label: str | None = None,
+        progress: Callable[[str, int, int], Any] | None = None,
     ) -> AllianceImport:
         """Put an alliance's members on ``guild_id``'s gift-code list.
 
@@ -872,7 +873,7 @@ class GiftAlliancesMixin:
         kid: int,
         *,
         defer_response: bool = True,
-        alliance_label: Optional[str] = None,
+        alliance_label: str | None = None,
     ):
         """Import all fid-bearing alliance members into the gift-code list (managers)."""
         if defer_response:
@@ -941,7 +942,7 @@ class GiftAlliancesMixin:
             )
 
     async def _read_alliance_roster(
-        self, members: List[Dict[str, Any]], aid: str, kid: int, *, progress: Optional[Callable[..., Any]] = None
+        self, members: list[dict[str, Any]], aid: str, kid: int, *, progress: Callable[..., Any] | None = None
     ) -> AllianceRoster:
         """Turn roster rows into accounts for the gift-code list.
 
@@ -959,7 +960,7 @@ class GiftAlliancesMixin:
             if (uid := row_uid(member)) and not row_fid(member) and uid not in known_by_uid
         }
 
-        other_source_by_uid: dict[str, Dict[str, Any]] = {}
+        other_source_by_uid: dict[str, dict[str, Any]] = {}
         if missing_uids and self._mightpulse_service is not None:
             try:
                 other_roster = await self._mightpulse_service.get_alliance_roster_by_aid(kid, aid)
@@ -1028,15 +1029,15 @@ class GiftAlliancesMixin:
         return roster
 
     async def _look_up_profiles(
-        self, uids: Sequence[str], *, progress: Optional[Callable[..., Any]] = None
-    ) -> dict[str, Dict[str, Any]]:
+        self, uids: Sequence[str], *, progress: Callable[..., Any] | None = None
+    ) -> dict[str, dict[str, Any]]:
         """Player profiles for internal IDs, five lookups at a time; failed ones are left out."""
         if not uids:
             return {}
         semaphore = asyncio.Semaphore(5)
         finished = 0
 
-        async def look_up(uid: str) -> Optional[Dict[str, Any]]:
+        async def look_up(uid: str) -> dict[str, Any] | None:
             nonlocal finished
             async with semaphore:
                 result = await self._kingshot_data_service.get_player(uid)

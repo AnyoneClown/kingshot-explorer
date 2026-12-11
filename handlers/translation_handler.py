@@ -4,7 +4,6 @@ import logging
 import random
 import re
 import time
-from typing import Dict, List
 from urllib.parse import urlsplit
 
 import discord
@@ -108,9 +107,9 @@ class TranslationHandler:
         self._chatbot_service = chatbot_service
         self._bot = bot
         self._config = config
-        self._last_chat_reply_at: Dict[int, float] = {}
-        self._last_reaction_at: Dict[int, float] = {}
-        self._last_user_reply_at: Dict[int, float] = {}
+        self._last_chat_reply_at: dict[int, float] = {}
+        self._last_reaction_at: dict[int, float] = {}
+        self._last_user_reply_at: dict[int, float] = {}
         self._interaction_tracking_service = interaction_tracking_service or InteractionTrackingService()
         self._guild_configuration_service = guild_configuration_service
         self._access = access_policy
@@ -996,10 +995,10 @@ class TranslationHandler:
             return clean_content.strip()
         return str(getattr(message, "content", "") or "").strip()
 
-    async def _collect_conversation_context(self, message: discord.Message) -> List[Dict[str, object]]:
+    async def _collect_conversation_context(self, message: discord.Message) -> list[dict[str, object]]:
         """Collect recent messages above the current one for context."""
         history_limit = self._config.chat_history_limit if self._config else 25
-        collected: List[Dict[str, object]] = []
+        collected: list[dict[str, object]] = []
 
         async for previous in message.channel.history(limit=history_limit, before=message, oldest_first=False):
             if previous.author.bot and previous.author != self._bot.user:
@@ -1023,7 +1022,7 @@ class TranslationHandler:
         collected.reverse()
         return collected
 
-    async def _collect_reply_context(self, message: discord.Message) -> Dict[str, object] | None:
+    async def _collect_reply_context(self, message: discord.Message) -> dict[str, object] | None:
         """Collect the exact message this message replies to, if available."""
         reference = message.reference
         if not reference:
@@ -1058,10 +1057,10 @@ class TranslationHandler:
     # ------------------------------------------------------------------ pictures
 
     @staticmethod
-    def _with_media(entry: Dict[str, object], message) -> Dict[str, object]:
+    def _with_media(entry: dict[str, object], message) -> dict[str, object]:
         """Add what was posted with a message: pictures under ``media``, the rest under ``notes``."""
-        media: List[MediaRef] = []
-        notes: List[str] = []
+        media: list[MediaRef] = []
+        notes: list[str] = []
         for attachment in getattr(message, "attachments", None) or ():
             name = str(getattr(attachment, "filename", "") or "")
             kind = str(getattr(attachment, "content_type", "") or "").lower()
@@ -1104,9 +1103,9 @@ class TranslationHandler:
 
     async def _show_pictures(
         self,
-        latest: Dict[str, object],
-        reply_context: Dict[str, object] | None,
-        history: List[Dict[str, object]],
+        latest: dict[str, object],
+        reply_context: dict[str, object] | None,
+        history: list[dict[str, object]],
         *,
         look: bool,
     ) -> None:
@@ -1123,7 +1122,7 @@ class TranslationHandler:
 
         limit = getattr(self._config, "chat_max_images", None)
         limit = self.DEFAULT_MAX_CHAT_IMAGES if limit is None else int(limit)
-        wanted: Dict[str, tuple[MediaRef, int]] = {}
+        wanted: dict[str, tuple[MediaRef, int]] = {}
         if look and self._image_loader is not None:
             for holder, side in holders:
                 for ref in holder.get("media", ()):

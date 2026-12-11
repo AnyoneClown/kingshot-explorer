@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -19,7 +19,7 @@ from services.claude_chatbot_service import ClaudeChatbotService
 from services.llm_client import LLMError
 
 BOT_USER = SimpleNamespace(id=42, display_name="AI Clown", name="Clown", bot=True)
-NOW = datetime(2026, 11, 27, 10, 5, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 27, 10, 5, tzinfo=UTC)
 
 
 # ---------------------------------------------------------------- the allowed emoji

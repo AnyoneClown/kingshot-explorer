@@ -11,8 +11,9 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import asdict, fields
-from datetime import datetime, timezone
-from typing import Any, Callable
+from datetime import datetime, UTC
+from typing import Any
+from collections.abc import Callable
 
 from handlers.event_handler import SchedulerHealth
 
@@ -40,7 +41,7 @@ def _decode_health(data: dict[str, Any] | None) -> SchedulerHealth | None:
         if field.name.endswith("_at") and isinstance(value, str):
             value = datetime.fromisoformat(value)
             if value.tzinfo is None:
-                value = value.replace(tzinfo=timezone.utc)
+                value = value.replace(tzinfo=UTC)
         values[field.name] = value
     try:
         return SchedulerHealth(**values)
@@ -71,7 +72,7 @@ class WorkerHeartbeat:
                 loops[name] = False
         health = self._scheduler_health() if self._scheduler_health is not None else None
         return {
-            "at": datetime.now(timezone.utc).isoformat(),
+            "at": datetime.now(UTC).isoformat(),
             "loops": loops,
             "scheduler": {key: _encode(value) for key, value in asdict(health).items()} if health is not None else None,
         }

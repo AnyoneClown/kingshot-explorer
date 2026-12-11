@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -31,7 +31,7 @@ def test_usage_counters_are_buffered_flushed_and_summed():
     async def check():
         db = SqliteDb()
         stats = UsageStatsService(db)
-        today = datetime.now(timezone.utc)
+        today = datetime.now(UTC)
         for _ in range(3):
             stats.record("stats", 10)
         stats.record("stats", 20)
@@ -93,9 +93,9 @@ def test_status_shows_usage_and_hides_scheduler_errors_from_non_operators():
     async def check():
         usage = SimpleNamespace(top_commands=AsyncMock(return_value=[("player", 12), ("gift codes", 3)]))
         health = SchedulerHealth(
-            running=True, last_run_at=datetime.now(timezone.utc), last_success_at=datetime.now(timezone.utc),
+            running=True, last_run_at=datetime.now(UTC), last_success_at=datetime.now(UTC),
             last_error="Could not load due reminders: password authentication failed for host db.internal",
-            last_error_at=datetime.now(timezone.utc), failed_count=1, sent_count=4, missed_count=0,
+            last_error_at=datetime.now(UTC), failed_count=1, sent_count=4, missed_count=0,
         )
         bot = SimpleNamespace(is_closed=lambda: False, latency=0.05, guilds=[1, 2])
         config = SimpleNamespace(
@@ -108,7 +108,7 @@ def test_status_shows_usage_and_hides_scheduler_errors_from_non_operators():
             database_health_service=SimpleNamespace(check_database=AsyncMock(return_value=(True, "ok"))),
             event_handler=SimpleNamespace(is_scheduler_running=lambda: True, scheduler_health=lambda: health),
             gift_code_handler=SimpleNamespace(is_polling_running=lambda: True),
-            started_at=datetime.now(timezone.utc),
+            started_at=datetime.now(UTC),
             access_policy=AccessPolicy({1}),
             usage_stats_service=usage,
         )

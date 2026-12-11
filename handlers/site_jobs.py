@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -483,7 +483,7 @@ class SiteJobs:
             "saved": not preview,
             "reminderId": _text(saved_id),
             "channelId": str(channel.id),
-            "time": reminder_time.astimezone(timezone.utc).isoformat(),
+            "time": reminder_time.astimezone(UTC).isoformat(),
             "localTime": reminder_time.astimezone(ZoneInfo(time_zone)).strftime("%Y-%m-%d %H:%M"),
             "timeZone": time_zone,
             "message": message,
@@ -664,7 +664,7 @@ class SiteJobs:
             raise JobFailed("unknown_code", "The bot does not have this code.")
         next_rerun_at = None
         if rerun.status == RERUN_TOO_SOON:
-            next_rerun_at = (datetime.now(timezone.utc) + timedelta(seconds=rerun.wait_seconds)).isoformat()
+            next_rerun_at = (datetime.now(UTC) + timedelta(seconds=rerun.wait_seconds)).isoformat()
         minutes = None
         if rerun.status == RERUN_QUEUED:
             minutes = max(1, round(rerun.missing * MIN_REQUEST_INTERVAL_SECONDS / 60))

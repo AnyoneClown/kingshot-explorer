@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from types import SimpleNamespace
 
 import discord
@@ -107,7 +107,7 @@ async def test_status_distinguishes_disabled_and_stopped_workers():
         kingshot_data_service=FakeDataHealth(
             {"success": True, "data": {"status": "ok", "connected": True}}
         ),
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
         gift_polling_enabled=False,
     )
 
@@ -137,7 +137,7 @@ async def test_enabled_gift_polling_and_data_gateway_failures_affect_health():
         kingshot_data_service=FakeDataHealth(
             {"success": True, "data": {"status": "ok", "connected": False}}
         ),
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
     )
 
     embed = await render_status(handler)
@@ -177,7 +177,7 @@ async def test_database_and_data_api_checks_run_concurrently():
         make_config(),
         CoordinatedDatabaseHealth(),
         kingshot_data_service=CoordinatedDataHealth(),
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
     )
 
     await render_status(handler)
@@ -228,7 +228,7 @@ async def test_status_shows_which_ai_provider_answers_and_what_it_used():
         FakeBot(),
         make_config(),
         FakeDatabaseHealth(),
-        started_at=datetime.now(timezone.utc),
+        started_at=datetime.now(UTC),
         llm_usage=usage,
         claude_health=health,
     )

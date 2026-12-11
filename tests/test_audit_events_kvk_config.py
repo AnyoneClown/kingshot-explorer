@@ -1,7 +1,7 @@
 """Regression tests for the events / KvK / guild configuration / shared UI audit."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -97,7 +97,7 @@ def test_reminder_bookkeeping_locks_rows_it_checks_before_writing():
     ``record_delivery`` is overwritten with the next occurrence of the old schedule.
     """
     statements = []
-    now = datetime(2026, 5, 11, 12, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 11, 12, 0, tzinfo=UTC)
 
     class Session:
         async def execute(self, statement):

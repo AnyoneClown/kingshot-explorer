@@ -29,7 +29,7 @@ import functools
 import io
 import logging
 from datetime import datetime, time, timedelta
-from typing import Iterable, Mapping, Optional, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -134,7 +134,7 @@ def _day_label(day: datetime, now: datetime) -> str:
 
 
 @functools.lru_cache(maxsize=512)
-def _bundled_icon(key: str, size: int) -> Optional[Image.Image]:
+def _bundled_icon(key: str, size: int) -> Image.Image | None:
     # Keys come from a third-party API: never let one walk out of the artwork folder.
     if not key or not all(char.isalnum() or char in "-_" for char in key):
         return None
@@ -158,7 +158,7 @@ def _fit(image: Image.Image, size: int) -> Image.Image:
     return image
 
 
-def _icon(event: CalendarEvent, size: int, extra_icons: Optional[Mapping[str, bytes]]) -> Image.Image:
+def _icon(event: CalendarEvent, size: int, extra_icons: Mapping[str, bytes] | None) -> Image.Image:
     icon = _bundled_icon(event.key, size)
     if icon is None and extra_icons and extra_icons.get(event.key):
         try:
@@ -329,7 +329,7 @@ def _more_card(upcoming: Sequence[CalendarEvent], packs: Sequence[CalendarEvent]
 def render_today_cards(
     digest: CalendarDigest,
     now: datetime,
-    extra_icons: Optional[Mapping[str, bytes]] = None,
+    extra_icons: Mapping[str, bytes] | None = None,
 ) -> list[bytes]:
     """PNG cards for one game day: "Running now", then "Up next" and "Packs".
 
@@ -512,7 +512,7 @@ def _timeline_bar(
 def render_week_cards(
     week: CalendarWeek,
     now: datetime,
-    extra_icons: Optional[Mapping[str, bytes]] = None,
+    extra_icons: Mapping[str, bytes] | None = None,
     *,
     title: str = "This week",
 ) -> list[bytes]:

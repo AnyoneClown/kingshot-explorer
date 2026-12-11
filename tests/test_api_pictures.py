@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import httpx
 import pytest
@@ -309,7 +309,7 @@ async def test_opening_a_player_queues_a_photo_check_at_most_once_a_day(as_user,
         await session.execute(
             update(RegisteredPlayer)
             .where(RegisteredPlayer.player_id == "1002")
-            .values(avatar_checked_at=datetime.now(timezone.utc) - timedelta(hours=1))
+            .values(avatar_checked_at=datetime.now(UTC) - timedelta(hours=1))
         )
     recent = await as_user.post("/api/players/1002/photo-check", headers=FROM_SITE)
     assert recent.json() == {"queued": False}

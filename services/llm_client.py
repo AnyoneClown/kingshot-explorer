@@ -19,7 +19,8 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Sequence
+from typing import Any
+from collections.abc import Callable, Sequence
 
 import anthropic
 from anthropic import AsyncAnthropic
@@ -55,10 +56,10 @@ class LLMUsage:
 class LLMResponse:
     text: str
     # "stop", "length" or "refusal"; anything else is the provider's own value.
-    finish_reason: Optional[str]
+    finish_reason: str | None
     provider: str
     model: str
-    usage: Optional[LLMUsage] = None
+    usage: LLMUsage | None = None
 
 
 # ---------------------------------------------------------------- usage accounting
@@ -84,7 +85,7 @@ class ModelUsage:
     cache_write_tokens: int = 0
 
     @property
-    def estimated_cost_usd(self) -> Optional[float]:
+    def estimated_cost_usd(self) -> float | None:
         """Rough spend for a Claude model with a known price; ``None`` otherwise."""
         prices = _CLAUDE_PRICES.get(self.model) if self.provider == CLAUDE else None
         if prices is None:
@@ -104,7 +105,7 @@ class LLMUsageTracker:
     def __init__(self) -> None:
         self._by_model: dict[tuple[str, str], ModelUsage] = {}
 
-    def record(self, provider: str, model: str, usage: Optional[LLMUsage]) -> None:
+    def record(self, provider: str, model: str, usage: LLMUsage | None) -> None:
         entry = self._by_model.setdefault((provider, model), ModelUsage(provider, model))
         entry.requests += 1
         if usage is not None:
@@ -135,7 +136,7 @@ RATE_LIMIT_PAUSE_SECONDS = 30.0
 MAX_RATE_LIMIT_PAUSE_SECONDS = 300.0
 
 
-def _retry_after_seconds(exc: BaseException) -> Optional[float]:
+def _retry_after_seconds(exc: BaseException) -> float | None:
     headers = getattr(getattr(exc, "response", None), "headers", None)
     try:
         return float(headers.get("retry-after")) if headers is not None else None
@@ -195,14 +196,14 @@ class ProviderHealth:
         self._classify = classify
         self._clock = clock
         self._paused_until = 0.0
-        self._reason: Optional[str] = None
+        self._reason: str | None = None
         self._consecutive_failures = 0
 
     def available(self) -> bool:
         return self._clock() >= self._paused_until
 
     @property
-    def reason(self) -> Optional[str]:
+    def reason(self) -> str | None:
         """Why the provider is paused, or last failed; ``None`` when it is healthy."""
         return self._reason
 
@@ -241,7 +242,7 @@ class LLMClient(ABC):
 
     provider: str
     model: str
-    health: Optional[ProviderHealth] = None
+    health: ProviderHealth | None = None
 
     @abstractmethod
     async def complete(
@@ -259,7 +260,7 @@ class NvidiaLLM(LLMClient):
 
     provider = NVIDIA
 
-    def __init__(self, client: AsyncOpenAI, model: str, *, usage: Optional[LLMUsageTracker] = None):
+    def __init__(self, client: AsyncOpenAI, model: str, *, usage: LLMUsageTracker | None = None):
         self._client = client
         self.model = model
         self._usage = usage
@@ -293,7 +294,7 @@ class NvidiaLLM(LLMClient):
         )
 
 
-def _openai_usage(usage: Any) -> Optional[LLMUsage]:
+def _openai_usage(usage: Any) -> LLMUsage | None:
     if usage is None:
         return None
     return LLMUsage(
@@ -307,7 +308,7 @@ _CLAUDE_FINISH_REASONS = {"end_turn": "stop", "stop_sequence": "stop", "max_toke
 CLAUDE_THINKING_HEADROOM_TOKENS = 2048
 
 
-def claude_thinking_off(model: str) -> Optional[dict]:
+def claude_thinking_off(model: str) -> dict | None:
     """The ``thinking`` value that makes this model answer without thinking first.
 
     ``None`` for models that always think (their depth follows ``effort`` alone).
@@ -332,7 +333,7 @@ def claude_text(response: Any) -> str:
     return "".join(block.text for block in response.content if getattr(block, "type", None) == "text")
 
 
-def claude_usage(usage: Any) -> Optional[LLMUsage]:
+def claude_usage(usage: Any) -> LLMUsage | None:
     if usage is None:
         return None
     return LLMUsage(
@@ -354,8 +355,8 @@ class ClaudeLLM(LLMClient):
         model: str,
         *,
         effort: str = "low",
-        health: Optional[ProviderHealth] = None,
-        usage: Optional[LLMUsageTracker] = None,
+        health: ProviderHealth | None = None,
+        usage: LLMUsageTracker | None = None,
     ):
         self._client = client
         self.model = model
@@ -418,7 +419,7 @@ class FallbackLLM(LLMClient):
         user: str,
         max_tokens: int,
     ) -> LLMResponse:
-        last_error: Optional[BaseException] = None
+        last_error: BaseException | None = None
         for client in self._clients:
             health = client.health
             if health is not None and not health.available():

@@ -5,7 +5,8 @@ import logging
 import random
 import ssl
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator, Awaitable, Callable, TypeVar
+from typing import TypeVar
+from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import certifi
 from sqlalchemy import text

@@ -20,8 +20,8 @@ import asyncio
 import io
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Optional, Sequence
+from datetime import datetime, UTC
+from collections.abc import Sequence
 from zoneinfo import ZoneInfo
 
 import discord
@@ -131,15 +131,15 @@ class PingPost:
     embed: discord.Embed
     # The text-only embed, for a channel where the bot may not attach files.
     plain_embed: discord.Embed
-    image: Optional[bytes] = None
+    image: bytes | None = None
 
-    def file(self) -> Optional[discord.File]:
+    def file(self) -> discord.File | None:
         return discord.File(io.BytesIO(self.image), filename=IMAGE_NAME) if self.image else None
 
 
-async def build_post(details: PingDetails, mentions: str, now: Optional[datetime] = None) -> PingPost:
+async def build_post(details: PingDetails, mentions: str, now: datetime | None = None) -> PingPost:
     """Everything a ping posts; the picture is drawn off the event loop."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     line = notification_line(details, now)
     content = f"{mentions}\n{line}" if mentions else line
     plain = build_embed(details, with_image=False)

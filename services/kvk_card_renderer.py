@@ -8,7 +8,8 @@ CPU-bound and synchronous: callers on the event loop go through ``asyncio.to_thr
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any
+from collections.abc import Mapping, Sequence
 
 from services.card_drawing import (
     AMBER,
@@ -154,13 +155,13 @@ def render_kvk_history_card(kingdom: int, stats: Mapping) -> bytes:
 
 
 def comparison_metrics(
-    stats_a: Mapping, stats_b: Mapping, head_to_head: Optional[Mapping] = None
-) -> list[tuple[str, Optional[float], Optional[float], bool, bool]]:
+    stats_a: Mapping, stats_b: Mapping, head_to_head: Mapping | None = None
+) -> list[tuple[str, float | None, float | None, bool, bool]]:
     """Rows of the comparison: label, value A, value B, whether lower is better, whether it is a percentage."""
     def decided(stats: Mapping, wins: str, losses: str) -> bool:
         return bool((as_number(stats.get(wins)) or 0) + (as_number(stats.get(losses)) or 0))
 
-    def rate(stats: Mapping, wins: str, losses: str, key: str) -> Optional[float]:
+    def rate(stats: Mapping, wins: str, losses: str, key: str) -> float | None:
         return as_number(stats.get(key)) if decided(stats, wins, losses) else None
 
     rows = [
@@ -184,7 +185,7 @@ def comparison_metrics(
     return rows
 
 
-def _leader(value_a: Optional[float], value_b: Optional[float], lower_is_better: bool) -> Optional[str]:
+def _leader(value_a: float | None, value_b: float | None, lower_is_better: bool) -> str | None:
     if value_a is None or value_b is None or value_a == value_b:
         return None
     return "a" if (value_a < value_b) == lower_is_better else "b"
@@ -198,7 +199,7 @@ def _metric_row(card: Card, top: float, row) -> None:
     scale = 100.0 if percent else max(value_a or 0, value_b or 0, 1)
     bar_width = 106.0
 
-    def text(value: Optional[float]) -> str:
+    def text(value: float | None) -> str:
         if value is None:
             return "–"
         return f"{value:.0f}%" if percent else f"{int(value)}"
@@ -225,7 +226,7 @@ def render_kvk_compare_card(
     kingdom_b: int,
     stats_a: Mapping,
     stats_b: Mapping,
-    head_to_head: Optional[Mapping] = None,
+    head_to_head: Mapping | None = None,
 ) -> bytes:
     """Two kingdoms side by side: one row per metric, the better side highlighted."""
     rows = comparison_metrics(stats_a, stats_b, head_to_head)

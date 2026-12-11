@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, fields
 from datetime import date
 from functools import lru_cache
-from typing import Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from zoneinfo import ZoneInfo, available_timezones
 
 from sqlalchemy import select
@@ -103,7 +103,7 @@ class GuildSettings:
     update_news_last_id: str | None = None
 
     @classmethod
-    def from_model(cls, model) -> "GuildSettings":
+    def from_model(cls, model) -> GuildSettings:
         values = {}
         for field in fields(cls):
             values[field.name] = getattr(model, field.name, field.default)

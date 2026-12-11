@@ -10,8 +10,9 @@ the server is pinged about, without the controls.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Iterable
 
 import discord
 
@@ -80,7 +81,7 @@ def bear_trap_lines(traps: Iterable[BearTrap], now: datetime) -> str:
 
 
 def _when(value: datetime) -> datetime:
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def next_ping_lines(rows: Iterable[Any]) -> str:
@@ -100,15 +101,15 @@ def next_ping_lines(rows: Iterable[Any]) -> str:
 
 
 def describe_settings(
-    settings: Optional[PingSettings],
+    settings: PingSettings | None,
     choices: dict[str, EventChoice],
     guild: Any,
     upcoming: list[Any] | None = None,
     time_zone: str = DEFAULT_TIME_ZONE,
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
 ) -> discord.Embed:
     """What the server is pinged about, for anyone who asks."""
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     on = settings is not None and settings.enabled
     embed = discord.Embed(title="🔔 Event pings", color=EmbedColors.SUCCESS if on else EmbedColors.NEUTRAL)
     if not on:
@@ -136,7 +137,7 @@ def describe_settings(
 class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
     """The next opening of each trap, in game time (UTC); empty turns a trap's pings off."""
 
-    def __init__(self, view: "CalendarPingView"):
+    def __init__(self, view: CalendarPingView):
         super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
         self.view = view
         now = view.service.now()
@@ -185,9 +186,9 @@ class CalendarPingView(OwnedView):
         *,
         author_id: int,
         guild: Any,
-        calendar: Optional[KingdomCalendar],
-        settings: Optional[PingSettings],
-        default_channel_id: Optional[int],
+        calendar: KingdomCalendar | None,
+        settings: PingSettings | None,
+        default_channel_id: int | None,
         time_zone: str,
     ):
         super().__init__(author_id, timeout=PANEL_TIMEOUT_SECONDS)
@@ -454,7 +455,7 @@ async def open_ping_panel(
     chosen = settings.events if settings is not None else ()
     traps = settings.bear_traps if settings is not None else ()
     choices = {
-        choice.slot: choice for choice in event_choices(calendar, datetime.now(timezone.utc), chosen, traps)
+        choice.slot: choice for choice in event_choices(calendar, datetime.now(UTC), chosen, traps)
     }
 
     if not await access.can_manage(interaction):

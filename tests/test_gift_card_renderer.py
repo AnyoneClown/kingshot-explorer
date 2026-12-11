@@ -1,5 +1,5 @@
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from PIL import Image
 
@@ -7,7 +7,7 @@ from services import card_drawing
 from services import gift_card_renderer as renderer
 from services.gift_card_renderer import build_redemption_stats, kingdom_rows, render_redemption_card
 
-NOW = datetime(2026, 11, 11, 8, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 11, 8, tzinfo=UTC)
 
 
 def results(*groups):

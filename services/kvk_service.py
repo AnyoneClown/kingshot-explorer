@@ -2,7 +2,7 @@ import logging
 import asyncio
 import time
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import aiohttp
 
@@ -20,12 +20,12 @@ class IKVKService(ABC):
     """Interface for KVK (Kingdom vs Kingdom) service."""
 
     @abstractmethod
-    async def get_kingdom_stats(self, kingdom_number: int) -> Dict[str, Any]:
+    async def get_kingdom_stats(self, kingdom_number: int) -> dict[str, Any]:
         """Get KVK match stats for a specific kingdom."""
         pass
 
     @abstractmethod
-    async def compare_kingdoms(self, kingdom_a: int, kingdom_b: int) -> Dict[str, Any]:
+    async def compare_kingdoms(self, kingdom_a: int, kingdom_b: int) -> dict[str, Any]:
         """Compare KVK match stats for two kingdoms."""
         pass
 
@@ -42,10 +42,10 @@ class KVKService(IKVKService):
         """
         self._api_base_url = api_base_url
         self._matches_endpoint = f"{api_base_url}/kvk/matches"
-        self._session: Optional[aiohttp.ClientSession] = None
+        self._session: aiohttp.ClientSession | None = None
         # (kingdom, opponent, limit) -> (until, answer): successful answers only.
-        self._matches: Dict[tuple, tuple[float, Dict[str, Any]]] = {}
-        self._matches_loading: Dict[tuple, asyncio.Future] = {}
+        self._matches: dict[tuple, tuple[float, dict[str, Any]]] = {}
+        self._matches_loading: dict[tuple, asyncio.Future] = {}
         logger.info(f"KVKService initialized with matches endpoint: {self._matches_endpoint}")
 
     async def __aenter__(self):
@@ -71,7 +71,7 @@ class KVKService(IKVKService):
             await self._session.close()
             self._session = None
 
-    async def get_kingdom_stats(self, kingdom_number: int) -> Dict[str, Any]:
+    async def get_kingdom_stats(self, kingdom_number: int) -> dict[str, Any]:
         """
         Get KVK match stats for a specific kingdom.
 
@@ -101,7 +101,7 @@ class KVKService(IKVKService):
             "message": result.get("message", "KVK matches retrieved successfully"),
         }
 
-    async def compare_kingdoms(self, kingdom_a: int, kingdom_b: int) -> Dict[str, Any]:
+    async def compare_kingdoms(self, kingdom_a: int, kingdom_b: int) -> dict[str, Any]:
         """Compare two kingdoms by fetching their KVK match histories."""
         result_a, result_b, h2h_result = await asyncio.gather(
             self.get_kingdom_stats(kingdom_a),
@@ -122,7 +122,7 @@ class KVKService(IKVKService):
 
         data_a = result_a.get("data", {})
         data_b = result_b.get("data", {})
-        h2h_matches_a: List[Dict[str, Any]] = []
+        h2h_matches_a: list[dict[str, Any]] = []
         h2h_summary_a = self._build_kingdom_summary(kingdom_a, h2h_matches_a)
         h2h_summary_b = self._build_kingdom_summary(kingdom_b, [])
 
@@ -179,7 +179,7 @@ class KVKService(IKVKService):
             },
         }
 
-    async def get_head_to_head(self, kingdom_a: int, kingdom_b: int) -> Dict[str, Any]:
+    async def get_head_to_head(self, kingdom_a: int, kingdom_b: int) -> dict[str, Any]:
         """Direct KVK matches between two kingdoms, summarized from both sides."""
         result = await self._fetch_matches(kingdom_a, opponent_number=kingdom_b, limit=100)
         if not result.get("success"):
@@ -200,9 +200,9 @@ class KVKService(IKVKService):
     async def _fetch_matches(
         self,
         kingdom_number: int,
-        opponent_number: Optional[int] = None,
+        opponent_number: int | None = None,
         limit: int = 100,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Raw KVK matches, kept for ``MATCHES_CACHE_SECONDS`` when kingshot.net answered.
 
         Callers asking for the same kingdom at the same moment share one request. A failure
@@ -215,7 +215,7 @@ class KVKService(IKVKService):
         running = self._matches_loading.get(key)
         if running is None:
 
-            async def load() -> Dict[str, Any]:
+            async def load() -> dict[str, Any]:
                 result = await self._request_matches(kingdom_number, opponent_number, limit)
                 if result.get("success"):
                     self._matches.pop(key, None)
@@ -231,9 +231,9 @@ class KVKService(IKVKService):
     async def _request_matches(
         self,
         kingdom_number: int,
-        opponent_number: Optional[int] = None,
+        opponent_number: int | None = None,
         limit: int = 100,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Fetch raw KVK matches from the Kingshot matches API."""
         params = {
             "kingdom_a": kingdom_number,
@@ -268,7 +268,7 @@ class KVKService(IKVKService):
                 "status_code": response.status,
             }
 
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             logger.error(f"Network error fetching KVK matches for kingdom {kingdom_number}: {e}", exc_info=True)
             return {
                 "success": False,
@@ -287,14 +287,14 @@ class KVKService(IKVKService):
             }
 
     @classmethod
-    def _normalize_matches(cls, kingdom_number: int, raw_matches: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _normalize_matches(cls, kingdom_number: int, raw_matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Normalize API match rows into kingdom-centered history entries."""
         matches = [cls._normalize_match(kingdom_number, match) for match in raw_matches]
         matches.sort(key=lambda match: (match.get("season_date") or "", match.get("season_id") or 0), reverse=True)
         return matches
 
     @classmethod
-    def _normalize_match(cls, kingdom_number: int, match: Dict[str, Any]) -> Dict[str, Any]:
+    def _normalize_match(cls, kingdom_number: int, match: dict[str, Any]) -> dict[str, Any]:
         kingdom_a = cls._to_int(match.get("kingdom_a"))
         kingdom_b = cls._to_int(match.get("kingdom_b"))
         attacker = cls._to_int(match.get("attacker"))
@@ -343,9 +343,9 @@ class KVKService(IKVKService):
     def _build_kingdom_summary(
         cls,
         kingdom_number: int,
-        matches: List[Dict[str, Any]],
-        pagination: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        matches: list[dict[str, Any]],
+        pagination: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Build aggregate stats from normalized match history."""
         wins = cls._count_result(matches, "result", "win")
         losses = cls._count_result(matches, "result", "loss")
@@ -387,11 +387,11 @@ class KVKService(IKVKService):
         }
 
     @staticmethod
-    def _count_result(matches: List[Dict[str, Any]], key: str, value: str) -> int:
+    def _count_result(matches: list[dict[str, Any]], key: str, value: str) -> int:
         return sum(1 for match in matches if match.get(key) == value)
 
     @staticmethod
-    def _current_streak(matches: List[Dict[str, Any]]) -> str:
+    def _current_streak(matches: list[dict[str, Any]]) -> str:
         if not matches:
             return "N/A"
 
@@ -409,20 +409,20 @@ class KVKService(IKVKService):
         return f"{prefix}{count}"
 
     @staticmethod
-    def _outcome(winner: Optional[int], kingdom_number: int) -> str:
+    def _outcome(winner: int | None, kingdom_number: int) -> str:
         if winner is None:
             return "unknown"
         return "win" if winner == kingdom_number else "loss"
 
     @staticmethod
-    def _to_int(value: Any) -> Optional[int]:
+    def _to_int(value: Any) -> int | None:
         try:
             return int(value)
         except (TypeError, ValueError):
             return None
 
     @staticmethod
-    def _compare_high_value(value_a: Any, value_b: Any, kingdom_a: int, kingdom_b: int) -> Optional[int]:
+    def _compare_high_value(value_a: Any, value_b: Any, kingdom_a: int, kingdom_b: int) -> int | None:
         """Return winner kingdom for metrics where higher is better."""
         try:
             numeric_a = float(value_a)
@@ -437,7 +437,7 @@ class KVKService(IKVKService):
         return None
 
     @staticmethod
-    def _compare_low_value(value_a: Any, value_b: Any, kingdom_a: int, kingdom_b: int) -> Optional[int]:
+    def _compare_low_value(value_a: Any, value_b: Any, kingdom_a: int, kingdom_b: int) -> int | None:
         """Return winner kingdom for metrics where lower is better."""
         try:
             numeric_a = float(value_a)

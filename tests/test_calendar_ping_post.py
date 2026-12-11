@@ -2,7 +2,7 @@
 picture; without Attach Files the same ping goes out once, as text."""
 
 import io
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -16,7 +16,7 @@ from services.calendar_ping_service import BearTrap, Occurrence, ping_details
 from services.event_scheduler_service import EventSchedulerService, ScheduledEvent
 from services.ping_card_renderer import short_duration, starts_in
 
-START = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
+START = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 NOW = START - timedelta(minutes=10)
 CASTLE = Occurrence("castle-battle", "Castle Battle", START, category="WAR", end=START + timedelta(hours=6))
 SHOWDOWN = Occurrence("swordland-showdown", "Swordland Showdown", START, estimated=True, category="ALLIANCE",

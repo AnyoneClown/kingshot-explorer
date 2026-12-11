@@ -2,7 +2,7 @@
 accounts only, by list, by id and in bulk; managers change all of their server's, members
 the ones they added, the owner everything."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import httpx
 import pytest
@@ -30,7 +30,7 @@ from tests.redis_helpers import all_jobs, backdate, queue_for
 from tests.sqlite_helpers import SqliteDb
 
 # Whole seconds: a timestamp's microseconds could hold one of the ids a test looks for ("7002").
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
+NOW = datetime.now(UTC).replace(microsecond=0)
 SITE = "https://kingshot.test"
 FROM_SITE = {"Origin": SITE}
 

@@ -1,7 +1,7 @@
 import logging
 import time
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -117,8 +117,8 @@ class KVKHandler:
         )
         async def kvk(
             interaction: discord.Interaction,
-            kingdom: Optional[app_commands.Range[int, 1, MAX_KINGDOM_NUMBER]] = None,
-            opponent: Optional[app_commands.Range[int, 1, MAX_KINGDOM_NUMBER]] = None,
+            kingdom: app_commands.Range[int, 1, MAX_KINGDOM_NUMBER] | None = None,
+            opponent: app_commands.Range[int, 1, MAX_KINGDOM_NUMBER] | None = None,
         ):
             await self._handle_kvk(interaction, kingdom, opponent)
 
@@ -149,8 +149,8 @@ class KVKHandler:
     async def _handle_kvk(
         self,
         interaction: discord.Interaction,
-        kingdom: Optional[int] = None,
-        opponent: Optional[int] = None,
+        kingdom: int | None = None,
+        opponent: int | None = None,
     ) -> None:
         """``/kvk``: the history of one kingdom, or a comparison when an opponent is named.
 
@@ -285,7 +285,7 @@ class KVKHandler:
                 view = KVKCompareView(self, kingdom_a, kingdom_b, interaction.user.id)
                 footer += " · Prep dossier posts a new message in this channel"
             embed.set_footer(text=footer)
-            sent: Dict[str, Any] = {
+            sent: dict[str, Any] = {
                 "embed": self._fit_embed(embed),
                 "files": card_files(card, kvk_card_renderer.COMPARE_FILENAME),
             }
@@ -305,7 +305,7 @@ class KVKHandler:
                 )
             )
 
-    def _build_direct_matchups(self, kingdom_a: int, kingdom_b: int, h2h: Dict[str, Any]) -> str:
+    def _build_direct_matchups(self, kingdom_a: int, kingdom_b: int, h2h: dict[str, Any]) -> str:
         """The direct record of two kingdoms and their latest meetings, from the first one's side."""
         summary = self._build_head_to_head_summary(kingdom_a, kingdom_b, h2h)
         matches = h2h.get("matches") if h2h.get("available") else None
@@ -318,7 +318,7 @@ class KVKHandler:
         return "\n".join(lines)[:EMBED_FIELD_LIMIT]
 
     def _add_compare_text(
-        self, embed: discord.Embed, kingdom_a: int, kingdom_b: int, stats_a: Dict[str, Any], stats_b: Dict[str, Any]
+        self, embed: discord.Embed, kingdom_a: int, kingdom_b: int, stats_a: dict[str, Any], stats_b: dict[str, Any]
     ) -> None:
         """The comparison as text fields, for when the picture card cannot be drawn."""
         embed.add_field(
@@ -386,7 +386,7 @@ class KVKHandler:
     DOSSIER_PLAYERS_FILENAME = "kvk-prep-players.png"
 
     @staticmethod
-    def _ranked_rows(section: Dict[str, Any] | None, value_key: str) -> list[RankedRow] | None:
+    def _ranked_rows(section: dict[str, Any] | None, value_key: str) -> list[RankedRow] | None:
         """Rows of a dossier ranking for a card; None when the source did not respond."""
         if not section or not section.get("ok"):
             return None
@@ -403,7 +403,7 @@ class KVKHandler:
         return rows
 
     async def _build_dossier_message(
-        self, kingdom_a: int, kingdom_b: int, dossier: Dict[str, Any]
+        self, kingdom_a: int, kingdom_b: int, dossier: dict[str, Any]
     ) -> tuple[list[discord.Embed], list[discord.File]]:
         """The dossier with its rankings as picture cards, or as one text embed when they cannot be drawn."""
         intel_a = dossier.get("kingdom_a") or {}
@@ -455,7 +455,7 @@ class KVKHandler:
         return [embed, second], files
 
     def _build_dossier_embed(
-        self, kingdom_a: int, kingdom_b: int, dossier: Dict[str, Any], *, pictures: bool = False
+        self, kingdom_a: int, kingdom_b: int, dossier: dict[str, Any], *, pictures: bool = False
     ) -> discord.Embed:
         """One mobile-friendly embed: per-kingdom castle + rankings, then KvK record.
 
@@ -498,9 +498,9 @@ class KVKHandler:
         self,
         kingdom_a: int,
         kingdom_b: int,
-        intel_a: Dict[str, Any],
-        intel_b: Dict[str, Any],
-        head_to_head: Dict[str, Any],
+        intel_a: dict[str, Any],
+        intel_b: dict[str, Any],
+        head_to_head: dict[str, Any],
     ) -> str:
         lines = []
         home_held = 0
@@ -532,7 +532,7 @@ class KVKHandler:
             lines.append("❔ Direct match history unavailable")
         return "\n".join(lines)
 
-    def _format_castle_section(self, kid: int, section: Dict[str, Any] | None) -> str:
+    def _format_castle_section(self, kid: int, section: dict[str, Any] | None) -> str:
         if not section or not section.get("ok"):
             return self._unavailable(section)
         data = section["data"]
@@ -589,7 +589,7 @@ class KVKHandler:
             lines.append(f"🥇 Most terms: {crowned}")
         return "\n".join(lines)
 
-    def _format_ranked_alliances(self, section: Dict[str, Any] | None) -> str:
+    def _format_ranked_alliances(self, section: dict[str, Any] | None) -> str:
         if not section or not section.get("ok"):
             return self._unavailable(section)
         rows = section["data"] or []
@@ -602,7 +602,7 @@ class KVKHandler:
             lines.append(f"{index}. {tag}{name} · {self._compact_number(row.get('power'))}".replace("  ", " "))
         return "\n".join(lines)
 
-    def _format_ranked_players(self, section: Dict[str, Any] | None) -> str:
+    def _format_ranked_players(self, section: dict[str, Any] | None) -> str:
         if not section or not section.get("ok"):
             return self._unavailable(section)
         rows = section["data"] or []
@@ -619,9 +619,9 @@ class KVKHandler:
         self,
         kingdom_a: int,
         kingdom_b: int,
-        intel_a: Dict[str, Any],
-        intel_b: Dict[str, Any],
-        head_to_head: Dict[str, Any],
+        intel_a: dict[str, Any],
+        intel_b: dict[str, Any],
+        head_to_head: dict[str, Any],
     ) -> str:
         lines = []
         for kid, intel in ((kingdom_a, intel_a), (kingdom_b, intel_b)):
@@ -648,7 +648,7 @@ class KVKHandler:
                 lines.extend(f"• {self._format_compact_match(match)}" for match in recent)
         return "\n".join(lines) or "Unavailable"
 
-    def _format_compact_match(self, match: Dict[str, Any]) -> str:
+    def _format_compact_match(self, match: dict[str, Any]) -> str:
         season = match.get("season_id")
         opponent = match.get("opponent")
         return (
@@ -658,7 +658,7 @@ class KVKHandler:
         )
 
     @staticmethod
-    def _player_label(player: Dict[str, Any]) -> str:
+    def _player_label(player: dict[str, Any]) -> str:
         name = KVKHandler._escape(player.get("name") or "Unknown", 18)
         return f"{name} `[{player['abbr']}]`" if player.get("abbr") else name
 
@@ -670,7 +670,7 @@ class KVKHandler:
         return discord.utils.escape_markdown(discord.utils.escape_mentions(text))
 
     @staticmethod
-    def _unavailable(section: Dict[str, Any] | None) -> str:
+    def _unavailable(section: dict[str, Any] | None) -> str:
         reason = (section or {}).get("error")
         return f"Unavailable ({reason})" if reason else "Unavailable"
 
@@ -731,7 +731,7 @@ class KVKHandler:
             f"Prep {self._format_history_result(latest.get('prepResult'))}"
         )
 
-    def _format_history_line(self, entry: Dict[str, Any]) -> str:
+    def _format_history_line(self, entry: dict[str, Any]) -> str:
         """Format one normalized KVK match for Discord history (two short lines)."""
         season = entry.get("season_id")
         opponent = entry.get("opponent")
@@ -743,13 +743,13 @@ class KVKHandler:
             + self._prep_points(entry)
         )
 
-    def _prep_points(self, entry: Dict[str, Any]) -> str:
+    def _prep_points(self, entry: dict[str, Any]) -> str:
         points, theirs = entry.get("prepPoints"), entry.get("opponentPrepPoints")
         if points is None or theirs is None:
             return ""
         return f" ({self._compact_number(points)} : {self._compact_number(theirs)})"
 
-    async def _latest_details(self, kingdom: int, stats: Dict[str, Any]) -> Optional[KvkRecord]:
+    async def _latest_details(self, kingdom: int, stats: dict[str, Any]) -> KvkRecord | None:
         """The kingdom's KvK details: preparation points join its history rows, and the
         running or just finished KvK is returned for its own field."""
         if self._details_service is None:
@@ -761,17 +761,17 @@ class KVKHandler:
         latest = records[0]
         fill_result(latest, stats.get("history") or [])
         ends = latest.ends_at
-        if ends is not None and datetime.now(timezone.utc) - ends > timedelta(days=DETAILS_SHOWN_AFTER_END_DAYS):
+        if ends is not None and datetime.now(UTC) - ends > timedelta(days=DETAILS_SHOWN_AFTER_END_DAYS):
             return None
         return latest
 
     def _build_history_embed(
         self,
         kingdom_number: int,
-        stats: Dict[str, Any],
+        stats: dict[str, Any],
         *,
         pictures: bool = False,
-        details: Optional[KvkRecord] = None,
+        details: KvkRecord | None = None,
     ) -> discord.Embed:
         """The record of a kingdom.
 
@@ -821,7 +821,7 @@ class KVKHandler:
 
     def _details_field(self, kingdom: int, record: KvkRecord) -> tuple[str, str]:
         """The running or last KvK: sides, the battle's time, preparation by day, the top."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         phase = record.phase(now)
         opponent = f"K{record.opponent}" if record.opponent else "an unknown kingdom"
         heading = {
@@ -879,18 +879,18 @@ class KVKHandler:
         return f"Top of day {day}: " + " · ".join(names) if names else ""
 
     @staticmethod
-    def _record(stats: Dict[str, Any], wins: str, losses: str) -> str:
+    def _record(stats: dict[str, Any], wins: str, losses: str) -> str:
         if stats.get(wins) is None or stats.get(losses) is None:
             return "Unavailable"
         return f"{stats[wins]}-{stats[losses]}"
 
-    def _win_rate(self, stats: Dict[str, Any], prep: bool = False) -> str:
+    def _win_rate(self, stats: dict[str, Any], prep: bool = False) -> str:
         wins, losses, rate = ("prepWins", "prepLosses", "prepWinRate") if prep else ("wins", "losses", "winRate")
         if stats.get(wins) == 0 and stats.get(losses) == 0:
             return "No decided matches"
         return self._format_metric("Prep Win Rate" if prep else "Castle Win Rate", stats.get(rate))
 
-    def _build_compact_match_stats(self, stats: Dict[str, Any]) -> str:
+    def _build_compact_match_stats(self, stats: dict[str, Any]) -> str:
         """Lead with the records; unknown values stay distinct from zero."""
         return (
             f"Castle: {self._record(stats, 'wins', 'losses')} ({self._win_rate(stats)})\n"
@@ -911,7 +911,7 @@ class KVKHandler:
             return f"{formatted}%" if formatted != "Unavailable" else formatted
         return str(value)
 
-    def _build_head_to_head_summary(self, kingdom_a: int, kingdom_b: int, h2h: Dict[str, Any]) -> str:
+    def _build_head_to_head_summary(self, kingdom_a: int, kingdom_b: int, h2h: dict[str, Any]) -> str:
         """Build direct-matchup comparison text."""
         if not h2h.get("available"):
             return "Head-to-head data unavailable. Try again later."

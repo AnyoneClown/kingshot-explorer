@@ -2,7 +2,7 @@
 and a manager's pings checked against Discord as in /calendar."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 import pytest_asyncio
@@ -31,7 +31,7 @@ from tests.test_site_manager_jobs import (
     World,
 )
 
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
+NOW = datetime.now(UTC).replace(microsecond=0)
 START = NOW + timedelta(hours=3)
 
 
@@ -170,7 +170,7 @@ async def test_a_manager_sets_pings_from_the_site_as_in_discord(world):
     with Session(world.db.engine) as session:
         [row] = session.scalars(select(ScheduledReminder)).all()
     assert row.channel_id == GIFTS and json.loads(row.role_names_json) == ["everyone"]
-    assert row.reminder_time.replace(tzinfo=timezone.utc) == START - timedelta(minutes=15)
+    assert row.reminder_time.replace(tzinfo=UTC) == START - timedelta(minutes=15)
 
     # The steward may not write in the locked channel, nor ping @everyone in the quiet one.
     locked = await world.ask(SAVE_CALENDAR_PINGS, STEWARD, {"channelId": LOCKED, "leadMinutes": 10, "events": ["castle-battle"]})

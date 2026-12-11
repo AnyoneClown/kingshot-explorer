@@ -2,7 +2,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from io import BytesIO
-from typing import Any, Optional
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -37,10 +37,10 @@ class PlayerCard:
     """The ``/player`` message of one player, and what was looked up for it."""
 
     embed: discord.Embed
-    file: Optional[discord.File]
+    file: discord.File | None
     player_name: str
     player_data: dict[str, Any]
-    ks_data: Optional[dict[str, Any]]
+    ks_data: dict[str, Any] | None
 
 
 class PlayerInfoHandler:
@@ -109,7 +109,7 @@ class PlayerInfoHandler:
         )
         async def scout_kingdom(
             interaction: discord.Interaction,
-            kingdom: Optional[app_commands.Range[int, 1, MAX_KINGDOM_NUMBER]] = None,
+            kingdom: app_commands.Range[int, 1, MAX_KINGDOM_NUMBER] | None = None,
             top: app_commands.Range[int, 1, SCOUT_MAX_PLAYERS] = SCOUT_DEFAULT_PLAYERS,
         ):
             """Scout top Mystic Trial players in a kingdom."""

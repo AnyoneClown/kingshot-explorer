@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from types import SimpleNamespace
 
 import anthropic
@@ -15,7 +15,7 @@ from services.llm_client import LLMError, LLMRefusalError, LLMUsageTracker, Prov
 CHAT_MODEL = "claude-sonnet-5-5"
 GATE_MODEL = "claude-haiku-5-5"
 CONTEXT = ToolContext(guild_id=456, channel_id=789, user_id=1)
-NOW = datetime(2026, 11, 27, 10, 5, tzinfo=timezone.utc)
+NOW = datetime(2026, 11, 27, 10, 5, tzinfo=UTC)
 
 
 def text(value):

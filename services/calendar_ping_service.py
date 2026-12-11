@@ -42,8 +42,9 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Optional, Sequence
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Callable, Iterable, Sequence
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, delete, or_, select
@@ -99,7 +100,7 @@ def bear_trap_slot(trap: int) -> str:
     return f"{BEAR_TRAP_KEY}-{trap}"
 
 
-def bear_trap_of(slot: str) -> Optional[int]:
+def bear_trap_of(slot: str) -> int | None:
     """The trap a slot names (``bear-trap-2`` -> 2), or None for a calendar event."""
     found = _BEAR_SLOT.fullmatch(slot)
     return int(found.group(1)) if found else None
@@ -138,7 +139,7 @@ class BearTrap:
         )
 
 
-def parse_bear_traps(text: Optional[str]) -> tuple[BearTrap, ...]:
+def parse_bear_traps(text: str | None) -> tuple[BearTrap, ...]:
     """The stored traps; anything unreadable is left out."""
     try:
         value = json.loads(text or "[]")
@@ -157,12 +158,12 @@ def parse_bear_traps(text: Optional[str]) -> tuple[BearTrap, ...]:
     return tuple(traps[trap] for trap in sorted(traps))
 
 
-def bear_traps_json(traps: Iterable[BearTrap]) -> Optional[str]:
-    rows = [{"trap": trap.trap, "start": trap.start.astimezone(timezone.utc).isoformat()} for trap in traps]
+def bear_traps_json(traps: Iterable[BearTrap]) -> str | None:
+    rows = [{"trap": trap.trap, "start": trap.start.astimezone(UTC).isoformat()} for trap in traps]
     return json.dumps(sorted(rows, key=lambda row: row["trap"])) if rows else None
 
 
-def parse_bear_trap_time(text: str, now: datetime) -> Optional[datetime]:
+def parse_bear_trap_time(text: str, now: datetime) -> datetime | None:
     """A trap's opening as a manager types it, in game time (UTC): ``19:30`` (the next
     19:30) or ``2026-12-11 19:30``. Empty means the trap is not set. Raises ValueError
     with a sentence for the manager."""
@@ -174,10 +175,10 @@ def parse_bear_trap_time(text: str, now: datetime) -> Optional[datetime]:
         hour, minute = int(clock.group(1)), int(clock.group(2))
         if hour > 23 or minute > 59:
             raise ValueError("Use HH:MM for the time, for example 19:30.")
-        start = now.astimezone(timezone.utc).replace(hour=hour, minute=minute, second=0, microsecond=0)
+        start = now.astimezone(UTC).replace(hour=hour, minute=minute, second=0, microsecond=0)
         return start if start > now else start + timedelta(days=1)
     try:
-        start = datetime.strptime(text.replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+        start = datetime.strptime(text.replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
     except ValueError:
         raise ValueError("Use HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).") from None
     if abs(start - now) > timedelta(days=60):
@@ -188,7 +189,7 @@ def parse_bear_trap_time(text: str, now: datetime) -> Optional[datetime]:
 def bear_trap_label(trap: BearTrap) -> str:
     """``every 2 days at 19:30 UTC``: the way the panel and the site name a trap's time."""
     days = BEAR_TRAP_EVERY.days
-    return f"every {days} days at {trap.start.astimezone(timezone.utc):%H:%M} UTC"
+    return f"every {days} days at {trap.start.astimezone(UTC):%H:%M} UTC"
 
 
 # ------------------------------------------------------------------ what a server chose
@@ -200,12 +201,12 @@ class PingSettings:
     channel_id: int
     lead_minutes: int
     # The role asked for; None means @everyone (when the author may ping it).
-    role_id: Optional[int]
+    role_id: int | None
     # Whom the pings mention, as a reminder stores it: a role id, "everyone" or "nobody".
     targets: tuple[str, ...]
     events: tuple[str, ...]
-    created_by_user_id: Optional[int] = None
-    updated_at: Optional[datetime] = None
+    created_by_user_id: int | None = None
+    updated_at: datetime | None = None
     bear_traps: tuple[BearTrap, ...] = ()
 
     @property
@@ -217,7 +218,7 @@ class PingSettings:
         return timedelta(minutes=self.lead_minutes)
 
     @classmethod
-    def from_model(cls, row: CalendarPingSetting) -> "PingSettings":
+    def from_model(cls, row: CalendarPingSetting) -> PingSettings:
         return cls(
             guild_id=int(row.guild_id),
             channel_id=int(row.channel_id),
@@ -231,7 +232,7 @@ class PingSettings:
         )
 
 
-def _json_list(text: Optional[str]) -> list[str]:
+def _json_list(text: str | None) -> list[str]:
     try:
         value = json.loads(text or "[]")
     except ValueError:
@@ -239,10 +240,10 @@ def _json_list(text: Optional[str]) -> list[str]:
     return [str(item) for item in value] if isinstance(value, list) else []
 
 
-def _utc(value: Optional[datetime]) -> Optional[datetime]:
+def _utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 # ------------------------------------------------------------------ events and occurrences
@@ -268,12 +269,12 @@ class EventChoice:
     slot: str
     title: str
     category: str
-    next_start: Optional[datetime] = None
+    next_start: datetime | None = None
     estimated: bool = False
 
 
 def event_choices(
-    calendar: Optional[KingdomCalendar],
+    calendar: KingdomCalendar | None,
     now: datetime,
     keep: Iterable[str] = (),
     bear_traps: Iterable[BearTrap] = (),
@@ -316,11 +317,11 @@ class Occurrence:
     day_precision: bool = False
     estimated: bool = False
     category: str = "SPECIAL"
-    end: Optional[datetime] = None
+    end: datetime | None = None
 
     @property
     def key(self) -> str:
-        return f"{self.slot}@{self.start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%MZ')}"
+        return f"{self.slot}@{self.start.astimezone(UTC).strftime('%Y-%m-%dT%H:%MZ')}"
 
     @property
     def artwork(self) -> str:
@@ -328,7 +329,7 @@ class Occurrence:
         return BEAR_TRAP_KEY if bear_trap_of(self.slot) is not None else self.slot.partition(":")[0]
 
     @classmethod
-    def of(cls, event: CalendarEvent) -> "Occurrence":
+    def of(cls, event: CalendarEvent) -> Occurrence:
         return cls(
             slot_of(event), event.display_title, event.start, event.day_precision, event.estimated,
             event.category, event.end,
@@ -336,7 +337,7 @@ class Occurrence:
 
 
 def upcoming_occurrences(
-    calendar: Optional[KingdomCalendar],
+    calendar: KingdomCalendar | None,
     slots: Iterable[str],
     now: datetime,
     lead: timedelta,
@@ -377,8 +378,8 @@ class PlannedPing:
 def ping_details(occurrences: Sequence[Occurrence], time_zone: str) -> str:
     """What the post of a ping shows, stored with its reminder (``calendar_details``)."""
 
-    def stamp(value: Optional[datetime]) -> Optional[str]:
-        return value.astimezone(timezone.utc).isoformat() if value is not None else None
+    def stamp(value: datetime | None) -> str | None:
+        return value.astimezone(UTC).isoformat() if value is not None else None
 
     return json.dumps(
         {
@@ -430,7 +431,7 @@ class PingItem:
     category: str
     art: str
     start: datetime
-    end: Optional[datetime] = None
+    end: datetime | None = None
     estimated: bool = False
     day_precision: bool = False
 
@@ -445,17 +446,17 @@ class PingDetails:
         return self.items[0].start
 
 
-def _moment(value) -> Optional[datetime]:
+def _moment(value) -> datetime | None:
     if not value:
         return None
     try:
         moment = datetime.fromisoformat(str(value))
     except ValueError:
         return None
-    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
-def parse_details(text: Optional[str]) -> Optional[PingDetails]:
+def parse_details(text: str | None) -> PingDetails | None:
     """The stored details, or None when there are none or they cannot be read."""
     if not text:
         return None
@@ -510,13 +511,13 @@ def plan_pings(
 
 
 def first_ping(
-    calendar: Optional[KingdomCalendar],
+    calendar: KingdomCalendar | None,
     slots: Iterable[str],
     now: datetime,
     time_zone: str,
     bear_traps: Iterable[BearTrap] = (),
     within: timedelta = timedelta(days=14),
-) -> Optional[PlannedPing]:
+) -> PlannedPing | None:
     """The next ping these events would get: what **Preview** shows a manager."""
     found = upcoming_occurrences(calendar, slots, now, timedelta(0), within, bear_traps)
     planned = plan_pings(found, timedelta(0), now, time_zone)
@@ -537,8 +538,8 @@ def _zone(time_zone: str) -> ZoneInfo:
 class PingCheck:
     """The verdict on a choice before it is saved. ``code``/``message``: why it cannot be."""
 
-    code: Optional[str] = None
-    message: Optional[str] = None
+    code: str | None = None
+    message: str | None = None
     targets: list[str] = field(default_factory=list)
     dropped: list[str] = field(default_factory=list)
     warnings: list[tuple[str, str]] = field(default_factory=list)
@@ -548,7 +549,7 @@ class PingCheck:
         return self.code is None
 
 
-def check_events(events: Any) -> Optional[str]:
+def check_events(events: Any) -> str | None:
     """Why a list of event ids is not acceptable, or None."""
     if not isinstance(events, (list, tuple)) or len(events) > MAX_EVENTS:
         return f"Pick at most {MAX_EVENTS} events."
@@ -563,7 +564,7 @@ def check_ping_settings(
     guild: Any,
     channel: Any,
     me: Any,
-    role_id: Optional[int],
+    role_id: int | None,
     events: Any,
     lead_minutes: Any,
 ) -> PingCheck:
@@ -640,20 +641,20 @@ class CalendarPingService:
         *,
         sync_every: timedelta = SYNC_EVERY,
         horizon: timedelta = HORIZON,
-        clock: Optional[Callable[[], datetime]] = None,
+        clock: Callable[[], datetime] | None = None,
     ):
         self._db = db_manager
         self._calendar = calendar_service
         self._sync_every = sync_every
         self._horizon = horizon
-        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._clock = clock or (lambda: datetime.now(UTC))
         # guild id -> (when its reminders were last written, what they were written from)
         self._synced: dict[int, tuple[datetime, tuple]] = {}
 
     def now(self) -> datetime:
         return self._clock()
 
-    async def get(self, guild_id: int) -> Optional[PingSettings]:
+    async def get(self, guild_id: int) -> PingSettings | None:
         async with self._db.session() as session:
             row = (
                 await session.execute(select(CalendarPingSetting).where(CalendarPingSetting.guild_id == guild_id))
@@ -666,11 +667,11 @@ class CalendarPingService:
         *,
         channel_id: int,
         lead_minutes: int,
-        role_id: Optional[int],
+        role_id: int | None,
         targets: Sequence[str],
         events: Sequence[str],
-        user_id: Optional[int],
-        bear_traps: Optional[Sequence[BearTrap]] = None,
+        user_id: int | None,
+        bear_traps: Sequence[BearTrap] | None = None,
     ) -> PingSettings:
         """Store a checked choice (``check_ping_settings``) and write its reminders now.
 
@@ -720,7 +721,7 @@ class CalendarPingService:
             user_id=settings.created_by_user_id,
         )
 
-    async def calendar_for(self, guild_id: int) -> tuple[Optional[int], Optional[KingdomCalendar]]:
+    async def calendar_for(self, guild_id: int) -> tuple[int | None, KingdomCalendar | None]:
         """The server's kingdom and its calendar (None when it cannot be loaded)."""
         async with self._db.session() as session:
             kingdom = (
@@ -754,7 +755,7 @@ class CalendarPingService:
 
     # --- the feeder ---------------------------------------------------------------------
 
-    async def sync(self, now: Optional[datetime] = None) -> int:
+    async def sync(self, now: datetime | None = None) -> int:
         """Write the calendar reminders of every server that is due; returns how many servers.
 
         Registered with ``EventSchedulerService.add_feeder``, so it runs at the start of each
@@ -784,7 +785,7 @@ class CalendarPingService:
                 logger.exception("Could not write the calendar pings of guild %s", guild_id)
         return synced
 
-    async def sync_guild(self, guild_id: int, *, now: Optional[datetime] = None, force: bool = False) -> bool:
+    async def sync_guild(self, guild_id: int, *, now: datetime | None = None, force: bool = False) -> bool:
         """Make the server's calendar reminders match its choice. False when the calendar
         could not be read (its reminders are left as they are and tried again next pass)."""
         now = now or self.now()
@@ -824,7 +825,7 @@ class CalendarPingService:
         self,
         session,
         guild_id: int,
-        settings: Optional[PingSettings],
+        settings: PingSettings | None,
         occurrences: list[Occurrence],
         time_zone: str,
         now: datetime,

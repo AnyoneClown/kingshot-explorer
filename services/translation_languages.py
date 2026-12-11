@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from collections.abc import Iterable
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ for _language in SERVER_LANGUAGES:
 _NAME_WORD = re.compile(r"[^\W\d_]+")
 
 
-def languages_from_setting(raw: Optional[str]) -> tuple[Language, ...]:
+def languages_from_setting(raw: str | None) -> tuple[Language, ...]:
     """The chosen languages in catalogue order; unknown codes and repeats are dropped."""
     codes = {part.strip().casefold() for part in str(raw or "").split(",")}
     return tuple(language for language in SERVER_LANGUAGES if language.code.casefold() in codes)[
@@ -83,16 +83,16 @@ def setting_from_codes(codes: Iterable[str]) -> str:
     return ",".join(language.code for language in languages_from_setting(",".join(str(code) for code in codes)))
 
 
-def language_by_code(code: Optional[str]) -> Optional[Language]:
+def language_by_code(code: str | None) -> Language | None:
     return _BY_CODE.get(str(code or "").strip().casefold())
 
 
-def _name_words(name: Optional[str]) -> set[str]:
+def _name_words(name: str | None) -> set[str]:
     words = {word.casefold() for word in _NAME_WORD.findall(str(name or ""))}
     return {_ALIASES.get(word, word) for word in words}
 
 
-def same_language(reported: Optional[str], target: str) -> bool:
+def same_language(reported: str | None, target: str) -> bool:
     """True when a model-reported language name means the target language.
 
     Variants count as the language itself: "Brazilian Portuguese" is Portuguese,

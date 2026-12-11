@@ -3,7 +3,7 @@ via the handler."""
 
 import asyncio
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -685,7 +685,7 @@ async def test_roster_health_reports_reach_and_disables_failing_players(db):
     await register(handler, OTHER_GUILD, MEMBER, "699")  # fails the same way in another kingdom
     with Session(db.engine) as session, session.begin():
         for index, code in enumerate(("NEW", "OLD")):
-            session.add(GiftCode(id=index + 1, code=code, created_at_api=datetime(2026, 11, 2 - index, tzinfo=timezone.utc),
+            session.add(GiftCode(id=index + 1, code=code, created_at_api=datetime(2026, 11, 2 - index, tzinfo=UTC),
                                  auto_redeem_status="completed"))
             session.add(GiftCodeRedemption(user_id=BOT_ID, player_id="601", gift_code=code, success=True))
             for player_id in ("602", "699"):
@@ -821,8 +821,8 @@ async def test_a_manager_without_a_gift_channel_is_told_where_results_are(db):
 def add_code(db, code_id, code, *, expires_in_days=3, status="pending"):
     with Session(db.engine) as session, session.begin():
         session.add(GiftCode(
-            id=code_id, code=code, created_at_api=datetime(2026, 11, 1, code_id, tzinfo=timezone.utc),
-            expires_at=datetime.now(timezone.utc) + timedelta(days=expires_in_days), auto_redeem_status=status,
+            id=code_id, code=code, created_at_api=datetime(2026, 11, 1, code_id, tzinfo=UTC),
+            expires_at=datetime.now(UTC) + timedelta(days=expires_in_days), auto_redeem_status=status,
         ))
 
 
@@ -1227,7 +1227,7 @@ async def test_a_queued_re_run_whose_code_expired_is_closed_without_touching_its
     assert await handler._catch_up_new_accounts() == 1
 
     with Session(db.engine) as session, session.begin():
-        session.get(GiftCode, 13).expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        session.get(GiftCode, 13).expires_at = datetime.now(UTC) - timedelta(minutes=1)
     await handler._process_pending_codes()
 
     assert pending_codes(db) == []
@@ -1272,7 +1272,7 @@ async def test_a_server_holds_a_limited_number_of_accounts_its_members_add(db):
 @pytest.mark.asyncio
 async def test_accounts_over_their_servers_limit_are_not_redeemed(db):
     # Rows from before the limit: four members' accounts in one server, the earliest first.
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
     with Session(db.engine) as session, session.begin():
         for index, player_id in enumerate(("504", "501", "503", "502")):
             session.add(RegisteredPlayer(
@@ -1396,7 +1396,7 @@ async def test_re_run_times_that_limit_nothing_any_more_are_forgotten(db):
     service = FakeGiftCodeService(db)
     await service.mark_manager_rerun("LATER", GUILD)
     with Session(db.engine) as session, session.begin():
-        session.add(GiftCodeRerun(gift_code="OLD", guild_id=GUILD, rerun_at=datetime.now(timezone.utc) - timedelta(days=15)))
+        session.add(GiftCodeRerun(gift_code="OLD", guild_id=GUILD, rerun_at=datetime.now(UTC) - timedelta(days=15)))
 
     assert await service.purge_manager_reruns() == 1
 

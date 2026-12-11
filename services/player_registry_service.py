@@ -17,7 +17,8 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Iterable, List, Optional
+from typing import Any
+from collections.abc import Iterable
 
 from db.session import DatabaseManager, get_db
 from repositories.discord_repositories import RegisteredPlayerRepository
@@ -28,7 +29,7 @@ from services.transactions import run_db_operation
 logger = logging.getLogger(__name__)
 
 
-def kingdom_key(kingdom: Any) -> Optional[str]:
+def kingdom_key(kingdom: Any) -> str | None:
     """A kingdom as profiles store it (``"795"``), or None when there is none."""
     if kingdom is None or isinstance(kingdom, bool):
         return None
@@ -41,16 +42,16 @@ class RosterEntry:
     """One account of the gift-code list."""
 
     player_id: str
-    player_name: Optional[str] = None
-    player_uid: Optional[str] = None
-    kingdom: Optional[str] = None
-    castle_level: Optional[str] = None
+    player_name: str | None = None
+    player_uid: str | None = None
+    kingdom: str | None = None
+    castle_level: str | None = None
     enabled: bool = True
-    added_by_user_id: Optional[int] = None
-    added_in_guild_id: Optional[int] = None
+    added_by_user_id: int | None = None
+    added_in_guild_id: int | None = None
 
     @classmethod
-    def from_profile(cls, player) -> "RosterEntry":
+    def from_profile(cls, player) -> RosterEntry:
         return cls(
             player_id=str(player.player_id),
             player_name=player.player_name,
@@ -83,7 +84,7 @@ class RegistrationOutcome:
 @dataclass
 class RemovalOutcome:
     removed: bool
-    entry: Optional[RosterEntry] = None
+    entry: RosterEntry | None = None
 
 
 @dataclass
@@ -95,7 +96,7 @@ class MoveOutcome:
     missing: list[str] = field(default_factory=list)
     # Set when nothing was moved because the server has room for only this many more
     # accounts added by members.
-    room: Optional[int] = None
+    room: int | None = None
 
 
 def order_redeem_targets(targets: list, self_registered_max: int) -> list:
@@ -207,15 +208,15 @@ class PlayerRegistryService:
 
     # ------------------------------------------------------------------ profiles
 
-    async def get_registered_player_by_uid(self, player_uid: str, session: Optional[Any] = None):
+    async def get_registered_player_by_uid(self, player_uid: str, session: Any | None = None):
         async with self._session(session) as db_session:
             return await RegisteredPlayerRepository(db_session).get_by_uid(player_uid)
 
-    async def get_registered_players_by_uids(self, player_uids: list[str], session: Optional[Any] = None):
+    async def get_registered_players_by_uids(self, player_uids: list[str], session: Any | None = None):
         async with self._session(session) as db_session:
             return await RegisteredPlayerRepository(db_session).list_by_uids(player_uids)
 
-    async def get_registered_players(self, enabled_only: bool = True, session: Optional[Any] = None) -> List:
+    async def get_registered_players(self, enabled_only: bool = True, session: Any | None = None) -> list:
         """Every profile of the list (operator/diagnostic use)."""
         async with self._session(session) as db_session:
             return await RegisteredPlayerRepository(db_session).list(enabled_only=enabled_only)
@@ -223,12 +224,12 @@ class PlayerRegistryService:
     async def sync_player_metadata(
         self,
         player_id: str,
-        player_uid: Optional[str] = None,
-        player_name: Optional[str] = None,
-        kingdom: Optional[str] = None,
-        castle_level: Optional[str] = None,
-        added_by_user_id: Optional[int] = None,
-        session: Optional[Any] = None,
+        player_uid: str | None = None,
+        player_name: str | None = None,
+        kingdom: str | None = None,
+        castle_level: str | None = None,
+        added_by_user_id: int | None = None,
+        session: Any | None = None,
     ) -> bool:
         async def operation(db_session):
             return await RegisteredPlayerRepository(db_session).sync_metadata(
@@ -245,7 +246,7 @@ class PlayerRegistryService:
     # --------------------------------------------------------- redemption targets
 
     async def get_auto_redeem_targets(
-        self, session: Optional[Any] = None, *, self_registered_max: int | None = None
+        self, session: Any | None = None, *, self_registered_max: int | None = None
     ) -> list:
         """Every enabled account within its server's limit: what a gift code is redeemed
         for, automatically or by hand (see ``cap_per_server``).
@@ -270,20 +271,20 @@ class PlayerRegistryService:
         # public sign-up's. ``sorted`` keeps the order within each group.
         return sorted(targets, key=is_public_account)
 
-    async def get_public_signup_state(self, session: Optional[Any] = None):
+    async def get_public_signup_state(self, session: Any | None = None):
         """The owners' switches of the public sign-up (``services/public_signup.py``)."""
         async with self._session(session) as db_session:
             return await read_public_signup(db_session)
 
     # ------------------------------------------------------------------- rosters
 
-    async def list_guild_roster(self, guild_id: int, session: Optional[Any] = None) -> list[RosterEntry]:
+    async def list_guild_roster(self, guild_id: int, session: Any | None = None) -> list[RosterEntry]:
         """A server's roster: the accounts added from it."""
         async with self._session(session) as db_session:
             players = await RegisteredPlayerRepository(db_session).list_added_in_guild(guild_id)
         return [RosterEntry.from_profile(player) for player in players]
 
-    async def list_kingdom_roster(self, kingdom: Any, session: Optional[Any] = None) -> list[RosterEntry]:
+    async def list_kingdom_roster(self, kingdom: Any, session: Any | None = None) -> list[RosterEntry]:
         """Every account of one kingdom, whichever server it belongs to (operators only)."""
         key = kingdom_key(kingdom)
         if key is None:
@@ -292,42 +293,42 @@ class PlayerRegistryService:
             players = await RegisteredPlayerRepository(db_session).list_by_kingdom(key)
         return [RosterEntry.from_profile(player) for player in players]
 
-    async def count_server_accounts(self, guild_id: int, session: Optional[Any] = None) -> int:
+    async def count_server_accounts(self, guild_id: int, session: Any | None = None) -> int:
         """Accounts members added in a server: what its limit counts."""
         async with self._session(session) as db_session:
             return await RegisteredPlayerRepository(db_session).count_added_in_guild(
                 guild_id, excluding_owners=sorted(self._operator_ids)
             )
 
-    async def server_room(self, user_id: int, guild_id: Optional[int], session: Optional[Any] = None) -> int | None:
+    async def server_room(self, user_id: int, guild_id: int | None, session: Any | None = None) -> int | None:
         """How many more accounts ``user_id`` may add in ``guild_id`` (None: no limit)."""
         if not self.is_limited(user_id, guild_id):
             return None
         return max(0, self._server_limit - await self.count_server_accounts(guild_id, session=session))
 
-    async def list_owned_entries(self, owner_id: int, session: Optional[Any] = None) -> list[RosterEntry]:
+    async def list_owned_entries(self, owner_id: int, session: Any | None = None) -> list[RosterEntry]:
         """The accounts one member added."""
         async with self._session(session) as db_session:
             players = await RegisteredPlayerRepository(db_session).list_owned(owner_id)
         return [RosterEntry.from_profile(player) for player in players]
 
-    async def count_owned(self, owner_id: int, session: Optional[Any] = None) -> int:
+    async def count_owned(self, owner_id: int, session: Any | None = None) -> int:
         async with self._session(session) as db_session:
             return await RegisteredPlayerRepository(db_session).count_owned(owner_id)
 
-    async def get_entry(self, player_id: str, session: Optional[Any] = None) -> Optional[RosterEntry]:
+    async def get_entry(self, player_id: str, session: Any | None = None) -> RosterEntry | None:
         async with self._session(session) as db_session:
             player = await RegisteredPlayerRepository(db_session).get(str(player_id))
         return RosterEntry.from_profile(player) if player is not None else None
 
-    async def get_entries(self, player_ids: list[str], session: Optional[Any] = None) -> dict[str, RosterEntry]:
+    async def get_entries(self, player_ids: list[str], session: Any | None = None) -> dict[str, RosterEntry]:
         """The listed accounts among ``player_ids``, by Governor ID."""
         async with self._session(session) as db_session:
             players = await RegisteredPlayerRepository(db_session).get_many(player_ids)
         return {player_id: RosterEntry.from_profile(player) for player_id, player in players.items()}
 
     async def set_players_enabled(
-        self, player_ids: list[str], enabled: bool, session: Optional[Any] = None
+        self, player_ids: list[str], enabled: bool, session: Any | None = None
     ) -> int:
         """Switch redemption on or off for these accounts; returns how many changed."""
         if not player_ids:
@@ -338,7 +339,7 @@ class PlayerRegistryService:
 
         return await self._run(operation, session=session)
 
-    async def disable_broken_players(self, player_ids: list[str], session: Optional[Any] = None) -> int:
+    async def disable_broken_players(self, player_ids: list[str], session: Any | None = None) -> int:
         """Stop redeeming for accounts that keep failing as invalid.
 
         A manager of the account's server, or whoever added it, can switch it back on in
@@ -355,7 +356,7 @@ class PlayerRegistryService:
         max_owned: int | None = None,
         enable_existing: bool = False,
         public_signup: bool = False,
-        session: Optional[Any] = None,
+        session: Any | None = None,
     ) -> RegistrationOutcome:
         """Add accounts to the list from a server, within the member's own limit and the
         server's limit.
@@ -467,7 +468,7 @@ class PlayerRegistryService:
         )
         return outcome
 
-    async def remove_players(self, player_ids: list[str], session: Optional[Any] = None) -> int:
+    async def remove_players(self, player_ids: list[str], session: Any | None = None) -> int:
         """Take several accounts off the list; returns how many were on it."""
         if not player_ids:
             return 0
@@ -478,7 +479,7 @@ class PlayerRegistryService:
         return await self._run(operation, session=session)
 
     async def move_players(
-        self, player_ids: list[str], guild_id: Optional[int], session: Optional[Any] = None
+        self, player_ids: list[str], guild_id: int | None, session: Any | None = None
     ) -> MoveOutcome:
         """Move accounts to a server, or to no server (``guild_id`` None). Operators only.
 
@@ -513,7 +514,7 @@ class PlayerRegistryService:
             logger.info("Gift-code list: %s account(s) moved to guild %s", len(outcome.moved), guild_id)
         return outcome
 
-    async def remove_player(self, player_id: str, session: Optional[Any] = None) -> RemovalOutcome:
+    async def remove_player(self, player_id: str, session: Any | None = None) -> RemovalOutcome:
         """Take one account off the list."""
 
         async def operation(db_session) -> RemovalOutcome:

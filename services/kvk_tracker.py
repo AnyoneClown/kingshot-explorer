@@ -26,8 +26,9 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Any
+from collections.abc import Callable, Iterable
 
 from sqlalchemy import select
 
@@ -68,10 +69,10 @@ LEDGER_CACHE_SECONDS = 10 * 60
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
-def _int(value: Any) -> Optional[int]:
+def _int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -81,28 +82,28 @@ def _int(value: Any) -> Optional[int]:
     return None
 
 
-def _time(value: Any) -> Optional[datetime]:
+def _time(value: Any) -> datetime | None:
     seconds = _int(value)
     if seconds is None or seconds <= 0:
         return None
-    return datetime.fromtimestamp(seconds, timezone.utc)
+    return datetime.fromtimestamp(seconds, UTC)
 
 
-def _aware(value: Optional[datetime]) -> Optional[datetime]:
+def _aware(value: datetime | None) -> datetime | None:
     if value is None:
         return None
-    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
-def _iso(value: Optional[datetime]) -> Optional[str]:
-    return value.astimezone(timezone.utc).isoformat() if value is not None else None
+def _iso(value: datetime | None) -> str | None:
+    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
 def _dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _loads(text: Optional[str], default: Any) -> Any:
+def _loads(text: str | None, default: Any) -> Any:
     if not text:
         return default
     try:
@@ -114,7 +115,7 @@ def _loads(text: Optional[str], default: Any) -> Any:
 # ------------------------------------------------------------------ parsing
 
 
-def parse_prep(kingdom: int, opponent: Optional[int], raw: Any) -> Optional[dict[str, Any]]:
+def parse_prep(kingdom: int, opponent: int | None, raw: Any) -> dict[str, Any] | None:
     """Preparation points from the kingdom's side, from either shape the API sends.
 
     The ledger (``/v1/kvk/matchups``) keys points by kingdom (``totals``, ``per_stage[].points``);
@@ -125,7 +126,7 @@ def parse_prep(kingdom: int, opponent: Optional[int], raw: Any) -> Optional[dict
     if not isinstance(raw, dict):
         return None
 
-    def side_points(source: Any, ours: str, theirs: str) -> tuple[Optional[int], Optional[int]]:
+    def side_points(source: Any, ours: str, theirs: str) -> tuple[int | None, int | None]:
         if not isinstance(source, dict):
             return None, None
         keyed = source.get("points") if isinstance(source.get("points"), dict) else None
@@ -167,17 +168,17 @@ class Matchup:
 
     kingdom: int
     season: int
-    opponent: Optional[int] = None
-    group_id: Optional[int] = None
-    attack_side: Optional[int] = None
-    winner: Optional[int] = None
+    opponent: int | None = None
+    group_id: int | None = None
+    attack_side: int | None = None
+    winner: int | None = None
     stage_times: list[int] = field(default_factory=list)
-    observed_at: Optional[datetime] = None
-    prep: Optional[dict[str, Any]] = None
-    prep_observed_at: Optional[datetime] = None
+    observed_at: datetime | None = None
+    prep: dict[str, Any] | None = None
+    prep_observed_at: datetime | None = None
 
 
-def parse_matchup(kingdom: int, raw: Any) -> Optional[Matchup]:
+def parse_matchup(kingdom: int, raw: Any) -> Matchup | None:
     """A pairing from ``/v1/kvk/matchups`` or ``/v1/kingdoms/{kid}/kvk``; None if it is not the kingdom's."""
     if not isinstance(raw, dict):
         return None
@@ -203,7 +204,7 @@ def parse_matchup(kingdom: int, raw: Any) -> Optional[Matchup]:
     )
 
 
-def parse_board(kingdom: int, opponent: Optional[int], raw: Any) -> Optional[list[dict[str, Any]]]:
+def parse_board(kingdom: int, opponent: int | None, raw: Any) -> list[dict[str, Any]] | None:
     """A day's top from ``/kvk/leaderboard``; None when it is empty or of another pairing."""
     if not isinstance(raw, dict):
         return None
@@ -230,17 +231,17 @@ class KvkRecord:
 
     kingdom: int
     season: int
-    opponent: Optional[int] = None
-    attack_side: Optional[int] = None
-    winner: Optional[int] = None
+    opponent: int | None = None
+    attack_side: int | None = None
+    winner: int | None = None
     stage_times: list[int] = field(default_factory=list)
-    prep: Optional[dict[str, Any]] = None
-    prep_observed_at: Optional[datetime] = None
+    prep: dict[str, Any] | None = None
+    prep_observed_at: datetime | None = None
     boards: dict[str, dict[str, Any]] = field(default_factory=dict)
-    observed_at: Optional[datetime] = None
+    observed_at: datetime | None = None
 
     @classmethod
-    def from_row(cls, row: KvkSeason) -> "KvkRecord":
+    def from_row(cls, row: KvkSeason) -> KvkRecord:
         return cls(
             kingdom=row.kingdom,
             season=row.season,
@@ -255,7 +256,7 @@ class KvkRecord:
         )
 
     @classmethod
-    def from_matchup(cls, matchup: Matchup) -> "KvkRecord":
+    def from_matchup(cls, matchup: Matchup) -> KvkRecord:
         return cls(
             kingdom=matchup.kingdom,
             season=matchup.season,
@@ -268,23 +269,23 @@ class KvkRecord:
             observed_at=matchup.observed_at,
         )
 
-    def stage_time(self, index: int) -> Optional[datetime]:
+    def stage_time(self, index: int) -> datetime | None:
         return _time(self.stage_times[index]) if len(self.stage_times) == STAGE_COUNT else None
 
     @property
-    def prep_start(self) -> Optional[datetime]:
+    def prep_start(self) -> datetime | None:
         return self.stage_time(PREP_START)
 
     @property
-    def battle_at(self) -> Optional[datetime]:
+    def battle_at(self) -> datetime | None:
         return self.stage_time(BATTLE_START)
 
     @property
-    def battle_end(self) -> Optional[datetime]:
+    def battle_end(self) -> datetime | None:
         return self.stage_time(BATTLE_END)
 
     @property
-    def ends_at(self) -> Optional[datetime]:
+    def ends_at(self) -> datetime | None:
         return self.stage_time(EVENT_END)
 
     def phase(self, now: datetime) -> str:
@@ -312,7 +313,7 @@ class KvkRecord:
         ends = [start + timedelta(days=day) for day in range(1, PREP_DAYS)]
         return [*ends, battle]
 
-    def prep_day(self, now: datetime) -> Optional[int]:
+    def prep_day(self, now: datetime) -> int | None:
         """The preparation day running at ``now`` (1–5), or None outside preparation."""
         if self.phase(now) != "preparation":
             return None
@@ -389,7 +390,7 @@ class KvkSeasonStore:
         await self._change(kingdom, season, change)
 
 
-def _keep_prep(row: KvkSeason, prep: Optional[dict[str, Any]], observed_at: Optional[datetime]) -> None:
+def _keep_prep(row: KvkSeason, prep: dict[str, Any] | None, observed_at: datetime | None) -> None:
     if not prep:
         return
     stored = _aware(row.prep_observed_at)
@@ -508,7 +509,7 @@ class KvkTracker:
             if matchup is not None:
                 await self.store.save_matchup(matchup)
 
-    async def _probe_every(self, kingdom: int, now: datetime) -> Optional[timedelta]:
+    async def _probe_every(self, kingdom: int, now: datetime) -> timedelta | None:
         """How often to look for a new pairing live, by kingshot.net's calendar; None: not now."""
         if self._calendar is None:
             return PROBE_UNKNOWN
@@ -524,7 +525,7 @@ class KvkTracker:
             return PROBE_SOON
         return None
 
-    async def _save_live_matchup(self, kingdom: int, *, refresh: bool) -> Optional[Matchup]:
+    async def _save_live_matchup(self, kingdom: int, *, refresh: bool) -> Matchup | None:
         answer = await self._data.get_kingdom_kvk(kingdom, refresh=refresh)
         if not answer.get("success"):
             logger.info("KvK pairing unavailable for kingdom %s: %s", kingdom, answer.get("error_code"))
@@ -582,7 +583,7 @@ class KvkTracker:
     async def _name(self, entries: list[dict[str, Any]]) -> None:
         """Names and alliance tags for the first players of each side (one lookup each)."""
         wanted: list[dict[str, Any]] = []
-        per_side: dict[Optional[int], int] = {}
+        per_side: dict[int | None, int] = {}
         for entry in entries:
             side = entry.get("kingdom")
             if per_side.get(side, 0) >= NAMED_PER_SIDE:
@@ -684,7 +685,7 @@ def add_prep_points(history: Iterable[dict[str, Any]], records: Iterable[KvkReco
                 break
 
 
-def fill_result(record: Optional[KvkRecord], history: Iterable[dict[str, Any]]) -> None:
+def fill_result(record: KvkRecord | None, history: Iterable[dict[str, Any]]) -> None:
     """The castle winner from kingshot.net's row of the same KvK, when the API has none."""
     if record is None or record.winner is not None:
         return
@@ -695,7 +696,7 @@ def fill_result(record: Optional[KvkRecord], history: Iterable[dict[str, Any]]) 
             return
 
 
-def details_payload(record: Optional[KvkRecord], now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+def details_payload(record: KvkRecord | None, now: datetime | None = None) -> dict[str, Any] | None:
     """One season's details for the site and ``/kvk`` (JSON)."""
     if record is None:
         return None

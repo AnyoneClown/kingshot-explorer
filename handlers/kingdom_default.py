@@ -10,7 +10,6 @@ receipt.
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 import discord
 
@@ -20,7 +19,7 @@ from handlers.ui import EmbedColors, build_status_embed
 logger = logging.getLogger(__name__)
 
 
-async def server_kingdom(guild_configuration_service, guild_id: Optional[int]) -> Optional[int]:
+async def server_kingdom(guild_configuration_service, guild_id: int | None) -> int | None:
     """The kingdom chosen in the server's ``/settings``, or None."""
     if guild_id is None or guild_configuration_service is None:
         return None
@@ -66,12 +65,12 @@ class PublicReply:
 
 async def defer_for_kingdom(
     interaction: discord.Interaction,
-    kingdom: Optional[int],
+    kingdom: int | None,
     guild_configuration_service,
     *,
     command: str,
     receipt: str,
-) -> tuple[Optional[int], Optional[PublicReply]]:
+) -> tuple[int | None, PublicReply | None]:
     """Acknowledge the command and settle its kingdom.
 
     Returns ``(kingdom, reply)``. Without a kingdom in the command or in the server's

@@ -1,11 +1,11 @@
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 
-def uploaded_photo(profile: Any) -> Optional[str]:
+def uploaded_photo(profile: Any) -> str | None:
     """The photo a player uploaded in the game, from a KingShot Data API profile.
 
     A URL, or ``""`` when the profile has none (the player uses one of the game's own
@@ -33,7 +33,7 @@ class IPlayerInfoService(ABC):
     """Interface for player info service - Interface Segregation Principle."""
 
     @abstractmethod
-    async def get_player_info(self, player_id: str) -> Optional[Dict[str, Any]]:
+    async def get_player_info(self, player_id: str) -> dict[str, Any] | None:
         """Fetch player information by Governor ID.
 
         Returns the normalized profile, ``None`` when the player does not exist, and
@@ -55,7 +55,7 @@ class PlayerInfoService(IPlayerInfoService):
         logger.info("PlayerInfoService initialized using the KingShot Data API")
 
     @staticmethod
-    def _normalize(profile: Dict[str, Any], player_id: str) -> Dict[str, Any]:
+    def _normalize(profile: dict[str, Any], player_id: str) -> dict[str, Any]:
         alliance = profile.get("alliance") if isinstance(profile.get("alliance"), dict) else {}
         avatar = profile.get("avatar_image") or profile.get("avatar_url")
         level = profile.get("stove_lv") if profile.get("stove_lv") is not None else profile.get("lv")
@@ -71,7 +71,7 @@ class PlayerInfoService(IPlayerInfoService):
             "_profile": profile,
         }
 
-    async def get_player_info(self, player_id: str) -> Optional[Dict[str, Any]]:
+    async def get_player_info(self, player_id: str) -> dict[str, Any] | None:
         player_id = str(player_id).strip()
         logger.info("Fetching player info for Governor ID %s", player_id)
         if not player_id.isdigit():

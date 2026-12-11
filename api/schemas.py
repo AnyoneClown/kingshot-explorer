@@ -6,7 +6,7 @@ fit a JavaScript number. ``web/src/types.ts`` mirrors this file.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
@@ -18,7 +18,7 @@ from services.picture_store import photo_version, player_photo_url
 
 def _as_utc(value: datetime) -> datetime:
     # The database keeps UTC; a driver that drops the zone must not turn it into local time.
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 Timestamp = Annotated[datetime, AfterValidator(_as_utc)]
