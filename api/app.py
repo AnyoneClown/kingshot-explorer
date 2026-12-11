@@ -5,6 +5,7 @@ Run it with ``uvicorn api.app:create_app --factory --port 8100``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 import os
@@ -445,16 +446,19 @@ router = APIRouter(prefix="/api", dependencies=[Depends(signed_in)])
 @router.get("/me", response_model=Me)
 async def me(request: Request):
     user = signed_in(request)
-    servers = await request.app.state.access.servers(request.app.state.db, user)
 
     async def load(session):
-        return (
-            await queries.user_avatar_hash(session, user.id),
-            await public_signup.read_state(session),
-            await queries.count_owned(session, user.id),
+        return await queries.together(
+            session,
+            lambda own: queries.user_avatar_hash(own, user.id),
+            public_signup.read_state,
+            lambda own: queries.count_owned(own, user.id),
         )
 
-    avatar_hash, state, owned = await _read(request, load)
+    # Every page asks for this first: the reads and the visitor's servers all at once.
+    servers, (avatar_hash, state, owned) = await asyncio.gather(
+        request.app.state.access.servers(request.app.state.db, user), _read(request, load)
+    )
     return Me(
         id=user.id,
         name=user.name,
@@ -1038,9 +1042,11 @@ async def server_calendar_pings(request: Request):
             lambda own: queries.list_calendar_pings(own, guild_id, time_zone, now),
         )
 
-    setting, channels, roles, upcoming = await _read(request, lambda session: _always(load(session)))
-    calendar = await _game_data(
-        request, game_snapshots.calendar_key(kingdom) if kingdom else None, kingdom=kingdom, time_zone=time_zone
+    (setting, channels, roles, upcoming), calendar = await asyncio.gather(
+        _read(request, lambda session: _always(load(session))),
+        _game_data(
+            request, game_snapshots.calendar_key(kingdom) if kingdom else None, kingdom=kingdom, time_zone=time_zone
+        ),
     )
     chosen = setting.events if setting is not None else ()
     traps = setting.bear_traps if setting is not None else ()
@@ -1199,8 +1205,7 @@ async def public_signup_settings(request: Request):
     rules: PublicSignupRules = request.app.state.public_rules
 
     async def load(session):
-        state = await public_signup.read_state(session)
-        counts = await queries.public_signup_counts(session)
+        state, counts = await queries.together(session, public_signup.read_state, queries.public_signup_counts)
         name = await queries.user_name(session, state.updated_by_user_id) if state.updated_by_user_id else None
         return state, counts, name
 

@@ -671,6 +671,22 @@ Python, decides how fast a page answers. What keeps it short:
   connection and waits that second). The owner's overview went from about 560 ms to one round trip of
   its slowest read; a server's detail page from about 520 ms likewise. In tests (one SQLite
   session, no `parallel_reads`) the same reads run one after another.
+- **Counting only what is shown.** The overviews show six codes and six people, a code's
+  page one code, a person's page one person: their redemption, account and translation
+  counts are taken only over those rows (`queries._code_select(codes=...)`,
+  `_user_select(users=...)`), not over all of `gift_code_redemptions` and then joined. Only
+  the lists of all codes and of everyone count everything. The owner's count of redemptions
+  joins the accounts only when it searches by a player's name.
+- **Indexes of `gift_code_redemptions`** (the largest table, written on every redemption run):
+  `(player_id, created_at)` gives an account's redemptions newest first straight from the
+  index; the single-column indexes on `player_id` and `gift_code` were dropped, as that one
+  and `(gift_code, success, error_code, player_id)` answer every lookup they did (migration
+  `20261212120000`).
+- **Fewer round trips per page.** `/api/me`, asked for by every page, reads the visitor's
+  servers, picture, sign-up switches and account count at once; so do event pings (with the
+  calendar copy), the public sign-up page and the list of pictures a visitor may load. A
+  player's photo check is one read when the photo is queued or fresh already, a write only
+  when it is not.
 - **Answers kept in memory** (`api/cache.py`, one process serves the site): a server's
   kingdom and time zone for 30 seconds (`GAME_FACTS_SECONDS`; a settings job the page sees
   finish forgets them at once, a `/settings` change in Discord shows within the 30 seconds),
@@ -2013,6 +2029,16 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
   card on the Overview, turns the sign-up off (saved, with who and when), and the stranger
   then sees no **Add** button and why; the owner's filter "Public sign-up" lists the
   account. Not run: an addition by the real bot (no bot against that database).
+
+### Counting only what is shown (2026-12-12)
+
+Production could not be queried for this change, so it was measured on SQLite with 200,000
+redemptions, 2,000 accounts and 500 people (best of 3): the six recent codes 48 → 3 ms
+(owner) and 27 → 14 ms (a server), one code 48 → 0.6 ms, one person 7.6 → 0.1 ms, the six
+latest people 8.3 → 0.4 ms, the owner's count of redemptions 26 → ~0 ms. Tests:
+`tests/test_query_scoping.py` (the restricted reads give the numbers of the full ones, for
+an owner and a server) and `tests/test_redemption_indexes_migration.py` (the migration
+swaps the indexes, runs twice, goes back, and matches the model); the whole suite passes.
 
 ### Speed and caching (2026-12-11)
 
