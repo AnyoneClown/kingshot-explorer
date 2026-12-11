@@ -1913,6 +1913,22 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 
 ## Verification performed
 
+### Speed and caching (2026-12-11)
+
+Every GET of the site's pages was timed as an owner against the real database, from inside
+the `web` container on the Pi (median of 5, after one warm-up), before and after: an owner's
+view of one server 523 → 92 ms, the owner's overview 564 → 259 ms, the server list
+211 → ~90 ms, event pings 359 → 118 ms, a server's overview 146 → 94 ms, Calendar, KvK and
+Rankings ~130 → 2–3 ms while their copy is fresh. A new database connection measured
+~1 s, a reused one ~40 ms; the first version of this change (a read pool of 8) made the
+server view 1.3 s because its 12 reads opened overflow connections, hence the pool of 12.
+Through Cloudflare: `index.html` is `no-cache`, `/assets/` `immutable` and gzipped by the
+process. The main script went from 469 KB to 50 KB plus the 257 KB React file. The
+signed-out pages (sign-in, Terms) were opened in a browser; a signed-in page was not
+(it needs a Discord sign-in). Tests: `tests/test_api_cache.py`, the new cases in
+`test_api_game_data.py`, `test_kvk_service.py` and `test_db_transactions.py`; the whole
+suite passes.
+
 ### Background work out of the bot (2026-12-09)
 
 Everything ran with `fakeredis` in place of Redis and SQLite in place of the database;
