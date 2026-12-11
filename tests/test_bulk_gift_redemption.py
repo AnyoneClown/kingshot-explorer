@@ -88,7 +88,7 @@ async def test_auto_redemption_is_not_announced_without_a_success(monkeypatch):
         def __init__(self):
             self.sent_embeds = []
 
-        async def send(self, *, embed):
+        async def send(self, *, embed, view=None):
             self.sent_embeds.append(embed)
 
     channel = FakeChannel()
@@ -118,7 +118,7 @@ async def test_auto_redemption_announces_mixed_results_with_a_success(monkeypatc
             self.sent_embeds = []
             self.sent_files = []
 
-        async def send(self, *, embed, files=()):
+        async def send(self, *, embed, files=(), view=None):
             self.sent_embeds.append(embed)
             self.sent_files.append(list(files))
 

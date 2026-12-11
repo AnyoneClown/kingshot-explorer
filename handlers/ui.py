@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from io import BytesIO
 
 import discord
@@ -11,6 +12,28 @@ import discord
 from services.card_theme import THEME
 
 logger = logging.getLogger(__name__)
+
+# The bot's web site (docs/web.md). The site's own setting names it; the bot falls back to
+# the address it runs at, so no setting is needed for the links below.
+DEFAULT_SITE_URL = "https://kingshot.anyoneclown.com"
+
+
+def site_url(path: str = "") -> str:
+    """An address on the web site: ``site_url("/me/players")``."""
+    base = (os.environ.get("WEB_PUBLIC_URL") or DEFAULT_SITE_URL).strip().rstrip("/")
+    return f"{base}{path}"
+
+
+def site_button(label: str = "Open the site", path: str = "") -> discord.ui.Button:
+    """A link button to the web site: Discord opens it, the bot gets no interaction."""
+    return discord.ui.Button(style=discord.ButtonStyle.link, label=label, url=site_url(path))
+
+
+def site_view(label: str = "Open the site", path: str = "") -> discord.ui.View:
+    """A message's only button: a link to the web site."""
+    view = discord.ui.View(timeout=None)
+    view.add_item(site_button(label, path))
+    return view
 
 
 class OwnedView(discord.ui.View):

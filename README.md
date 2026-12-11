@@ -85,6 +85,12 @@ Gift code support includes:
   accounts added by its members and managers; accounts over that limit (older data)
   are left out of redemption. What the bot operators (`ADMIN_USER_IDS`) add is not
   counted.
+- Anyone, in a server with the bot or not, can get the codes: they sign in on the
+  [web site](docs/web.md) with Discord and add their Governor IDs on "My accounts" (the
+  public sign-up). Up to 3 accounts per person, a Discord account at least 30 days old and
+  a Town Center of level 10 or higher (`PUBLIC_SIGNUP_*`). The bot's owners can close the
+  sign-up to new accounts, or pause the codes of all these accounts, on the site's
+  Overview.
 - An account belongs to the server it was added from (`added_in_guild_id`). People of a
   server see that server's accounts and nobody else's, in Discord and on the
   [web site](docs/web.md): a member manages the accounts they added, a manager all of the
@@ -136,14 +142,15 @@ Gift code support includes:
 - The summary posted after an automatic run carries a result card (picture): share of
   accounts that have the reward, counts of received / already had it / rejected / invalid
   ID, and the same split per kingdom (the five largest; the rest folded into one row).
-  The code itself stays as copyable text. Where the bot lacks **Attach Files**, or the
+  The code itself stays as copyable text, with a **Get codes for any account** link to the
+  site's "My accounts" under it. Where the bot lacks **Attach Files**, or the
   card cannot be drawn, the counts are posted as text instead. Cards are drawn by
   `services/gift_card_renderer.py` with the same drawing code as the calendar cards
   (`services/card_drawing.py`).
 - Members' own accounts go first: a run redeems self-registered accounts (owners with
   at most `MAX_SELF_REGISTERED_PLAYERS` accounts on the list), then the accounts added
-  in bulk. The gift-code server allows about 30 requests a minute, so 1,000 accounts
-  take roughly 40 minutes.
+  in bulk, and the public sign-up's accounts last. The gift-code server allows about 30
+  requests a minute, so 1,000 accounts take roughly 40 minutes.
 - Auto-redeeming new codes for every enabled account on the list. Removing an account
   takes it off the list for every server.
 - Resumable runs. New codes are stored as `pending`; each player's result is saved as
@@ -381,7 +388,8 @@ The bot registers slash commands through handler modules in handlers/.
 Gift code related commands:
 
 - `/gift` (everyone) opens the gift-code panel privately: **Add my ID**, **My accounts**,
-  **Active codes** and **Submit a code**. There are no subcommands.
+  **Active codes**, **Submit a code** and a **Web site** link to "My accounts" on the site.
+  There are no subcommands.
 - `/giftadmin panel` (managers) posts the same panel permanently in a channel; its buttons
   keep working after restarts. If the server has no gift-code channel yet, the panel's
   channel becomes it.
@@ -490,7 +498,9 @@ docker compose up -d translator-bot-local worker
   shaping) are left out, and a name with none left is labeled as unsupported.
 - `/help` is one private screen without buttons: what the bot does, with each command as
   a clickable mention that opens the real command (plain text when Discord's command
-  IDs are not known yet). Manager commands are listed for server managers only.
+  IDs are not known yet). Manager commands are listed for server managers only. Its last
+  field is the web site's address. Links to the site use `WEB_PUBLIC_URL` when the bot has
+  it, else https://kingshot.anyoneclown.com.
 - `/calendar [kingdom]` posts the kingdom's event calendar (data: kingshot.net) as
   picture cards, with **Today**, **This week** and **Next week** tabs and a category
   filter. The bot needs **Attach Files** in the calendar channel for the daily pictures
