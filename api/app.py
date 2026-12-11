@@ -150,8 +150,10 @@ PICTURE_PATH = re.compile(r"^/api/(players/[^/]+/photo|users/[^/]+/avatar|server
 GAME_FACTS_SECONDS = 30.0
 # The longest a fresh copy of game data is kept in memory; never past the moment it goes stale.
 SNAPSHOT_SECONDS = 60.0
-# Connections of the site's read pool kept open: a page's reads run at once (api/queries.py).
-READ_POOL_SIZE = 8
+# Connections of the site's read pool kept open: a page's reads run at once (api/queries.py),
+# twelve for the largest page (an owner's view of one server). A connection opened past it
+# costs about a second (db/session.py).
+READ_POOL_SIZE = 12
 # Answers smaller than this go out as they are. Starlette leaves pictures and fonts alone.
 GZIP_MINIMUM_BYTES = 1000
 # Why a job was not queued (services/site_jobs.py), in words for the page.
@@ -1307,9 +1309,11 @@ def create_app(
             database_url = os.environ.get("COCKROACHDB_URL")
             if not database_url:
                 raise RuntimeError("COCKROACHDB_URL is not set")
-            created = app.state.db = DatabaseManager(database_url, read_pool_size=READ_POOL_SIZE)
-            # The reads of one page run at once, each on its own connection (api/queries.py).
+            created = app.state.db = DatabaseManager(database_url, read_pool_size=READ_POOL_SIZE, keep_warm=True)
+            # The reads of one page run at once, each on its own connection (api/queries.py),
+            # and the connections stay open between visits (db/session.py).
             created.parallel_reads = True
+            created.start_keep_warm()
         try:
             yield
         finally:

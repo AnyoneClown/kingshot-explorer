@@ -605,12 +605,20 @@ Decisions worth knowing:
 
 ## Speed and caching
 
-The database (CockroachDB Cloud) is about 40 ms from the Pi for every read; that, not
+The database (CockroachDB Cloud) is about 40 ms from the Pi for every read, and a new
+connection to it costs about a second (TLS and sign-in, measured on 2026-12-11); that, not
 Python, decides how fast a page answers. What keeps it short:
 
+- **Connections stay open.** The site, the bot and the worker touch every idle pooled
+  connection with `SELECT 1` every 2 minutes (`DatabaseManager.start_keep_warm`,
+  `KEEP_WARM_SECONDS`), well inside the 350 s after which the cloud's load balancer drops an
+  idle one, and replace a connection only after an hour (`KEPT_WARM_RECYCLE_SECONDS`;
+  before, every 5 minutes, and the next command or page paid the second). Scripts and
+  migrations keep the old 5 minutes.
 - **Reads at once.** A page's independent reads run in parallel, each on a connection of its
   own (`queries.together`; the API sets `DatabaseManager.parallel_reads` and a read pool of
-  `READ_POOL_SIZE` = 8). The owner's overview went from about 560 ms to one round trip of
+  `READ_POOL_SIZE` = 12, enough for the largest page: a read past the pool opens a new
+  connection and waits that second). The owner's overview went from about 560 ms to one round trip of
   its slowest read; a server's detail page from about 520 ms likewise. In tests (one SQLite
   session, no `parallel_reads`) the same reads run one after another.
 - **Answers kept in memory** (`api/cache.py`, one process serves the site): a server's

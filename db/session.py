@@ -31,6 +31,13 @@ DB_COMMAND_TIMEOUT_SECONDS = 60
 # one (AWS closes idle TCP flows after 350 s): the pool hands out no dead connections without
 # a test query on every checkout.
 DB_POOL_RECYCLE_SECONDS = 300
+# A new connection to CockroachDB Cloud costs about a second (TLS and sign-in, measured from
+# the Pi), a query on an open one ~40 ms. A long-running process (bot, worker, site) keeps
+# its connections open instead: it touches every idle one each ``KEEP_WARM_SECONDS``, well
+# inside the load balancer's 350 s, and replaces it only after ``KEPT_WARM_RECYCLE_SECONDS``.
+# Mostly the background touch is what replaces it then, not a command or a page.
+KEEP_WARM_SECONDS = 120
+KEPT_WARM_RECYCLE_SECONDS = 3600
 LOCAL_DATABASE_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -71,7 +78,7 @@ def is_retryable_db_error(error: BaseException) -> bool:
 class DatabaseManager:
     """Manages database connections and sessions."""
 
-    def __init__(self, database_url: str, *, read_pool_size: int = 3):
+    def __init__(self, database_url: str, *, read_pool_size: int = 3, keep_warm: bool = False):
         """
         Initialize database manager.
 
@@ -79,10 +86,14 @@ class DatabaseManager:
             database_url: Database connection URL
             read_pool_size: Connections of the read pool kept open (the web site runs a
                 page's reads at once and keeps more)
+            keep_warm: A long-running process that calls ``start_keep_warm``: its connections
+                live ``KEPT_WARM_RECYCLE_SECONDS`` instead of ``DB_POOL_RECYCLE_SECONDS``
         """
         self.database_url = database_url
         # Set by the web site: its reads may run at once on several connections (api/queries.py).
         self.parallel_reads = False
+        self._keep_warm = keep_warm
+        self._keep_warm_task: asyncio.Task | None = None
 
         # asyncpg waits up to 60 s to connect and has no statement timeout, so a connection
         # left half-open by a Wi-Fi or CockroachDB Cloud blip could stall a query (and the
@@ -100,7 +111,7 @@ class DatabaseManager:
             # pool recycles connections before they can go stale, and run_in_transaction
             # retries a transaction whose connection turned out to be dead.
             "pool_pre_ping": False,
-            "pool_recycle": DB_POOL_RECYCLE_SECONDS,
+            "pool_recycle": KEPT_WARM_RECYCLE_SECONDS if keep_warm else DB_POOL_RECYCLE_SECONDS,
             # Errors and logs never carry the values of a query (player ids, message text).
             "hide_parameters": True,
             "connect_args": connect_args,
@@ -220,8 +231,42 @@ class DatabaseManager:
             await asyncio.sleep(delay)
         raise RuntimeError("unreachable") from last_error
 
+    def start_keep_warm(self, every_seconds: float = KEEP_WARM_SECONDS) -> None:
+        """Touch the idle connections in the background (``keep_warm``); safe to call again."""
+        if not self._keep_warm or (self._keep_warm_task is not None and not self._keep_warm_task.done()):
+            return
+        self._keep_warm_task = asyncio.create_task(self._keep_warm_loop(every_seconds), name="db-keep-warm")
+
+    async def _keep_warm_loop(self, every_seconds: float) -> None:
+        while True:
+            await asyncio.sleep(every_seconds)
+            for engine in (self.engine, self.read_engine):
+                await self.touch_idle_connections(engine)
+
+    @staticmethod
+    async def touch_idle_connections(engine) -> int:
+        """One ``SELECT 1`` on each connection idle in ``engine``'s pool, one at a time, so a
+        request arriving meanwhile still finds one free. The pool hands them out oldest
+        first, so each is touched once. A dead one is dropped here rather than by a request."""
+        touched = 0
+        for _ in range(engine.pool.checkedin()):
+            try:
+                async with engine.connect() as connection:
+                    await connection.execute(text("SELECT 1"))
+                touched += 1
+            except Exception as error:  # the pool has dropped it; the next request opens a new one
+                logger.debug("Keeping a database connection open failed: %s", describe_error(error))
+        return touched
+
     async def close(self):
         """Close the database connection pool."""
+        if self._keep_warm_task is not None:
+            self._keep_warm_task.cancel()
+            try:
+                await self._keep_warm_task
+            except (asyncio.CancelledError, Exception):
+                pass
+            self._keep_warm_task = None
         logger.info("Closing database connection pool...")
         await self.engine.dispose()
         await self.read_engine.dispose()
@@ -232,18 +277,19 @@ class DatabaseManager:
 _db_manager: DatabaseManager | None = None
 
 
-def init_db(database_url: str) -> DatabaseManager:
+def init_db(database_url: str, **options) -> DatabaseManager:
     """
     Initialize the global database manager.
 
     Args:
         database_url: Database connection URL
+        options: ``DatabaseManager``'s (``keep_warm`` for a long-running process)
 
     Returns:
         DatabaseManager instance
     """
     global _db_manager
-    _db_manager = DatabaseManager(database_url)
+    _db_manager = DatabaseManager(database_url, **options)
     return _db_manager
 
 

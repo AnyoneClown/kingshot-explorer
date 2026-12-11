@@ -91,7 +91,7 @@ class Worker:
         self.config = config
         self.redis = redis if redis is not None else connect(config.redis_url)
         self.discord = discord_client or RestDiscord(allowed_mentions=DEFAULT_ALLOWED_MENTIONS)
-        self.db = db or init_db(config.database_url)
+        self.db = db or init_db(config.database_url, keep_warm=True)
         self.jobs = SiteJobQueue(self.redis)
         self.runner = SiteJobRunner(self.jobs, consumer=WORKER)
         self.lease = Lease(self.redis, LEASE_NAME)
@@ -226,6 +226,10 @@ class Worker:
         """Take the lease, log in to Discord over HTTP and start the loops."""
         await self.lease.wait()
         self._holding = True
+        # Its connections stay open between the loops' turns (db/session.py).
+        start_keep_warm = getattr(self.db, "start_keep_warm", None)
+        if start_keep_warm is not None:
+            start_keep_warm()
         self._tasks.append(
             asyncio.create_task(self.lease.keep(self._lost_lease), name="worker-lease")
         )
