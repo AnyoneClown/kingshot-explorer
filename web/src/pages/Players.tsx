@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { BulkResult, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
-import { ApiError, notify, send, useApi, useDebounced } from "../api";
+import { ApiError, access, notify, send, useApi, useDebounced } from "../api";
 import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When } from "../components/bits";
 import { RedemptionHistory } from "../components/domain";
 import { Drawer } from "../components/Drawer";
@@ -11,7 +11,7 @@ import { BulkBar, Button, Checkbox, ConfirmDialog, Modal, SelectField, Spinner, 
 import { date, num, plural } from "../format";
 import { t } from "../i18n";
 import { serverLabel, useMe, useRoleCheck, useScope } from "../me";
-import { AddAccounts } from "./AddAccounts";
+import { AddAccounts, PublicSignupNote } from "./AddAccounts";
 import { ImportAlliance } from "./ImportAlliance";
 import defaultPortrait from "../assets/default-player.webp";
 
@@ -64,8 +64,22 @@ const WHOSE: Column<PlayerRow> = {
 const SERVER: Column<PlayerRow> = {
   key: "server",
   header: t("Server", "Сервер"),
-  render: (player) => (player.serverId ? (player.serverName ?? player.serverId) : <span className="dim">{t("no server", "без сервера")}</span>),
+  render: (player) =>
+    player.serverId ? (
+      (player.serverName ?? player.serverId)
+    ) : player.public ? (
+      <Tag tone="quiet">{t("public sign-up", "публічна реєстрація")}</Tag>
+    ) : (
+      <span className="dim">{t("no server", "без сервера")}</span>
+    ),
 };
+/** An entry of the owner's server filter: a server, the accounts of none, or the public sign-up's. */
+function serverFilterLabel(value: string, name: string | null): string {
+  if (value === "none") return t("No server (added before servers)", "Без сервера (додані до серверів)");
+  if (value === "public") return t("Public sign-up", "Публічна реєстрація");
+  return name ?? value;
+}
+
 const CREATED: Column<PlayerRow> = { key: "created", header: t("Added", "Додано"), kind: "dim", render: (player) => date(player.createdAt) };
 const UPDATED: Column<PlayerRow> = { key: "updated", header: t("Updated", "Оновлено"), kind: "dim", render: (player) => <When iso={player.updatedAt} /> };
 
@@ -101,7 +115,9 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   const onlyMine = mode === "server" && params.get("mine") === "true";
   const ofServer = mode === "all" ? (params.get("server") ?? "") : "";
   const offset = Number(params.get("offset") ?? 0) || 0;
-  const adding = mode === "server" && params.get("add") === "1";
+  // In a server: to its list. In "My accounts": without a server, through the public sign-up.
+  const canAdd = mode === "server" || (mode === "mine" && (me.isOwner || me.publicSignup.open));
+  const adding = canAdd && params.get("add") === "1";
   const [addRunning, setAddRunning] = useState(false);
   // Putting a whole alliance on the list is for the server's managers (and the bot's owners).
   const canImport = mode === "server" && scope.role !== "member";
@@ -203,13 +219,26 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   };
 
   const head =
-    mode === "mine"
+    mode === "mine" && me.servers.length === 0 && !me.isOwner
+      ? {
+          title: t("Every KingShot gift code, redeemed for you", "Кожен подарунковий код KingShot активується за вас"),
+          text: t(
+            "Add your Governor ID and the bot redeems every new gift code for your account as soon as it appears, the way it does for the players of its Discord servers. You don't have to join any server. You can switch the codes off or remove the account here at any time.",
+            "Додайте свій ID правителя, і бот активуватиме для вашого акаунта кожен новий подарунковий код, щойно той з'явиться, так само як для гравців своїх Discord-серверів. Приєднуватися до сервера не потрібно. Вимкнути коди або вилучити акаунт можна тут будь-коли.",
+          ),
+        }
+      : mode === "mine"
       ? {
           title: t("My accounts", "Мої акаунти"),
-          text: t(
-            "Every KingShot account you added to the bot's gift-code list, in any server. You can switch codes off or on, or remove accounts here, one at a time or several at once. To add an account, open the players of a server.",
-            "Усі акаунти KingShot, які ви додали до списку подарункових кодів бота, на будь-якому сервері. Тут можна вимкнути чи ввімкнути коди або вилучити акаунти, по одному чи кілька одразу. Щоб додати акаунт, відкрийте гравців сервера.",
-          ),
+          text: canAdd
+            ? t(
+                "Every KingShot account you added to the bot's gift-code list, in a server or without one. You can switch codes off or on, or remove accounts here, one at a time or several at once. An account added here belongs to no server; to put one on a server's list, add it from that server's players.",
+                "Усі акаунти KingShot, які ви додали до списку подарункових кодів бота, на сервері чи без нього. Тут можна вимкнути чи ввімкнути коди або вилучити акаунти, по одному чи кілька одразу. Акаунт, доданий тут, не належить жодному серверу; щоб додати його до списку сервера, додайте його зі сторінки гравців цього сервера.",
+              )
+            : t(
+                "Every KingShot account you added to the bot's gift-code list, in any server. You can switch codes off or on, or remove accounts here, one at a time or several at once. To add an account, open the players of a server.",
+                "Усі акаунти KingShot, які ви додали до списку подарункових кодів бота, на будь-якому сервері. Тут можна вимкнути чи ввімкнути коди або вилучити акаунти, по одному чи кілька одразу. Щоб додати акаунт, відкрийте гравців сервера.",
+              ),
         }
       : mode === "all"
         ? {
@@ -235,7 +264,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
             <h1>{head.title}</h1>
             <p>{head.text}</p>
           </div>
-          {mode === "server" && (
+          {canAdd && (
             <div className="page-actions">
               {canImport && (
                 <Button aria-busy={importRunning || undefined} onClick={() => change("import", "1")}>
@@ -251,6 +280,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
           )}
         </div>
         {mode === "server" && overview.data && <LimitsNote overview={overview.data} />}
+        {mode === "mine" && <PublicSignupNote />}
         <div className="toolbar">
           <input
             className="field"
@@ -265,13 +295,13 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
               <option value="">{t("All servers", "Усі сервери")}</option>
               {data?.servers.map((entry) => (
                 <option key={entry.id ?? "none"} value={entry.id ?? "none"}>
-                  {entry.id === null ? t("No server", "Без сервера") : (entry.name ?? entry.id)} ({num(entry.players)})
+                  {serverFilterLabel(entry.id ?? "none", entry.name)} ({num(entry.players)})
                 </option>
               ))}
               {/* The filter in the address stays visible when no account matches it any more. */}
               {ofServer && data && !data.servers.some((entry) => (entry.id ?? "none") === ofServer) && (
                 <option value={ofServer}>
-                  {ofServer === "none" ? t("No server", "Без сервера") : (me.servers.find((server) => server.id === ofServer)?.name ?? ofServer)} (0)
+                  {serverFilterLabel(ofServer, me.servers.find((server) => server.id === ofServer)?.name ?? null)} (0)
                 </option>
               )}
             </select>
@@ -324,17 +354,26 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
             <Empty
               title={t("You haven't added an account yet", "Ви ще не додали жодного акаунта")}
               actions={
-                scope.kind === "server" ? (
+                canAdd ? (
+                  <Button variant="primary" onClick={() => change("add", "1")}>
+                    {t("Add my account", "Додати мій акаунт")}
+                  </Button>
+                ) : scope.kind === "server" ? (
                   <Link className="button primary" to={`${scope.base}/players?add=1`}>
                     {t("Add accounts", "Додати акаунти")}
                   </Link>
                 ) : undefined
               }
             >
-              {t(
-                "An account is added in a server: open a server's players and add it by its player ID.",
-                "Акаунт додають на сервері: відкрийте гравців сервера і додайте його за ID гравця.",
-              )}
+              {canAdd
+                ? t(
+                    "Add a KingShot account by its Governor ID and the bot will redeem every new gift code for it.",
+                    "Додайте акаунт KingShot за ID правителя, і бот активуватиме для нього кожен новий подарунковий код.",
+                  )
+                : t(
+                    "An account is added in a server: open a server's players and add it by its player ID.",
+                    "Акаунт додають на сервері: відкрийте гравців сервера і додайте його за ID гравця.",
+                  )}
             </Empty>
           ) : (
             <Empty title={t("The list is empty", "Список порожній")}>{t("Nobody has added an account yet.", "Ще ніхто не додав жодного акаунта.")}</Empty>
@@ -390,6 +429,22 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
 
       {mode === "server" && (
         <AddAccounts api={scope.api} open={adding} onOpen={() => change("add", "1")} onClose={() => change("add", "")} overview={overview.data} onChanged={refresh} onRunning={setAddRunning} />
+      )}
+      {mode === "mine" && canAdd && (
+        <AddAccounts
+          api="/me"
+          publicSignup={me.publicSignup}
+          open={adding}
+          onOpen={() => change("add", "1")}
+          onClose={() => change("add", "")}
+          overview={undefined}
+          onChanged={() => {
+            refresh();
+            // How many the visitor may still add changed: ask who they are again.
+            access.doubt();
+          }}
+          onRunning={setAddRunning}
+        />
       )}
 
       {canImport && (

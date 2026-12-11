@@ -7,8 +7,9 @@ import { BrandMark, KeepScene, Snowfall } from "./Winter";
 // Why the last attempt did not finish: the server sends the visitor back with ?signin=<code>
 // (see /auth/login and /auth/callback in api/app.py).
 // The site learns who is in which server from the bot's own member list, never from Discord
-// at sign-in. The code is "no_server"; until 2026-12-06 the API sent the same thing as
-// "unknown" (docs/web.md, "Sign-in and roles"), so a page opened across the update still explains it.
+// at sign-in. The code is "signup_closed" since 2026-12-11 (anyone may sign in while the public
+// sign-up is open); before it was "no_server", and until 2026-12-06 "unknown" (docs/web.md,
+// "Sign-in and roles"), so a page opened across an update still explains it.
 const NO_SERVER = t(
   "This Discord account is in no server that has the bot. Join a server with the bot, or ask an admin of yours to add it; the bot notices a new member within a few minutes. Then sign in again.",
   "Цього Discord-акаунта немає на жодному сервері з ботом. Приєднайтеся до сервера з ботом або попросіть адміністратора свого сервера додати його; бот помічає нового учасника за кілька хвилин. Тоді увійдіть ще раз.",
@@ -31,6 +32,10 @@ const REASONS: Record<string, string> = {
   ),
   unknown: NO_SERVER,
   no_server: NO_SERVER,
+  signup_closed: t(
+    "This Discord account is in no server that has the bot, and the sign-up without a server is closed for now. Join a server with the bot, or try again later.",
+    "Цього Discord-акаунта немає на жодному сервері з ботом, а реєстрацію без сервера поки що закрито. Приєднайтеся до сервера з ботом або спробуйте пізніше.",
+  ),
   refused: t("This Discord account can't use the site.", "Цей Discord-акаунт не може користуватися сайтом."),
   busy: t(
     "The site couldn't check your account right now. Try again in a minute.",
@@ -64,14 +69,14 @@ export function SignIn() {
       <div className="signin-card">
         <h1>
           {t(
-            "KingShot gift codes: see who the bot has redeemed them for",
-            "Подарункові коди KingShot: кому бот їх уже активував",
+            "Every KingShot gift code, redeemed for you automatically",
+            "Кожен подарунковий код KingShot активується за вас автоматично",
           )}
         </h1>
         <p>
           {t(
-            "Here you can see your Discord server's player list, add your own game accounts to it, and read every redemption attempt with the game's answer. To open the site, sign in with your Discord account.",
-            "Тут видно список гравців вашого Discord-сервера, можна додати до нього свої ігрові акаунти і прочитати кожну спробу активації з відповіддю гри. Щоб відкрити сайт, увійдіть зі своїм акаунтом Discord.",
+            "Sign in with Discord, add your Governor ID, and the bot redeems every new gift code for your account as soon as it appears. You don't need to be in any Discord server. Server members also see their server's player list and every redemption with the game's answer.",
+            "Увійдіть через Discord, додайте свій ID правителя, і бот активуватиме для вашого акаунта кожен новий подарунковий код, щойно той з'явиться. Бути на якомусь Discord-сервері не обов'язково. Учасники серверів бачать ще й список гравців свого сервера та кожну активацію з відповіддю гри.",
           )}
         </p>
         {reason && (

@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { Link } from "react-router";
 
-import type { CodeRow, Overview } from "../types";
-import { useApi } from "../api";
+import type { CodeRow, Overview, PublicSignupSettings } from "../types";
+import { send, useApi } from "../api";
+import { Switch, useToast } from "../components/ui";
 import { Avatar, Failure, Loading, Named, Ratio, When } from "../components/bits";
 import { CommandBars, DailyRedemptions, RedemptionLegend } from "../components/charts";
 import { CodeStatus, reminderSchedule } from "../components/domain";
@@ -101,6 +103,8 @@ function Content({ data }: { data: Overview }) {
         </div>
       )}
 
+      <PublicSignupPanel />
+
       <section className="section panel">
         <div className="chart-head">
           <div>
@@ -157,6 +161,94 @@ function Content({ data }: { data: Overview }) {
         </section>
       </div>
     </>
+  );
+}
+
+/**
+ * The public sign-up (docs/web.md): anyone signed in with Discord adds their own accounts
+ * without a server. The owners close it to new accounts, or pause the codes of all of them.
+ */
+function PublicSignupPanel() {
+  const { data, error, reload } = useApi<PublicSignupSettings>("/public-signup");
+  const [saving, setSaving] = useState<"open" | "redeem">();
+  const [shown, setShown] = useState<PublicSignupSettings>();
+  const toast = useToast();
+  const state = shown ?? data;
+
+  const flip = (key: "open" | "redeem", on: boolean) => {
+    setSaving(key);
+    send<PublicSignupSettings>("PUT", "/public-signup", { [key]: on })
+      .then((next) => {
+        setShown(next);
+        if (key === "open") {
+          toast.good(
+            on
+              ? t("The sign-up without a server is open: anyone can add their own accounts.", "Реєстрацію без сервера відкрито: будь-хто може додати свої акаунти.")
+              : t("The sign-up without a server is closed: nobody new can add accounts. Those already added keep getting codes.", "Реєстрацію без сервера закрито: ніхто новий не може додавати акаунти. Уже додані й далі отримують коди."),
+          );
+        } else {
+          toast.good(
+            on
+              ? t("Codes are on again for accounts added without a server. The bot is redeeming the active codes for them.", "Коди для акаунтів без сервера знову ввімкнено. Бот уже активує для них чинні коди.")
+              : t("Codes are paused for every account added without a server, from the next code on.", "Коди призупинено для всіх акаунтів, доданих без сервера, починаючи з наступного коду."),
+          );
+        }
+      })
+      .catch((problem: unknown) => toast.bad(problem instanceof Error ? problem.message : String(problem)))
+      .finally(() => setSaving(undefined));
+  };
+
+  return (
+    <section className="section panel">
+      <div className="section-head">
+        <h2>{t("Sign-up without a server", "Реєстрація без сервера")}</h2>
+        <Link to="/players?server=public">{t("Its accounts", "Її акаунти")}</Link>
+      </div>
+      {error && !state ? (
+        <Failure message={error} retry={reload} />
+      ) : !state ? (
+        <Loading lines={3} />
+      ) : (
+        <>
+          <p>
+            {t(
+              `Anyone who signs in with Discord can add up to ${num(state.maxAccounts)} of their own accounts, with no server: a Discord account at least ${num(state.minAccountDays)} days old and a Town Center of level ${num(state.minCastleLevel)} or higher. Their codes come after every server's accounts. Now: ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} of ${plural(state.people, ["person", "people"], ["людини", "людей", "людей"])}, ${num(state.enabled)} switched on.`,
+              `Будь-хто, хто входить через Discord, може додати до ${num(state.maxAccounts)} своїх акаунтів без сервера: Discord-акаунт має бути щонайменше ${num(state.minAccountDays)} днів, а ратуша — рівня ${num(state.minCastleLevel)} і вище. Їхні коди йдуть після акаунтів усіх серверів. Зараз: ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} від ${plural(state.people, ["person", "people"], ["людини", "людей", "людей"])}, увімкнено ${num(state.enabled)}.`,
+            )}
+          </p>
+          <div className="form">
+            <Switch
+              checked={state.open}
+              busy={saving === "open"}
+              disabled={Boolean(saving)}
+              onChange={(on) => flip("open", on)}
+              label={t("Open to new accounts", "Відкрито для нових акаунтів")}
+              hint={t(
+                "Off: nobody can add an account without a server, and someone in no server with the bot can't sign in unless they added one before.",
+                "Вимкнено: ніхто не може додати акаунт без сервера, а людина, якої немає на жодному сервері з ботом, не може увійти, якщо не додала акаунт раніше.",
+              )}
+            />
+            <Switch
+              checked={state.redeem}
+              busy={saving === "redeem"}
+              disabled={Boolean(saving)}
+              onChange={(on) => flip("redeem", on)}
+              label={t("Redeem codes for these accounts", "Активувати коди для цих акаунтів")}
+              hint={t(
+                "Off: every account added without a server is skipped, whatever its own switch says. Nothing is removed; turning it back on redeems the codes still valid.",
+                "Вимкнено: кожен акаунт, доданий без сервера, пропускається, хоч би що казав його власний перемикач. Нічого не вилучається; після ввімкнення бот активує коди, які ще дійсні.",
+              )}
+            />
+          </div>
+          {state.updatedAt && (
+            <p className="count">
+              {t("Last changed", "Востаннє змінено")} <When iso={state.updatedAt} />
+              {state.updatedByName ? ` · ${state.updatedByName}` : ""}
+            </p>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

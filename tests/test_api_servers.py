@@ -29,7 +29,8 @@ from services.site_jobs import ADD_PLAYERS, CATCH_UP_CODES, MAX_OPEN_PER_VISITOR
 from tests.redis_helpers import all_jobs, backdate, queue_for
 from tests.sqlite_helpers import SqliteDb
 
-NOW = datetime.now(timezone.utc)
+# Whole seconds: a timestamp's microseconds could hold one of the ids a test looks for ("7002").
+NOW = datetime.now(timezone.utc).replace(microsecond=0)
 SITE = "https://kingshot.test"
 FROM_SITE = {"Origin": SITE}
 
@@ -156,6 +157,8 @@ def ids(listing) -> list[str]:
 async def test_me_lists_the_visitors_servers_with_a_role_in_each(db):
     arno, alma, owner, outsider = [await get(db, who, "/me") for who in (ARNO, ALMA, OWNER, OUTSIDER)]
 
+    for answer in (arno, alma, owner, outsider):
+        assert set(answer.pop("publicSignup")) >= {"open", "redeem", "canAdd", "owned", "maxAccounts"}
     assert arno == {
         "id": str(ARNO), "name": "member of A", "avatar": None, "isOwner": False,
         # The server the bot left is not one of them, whatever was once written about it.

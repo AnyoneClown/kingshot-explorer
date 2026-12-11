@@ -42,6 +42,7 @@ from services.kingshot_calendar_service import CalendarUnavailableError, Kingdom
 from services.player_registry_service import PlayerRegistryService
 from services.site_jobs import (
     ADD_PLAYERS,
+    ADD_PUBLIC_PLAYERS,
     CANCEL_REMINDER,
     CATCH_UP_CODES,
     CHECK_CODE,
@@ -840,7 +841,7 @@ async def test_a_re_run_that_is_not_needed_or_not_possible_says_so(world):
 
 def test_each_kind_has_its_own_time_to_finish_within_the_queues_limit(world):
     assert {kind: timeout for kind, (_, timeout) in world.runner._kinds.items()} == {
-        "players.add": 300,
+        "players.add": 300, "players.add_public": 300,
         UPDATE_SETTINGS: 90, SAVE_REMINDER: 30, CANCEL_REMINDER: 30, LIST_ALLIANCES: 90, IMPORT_ALLIANCE: 600,
         RERUN_CODE: 60,
     }
@@ -855,10 +856,10 @@ def test_each_kind_has_its_own_time_to_finish_within_the_queues_limit(world):
     assert {consumer_of(kind) for kind in worker.kinds} == {WORKER}
 
 
-def test_every_kind_but_the_two_any_member_may_ask_for_is_read_by_managers_only(world):
+def test_every_kind_but_those_any_visitor_may_ask_for_is_read_by_managers_only(world):
     # A new manager kind left out of this set would be readable after a demotion (api/app.py).
     # The kinds of handlers/game_site_jobs.py are checked in tests/test_game_site_jobs.py.
-    assert MANAGER_KINDS - {SAVE_CALENDAR_PINGS} == set(world.runner.kinds) - {ADD_PLAYERS, CATCH_UP_CODES}
+    assert MANAGER_KINDS - {SAVE_CALENDAR_PINGS} == set(world.runner.kinds) - {ADD_PLAYERS, ADD_PUBLIC_PLAYERS, CATCH_UP_CODES}
 
 
 @pytest.mark.asyncio

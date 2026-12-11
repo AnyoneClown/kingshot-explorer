@@ -137,9 +137,10 @@ async def queue_add_players(
     )
 
 
-async def ask_bot(jobs: SiteJobQueue, kind: str, visitor: SiteUser, guild_id: int, payload: dict) -> Job:
-    """Hand a manager's request to the bot (``handlers/site_jobs.py``), which checks the
-    visitor against the live server again before it does anything."""
+async def ask_bot(jobs: SiteJobQueue, kind: str, visitor: SiteUser, guild_id: int | None, payload: dict) -> Job:
+    """Hand a visitor's request to the bot (``handlers/site_jobs.py``), which checks the
+    visitor again before it does anything: against the live server for a server's request,
+    against the public sign-up's switch and rules for one without a server."""
     return await jobs.enqueue(
         kind,
         user_id=visitor.id,

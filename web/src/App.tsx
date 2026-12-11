@@ -205,14 +205,18 @@ function Home() {
     return last ? <Navigate to={`/s/${last.id}`} replace /> : <OverviewPage />;
   }
   const home = homeServer(me);
-  return home ? <Navigate to={`/s/${home.id}`} replace /> : <NoServer />;
+  if (home) return <Navigate to={`/s/${home.id}`} replace />;
+  // In no server with the bot: their own accounts, added through the public sign-up.
+  return me.publicSignup.open || me.publicSignup.owned > 0 ? <Navigate to="/me/players" replace /> : <NoServer />;
 }
 
 /** An address without a server, opened by someone who sees one server at a time. */
 function ToMyServer() {
-  const home = homeServer(useMe());
+  const me = useMe();
+  const home = homeServer(me);
   const { pathname, search } = useLocation();
-  return home ? <Navigate to={`/s/${home.id}${pathname}${search}`} replace /> : <NoServer />;
+  if (home) return <Navigate to={`/s/${home.id}${pathname}${search}`} replace />;
+  return me.publicSignup.open || me.publicSignup.owned > 0 ? <Navigate to="/me/players" replace /> : <NoServer />;
 }
 
 function NoSuchPage() {
