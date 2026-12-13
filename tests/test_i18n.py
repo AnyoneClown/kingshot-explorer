@@ -174,6 +174,9 @@ async def test_every_registered_command_has_ukrainian_descriptions():
     )
     # No translation is left over from a description that changed.
     assert all(text.strip() for text in COMMAND_TEXTS_UK.values())
+    # Discord refuses the whole sync when one description or choice is over 100 characters.
+    too_long = [text for text in COMMAND_TEXTS_UK.values() if len(text) > 100]
+    assert too_long == [], "Discord allows up to 100 characters:\n" + "\n".join(too_long)
 
 
 def test_refusals_and_help_are_in_ukrainian_for_a_ukrainian_reader():

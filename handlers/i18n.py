@@ -154,7 +154,7 @@ COMMAND_TEXTS_UK: dict[str, str] = {
     ),
     # /settings
     "Server settings: kingdom, channels, translation, update news, timezone, manager role, AI replies": (
-        "Налаштування сервера: королівство, канали, переклад, новини оновлень, часовий пояс, роль менеджера, відповіді ШІ"
+        "Налаштування: королівство, канали, переклад, новини, часовий пояс, роль менеджера, відповіді ШІ"
     ),
 }
 # Choices named after the game's own events, kept as the game names them in every language.
