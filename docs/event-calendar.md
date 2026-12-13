@@ -95,6 +95,12 @@ dashboard (`reminder_card_renderer.py`).
   high-density screens and when opened full size. A card takes roughly 80 ms to draw and is
   100–160 KB.
 - Lists are capped (14 running, 6 upcoming, 6 packs, 20 timeline rows) with an "and N more" note, so a card cannot grow without bound.
+- **No text under 9 pt** (`MIN_TEXT_SIZE` in `services/card_drawing.py`, since 2026-12-13,
+  for every card the bot draws). Discord on a phone shows an embed image about 340 dp wide,
+  so a 440-point card comes out at about 0.77 and 9 pt at about 7 dp, the least that reads
+  without zooming in. A line that does not fit at that size is left out rather than drawn
+  smaller; badges are drawn at the same size. `tests/test_card_text_sizes.py` draws every
+  card and fails on smaller text.
 - Times on the pictures are a snapshot in game time: the *Running now* header carries the
   moment it was drawn. The KvK and transfer lines in the embed text stay live.
 - **Artwork** is bundled in `images/events/<event id>.png` (57 events and the Bear Trap paw; the events copied from
@@ -203,25 +209,36 @@ Alliance category. Times are kept in UTC, so daylight saving never moves them.
 
 Where:
 
-- **Discord**: the **🔔 Event pings** button on the `/calendar` panel (in a server). A manager
+- **Discord**: the **🔔 Event pings** button on the `/calendar` panel and, since 2026-12-13,
+  on the `/reminders` panel (in a server; managers look for the pings with the reminders,
+  and `/help` lists them there). A manager
   gets a private panel: the events (up to 25, Bear Traps and war events first, each with its
   category emoji), the channel, the lead time, the role, and **Save**, **🐻 Bear Trap**,
   **👁️ Preview** and **Turn off** (`handlers/calendar_pings.py`). The panel shows the state
   in one line (on/off, channel, minutes, whom), the chosen events grouped by category, the
   traps' times, the next pings with countdowns, and a "Not saved yet" block only while the
-  controls differ from what is saved. **🐻 Bear Trap** opens a form for both traps' next
-  opening and saves at once (a trap that gets a time is picked, one that loses it is
+  controls differ from what is saved. The traps' times are shown in game time (UTC) and on
+  the server's clock (`/settings` timezone), which is how reminders are typed. **🐻 Bear
+  Trap** opens a form for both traps' next opening, in game time; its hint says how the
+  server's clock stands to UTC (`Europe/Kyiv = UTC+2`). It saves at once (a trap that gets a time is picked, one that loses it is
   dropped). **👁️ Preview** posts privately what the next ping of the chosen events will
   look like, drawn as it will be at the lead time. Anyone else sees what is set and the
   next pings, read-only. `/settings` was full (five rows of controls), and the
   events are on the calendar, so the setting lives there; no new command was added.
+  `/settings` lists whether the pings are on and in which channel, and where to set them.
 - **Site**: the Reminders page of a server (managers), section **Event pings**
-  (`web/src/pages/EventPings.tsx`, `GET`/`PUT /api/servers/{id}/calendar-pings`). Saving is
-  a `calendar_pings.save` job: the bot runs the same checks as the Discord panel. The
-  Bear Trap block has a time field and a checkbox per trap; typing a time ticks the trap.
-  `GET` returns `bearTraps` (`trap`, `nextStart`, `value`), `PUT` takes `bearTraps`
-  (`[{trap, start}]`, the same formats; null keeps them); a time the API cannot read is
-  refused with `422 invalid_bear_trap`.
+  (`web/src/pages/EventPings.tsx`, `GET`/`PUT /api/servers/{id}/calendar-pings`), the only
+  place on the site since 2026-12-13: `…/reminders#event-pings` scrolls to it, and the
+  Calendar page keeps only a manager-only link there (decided with the owner: the form used
+  to be on both pages). Saving is a `calendar_pings.save` job: the bot runs the same checks
+  as the Discord panel. **Save** is enabled only for a change (it reads "Turn the pings on"
+  while they are off), **Turn off** asks first and keeps the picks in the form, and leaving
+  the page with unsaved picks asks too. The Bear Trap block has a time field and a checkbox
+  per trap; typing a time ticks the trap, and the time is checked while it is typed and
+  shown on the server's clock. `GET` returns `bearTraps` (`trap`, `nextStart`, `value`),
+  `PUT` takes `bearTraps` (`[{trap, start}]`, the same formats; null keeps them); a time the
+  API cannot read is refused with `422 invalid_bear_trap`, whose `trap` names the field and
+  `reason` says why (`format`: it cannot be read; `too_far`: more than 60 days away).
 
 How (`services/calendar_ping_service.py`):
 
@@ -288,3 +305,9 @@ given in the question.
   Files, older pings as text) and the `calendar_pings.save` cases in
   `tests/test_game_site_jobs.py` and `tests/test_api_game_data.py`. The ping cards were
   rendered and checked by eye. Pings have not been tried in a real Discord server.
+- 2026-12-13: `tests/test_card_text_sizes.py` (no card text under 9 pt) and
+  `tests/test_api_redemption_outcomes.py` (`invalid_bear_trap` names its trap); the card
+  renderer tests and `tests/test_card_theme.py` pass with both themes (`BOT_THEME=classic`
+  too). The
+  Event pings button of `/reminders` and the site's single Event pings section were not
+  tried in a real server or browser.

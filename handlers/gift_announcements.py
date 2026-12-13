@@ -12,11 +12,13 @@ from datetime import datetime, UTC
 from io import BytesIO
 from typing import Any
 from collections.abc import Sequence
+from urllib.parse import quote
 
 import discord
 
 from handlers.setup_prompts import bot_can_attach
-from handlers.ui import EmbedColors, site_view
+from handlers.i18n import plural
+from handlers.ui import EmbedColors, site_button, site_view
 from services import gift_card_renderer
 from services.card_drawing import AMBER, BLUE, GOOD, MUTED
 from services.gift_redemption_service import (
@@ -35,6 +37,17 @@ from config.logging_config import describe_error
 logger = logging.getLogger(__name__)
 
 
+def announcement_view(gift_code: str, channel: Any) -> discord.ui.View:
+    """The buttons under a code's summary: the site's sign-up, where anyone can get codes for
+    any account, and, in a server, this code's page in that server's part of the site (who
+    got it, who did not and why)."""
+    view = site_view("Get codes for any account", "/me/players")
+    guild_id = getattr(getattr(channel, "guild", None), "id", None)
+    if isinstance(guild_id, int):
+        view.add_item(site_button("This code on the site", f"/s/{guild_id}/codes/{quote(gift_code, safe='')}"))
+    return view
+
+
 class GiftAnnouncementsMixin:
     """Builds, posts and updates the summaries of automatic runs."""
 
@@ -47,6 +60,11 @@ class GiftAnnouncementsMixin:
     def _servers_of(players: Sequence[Any] | None) -> dict[str, Any]:
         """The server each account belongs to (None: no server), by Governor ID."""
         return {str(player.player_id): getattr(player, "added_in_guild_id", None) for player in players or ()}
+
+    @staticmethod
+    def _owners_of(players: Sequence[Any] | None) -> dict[str, Any]:
+        """The Discord user who added each account (None: unknown), by Governor ID."""
+        return {str(player.player_id): getattr(player, "added_by_user_id", None) for player in players or ()}
 
     @staticmethod
     def _of_server(results: Sequence[dict[str, Any]], servers: dict[str, Any], guild_id: int) -> list[dict[str, Any]]:
@@ -121,14 +139,14 @@ class GiftAnnouncementsMixin:
         global_code_error = next((result for result in results if is_global_code_rejection(result)), None)
         retrying = 0 if final else sum(1 for result in results if is_retryable_result(result))
         if global_code_error is None and retrying:
-            title = "🎁 New Gift Code Redeemed!"
+            title = "🎁 New gift code redeemed!"
             description = (
-                f"Auto-redemption reached {scope}. {retrying} player(s) hit temporary gift-code server "
+                f"Auto-redemption reached {scope}. {plural(retrying, 'player')} hit temporary gift-code server "
                 "errors and are retried automatically; this message is updated when it finishes."
             )
             color = EmbedColors.SUCCESS
         elif global_code_error is not None:
-            title = "⚠️ Gift Code Partly Redeemed"
+            title = "⚠️ Gift code partly redeemed"
             description = (
                 f"Auto-redemption reached {scope} until the code stopped working: "
                 f"{global_code_error.get('message') or 'the gift code was rejected.'}"
@@ -137,24 +155,24 @@ class GiftAnnouncementsMixin:
         elif not final:
             # The pass ended early (temporary gift-code server errors); players without
             # a result are still to come, so nothing here may say "finished".
-            title = "🎁 New Gift Code Redeemed!" if has_success(results) else "🎁 New Gift Code — Redeeming…"
+            title = "🎁 New gift code redeemed!" if has_success(results) else "🎁 New gift code — redeeming…"
             description = (
                 f"Auto-redemption for {scope} was interrupted by temporary gift-code server errors. "
                 "It continues automatically; this message is updated when it finishes."
             )
             color = EmbedColors.SUCCESS if has_success(results) else EmbedColors.INFO
         elif not has_success(results):
-            title = "ℹ️ Gift Code Finished Without New Rewards"
+            title = "ℹ️ Gift code finished without new rewards"
             description = f"Auto-redemption finished for {scope}; nobody received a new reward."
             color = EmbedColors.INFO
         else:
-            title = "🎁 New Gift Code Redeemed!"
+            title = "🎁 New gift code redeemed!"
             description = f"Auto-redemption finished for {scope}."
             color = EmbedColors.SUCCESS
         if note:
             description = f"{description}\n{note}"
         embed = discord.Embed(title=title, description=description[:4096], color=color)
-        embed.add_field(name="Gift Code", value=self._code_field(gift_code, expires_at), inline=False)
+        embed.add_field(name="Gift code", value=self._code_field(gift_code, expires_at), inline=False)
         embed.add_field(
             name="Results",
             value=f"{format_status_counts(results)}\n**👥 Total players:** {total_players}",
@@ -178,9 +196,9 @@ class GiftAnnouncementsMixin:
         if finish is not None:
             lines.append(f"The whole run should finish <t:{finish}:R>.")
         embed = discord.Embed(
-            title="🎁 New Gift Code — Redeeming…", description="\n".join(lines), color=EmbedColors.INFO
+            title="🎁 New gift code — redeeming…", description="\n".join(lines), color=EmbedColors.INFO
         )
-        embed.add_field(name="Gift Code", value=self._code_field(gift_code, expires_at), inline=False)
+        embed.add_field(name="Gift code", value=self._code_field(gift_code, expires_at), inline=False)
         embed.add_field(
             name="Results so far",
             value=format_status_counts(results, hide_zero=True) or "Waiting for this roster's turn.",
@@ -379,8 +397,7 @@ class GiftAnnouncementsMixin:
                 return []
             return [discord.File(BytesIO(card), filename=gift_card_renderer.CARD_FILENAME)]
 
-        # Under every summary: the site, where anyone can sign up for the codes.
-        view = site_view("Get codes for any account", "/me/players")
+        view = announcement_view(gift_code, channel)
         posted = await self._load_announcements(gift_code)
         previous = posted.get(channel_id)
         if previous is not None:

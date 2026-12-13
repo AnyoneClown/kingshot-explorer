@@ -1235,6 +1235,8 @@ class GiftRedemptionService:
                 if in_flight:
                     await asyncio.gather(*in_flight, return_exceptions=True)
 
+        if global_error is not None:
+            await self._remember_rejection(gift_code, global_error)
         if global_error is not None and next_pending_index < len(pending):
             logger.warning(
                 "Stopping bulk redemption for code '%s' after global rejection %s; skipping %s queued players",
@@ -1293,7 +1295,28 @@ class GiftRedemptionService:
                 player.player_id,
                 gift_code,
             )
+        if is_global_code_rejection(result):
+            await self._remember_rejection(gift_code, result)
         return result
+
+    async def _remember_rejection(self, gift_code: str, result: dict[str, Any]) -> None:
+        """Mark a code the game refused for everyone, so the site stops calling it valid.
+
+        A code without an expiry date would otherwise look valid forever. Never raises:
+        the run's results matter more than the mark.
+        """
+        mark = getattr(self._gift_code_service, "mark_gift_code_rejected", None)
+        if not callable(mark):
+            return
+        try:
+            if await mark(gift_code):
+                logger.info(
+                    "Gift code '%s' no longer works for anyone (%s); marked as rejected",
+                    gift_code,
+                    result.get("error_code"),
+                )
+        except Exception:
+            logger.exception("Could not mark gift code '%s' as rejected", gift_code)
 
     async def find_broken_players(
         self,

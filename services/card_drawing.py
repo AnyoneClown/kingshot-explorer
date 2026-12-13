@@ -55,6 +55,13 @@ SCALE = 2.5
 CARD_WIDTH = 440
 PADDING = 12
 HEADER_HEIGHT = 34
+# The smallest text a card may draw, in points. Discord on a phone shows an embed
+# image about 340 dp wide, so a 440-point card comes out at roughly 0.77: 9 points
+# is then about 7 dp, the least that still reads without zooming in. A line that does
+# not fit at this size is left out rather than drawn smaller.
+MIN_TEXT_SIZE = 9.0
+# Badges are short capitals, which read at the minimum size.
+BADGE_TEXT_SIZE = MIN_TEXT_SIZE
 
 Color = tuple[int, int, int]
 
@@ -196,6 +203,11 @@ def ellipsize(text: str, font: ImageFont.FreeTypeFont, max_width: float) -> str:
         else:
             high = middle - 1
     return text[:low].rstrip() + "…" if low else ""
+
+
+def badge_width(text: str) -> float:
+    """Width in points of ``Card.badge`` with ``text``, to make room for it beside a title."""
+    return text_width(text, get_font(BADGE_TEXT_SIZE, 600)) / SCALE + 8
 
 
 def format_duration(delta: timedelta) -> str:
@@ -418,11 +430,11 @@ class Card:
 
     def badge(self, x: float, baseline: float, text: str, color: Color) -> float:
         """A small outlined label; returns the width it took, in points."""
-        font = get_font(7.5, 600)
-        width = text_width(text, font) / SCALE + 8
-        top = baseline - 9.5
+        font = get_font(BADGE_TEXT_SIZE, 600)
+        width = badge_width(text)
+        top = baseline - 10.5
         self.draw.rounded_rectangle(
-            (px(x), px(top), px(x + width), px(top + 12.5)),
+            (px(x), px(top), px(x + width), px(top + 14)),
             radius=px(3),
             outline=mix(color, BACKGROUND, 0.75),
             width=max(1, px(0.6)),

@@ -59,7 +59,7 @@ def test_translate_command_without_a_language_explains_usage():
     asyncio.run(handler._handle_command_error(ctx, error))
 
     embed = ctx.reply.call_args.kwargs["embed"]
-    assert embed.title == "Language Required"
+    assert embed.title == "Language required"
     assert "`!t <language>`" in embed.description
 
 
@@ -116,7 +116,7 @@ async def test_commands_with_their_own_error_handler_get_a_single_reply():
         await app.bot.on_command_error(ctx, error)
 
         assert ctx.reply.await_count == 1
-        assert ctx.reply.call_args.kwargs["embed"].title == "Language Required"
+        assert ctx.reply.call_args.kwargs["embed"].title == "Language required"
         ctx.send.assert_not_awaited()
     finally:
         await app.bot.close()

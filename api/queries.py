@@ -20,7 +20,7 @@ import json
 from datetime import date, datetime, time, timedelta, UTC
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import BigInteger, Date, String, and_, case, false, func, null, or_, select, true, union
+from sqlalchemy import BigInteger, Date, String, and_, case, cast, false, func, null, or_, select, true, union
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 
@@ -39,6 +39,8 @@ from api.schemas import (
     GuildDetail,
     GuildRow,
     KingdomCount,
+    LanguageChoice,
+    LastRedemption,
     Overview,
     PlayerDetail,
     PlayerList,
@@ -58,11 +60,13 @@ from api.schemas import (
     ServerReminder,
     ServerReminders,
     ServerSettings,
+    ServerSetup,
     ServerTotals,
     Totals,
     TranslationRow,
     UserDetail,
     UserRow,
+    outcome_of,
     server_icon,
 )
 from db.models import (
@@ -83,9 +87,10 @@ from db.models import (
     User,
 )
 
-from repositories.discord_repositories import AUTO_REDEEM_PENDING
+from repositories.discord_repositories import AUTO_REDEEM_PENDING, AUTO_REDEEM_REJECTED
 from services.calendar_ping_service import BEAR_TRAP_KEY, PingSettings, bear_trap_of, parse_details, title_of_slot
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
+from services.gift_redemption_service import ALREADY_REDEEMED_ERROR_CODES, GLOBAL_CODE_ERROR_CODES
 from services.guild_configuration_service import (
     DEFAULT_TIME_ZONE,
     GuildSettings,
@@ -93,7 +98,7 @@ from services.guild_configuration_service import (
     known_time_zones,
 )
 from services.server_settings import TEXT_CHANNEL_KINDS, ServerFacts, settings_values
-from services.translation_languages import MAX_SERVER_LANGUAGES, SERVER_LANGUAGES
+from services.translation_languages import MAX_SERVER_LANGUAGES, SERVER_LANGUAGES, languages_from_setting
 
 # Discord ids and row ids are 64-bit; a longer number in a URL names nothing.
 MAX_ID = 2**63 - 1
@@ -234,7 +239,7 @@ async def list_users(session) -> list[UserRow]:
 
 
 async def get_user(session, view: View, user_id: int) -> UserDetail | None:
-    found, players, translations, (ok, failed), guilds = await together(
+    found, players, translations, (ok, already, failed), guilds = await together(
         session,
         _execute(_user_select(users=[user_id])),
         _execute(
@@ -269,6 +274,7 @@ async def get_user(session, view: View, user_id: int) -> UserDetail | None:
         players=_rows(PlayerRow, players),
         translations=_rows(TranslationRow, translations),
         redemptions_ok=ok,
+        redemptions_already=already,
         redemptions_failed=failed,
         guild_ids=[str(guild_id) for guild_id in sorted(row[0] for row in guilds)],
     )
@@ -339,11 +345,83 @@ PLAYER_SORTS = {
     "name": (_PLAYER_NAME_ORDER,),
     "kingdom": (RegisteredPlayer.kingdom.asc().nulls_last(), _PLAYER_NAME_ORDER),
     "updated": (RegisteredPlayer.updated_at.desc(),),
+    # Lowest Town Center first: an account that stays low is one nobody plays any more
+    # (codes still redeem for it, so failures are no sign). Levels are stored as text, the
+    # game's number ("9", "25") or a Truegold label ("TG3"): shorter text is a lower level,
+    # so they are ordered by length first. Unknown levels come first, to be looked at.
+    "castle": (
+        func.length(RegisteredPlayer.castle_level).asc().nulls_first(),
+        RegisteredPlayer.castle_level.asc().nulls_first(),
+        _PLAYER_NAME_ORDER,
+    ),
 }
 # The owner's filters for accounts that belong to no server: added before servers were
 # recorded, and added through the public sign-up (services/public_signup.py).
 NO_SERVER = "none"
 PUBLIC = "public"
+
+
+def _latest_attempts(players):
+    """Every attempt at the code each of ``players`` (ids, or a select of them) was tried
+    with last. Few rows: an account's attempts at one code."""
+    latest = (
+        select(GiftCodeRedemption.player_id, func.max(GiftCodeRedemption.created_at).label("at"))
+        .where(GiftCodeRedemption.player_id.in_(players))
+        .group_by(GiftCodeRedemption.player_id)
+        .subquery()
+    )
+    last_code = (
+        select(GiftCodeRedemption.player_id, GiftCodeRedemption.gift_code)
+        .join(
+            latest,
+            and_(GiftCodeRedemption.player_id == latest.c.player_id, GiftCodeRedemption.created_at == latest.c.at),
+        )
+        .distinct()
+        .subquery()
+    )
+    return select(
+        GiftCodeRedemption.id,
+        GiftCodeRedemption.player_id,
+        GiftCodeRedemption.gift_code,
+        GiftCodeRedemption.success,
+        GiftCodeRedemption.error_code,
+        GiftCodeRedemption.created_at,
+    ).join(
+        last_code,
+        and_(
+            GiftCodeRedemption.player_id == last_code.c.player_id,
+            GiftCodeRedemption.gift_code == last_code.c.gift_code,
+        ),
+    )
+
+
+def _last_redemptions(result) -> dict[str, LastRedemption]:
+    """Per account: the code it was tried with last and the best outcome of its attempts at
+    it (a busy game server's failure followed by a success is a success)."""
+    attempts: dict[str, list] = {}
+    for row in result:
+        attempts.setdefault(str(row.player_id), []).append(row)
+    rank = {"ok": SUCCEEDED, "already": ALREADY, "failed": FAILED}
+    found = {}
+    for player_id, rows in attempts.items():
+        newest = max(rows, key=lambda row: (row.created_at, row.id))
+        tries = [row for row in rows if row.gift_code == newest.gift_code]
+        best = max(tries, key=lambda row: (rank[outcome_of(row.success, row.error_code)], row.created_at, row.id))
+        found[player_id] = LastRedemption(
+            code=best.gift_code,
+            outcome=outcome_of(best.success, best.error_code),
+            error_code=None if best.success else best.error_code,
+            created_at=best.created_at,
+        )
+    return found
+
+
+def _with_last_redemptions(rows, result) -> list[PlayerRow]:
+    found = _last_redemptions(result)
+    players = _rows(PlayerRow, rows)
+    for player in players:
+        player.last_redemption = found.get(player.player_id)
+    return players
 
 
 async def list_players(
@@ -389,6 +467,15 @@ async def list_players(
 
     order = PLAYER_SORTS.get(sort, PLAYER_SORTS["created"])
     players_in_kingdom = func.count().label("players")
+    # The accounts of this page, for their last redemptions, read at the same time as the page.
+    page = (
+        select(RegisteredPlayer.player_id)
+        .outerjoin(User, User.id == RegisteredPlayer.added_by_user_id)
+        .where(*conditions)
+        .order_by(*order, RegisteredPlayer.id)
+        .limit(limit)
+        .offset(offset)
+    )
     reads = [
         _execute(
             select(func.count())
@@ -400,6 +487,7 @@ async def list_players(
         _execute(
             _player_select(view).where(*conditions).order_by(*order, RegisteredPlayer.id).limit(limit).offset(offset)
         ),
+        _execute(_latest_attempts(page)),
         _execute(
             select(RegisteredPlayer.kingdom, players_in_kingdom)
             .where(RegisteredPlayer.kingdom.is_not(None), *scope)
@@ -418,9 +506,9 @@ async def list_players(
                 .order_by(players_in_server.desc())
             )
         )
-    total, rows, kingdoms, *by_server = await together(session, *reads)
+    total, rows, last, kingdoms, *by_server = await together(session, *reads)
     return PlayerList(
-        rows=_rows(PlayerRow, rows),
+        rows=_with_last_redemptions(rows, last),
         total=total.scalar_one(),
         kingdoms=_rows(KingdomCount, kingdoms),
         servers=[
@@ -432,14 +520,19 @@ async def list_players(
 
 
 async def get_player_row(session, view: View, player_id: str) -> PlayerRow | None:
-    """One account, when it is among those ``view`` covers."""
-    row = (await session.execute(_player_select(view).where(RegisteredPlayer.player_id == player_id))).first()
-    return None if row is None else PlayerRow.model_validate(dict(row._mapping))
+    """One account, when it is among those ``view`` covers, with its last redemption."""
+    found, last = await together(
+        session,
+        _execute(_player_select(view).where(RegisteredPlayer.player_id == player_id)),
+        _execute(_latest_attempts([player_id])),
+    )
+    rows = _with_last_redemptions(found, last)
+    return rows[0] if rows else None
 
 
 async def get_player(session, view: View, player_id: str) -> PlayerDetail | None:
     # All at once; the redemptions of an account ``view`` does not cover are read and dropped.
-    player, (ok, failed), redemptions = await together(
+    player, (ok, already, failed), redemptions = await together(
         session,
         lambda own: get_player_row(own, view, player_id),
         lambda own: _redemption_counts(own, GiftCodeRedemption.player_id == player_id),
@@ -455,26 +548,64 @@ async def get_player(session, view: View, player_id: str) -> PlayerDetail | None
     return PlayerDetail(
         player=player,
         ok=ok,
+        already=already,
         failed=failed,
         redemptions=_rows(RedemptionRow, redemptions),
     )
 
 
 # --- gift codes and redemptions --------------------------------------------------------
+# Three outcomes, as the bot's cards count them (services/gift_card_renderer.py): the code
+# was redeemed; the player already had it (they took it in the game, or an earlier run
+# did), which leaves them with the reward like a success; or it failed. "Already had it"
+# is stored with success false, so it is told apart by its error code, never counted as a
+# failure.
+#
+# The log keeps every attempt: retries after a busy game server and a manager's re-runs
+# add rows. Counts are of accounts, not attempts: each account counts once per code, with
+# the best outcome of its attempts.
 
+_ALREADY_CODES = sorted(ALREADY_REDEEMED_ERROR_CODES)
 _SUCCEEDED = GiftCodeRedemption.success.is_(True)
-_FAILED = GiftCodeRedemption.success.is_(False)
+_ALREADY = and_(GiftCodeRedemption.success.is_(False), GiftCodeRedemption.error_code.in_(_ALREADY_CODES))
+_FAILED = and_(
+    GiftCodeRedemption.success.is_(False),
+    or_(GiftCodeRedemption.error_code.is_(None), GiftCodeRedemption.error_code.not_in(_ALREADY_CODES)),
+)
+FAILED, ALREADY, SUCCEEDED = 0, 1, 2
+# One attempt's outcome as a number, better outcomes higher: the best of several is their max.
+_OUTCOME = case((_SUCCEEDED, SUCCEEDED), (GiftCodeRedemption.error_code.in_(_ALREADY_CODES), ALREADY), else_=FAILED)
 
 
-async def _redemption_counts(session, condition) -> tuple[int, int]:
-    row = (
-        await session.execute(
-            select(func.count().filter(_SUCCEEDED), func.count().filter(_FAILED))
-            .select_from(GiftCodeRedemption)
-            .where(condition)
-        )
-    ).one()
-    return int(row[0] or 0), int(row[1] or 0)
+def _outcomes(view: View | None, *conditions):
+    """One row per account and code: the best outcome of its attempts, how many attempts
+    there were and when the last one was. ``view`` keeps it to the accounts it covers."""
+    statement = select(
+        GiftCodeRedemption.gift_code.label("gift_code"),
+        GiftCodeRedemption.player_id.label("player_id"),
+        func.max(_OUTCOME).label("best"),
+        func.count().label("attempts"),
+        func.max(GiftCodeRedemption.created_at).label("last_at"),
+    ).select_from(GiftCodeRedemption)
+    if view is not None:
+        statement = _redemptions_in(view, statement)
+    return statement.where(*conditions).group_by(GiftCodeRedemption.gift_code, GiftCodeRedemption.player_id).subquery()
+
+
+def _outcome_counts(pairs) -> list:
+    """The accounts of ``_outcomes`` by their best outcome."""
+    return [
+        func.count().filter(pairs.c.best == SUCCEEDED).label("ok"),
+        func.count().filter(pairs.c.best == ALREADY).label("already"),
+        func.count().filter(pairs.c.best == FAILED).label("failed"),
+    ]
+
+
+async def _redemption_counts(session, condition) -> tuple[int, int, int]:
+    """Codes per account among the redemptions ``condition`` picks: (ok, already, failed)."""
+    pairs = _outcomes(None, condition)
+    row = (await session.execute(select(*_outcome_counts(pairs)).select_from(pairs))).one()
+    return int(row.ok or 0), int(row.already or 0), int(row.failed or 0)
 
 
 def _redemptions_in(view: View, statement):
@@ -491,21 +622,25 @@ def _redemptions_in(view: View, statement):
 
 
 def _code_select(view: View, codes=None):
-    """The game's codes with their redemptions among the accounts ``view`` covers.
+    """The game's codes with their redemptions among the accounts ``view`` covers: how
+    many accounts got each code, already had it or failed, and how many attempts it took.
 
     ``codes``: only these (a list, or a subquery of codes), and only their redemptions are
     counted. Without it every redemption is counted, which only the list of all codes needs:
     the overviews show six codes, a code's page one.
     """
-    counted = select(
-        GiftCodeRedemption.gift_code.label("gift_code"),
-        func.count().filter(_SUCCEEDED).label("ok"),
-        func.count().filter(_FAILED).label("failed"),
-        func.count(GiftCodeRedemption.player_id.distinct()).label("players"),
-    ).select_from(GiftCodeRedemption)
-    if codes is not None:
-        counted = counted.where(GiftCodeRedemption.gift_code.in_(codes))
-    redeemed = _redemptions_in(view, counted).group_by(GiftCodeRedemption.gift_code).subquery()
+    pairs = _outcomes(view, *([GiftCodeRedemption.gift_code.in_(codes)] if codes is not None else []))
+    redeemed = (
+        select(
+            pairs.c.gift_code,
+            *_outcome_counts(pairs),
+            func.count().label("players"),
+            # CockroachDB sums integers as DECIMAL, which COALESCE with 0 below refuses.
+            cast(func.sum(pairs.c.attempts), BigInteger).label("attempts"),
+        )
+        .group_by(pairs.c.gift_code)
+        .subquery()
+    )
     statement = (
         select(
             GiftCode.code,
@@ -514,8 +649,10 @@ def _code_select(view: View, codes=None):
             GiftCode.auto_redeem_status.label("status"),
             GiftCode.auto_redeem_completed_at.label("completed_at"),
             func.coalesce(redeemed.c.ok, 0).label("ok"),
+            func.coalesce(redeemed.c.already, 0).label("already"),
             func.coalesce(redeemed.c.failed, 0).label("failed"),
             func.coalesce(redeemed.c.players, 0).label("players"),
+            func.coalesce(redeemed.c.attempts, 0).label("attempts"),
         )
         .select_from(GiftCode)
         .outerjoin(redeemed, redeemed.c.gift_code == GiftCode.code)
@@ -538,23 +675,57 @@ async def list_codes(session, view: View) -> list[CodeRow]:
     return _rows(CodeRow, result)
 
 
+def _failure_reasons(view: View, code: str):
+    """Why the code failed, by the accounts it failed for: each account that never got it
+    counts once, under the reason of its last failed attempt."""
+    pairs = _outcomes(view, GiftCodeRedemption.gift_code == code)
+    failed_players = select(pairs.c.player_id).where(pairs.c.best == FAILED)
+    last_failure = (
+        select(GiftCodeRedemption.player_id, func.max(GiftCodeRedemption.created_at).label("at"))
+        .where(GiftCodeRedemption.gift_code == code, _FAILED, GiftCodeRedemption.player_id.in_(failed_players))
+        .group_by(GiftCodeRedemption.player_id)
+        .subquery()
+    )
+    reasons = (
+        select(GiftCodeRedemption.error_code, GiftCodeRedemption.player_id, GiftCodeRedemption.response_message)
+        .join(
+            last_failure,
+            and_(
+                GiftCodeRedemption.player_id == last_failure.c.player_id,
+                GiftCodeRedemption.created_at == last_failure.c.at,
+            ),
+        )
+        .where(GiftCodeRedemption.gift_code == code, _FAILED)
+        .subquery()
+    )
+    accounts = func.count(reasons.c.player_id.distinct()).label("count")
+    return (
+        select(reasons.c.error_code, accounts, func.min(reasons.c.response_message).label("sample"))
+        .group_by(reasons.c.error_code)
+        .order_by(accounts.desc(), reasons.c.error_code)
+    )
+
+
+def _refusal_of(code: str):
+    """The game's last answer that refused ``code`` for everyone, from any account: a code's
+    validity is the same in every server, so this is not kept to a view."""
+    return (
+        select(GiftCodeRedemption.error_code)
+        .where(
+            GiftCodeRedemption.gift_code == code,
+            GiftCodeRedemption.success.is_(False),
+            GiftCodeRedemption.error_code.in_(sorted(GLOBAL_CODE_ERROR_CODES)),
+        )
+        .order_by(GiftCodeRedemption.created_at.desc())
+        .limit(1)
+    )
+
+
 async def get_code(session, view: View, code: str) -> CodeDetail | None:
-    occurrences = func.count().label("count")
     reads = [
         _execute(_code_select(view, codes=[code])),
-        _execute(
-            _redemptions_in(
-                view,
-                select(
-                    GiftCodeRedemption.error_code,
-                    occurrences,
-                    func.min(GiftCodeRedemption.response_message).label("sample"),
-                ).select_from(GiftCodeRedemption),
-            )
-            .where(GiftCodeRedemption.gift_code == code, _FAILED)
-            .group_by(GiftCodeRedemption.error_code)
-            .order_by(occurrences.desc())
-        ),
+        _execute(_failure_reasons(view, code)),
+        _execute(_refusal_of(code)),
     ]
     if view.sees_who_added:
         posted = (
@@ -573,14 +744,16 @@ async def get_code(session, view: View, code: str) -> CodeDetail | None:
             # Where the code was announced in this server, not in the others.
             posted = posted.where(DiscordChannel.guild_id == view.guild_id)
         reads.append(_execute(posted))
-    found, errors, *posted_in = await together(session, *reads)
+    found, errors, refusal, *posted_in = await together(session, *reads)
     row = found.first()
     if row is None:
         return None
+    refused_with = refusal.scalar_one_or_none()
     return CodeDetail(
         code=CodeRow.model_validate(dict(row._mapping)),
         errors=_rows(ErrorBreakdown, errors),
         announcements=_rows(Announcement, posted_in[0]) if posted_in else [],
+        rejected_reason=refused_with if row.status == AUTO_REDEEM_REJECTED else None,
     )
 
 
@@ -603,6 +776,26 @@ def _redemption_select(view: View):
     return statement.outerjoin(RegisteredPlayer, RegisteredPlayer.player_id == GiftCodeRedemption.player_id)
 
 
+async def _codes_named(session, text: str) -> list[str]:
+    """The codes a typed text stands for, as stored: the code itself in any letter case, or
+    else every code that contains it (``xmas`` finds ``XMAS2026``). The few hundred codes
+    are looked up here, so the log is then filtered by exact codes, which its index serves.
+    A text that names no known code stays itself: the log may hold a code the bot never
+    listed."""
+    found = (
+        await session.execute(
+            select(GiftCode.code).where(_contains(GiftCode.code, text)).order_by(*_CODE_ORDER).limit(50)
+        )
+    ).scalars().all()
+    if text in found:
+        return [text]
+    same = [code for code in found if code.casefold() == text.casefold()]
+    return same or list(found) or [text]
+
+
+REDEMPTION_RESULTS = ("ok", "already", "failed")
+
+
 async def list_redemptions(
     session,
     view: View,
@@ -611,33 +804,52 @@ async def list_redemptions(
     player: str = "",
     result: str = "",
     error: str = "",
+    mine: bool = False,
     limit: int = 50,
     offset: int = 0,
 ) -> RedemptionList:
-    conditions = []
-    if code:
-        conditions.append(GiftCodeRedemption.gift_code == code)
+    """The log, newest first: every attempt, retries included.
+
+    ``code`` is matched as ``_codes_named`` reads it; ``result`` is ``ok``, ``already`` or
+    ``failed``; ``error`` (a failure's code) applies only to failures; ``mine`` keeps the
+    accounts the visitor added. The counts of failure reasons follow the code, player and
+    ``mine`` filters, so they match what the list can show.
+    """
+    codes = await _codes_named(session, code) if code else []
+    narrowing = []
+    if codes:
+        narrowing.append(GiftCodeRedemption.gift_code.in_(codes))
     if player:
-        conditions.append(
+        narrowing.append(
             or_(GiftCodeRedemption.player_id == player, _contains(RegisteredPlayer.player_name, player))
         )
+    if mine:
+        narrowing.append(RegisteredPlayer.added_by_user_id == view.user_id)
+    conditions = list(narrowing)
     if result == "ok":
         conditions.append(_SUCCEEDED)
-    if result == "failed":
+    elif result == "already":
+        conditions.append(_ALREADY)
+    elif result == "failed":
         conditions.append(_FAILED)
-    if error:
+    if error and result not in ("ok", "already"):
+        conditions.append(_FAILED)
         conditions.append(GiftCodeRedemption.error_code == error)
 
-    counted = select(func.count()).select_from(GiftCodeRedemption)
-    if _scoped(view):
-        counted = _redemptions_in(view, counted)
-    elif player:
-        # Only the search by name needs the accounts; otherwise a count of the log alone.
-        counted = counted.outerjoin(RegisteredPlayer, RegisteredPlayer.player_id == GiftCodeRedemption.player_id)
+    needs_accounts = bool(player or mine)
+
+    def over_accounts(statement):
+        if _scoped(view):
+            return _redemptions_in(view, statement)
+        if needs_accounts:
+            # Only a search by name or by who added needs the accounts; otherwise the log alone.
+            return statement.outerjoin(RegisteredPlayer, RegisteredPlayer.player_id == GiftCodeRedemption.player_id)
+        return statement
+
     occurrences = func.count().label("count")
     total, rows, error_codes = await together(
         session,
-        _execute(counted.where(*conditions)),
+        _execute(over_accounts(select(func.count()).select_from(GiftCodeRedemption)).where(*conditions)),
         _execute(
             _redemption_select(view)
             .where(*conditions)
@@ -646,15 +858,18 @@ async def list_redemptions(
             .offset(offset)
         ),
         _execute(
-            _redemptions_in(view, select(GiftCodeRedemption.error_code, occurrences).select_from(GiftCodeRedemption))
-            .where(_FAILED, GiftCodeRedemption.error_code.is_not(None))
+            over_accounts(select(GiftCodeRedemption.error_code, occurrences).select_from(GiftCodeRedemption))
+            .where(_FAILED, GiftCodeRedemption.error_code.is_not(None), *narrowing)
             .group_by(GiftCodeRedemption.error_code)
-            .order_by(occurrences.desc())
+            .order_by(occurrences.desc(), GiftCodeRedemption.error_code)
             .limit(40)
         ),
     )
     return RedemptionList(
-        rows=_rows(RedemptionRow, rows), total=total.scalar_one(), error_codes=_rows(ErrorCodeCount, error_codes)
+        rows=_rows(RedemptionRow, rows),
+        total=total.scalar_one(),
+        error_codes=_rows(ErrorCodeCount, error_codes),
+        codes=codes,
     )
 
 
@@ -918,6 +1133,10 @@ async def get_guild(session, guild_id: int) -> GuildDetail | None:
     translations, people = translations.scalar_one(), people.one()
     return GuildDetail(
         guild=rows[0],
+        languages=[
+            LanguageChoice(code=language.code, name=language.name, native=language.native, flag=language.flag)
+            for language in languages_from_setting(rows[0].translation_languages)
+        ],
         channels=_rows(ChannelRow, channels),
         roles=_rows(RoleRow, roles),
         members=int(people[0] or 0),
@@ -933,27 +1152,33 @@ async def get_guild(session, guild_id: int) -> GuildDetail | None:
 
 
 async def _redemptions_by_day(session, view: View, first_day: date) -> list[DayCount]:
-    day = utc_day(GiftCodeRedemption.created_at).label("day")
+    """Accounts per day and outcome since ``first_day``: each account counts once per code,
+    with the best outcome of its attempts in these days, on the (UTC) day of the last one."""
+    pairs = _outcomes(view, GiftCodeRedemption.created_at >= _start_of_day(first_day))
+    day = utc_day(pairs.c.last_at).label("day")
     return _rows(
         DayCount,
-        await session.execute(
-            _redemptions_in(
-                view,
-                select(
-                    day, func.count().filter(_SUCCEEDED).label("ok"), func.count().filter(_FAILED).label("failed")
-                ).select_from(GiftCodeRedemption),
-            )
-            .where(GiftCodeRedemption.created_at >= _start_of_day(first_day))
-            .group_by(day)
-            .order_by(day)
-        ),
+        await session.execute(select(day, *_outcome_counts(pairs)).select_from(pairs).group_by(day).order_by(day)),
     )
+
+
+def _redemption_totals(by_day: list[DayCount]) -> dict[str, int]:
+    """The thirty days of ``_redemptions_by_day`` added up, for the overviews' totals."""
+    return {
+        "redemptions_30d": sum(entry.ok + entry.already + entry.failed for entry in by_day),
+        "redemptions_ok_30d": sum(entry.ok for entry in by_day),
+        "redemptions_already_30d": sum(entry.already for entry in by_day),
+    }
 
 
 def _code_counts(now: datetime) -> list:
     return [
         _count(GiftCode).label("codes"),
-        _count(GiftCode, or_(GiftCode.expires_at.is_(None), GiftCode.expires_at > now)).label("codes_active"),
+        _count(
+            GiftCode,
+            or_(GiftCode.expires_at.is_(None), GiftCode.expires_at > now),
+            GiftCode.auto_redeem_status != AUTO_REDEEM_REJECTED,
+        ).label("codes_active"),
         _count(GiftCode, GiftCode.auto_redeem_status == "pending").label("codes_pending"),
     ]
 
@@ -1004,11 +1229,7 @@ async def get_overview(session, view: View) -> Overview:
     failing_reminders = _reminders(failing_reminders)
     recent_users = _rows(UserRow, recent_users)
     return Overview(
-        totals=Totals(
-            **dict(totals._mapping),
-            redemptions_30d=sum(entry.ok + entry.failed for entry in by_day),
-            redemptions_ok_30d=sum(entry.ok for entry in by_day),
-        ),
+        totals=Totals(**dict(totals._mapping), **_redemption_totals(by_day)),
         redemptions_by_day=by_day,
         commands=commands,
         recent_codes=recent_codes,
@@ -1017,13 +1238,32 @@ async def get_overview(session, view: View) -> Overview:
     )
 
 
+def _server_setup(guild_id: int):
+    """What of a server's settings the bot's features wait for."""
+    return select(
+        GuildConfiguration.kingdom_id, GuildConfiguration.gift_code_channel_id, GuildConfiguration.calendar_channel_id
+    ).where(GuildConfiguration.guild_id == guild_id)
+
+
+def setup_of(row) -> ServerSetup:
+    """``_server_setup``'s row as what is set; a server without saved settings has nothing set."""
+    if row is None:
+        return ServerSetup(kingdom=False, gift_code_channel=False, calendar_channel=False)
+    return ServerSetup(
+        kingdom=row.kingdom_id is not None,
+        gift_code_channel=row.gift_code_channel_id is not None,
+        calendar_channel=row.calendar_channel_id is not None,
+    )
+
+
 async def get_server_overview(
-    session, view: View, *, operator_ids: frozenset[int] = frozenset()
-) -> tuple[ServerTotals, list[DayCount], list[CodeRow]]:
+    session, view: View, *, operator_ids: frozenset[int] = frozenset(), with_setup: bool = False
+) -> tuple[ServerTotals, list[DayCount], list[CodeRow], ServerSetup | None]:
     """One server at a glance: its accounts and what was redeemed for them.
 
     ``operator_ids`` are the bot's operators: what they add does not count toward the
-    server's limit (``PlayerRegistryService.count_server_accounts``).
+    server's limit (``PlayerRegistryService.count_server_accounts``). ``with_setup`` (for
+    its managers) also tells which settings are still missing.
     """
     now = _now()
     first_day = now.date() - timedelta(days=29)
@@ -1031,8 +1271,7 @@ async def get_server_overview(
     counted = [here]
     if operator_ids:
         counted.append(RegisteredPlayer.added_by_user_id.not_in(sorted(operator_ids)))
-    totals, by_day, recent_codes = await together(
-        session,
+    reads = [
         _execute(
             select(
                 _count(RegisteredPlayer, here).label("players"),
@@ -1045,16 +1284,16 @@ async def get_server_overview(
         ),
         lambda own: _redemptions_by_day(own, view, first_day),
         _execute(_recent_codes(view, 6)),
-    )
+    ]
+    if with_setup:
+        reads.append(_execute(_server_setup(view.guild_id)))
+    totals, by_day, recent_codes, *setup = await together(session, *reads)
     totals, recent_codes = totals.one(), _rows(CodeRow, recent_codes)
     return (
-        ServerTotals(
-            **dict(totals._mapping),
-            redemptions_30d=sum(entry.ok + entry.failed for entry in by_day),
-            redemptions_ok_30d=sum(entry.ok for entry in by_day),
-        ),
+        ServerTotals(**dict(totals._mapping), **_redemption_totals(by_day)),
         by_day,
         recent_codes,
+        setup_of(setup[0].first()) if setup else None,
     )
 
 
@@ -1380,5 +1619,6 @@ async def get_rerun_state(session, code: str, guild_id: int, *, is_owner: bool) 
         status=status,
         last_rerun_at=last,
         next_rerun_at=next_at,
-        can_rerun=next_at is None and status != AUTO_REDEEM_PENDING,
+        # A code the game refused for everyone would only be refused again.
+        can_rerun=next_at is None and status not in (AUTO_REDEEM_PENDING, AUTO_REDEEM_REJECTED),
     )

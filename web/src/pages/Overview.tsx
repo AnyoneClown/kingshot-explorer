@@ -3,11 +3,11 @@ import { Link } from "react-router";
 
 import type { CodeRow, Overview, PublicSignupSettings } from "../types";
 import { send, useApi } from "../api";
-import { Switch, useToast } from "../components/ui";
-import { Avatar, Failure, Loading, Named, Ratio, When } from "../components/bits";
-import { CommandBars, DailyRedemptions, RedemptionLegend } from "../components/charts";
+import { ConfirmDialog, Switch, useToast } from "../components/ui";
+import { Avatar, Failure, Loading, Named, When } from "../components/bits";
+import { CommandBars, DailyRedemptions, OutcomeBar, RedemptionLegend } from "../components/charts";
 import { CodeStatus, reminderSchedule } from "../components/domain";
-import { num, percent, plural } from "../format";
+import { done, num, percent, plural } from "../format";
 import { t } from "../i18n";
 
 export function OverviewPage() {
@@ -33,7 +33,9 @@ export function OverviewPage() {
 
 function Content({ data }: { data: Overview }) {
   const { totals } = data;
-  const failed30d = totals.redemptions30d - totals.redemptionsOk30d;
+  // Accounts per code, each with its best outcome: "already had it" has the reward, never a failure.
+  const have = totals.redemptionsOk30d + totals.redemptionsAlready30d;
+  const failed30d = totals.redemptions30d - have;
 
   return (
     <>
@@ -74,9 +76,9 @@ function Content({ data }: { data: Overview }) {
         ) : (
           <Fact
             to="/redemptions"
-            label={t("Redemptions in 30 days", "Активації за 30 днів")}
+            label={t("Code results in 30 days", "Результати кодів за 30 днів")}
             figure={totals.redemptions30d}
-            note={t(`${percent(totals.redemptionsOk30d, totals.redemptions30d)} successful`, `${percent(totals.redemptionsOk30d, totals.redemptions30d)} успішні`)}
+            note={t(`${percent(have, totals.redemptions30d)} have it`, `${percent(have, totals.redemptions30d)} мають нагороду`)}
           />
         )}
       </dl>
@@ -111,8 +113,8 @@ function Content({ data }: { data: Overview }) {
             <h2>{t("Code redemptions in 30 days", "Активації кодів за 30 днів")}</h2>
             <p>
               {t(
-                `${num(totals.redemptions30d)} attempts, ${percent(totals.redemptionsOk30d, totals.redemptions30d)} successful, ${num(failed30d)} failed. Days are in UTC.`,
-                `${num(totals.redemptions30d)} спроб, ${percent(totals.redemptionsOk30d, totals.redemptions30d)} успішні, ${num(failed30d)} невдалих. Дні за UTC.`,
+                `${num(totals.redemptions30d)} account results, one per account and code: ${num(totals.redemptionsOk30d)} redeemed, ${num(totals.redemptionsAlready30d)} already had it, ${num(failed30d)} failed. Days are in UTC.`,
+                `${num(totals.redemptions30d)} результатів, по одному на акаунт і код: ${num(totals.redemptionsOk30d)} активовано, ${num(totals.redemptionsAlready30d)} вже мали, ${num(failed30d)} не вдалося. Дні за UTC.`,
               )}
             </p>
           </div>
@@ -131,7 +133,7 @@ function Content({ data }: { data: Overview }) {
           {data.commands.length > 0 ? (
             <CommandBars commands={data.commands} />
           ) : (
-            <p className="count">{t("No commands were used in this time.", "За цей час командами не користувалися.")}</p>
+            <p className="empty-line">{t("No commands were used in this time.", "За цей час командами не користувалися.")}</p>
           )}
         </section>
 
@@ -172,12 +174,14 @@ function PublicSignupPanel() {
   const { data, error, reload } = useApi<PublicSignupSettings>("/public-signup");
   const [saving, setSaving] = useState<"open" | "redeem">();
   const [shown, setShown] = useState<PublicSignupSettings>();
+  // Closing locks people out of signing in, so it is asked first; the other changes undo in one tap.
+  const [closing, setClosing] = useState(false);
   const toast = useToast();
   const state = shown ?? data;
 
-  const flip = (key: "open" | "redeem", on: boolean) => {
+  const flip = (key: "open" | "redeem", on: boolean): Promise<void> => {
     setSaving(key);
-    send<PublicSignupSettings>("PUT", "/public-signup", { [key]: on })
+    return send<PublicSignupSettings>("PUT", "/public-signup", { [key]: on })
       .then((next) => {
         setShown(next);
         if (key === "open") {
@@ -213,7 +217,7 @@ function PublicSignupPanel() {
           <p>
             {t(
               `Anyone who signs in with Discord can add up to ${num(state.maxAccounts)} of their own accounts, with no server: a Discord account at least ${num(state.minAccountDays)} days old and a Town Center of level ${num(state.minCastleLevel)} or higher. Their codes come after every server's accounts. Now: ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} of ${plural(state.people, ["person", "people"], ["людини", "людей", "людей"])}, ${num(state.enabled)} switched on.`,
-              `Будь-хто, хто входить через Discord, може додати до ${num(state.maxAccounts)} своїх акаунтів без сервера: Discord-акаунт має бути щонайменше ${num(state.minAccountDays)} днів, а ратуша — рівня ${num(state.minCastleLevel)} і вище. Їхні коди йдуть після акаунтів усіх серверів. Зараз: ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} від ${plural(state.people, ["person", "people"], ["людини", "людей", "людей"])}, увімкнено ${num(state.enabled)}.`,
+              `Будь-хто, хто входить через Discord, може додати до ${num(state.maxAccounts)} своїх акаунтів без сервера: Discord-акаунт має існувати щонайменше ${num(state.minAccountDays)} днів, а Ратуша — рівня ${num(state.minCastleLevel)} і вище. Їхні коди йдуть після акаунтів усіх серверів. Зараз: ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} від ${plural(state.people, ["person", "people"], ["людини", "людей", "людей"])}, увімкнено ${num(state.enabled)}.`,
             )}
           </p>
           <div className="form">
@@ -221,7 +225,7 @@ function PublicSignupPanel() {
               checked={state.open}
               busy={saving === "open"}
               disabled={Boolean(saving)}
-              onChange={(on) => flip("open", on)}
+              onChange={(on) => (on ? flip("open", true) : setClosing(true))}
               label={t("Open to new accounts", "Відкрито для нових акаунтів")}
               hint={t(
                 "Off: nobody can add an account without a server, and someone in no server with the bot can't sign in unless they added one before.",
@@ -240,6 +244,19 @@ function PublicSignupPanel() {
               )}
             />
           </div>
+          <ConfirmDialog
+            open={closing}
+            destructive
+            title={t("Close the sign-up without a server?", "Закрити реєстрацію без сервера?")}
+            confirmLabel={t("Close the sign-up", "Закрити реєстрацію")}
+            onConfirm={() => flip("open", false)}
+            onClose={() => setClosing(false)}
+          >
+            {t(
+              `Nobody can add an account without a server, and people in no server with the bot who haven't added one can't sign in. The ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} already added keep getting codes.`,
+              `Ніхто не зможе додати акаунт без сервера, а люди, яких немає на жодному сервері з ботом і які ще не додали акаунт, не зможуть увійти. Акаунти, які вже додано (${num(state.accounts)}), і далі отримуватимуть коди.`,
+            )}
+          </ConfirmDialog>
           {state.updatedAt && (
             <p className="count">
               {t("Last changed", "Востаннє змінено")} <When iso={state.updatedAt} />
@@ -273,9 +290,10 @@ export function LatestCodes({ codes, base }: { codes: CodeRow[]; base: string })
             </div>
             <CodeStatus code={code} />
             <div className="right">
-              <Ratio ok={code.ok} failed={code.failed} />
+              <OutcomeBar ok={code.ok} already={code.already} failed={code.failed} />
+              {/* Accounts that have the reward (redeemed or had it already) of those tried. */}
               <div style={{ marginTop: 4 }}>
-                {num(code.ok)} {t("of", "з")} {num(code.ok + code.failed)}
+                {num(done(code))} {t("of", "з")} {num(code.players)}
               </div>
             </div>
           </li>

@@ -1,4 +1,5 @@
 import { type ReactNode, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router";
 
 import { LANG, t } from "../i18n";
 import { SortIcon } from "./bits";
@@ -12,6 +13,13 @@ export interface Column<T> {
    * column of buttons: it stays at the right edge while a wide table scrolls sideways.
    */
   kind?: "num" | "wrap" | "dim" | "action";
+  /**
+   * "hide": shown only on a wide screen. A phone has room for the name and two or three
+   * columns; what it hides is better shown as a `.sub` line under the name (or left to the
+   * row's own page). Put the columns that matter on a phone first: the first one stays in
+   * view while the rest scroll sideways, and it must name the row.
+   */
+  narrow?: "hide";
   render: (row: T) => ReactNode;
   /** Makes the column sortable in the browser by this value. */
   sort?: (row: T) => string | number | null;
@@ -22,6 +30,14 @@ interface Props<T> {
   columns: Column<T>[];
   rows: T[];
   rowKey: (row: T) => string;
+  /**
+   * Where a row leads (its drawer or page). The first column's content becomes a link there,
+   * so a row is reached with Tab, opens with Enter and in a new tab with a middle click, and a
+   * screen reader hears "link, <name>"; a press anywhere else in the row opens it too. The
+   * first column must hold no link or button of its own then. Undefined: this row leads nowhere.
+   */
+  rowHref?: (row: T) => string | undefined;
+  /** A press on the row that leads nowhere (no address): only for pointers, so prefer `rowHref`. */
   onOpen?: (row: T) => void;
   selectedKey?: string;
   initialSort?: { key: string; descending: boolean };
@@ -46,7 +62,14 @@ function compare(a: string | number | null, b: string | number | null): number {
   return String(a).localeCompare(String(b), LANG, { numeric: true, sensitivity: "base" });
 }
 
-export function Table<T>({ label, columns, rows, rowKey, onOpen, selectedKey, initialSort, stale, picked, onPick, pickLabel, canPick }: Props<T>) {
+/** The cell's classes: its kind, "row-name" for the first column (it stays on a phone), "wide-only". */
+function cellClass<T>(column: Column<T>, first: boolean, head: boolean): string | undefined {
+  const kind = column.kind === "action" ? "act" : head && column.kind !== "num" ? undefined : column.kind;
+  return [kind, first && "row-name", column.narrow === "hide" && "wide-only"].filter(Boolean).join(" ") || undefined;
+}
+
+export function Table<T>({ label, columns, rows, rowKey, rowHref, onOpen, selectedKey, initialSort, stale, picked, onPick, pickLabel, canPick }: Props<T>) {
+  const navigate = useNavigate();
   const [sort, setSort] = useState(initialSort);
   const picking = picked !== undefined && onPick !== undefined;
   const pickable = canPick ? rows.filter(canPick) : rows;
@@ -98,19 +121,19 @@ export function Table<T>({ label, columns, rows, rowKey, onOpen, selectedKey, in
                 />
               </th>
             )}
-            {columns.map((column) => {
+            {columns.map((column, index) => {
               const active = sort?.key === column.key;
               return (
                 <th
                   key={column.key}
-                  className={column.kind === "num" ? "num" : column.kind === "action" ? "act" : undefined}
+                  className={cellClass(column, index === 0, true)}
                   aria-sort={active ? (sort!.descending ? "descending" : "ascending") : undefined}
                 >
                   {column.sort ? (
+                    // The order is told by the header's aria-sort; the button only changes it.
                     <button
                       type="button"
                       className="sort"
-                      aria-pressed={active}
                       onClick={() =>
                         setSort({ key: column.key, descending: active ? !sort!.descending : column.kind === "num" })
                       }
@@ -130,21 +153,12 @@ export function Table<T>({ label, columns, rows, rowKey, onOpen, selectedKey, in
           {sorted.map((row) => {
             const key = rowKey(row);
             const ticked = picking && picked.has(key);
-            const classes = [onOpen ? "clickable" : "", key === selectedKey ? "selected" : "", ticked ? "picked" : ""].filter(Boolean).join(" ");
+            const href = rowHref?.(row);
+            const open = href !== undefined ? () => navigate(href) : onOpen ? () => onOpen(row) : undefined;
+            const classes = [open ? "clickable" : "", key === selectedKey ? "selected" : "", ticked ? "picked" : ""].filter(Boolean).join(" ");
             return (
-              <tr
-                key={key}
-                className={classes || undefined}
-                tabIndex={onOpen ? 0 : undefined}
-                onClick={onOpen ? () => onOpen(row) : undefined}
-                onKeyDown={
-                  onOpen
-                    ? (event) => {
-                        if (event.key === "Enter" && event.target === event.currentTarget) onOpen(row);
-                      }
-                    : undefined
-                }
-              >
+              // Not a tab stop: the link in the first cell is the way in from the keyboard.
+              <tr key={key} className={classes || undefined} onClick={open}>
                 {picking && (
                   // A press beside the box must not open the row.
                   <td className="pick" onClick={(event) => event.stopPropagation()}>
@@ -158,9 +172,16 @@ export function Table<T>({ label, columns, rows, rowKey, onOpen, selectedKey, in
                     )}
                   </td>
                 )}
-                {columns.map((column) => (
-                  <td key={column.key} className={column.kind === "action" ? "act" : column.kind}>
-                    {column.render(row)}
+                {columns.map((column, index) => (
+                  <td key={column.key} className={cellClass(column, index === 0, false)}>
+                    {index === 0 && href !== undefined ? (
+                      // The link opens the row itself; the row's own press would open it twice.
+                      <Link className="row-link" to={href} onClick={(event) => event.stopPropagation()}>
+                        {column.render(row)}
+                      </Link>
+                    ) : (
+                      column.render(row)
+                    )}
                   </td>
                 ))}
               </tr>

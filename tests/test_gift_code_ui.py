@@ -50,16 +50,16 @@ async def test_roster_pages_filters_and_searches():
     view = PlayerListPaginationView(handler, [player(i) for i in range(24)], 123, guild_id=GUILD)
     action = interaction()
     assert view.page_count == 3
-    assert "Castle: Unavailable" in view.build_embed().description
+    assert "Town Center: Unavailable" in view.build_embed().description
     # The dead "View player" and the separate "Clear search" buttons are gone.
     assert sorted(item.label for item in view.children if hasattr(item, "label")) == [
-        "Disable", "Next", "Previous", "Remove", "Roster health", "Search",
+        "Next", "Previous", "Remove", "Roster health", "Search", "Switch codes off",
     ]
     await view.next_button.callback(action)
     view.player_select._values = ["2"]
     await view.player_select.callback(action)
     assert view.selected_player.player_id == "12"
-    assert view.toggle_button.label == "Disable" and not view.remove_button.disabled
+    assert view.toggle_button.label == "Switch codes off" and not view.remove_button.disabled
 
     view.status_select._values = ["disabled"]
     await view.status_select.callback(action)
@@ -107,7 +107,7 @@ async def test_roster_remove_asks_first_and_redraws_the_roster_afterwards():
     confirm.edit_original_response = AsyncMock()
     await prompt["view"].confirm_button.callback(confirm)
     handler._player_registry_service.remove_player.assert_awaited_once_with("2")
-    assert "Removed" in confirm.edit_original_response.call_args.kwargs["embed"].title
+    assert "removed" in confirm.edit_original_response.call_args.kwargs["embed"].title
     assert [entry.player_id for entry in view.roster] == ["4"]
     view.message.edit.assert_awaited_once()
 
@@ -142,24 +142,24 @@ async def test_my_accounts_is_one_private_panel_with_add_pause_and_remove():
     assert sent["ephemeral"] is True
     view = sent["view"]
     assert isinstance(view, MyAccountsView)
-    assert [item.label for item in view.children if hasattr(item, "label")] == ["Add account", "Pause", "Remove"]
+    assert [item.label for item in view.children if hasattr(item, "label")] == ["Add my ID", "Switch codes off", "Remove"]
     # Two accounts: a menu picks the one the buttons act on, and the embed marks it.
     assert [option.value for option in view.account_select.options] == ["1", "2"]
     assert [field.name for field in sent["embed"].fields] == ["▸ Player 1", "Player 2"]
-    assert "⏸️ paused" in sent["embed"].fields[1].value
+    assert "⏸️ codes off" in sent["embed"].fields[1].value
 
     pick = interaction()
     pick.edit_original_response = AsyncMock()
     view.account_select._values = ["2"]
     await view.account_select.callback(pick)
-    assert view.toggle_button.label == "Resume"
+    assert view.toggle_button.label == "Switch codes on"
 
     resume = interaction()
     resume.edit_original_response = AsyncMock()
     await view.toggle_button.callback(resume)
     handler._player_registry_service.set_players_enabled.assert_awaited_once_with(["2"], True)
-    assert entries[1].enabled is True and view.toggle_button.label == "Pause"
-    assert "✅ receiving codes" in resume.edit_original_response.call_args.kwargs["embed"].fields[1].value
+    assert entries[1].enabled is True and view.toggle_button.label == "Switch codes off"
+    assert "✅ codes on" in resume.edit_original_response.call_args.kwargs["embed"].fields[1].value
 
 
 @pytest.mark.asyncio
@@ -175,7 +175,7 @@ async def test_my_accounts_with_one_or_no_account_has_no_menu():
     action = interaction()
     await handler._handle_my_accounts(action)
     sent = action.followup.send.call_args.kwargs
-    assert "Add account" in sent["embed"].description
+    assert "Add my ID" in sent["embed"].description
     view = sent["view"]
     assert view.toggle_button.disabled and view.remove_button.disabled and not view.add_button.disabled
     await view.add_button.callback(action)

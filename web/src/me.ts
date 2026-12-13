@@ -107,6 +107,18 @@ export function scopeFor(me: Me, pathname: string): Scope {
   return home ? serverScope(home) : NO_SCOPE;
 }
 
+const SECTION_PATH = /^(?:\/s\/[^/]+|\/me(?=\/|$))?(?:\/[^/]*)?/;
+
+/**
+ * The page an address shows, without the row opened in its drawer: "/s/1/players/2" and
+ * "/s/1/players" are one page, "/s/2/players" is another. Moving inside a page (a drawer, a
+ * filter, the next page of a list) keeps the scroll, the focus and unsaved changes; moving to
+ * another page does not.
+ */
+export function sectionOf(pathname: string): string {
+  return SECTION_PATH.exec(pathname)?.[0] || "/";
+}
+
 /** A server by its Discord name; by its id until the bot has saved the name. */
 export function serverLabel(server: { id: string; name: string | null }): string {
   return server.name ?? t(`Server ${server.id}`, `Сервер ${server.id}`);

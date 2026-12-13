@@ -29,7 +29,7 @@ Three roles, the same in the bot and on the site (`services/server_roles.py`):
 
 | Role | Who |
 |---|---|
-| **Owner** | A bot operator (`ADMIN_USER_ID` / `ADMIN_USER_IDS`). In every server, member or not |
+| **Owner** | One of the bot owners (`ADMIN_USER_ID` / `ADMIN_USER_IDS`; "власники бота"). In every server, member or not |
 | **Manager** of a server | A member with Discord's **Administrator** or **Manage Server**, or with the manager role chosen in `/settings` |
 | **Member** of a server | Anyone else in that server |
 
@@ -60,14 +60,14 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 | A server's overview | Its accounts (all, enabled, the visitor's own), the two limits and how much of each is used, redemptions for its accounts per day for 30 days, the newest codes with its accounts' results | The same | The same |
 | A server's accounts | List, search by name or Governor ID, kingdom and state filters, detail with the redemption history; `mine` marks the visitor's own; **not** who added the others | Also who added each account (Discord name and avatar), and search by that person | The same |
 | Changing accounts | Add by Governor ID (up to `MAX_SELF_REGISTERED_PLAYERS` over all servers); switch on/off and remove the ones they added | Add without a personal limit; switch and remove any account of the server | The same, in every server; move accounts between servers |
-| "My accounts" (`/api/me/players`) | Everything the visitor added, in any server or none; adding through the public sign-up while it is open | The same | The same; an owner adds there with no limit, even while it is closed |
-| Codes | The game's codes (they are the same for everyone) with the results of this server's accounts and its failures by error code | Also the channels of this server where the bot announced the code | Also in the global view: every channel |
-| Redemption log | This server's accounts, with filters by code, player, result and error code | The same | Also who asked for a redemption and from which server |
+| "My accounts" (`/api/me/players`) | Everything the visitor added, in any server or none. A member of a server adds from there with **Add to {server}** (that server's `players?add=1`); **Add without a server** (the public sign-up) is a second button, shown only while the sign-up is open | The same | The same; an owner adds there with no limit, even while it is closed |
+| Codes | The game's codes (they are the same for everyone) with the results of this server's accounts, counted per account ("Gift-code results on the site"), and its failures by reason | Also the channels of this server where the bot announced the code | Also in the global view: every channel |
+| Redemption log | This server's accounts, with filters by code (any part, any letter case), player, result (redeemed, already had it, failed), reason and "only my accounts" | The same | Also who asked for a redemption and from which server |
 | Search | This server's accounts and the codes | The same | Global search also finds Discord users and servers |
 | The server's settings (what `/settings` changes) | Nothing (403) | Read them with the server's channels and roles to choose from; change them. The manager role only with Discord's **Manage Server** or **Administrator** | The same, the manager role included |
 | The server's reminders | Nothing (403) | List and detail of every channel's reminders; create, edit, cancel | The same |
 | The server's game data: event calendar, KvK record and comparison, rankings (what `/calendar`, `/kvk`, `/leaderboard` show) | Read, for the server's kingdom (rankings also of all kingdoms, a comparison with any kingdom) | The same | The same |
-| The server's event pings (`/calendar` → **Event pings**) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
+| The server's event pings (`/reminders` or `/calendar` → **Event pings**; on the site, the Reminders page, section `#event-pings`) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
 | Alliance import (`/giftadmin import`) | Nothing (403) | A kingdom's alliances, and the import of one onto the server's list | The same |
 | Running a known code again | Nothing (403) | Once an hour per code and server; for this server's accounts. A server's hour is its own: it neither waits for another server nor sees when another ran the code | Any time; for every server's accounts |
 | Everything across servers: global overview, all accounts, Discord users, servers with their settings, channels and roles, reminders (and cancelling one), the translation log | Nothing (403) | Nothing (403) | Yes |
@@ -104,15 +104,21 @@ Cloudflare Email Routing rule on the `anyoneclown.com` zone that forwards to the
 mailbox. The privacy text describes what `db/models.py` stores and which providers receive
 data (docs/ai-providers.md): change it when that changes.
 
-The UI is in English by default. A switch in the top bar (and on the sign-in page) changes
-it to Ukrainian; the choice is remembered in the browser.
+The UI is in English unless the browser lists Ukrainian among its preferred languages
+(`navigator.languages` has a `uk*` entry; decided 2026-12-13). A switch in the top bar (and
+on the sign-in page) changes it; the choice is remembered in `localStorage`
+(`kingshot-web-lang`) and wins over the browser. Russian is not mapped to Ukrainian. The
+bot follows the same glossary ("The site and the bot in two languages" below).
 
 ## Public sign-up
 
 Asked for by the owner on 2026-12-11: gift codes for any KingShot player, not only the
 players of servers the bot is in, with a switch in the owner's part of the site against
 spam. Anyone who signs in with Discord adds their own Governor IDs on "My accounts"
-(`/me/players`); the accounts belong to no server.
+(`/me/players`); the accounts belong to no server. Since 2026-12-13 someone who is in a
+server with the bot is sent to add there first: on "My accounts" the public sign-up is the
+second button, **Add without a server**, with its conditions in one line ("The pages:
+navigation, forms and jobs").
 
 The rules (decided with the owner), `services/public_signup.py::PublicSignupRules`:
 
@@ -179,7 +185,7 @@ and the API serves them from there at the site's own address.
   they see and what they may change there. `is_manager` is computed by
   `services/server_roles.py::is_server_manager`, the function the bot's own permission check
   (`AccessPolicy.is_guild_manager`) uses, from the live Discord member and the manager role
-  read from `guild_configurations` in the same transaction. Bot operators are not marked
+  read from `guild_configurations` in the same transaction. The bot owners are not marked
   in the table: the site knows them from `ADMIN_USER_IDS`.
 - **A row must not outlive what it stands for**, so the writes follow three rules
   (`DiscordDirectoryService._in_turn`):
@@ -520,8 +526,16 @@ game:
   with any other kingdom are allowed.
 - A copy that nobody asked for in 7 days is deleted when the bot saves another.
 - These jobs count against a visitor's 3 open jobs and the 20 in all; when one is refused
-  the answer carries `error: "busy"` and the page offers to try again.
-- Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
+  the answer carries `error: "busy"` and the page offers to try again. When the job queue
+  (Redis) cannot be reached at all, the answer carries `error: "queue_down"` instead
+  (until 2026-12-13 it was `busy` too, which blamed other people's requests for an outage):
+  the copy there is still served, and the page says the bot cannot be asked right now and
+  how old the copy it shows is ("Showing the copy saved …").
+- Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock,
+  and the page head says so in one sentence. An agenda hour that falls on another day of
+  the server's clock than its game day shows that weekday; the KvK and transfer times name
+  the zone and add the visitor's own time (`zoneLabel`, `yourTime`, `sameClockDay` in
+  `web/src/format.ts`).
   The page is one timeline with no tabs: the KvK and the transfer ahead; **On now**, the
   running events ending soonest first, each with the time left (a countdown that moves every
   half minute), how far it has gone and a *Last day* or *New today* mark, then the packs on sale;
@@ -545,7 +559,8 @@ game:
   kingdom only (a ranking of all kingdoms has no kingdom per entry, so a name could be
   someone else's). A name changed in the game since the account was added is not matched.
   Board names and score words are translated in the page; the trials' and towers' names stay
-  as the game writes them.
+  as the game writes them. Scores use the page's number format (`3 019` in Ukrainian,
+  `3,019` in English), the same as every other number of the site.
 
 **KvK details.** The `kvk:<kingdom>` copy also carries `details`: the newest KvK the worker kept
 for the kingdom from the KingShot Data API. It holds the sides, the stage times, the preparation
@@ -562,12 +577,226 @@ preparation by day as paired bars (ours to the left, theirs to the right, the da
 marked) with the totals, and a day's top: the first 10 players of each kingdom side by side,
 switched by day. When the API has no castle winner yet, kingshot.net's row of the same KvK
 gives it. Then the record over every KvK (castle results as a row of marks, the win counts,
-the history table) and the comparison with another kingdom. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
+the history table, whose date column is the battle day) and the comparison with another
+kingdom. The castle-battle marks can be tapped (not only hovered) to name the battle. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
 
-**Event pings** are set on the Reminders page (managers) and in `/calendar` → Event pings;
-see [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the
+**The comparison's score matches its rows** (decided with the owner on 2026-12-13: the score
+of `services/kvk_service.py` was not changed, the page was). `kvk_service` scores eight
+categories; the page used to show six of them, so the marks did not add up to the score.
+It now lists all eight, *Preparations won* and *Wins against each other* included, and a
+tie counts for neither side. The kingdom's current or last KvK opponent is offered as a
+one-tap comparison.
+
+**Event pings** have one place on the site: the Reminders page of a server (managers),
+section `id="event-pings"`; `…/reminders#event-pings` scrolls to it (decided with the owner
+on 2026-12-13: the Calendar page had a second copy of the form, and managers looked for the
+pings with the reminders). The Calendar page keeps only a small link there, for managers;
+the calendar-channel hint on the Settings page links there too. In Discord they are under
+`/reminders` → **Event pings** and `/calendar` → **Event pings**; see
+[event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the
 reminders list with `fromCalendar: true` and can be cancelled one by one there; editing one
 answers `409 calendar_ping`.
+
+## Gift-code results on the site
+
+Since 2026-12-13 the site counts gift-code results as the bot's result card does (decided
+with the owner that day). Before, it counted attempts and showed "already redeemed" as a
+failure, so a code that every account already had looked like a code that failed for
+everyone, and a retried account counted twice.
+
+- **Three outcomes** (`outcome_of` in `api/schemas.py`): `ok` (redeemed), `already` (the
+  game says the account had the code: `ALREADY_REDEEMED`, `ALREADY_REDEEMED_BY_API`) and
+  `failed`. "Already had it" / "Вже мав" is a neutral outcome of its own: never counted or
+  coloured as a failure, and a success rate ("have it", "Have the reward") counts it with
+  the redeemed, because the account has the reward.
+- **Per account, not per attempt.** Every count of results (a code's row, a day of the
+  chart, the 30-day totals, an account's or a person's codes) counts each account once per
+  code, with the best outcome of its attempts (ok, then already, then failed). A code's
+  `attempts` still counts every attempt, retries and re-runs included. A day of the chart
+  counts an account on the UTC day of its last attempt at that code in the window. The
+  reasons of a code's failures count the accounts that never got it, by the reason of their
+  last failed attempt. The redemption log stays a log: one row per attempt, each with its
+  `outcome`.
+- **Reasons in plain words.** The page names every error code the bot logs and groups it as
+  the bot does (`ERROR_NOTES` in `web/src/format.ts`): already had it, an account problem
+  (wrong ID or kingdom), not eligible (level or spend), the code no longer works, temporary
+  (the bot tries again), other. Each group says what to do. A code the page does not know
+  is shown as the code.
+- **Codes the game refused for everyone** (decided with the owner on 2026-12-13). A code
+  without an expiry date used to look valid forever. When a run or a member's code check
+  meets a global refusal (`GIFT_CODE_EXPIRED`, `GIFT_CODE_NOT_FOUND`,
+  `GIFT_CODE_CLAIM_LIMIT_REACHED`, `GLOBAL_CODE_ERROR_CODES` in
+  `services/gift_redemption_service.py`), the bot marks the code
+  `gift_codes.auto_redeem_status = 'rejected'` (`GiftCodeRepository.mark_rejected`; a mark
+  that fails is logged and never stops the run). The run that found out ends by marking the
+  code completed, which keeps `rejected`. The site shows such a code as "No longer valid" /
+  "Більше не діє" with the game's answer (`CodeDetail.rejectedReason`), leaves it out of
+  `codesActive`, and offers no re-run (`RerunState.canRerun` is false). Reopening it for new
+  accounts, or a manager's `/giftadmin redeem` with it in Discord, asks the game once more,
+  and a refusal marks it again. A member who enters it in Discord is told it no longer
+  works. An unknown expiry is written "not stated" / "не вказано" (it used to read as "no
+  expiry").
+- **Where it shows.** The Codes page's column is "Have the reward": accounts that redeemed
+  it or already had it, out of all tried, with a three-part bar; the code's drawer gives the
+  results per account, says the attempts apart, groups the reasons and links to the
+  visitor's own accounts in the log (`redemptions?code=X&mine=1`). The Players list has a
+  "Last code" column (the best outcome of the last code tried, the code under it). A
+  player's drawer says "N redeemed, N already had it, N failed", per code. The server
+  overview's rates are "have it" and its 30-day text counts one result per account and
+  code; the owners' overview and a person's drawer count the same way.
+- **The redemption log's filters.** The code field takes any part of a code in any letter
+  case and suggests known codes (the API resolves the text against `gift_codes` first, then
+  filters the log by those exact codes, so the index still serves it); the result filter
+  has redeemed, already had it and failed; the reason filter applies only to failures and
+  is cleared for the other two; `mine=1` keeps the visitor's own accounts; an empty result
+  names the filters that are on. Times are on the visitor's clock, said in the page's intro.
+
+## The pages: navigation, forms and jobs
+
+Added on 2026-12-13 with the UI/UX overhaul.
+
+- **Moving between pages.** A new page opens at the top; Back and Forward return to where
+  the visitor was. A drawer, a filter or another page of results keeps the position of the
+  page it belongs to (the scroll keys are kept in `sessionStorage`,
+  `kingshot-web-scroll-keys`). The next page of a list is a history entry, so Back returns
+  to the previous page of results; a changed filter replaces the entry. The pager under a
+  list (Players, the redemption log) brings the top of the list back into view once the
+  next page is shown, after the router has put back the saved position. Whatever is
+  scrolled to (that list top, `…/reminders#event-pings`, the settings outcome) stops below
+  the sticky bar, and below 1024px below the strip of sections too (`--sticky-height`). On a
+  page change, focus moves to the page's heading.
+- **Unsaved changes.** A page that holds unsaved changes calls `useUnsavedChanges(dirty)`
+  (`web/src/unsaved.ts`). One router blocker, mounted once at the root, then asks before
+  moving to another page or another server (the router allows one active blocker, so pages
+  only mark themselves); switching the language (a reload), signing out and closing or
+  reloading the tab ask too. Moving inside the same page (a drawer, a filter) does not ask.
+  The settings form, the event pings form and a reminder draft use it. The settings fields
+  are locked while the bot saves, so a change typed meanwhile cannot be lost.
+- **Tab titles** name the page: "Players · Kingdom 812 · FKA", with a player's or code's
+  name in front while its drawer is open (`web/src/pageTitle.ts`).
+- **Jobs outlive their page.** An addition and an alliance look-up or import are kept in
+  the tab's `sessionStorage` (`kingshot-web-jobs`, per signed-in visitor, up to the 7 days
+  the API keeps a job). `JobsProvider` (`web/src/jobs.tsx`) follows them on any page; when
+  the page that started one is closed, a toast with **Details** reports the end. The add
+  dialog says the window can be closed meanwhile. A reload keeps them too.
+- **When something fails, the page says what.** A 503 is the database, or the bot's job
+  queue when its `code` is `queue_unavailable` (also for a change); a 502 or 504 is the site
+  restarting or unreachable; a 500 or anything else is a fault of the site. A read that
+  failed for want of a connection tries once more by itself when the connection is back. A
+  session that ends while the page is open (signed out in another tab, or run out) brings
+  the sign-in page with "Your session has ended…", not a row of failed requests.
+- **The sign-in page** promises "no server needed" only while the public sign-up is open.
+  A visitor who is in no server sees a "My accounts" link when the sign-up is open or they
+  already have accounts.
+- **Theme.** Picking the system's theme forgets the stored choice, so the page follows the
+  system again. `public/theme.js` applies a stored theme before the first paint; it is a
+  file, not an inline script, because of the Content-Security-Policy.
+- **Phones.** On narrow screens the menu strip scrolls with a hint that there is more, and
+  the visitor's picture and role stay visible (the name is read out by screen readers;
+  a tap says it; below 400px the role's sign stands in for the picture, so the server
+  switcher keeps room). A long server name in a button ("Add to …") is cut with an
+  ellipsis instead of widening the page. Toasts rise above a bar stuck to the foot of the
+  window: the selection bar and the settings save bar. Tables keep the name column (and the checkbox,
+  when rows can be picked) in view; a column marked `narrow: "hide"` is left out on phones,
+  and what it held moves under the name where it matters (the Players list shows Name,
+  Codes and Last code; the redemption log puts the player first and the game's answer under
+  the result). A row that opens something has a link in its first cell; rows themselves
+  are not tab stops and sort buttons have no `aria-pressed`. Below 1280px the drawer is a
+  modal dialog (the page behind is inert) and the search palette is a modal `<dialog>`.
+- **The look.** Amber is for the main action and the current place; a switch that is on is
+  ice-blue. Notes come in a few kinds of boxed callout. Empty and failed game data use one
+  block (`GameUnavailable`). `/kit` shows all of these in their states.
+
+What the pages do since that day, briefly:
+
+- **"My accounts".** A member of a server adds from their server first (decided with the
+  owner on 2026-12-13, so a member's accounts belong to their server and get its codes
+  first): the main button is **Add to {server}**, which opens that server's
+  `players?add=1`. **Add without a server** is a second button, shown only while the public
+  sign-up is open, with one line of its conditions (codes come after every server's
+  accounts, Town Center 10+, a Discord account 30+ days old). People in no server keep the
+  public dialog as before. When the sign-up refuses, the dialog says the same Governor ID
+  can be added from their server's players.
+- **Adding accounts.** The field is "Governor IDs" (the hint says once "also called player
+  ID"). A leading `ID:` is dropped from pasted text, and words that are not IDs are a
+  warning, not an error. With no room left (the person's or the server's), the form is
+  replaced by the limit notice; with more IDs than room, a notice says the first N new ones
+  are added.
+- **The Players list.** Columns: Name, Codes, Last code, Kingdom, Town Center, then the
+  rest; a member's view of a server has no "Updated". The Codes tag reads "Paused" for a
+  public account while the owners pause the public accounts' codes. A sort "Lowest Town
+  Center first" (`sort=castle`) helps clean up, and the limit notice links to it for
+  managers. The selection bar can select every account the search found, paging through
+  it, up to 500 (one change takes at most 500).
+- **Removing.** Removing an account of the public sign-up while it is closed warns that it
+  cannot be added back and offers "Switch codes off instead"; removing the last account of
+  someone in no server adds that they could not sign in again.
+- **A player's drawer** says where the account belongs ("public sign-up": its codes come
+  after every server's accounts), and "Showing the latest 60" when the list is full. Owners
+  get **Move to a server**; the move dialog names each server's kingdom.
+- **A server's overview.** While the visitor has added nothing there, **Add my account**
+  (members) or **Add accounts** (managers) is at the top, and the "Added by you" tile opens
+  the add dialog. A server with no accounts shows only its empty state. Managers see which
+  channels are still missing (a gift-code channel, a calendar channel; from
+  `ServerOverview.setup`, which also says whether the kingdom is set, but the game pages ask
+  for the kingdom themselves) with a link to Settings. A member at their limit sees "(N of M
+  used)", and "Their codes" links to the log with `mine=1`.
+- **Owners.** Turning "Open to new accounts" off asks first. A reminder row of the owners'
+  list opens on its server's Reminders page; Cancel there asks in a dialog. The server
+  drawer links to that server's Settings, Reminders and Players and names its manager role
+  and chat languages (`GuildDetail.languages`).
+- **Settings.** The time zone must be one from the list; the page checks it before saving,
+  offers **Use my time zone** and common zones in one tap. The calendar-channel hint links
+  to the event pings.
+- **Reminders.** A closed reminder dialog keeps its draft until Cancel or a save. The form
+  shows the typed time on the visitor's clock too and refuses a past time at once. A line
+  above the list leads to the event pings.
+- **Event pings.** Save is enabled only for a change and reads "Turn the pings on" while
+  they are off; **Turn off** asks first, and the picks stay in the form. Bear Trap times are
+  checked while typing (`HH:MM`, or `YYYY-MM-DD HH:MM` within 60 days, game time UTC) and
+  shown on the server's clock; a time the API refuses is shown under its own trap (the
+  `422 invalid_bear_trap` names it in `trap`, and in `reason` whether it can't be read,
+  `format`, or is more than 60 days away, `too_far`).
+- **Codes, log, calendar.** "Valid until" and "Found" on the Codes page are on the visitor's
+  clock and say so; the server-clock pages (calendar, KvK, reminders, event pings) name the
+  server's zone. Category and status colours of the calendar match the bot's cards
+  (alliance tiles are blue).
+
+## The site and the bot in two languages
+
+**The site** is in English unless the browser lists Ukrainian among its preferred
+languages (decided with the owner on 2026-12-13: a Ukrainian visitor should not have to find
+the switch first). Any `uk*` entry of `navigator.languages`
+counts, not only the first. A choice made with the switch is stored and wins. Russian is
+not mapped to Ukrainian: the site is written in English and Ukrainian only.
+
+**The bot** answers one person in their Discord client's language (decided with the owner
+on 2026-12-13): Ukrainian when `interaction.locale` is Ukrainian, English otherwise
+(`handlers/i18n.py`, `tr`). That covers private (ephemeral) replies, forms, `/help`,
+error and permission messages, the private `/gift` panel and "My accounts", the add and
+code replies and the **Translate** frame. What a channel sees stays English: panels posted
+in a channel, picture cards, gift-code announcements, reminders, calendar posts and update
+news (the latter are translated into the server's chat languages by their own path). A
+message posted once cannot follow each reader's language, and the cards are drawn for
+English text. Command and option **names** stay English (people type them, and `/help`
+and the site name them); their descriptions and choices are given to Discord in Ukrainian
+by `BotTranslator`, registered with `tree.set_translator` before the commands are synced,
+and the **Translate** context menu appears as «Перекласти».
+
+**One glossary** for the site and the bot (decided with the owner on 2026-12-13):
+
+| English | Українська | Note |
+|---|---|---|
+| Governor ID | ID правителя | The add form says once "(also called player ID)" |
+| Town Center | Ратуша | The level. KvK's castle battle stays a castle |
+| Codes on / Codes off | Коди увімк. / Коди вимк. | Whether an account gets gift codes; the buttons "Switch codes on/off" |
+| Already had it | Вже мав | A neutral result, never a failure |
+| No longer valid | Більше не діє | A code the game refuses for everyone |
+| not stated | не вказано | An unknown expiry |
+| gift-code panel | панель подарункових кодів | The `/gift` panel, also when posted |
+| bot owners | власники бота | `ADMIN_USER_IDS`; the site's owners |
+
+The "FKA" brand is not renamed (decided 2026-12-13).
 
 ## Layout
 
@@ -590,9 +819,15 @@ answers `409 calendar_ping`.
 | `services/reminder_rules.py` | What a reminder may be and who may save it where: for `/reminders` and the site |
 | `services/game_snapshots.py`, `handlers/game_site_jobs.py` | Copies of game data for the site, and the `game.refresh` and `calendar_pings.save` jobs |
 | `services/calendar_ping_service.py`, `handlers/calendar_pings.py` | Event pings: the rules and the feeder of the reminder scheduler; the Discord panel |
-| `web/src/game.tsx` | The game pages' shared part: asking again while the bot fetches, the status line, the empty states |
+| `web/src/game.tsx` | The game pages' shared part: asking again while the bot fetches, the status line, the empty states (`GameUnavailable`, the one block for missing game data) |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
-| `web/src/i18n.ts` | The two languages of the page: which one is active, `t(en, uk)`, the switch |
+| `web/src/i18n.ts` | The two languages of the page: which one is active (the stored choice, else the browser's languages), `t(en, uk)`, the switch |
+| `web/src/main.tsx` | The data router (`createBrowserRouter`, one `*` route around `App`'s `<Routes>`), `ScrollRestoration` and the unsaved-changes guard |
+| `web/src/unsaved.ts` | `useUnsavedChanges(dirty)`: asking before unsaved changes are thrown away |
+| `web/src/pageTitle.ts` | `usePageTitle(title)`: the tab's title, "Section · Server · FKA" |
+| `web/src/jobs.tsx` | The jobs' texts, and `JobsProvider`: add and import jobs kept in the tab and followed on any page |
+| `web/src/format.ts`, `web/src/components/domain.tsx` | Shared helpers: the redemption outcome tag (`ResultTag`), the bot's error codes in plain words grouped by what to do (`ERROR_NOTES`), a code's state ("No longer valid", expiry "not stated"), clocks (`zoneLabel`, `yourTime`, `sameClockDay`) |
+| `handlers/i18n.py` | The bot's two languages: `tr(interaction, en, uk)` for what one person sees, and `BotTranslator`, the Ukrainian command descriptions |
 | `web/src/` | Pages, components, styles; `components/SignIn.tsx` is the page before sign-in |
 
 Decisions worth knowing:
@@ -647,7 +882,13 @@ Decisions worth knowing:
   are no key files to keep in step, and TypeScript refuses a text with one language
   missing. The language is read once when the page loads and switching it reloads the
   page, so texts in constants (table columns, menu sections) need no special handling.
-  Dates and numbers follow the language (`en-GB` or `uk-UA`).
+  Dates and numbers follow the language (`en-GB` or `uk-UA`). The bot writes its texts the
+  same way (`tr(interaction, "English", "Українська")`, "The site and the bot in two
+  languages").
+- **A data router, for two things only it offers** (decided with the owner on 2026-12-13):
+  `useBlocker`, to ask before unsaved changes are thrown away, and `ScrollRestoration`. The
+  site's routes did not move: `createBrowserRouter` has one route, `*`, whose element is
+  `App` with its `<Routes>` tree as before, so a new page is still a `<Route>` there.
 - **Changes call the bot's code** (`PlayerRegistryService`, `EventSchedulerService.cancel_event`),
   so "switched off", "removed" and "cancelled" mean the same on the site and in Discord.
   The bot reads players and reminders from the database on every pass, so such a change
@@ -837,7 +1078,7 @@ database did not answer the check).
 | `WEB_DISCORD_CLIENT_ID` | Client ID of the Discord application (Developer Portal → OAuth2); the bot's own application works |
 | `WEB_DISCORD_CLIENT_SECRET` | Its Client Secret. A secret: it also signs the sessions |
 | `WEB_PUBLIC_URL` | The site's address, `https://kingshot.anyoneclown.com`. The application's OAuth2 redirects must list `<address>/auth/callback` |
-| `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot's operators (same variables as the bot): they are the site's owners |
+| `ADMIN_USER_ID`, `ADMIN_USER_IDS` | The bot owners (same variables as the bot): they are the site's owners |
 | `BANNED_PLAYERS` | Optional, the bot's banned Discord accounts: they cannot sign in |
 | `MAX_SELF_REGISTERED_PLAYERS`, `MAX_PLAYERS_PER_SERVER` | Optional (3 and 500, the bot's defaults): the gift-code list's limits. The bot enforces them when an account is added; the site shows them and checks the owner's move against the second. Give the site the bot's values when the bot's are not the defaults |
 | `PUBLIC_SIGNUP_MAX_ACCOUNTS`, `PUBLIC_SIGNUP_MIN_ACCOUNT_DAYS`, `PUBLIC_SIGNUP_MIN_CASTLE_LEVEL` | Optional (3, 30, 10): the public sign-up's rules ("Public sign-up"). The bot reads them too; give both the same values |
@@ -910,7 +1151,8 @@ way on, without an icon.
 
 | Task | Command |
 |---|---|
-| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py tests/test_api_servers.py tests/test_api_manager.py tests/test_site_jobs.py tests/test_site_manager_jobs.py tests/test_server_settings.py tests/test_server_membership.py tests/test_api_game_data.py tests/test_game_site_jobs.py` |
+| API tests | `uv run pytest tests/test_api.py tests/test_api_auth.py tests/test_api_pictures.py tests/test_api_servers.py tests/test_api_manager.py tests/test_site_jobs.py tests/test_site_manager_jobs.py tests/test_server_settings.py tests/test_server_membership.py tests/test_api_game_data.py tests/test_game_site_jobs.py tests/test_api_redemption_outcomes.py` |
+| The bot's two languages | `uv run pytest tests/test_i18n.py tests/test_help_ui.py` |
 | Worker, lease and Redis jobs | `uv run pytest tests/test_worker.py tests/test_site_jobs.py tests/test_drop_site_jobs_migration.py` |
 | Type-check and build the site | `npm run build --prefix web` |
 | Build the image (bot + site) | `docker compose build web` |
@@ -981,7 +1223,7 @@ secret never passes through anyone's hands:
 grep -hE '^(COCKROACHDB_URL|WEB_[A-Z_]+|ADMIN_USER_IDS?|BANNED_PLAYERS|MAX_SELF_REGISTERED_PLAYERS|MAX_PLAYERS_PER_SERVER|LOG_LEVEL)=' .env .env.local > .env.web
 ```
 
-A change to the database URL, the operators, the banned list or the two list limits then
+A change to the database URL, the bot owners, the banned list or the two list limits then
 goes into both files.
 Until the three sign-in settings are set the site shows the sign-in page and answers
 "sign-in is not configured".
@@ -1047,6 +1289,7 @@ present and may be null.
 | 429 | Too many requests (60 at once, then 2 a second) | `{"error": "Too many requests. Wait a few seconds."}`, header `Retry-After: <seconds>` |
 | 429 | Too many jobs waiting (`POST …/players` and every manager address that answers 202) | `{"error": "...", "code": "too_many_own" \| "too_many"}`, header `Retry-After: 15` |
 | 503 | The database did not answer | `{"error": "The database did not answer. Try again in a moment."}` |
+| 503 | An address that queues a job, while the job queue (Redis) cannot be reached | `{"error": "...", "code": "queue_unavailable"}` ("Jobs: the limits and every error code") |
 
 - **Lists** take `limit` (1–200, default 50) and `offset` (0–10,000); values outside are
   clamped, not refused.
@@ -1079,23 +1322,35 @@ PlayerRow {
   addedById: string | null,   // who added it: managers and owners; always null for a member
   addedByName: string | null,
   addedByAvatar: string | null,   // address of that person's avatar, or null
-  avatar: string | null       // address of the photo uploaded in the game, or null
+  avatar: string | null,      // address of the photo uploaded in the game, or null
+  lastRedemption: LastRedemption | null   // the code tried last and how it went; null: never tried.
+                                          // Only in lists of accounts and in one account's answers
 }
+LastRedemption { code: string, outcome: Outcome,
+                 errorCode: string | null,   // why; null unless outcome is "failed" or "already"
+                 createdAt: string }
+Outcome = "ok" | "already" | "failed"        // "already": the account had the code (ALREADY_REDEEMED,
+                                             // ALREADY_REDEEMED_BY_API); it has the reward, no failure
 
 RedemptionRow {
   id: string, code: string, playerId: string, playerName: string | null,
   userId: string | null, guildId: string | null,   // who asked and where: owners; null for everyone else
-  success: boolean, errorCode: string | null, message: string | null, createdAt: string
+  success: boolean, errorCode: string | null, message: string | null, createdAt: string,
+  outcome: Outcome            // from success and errorCode
 }
 
 CodeRow {
   code: string, discoveredAt: string, expiresAt: string | null,
-  status: string,             // the bot's auto-redeem state, e.g. "pending", "completed"
+  status: string,             // the bot's auto-redeem state: "pending", "completed", or "rejected"
+                              // (the game refused it for everyone: no longer valid, whatever expiresAt says)
   completedAt: string | null,
-  ok: number, failed: number, players: number   // counted over the accounts the address covers
+  ok: number, already: number, failed: number,   // accounts the address covers, each once with the best
+  players: number,                               // outcome of its attempts: ok + already + failed = players
+  attempts: number            // attempts, retries and re-runs included
 }
 
-DayCount   { day: string, ok: number, failed: number }
+DayCount   { day: string, ok: number, already: number, failed: number }   // accounts per code, on the UTC
+                                                                          // day of their last attempt
 
 PlayerList {
   rows: PlayerRow[], total: number,                     // total matches the filters
@@ -1103,12 +1358,21 @@ PlayerList {
   servers: { id: string | null, name: string | null, players: number }[],  // only in GET /api/players; else []
   server: ServerRef | null    // only in GET /api/servers/{id}/players: the server and the visitor's role in it now
 }
-PlayerDetail   { player: PlayerRow, ok: number, failed: number, redemptions: RedemptionRow[] }   // newest 60
+PlayerDetail   { player: PlayerRow,
+                 ok: number, already: number, failed: number,   // codes tried for it, each with its best outcome
+                 redemptions: RedemptionRow[] }                  // attempts, newest 60
 CodeDetail     { code: CodeRow,
-                 errors: { errorCode: string | null, count: number, sample: string | null }[],
+                 errors: { errorCode: string | null,
+                           count: number,        // accounts that never got the code, by their last failed attempt
+                           sample: string | null }[],
                  announcements: { channelId: string, channelName: string | null, guildId: string | null,
-                                  messageId: string, createdAt: string }[] }   // [] for a member
-RedemptionList { rows: RedemptionRow[], total: number, errorCodes: { errorCode: string, count: number }[] }
+                                  messageId: string, createdAt: string }[],   // [] for a member
+                 rejectedReason: string | null }   // a rejected code: GIFT_CODE_EXPIRED, GIFT_CODE_NOT_FOUND
+                                                   // or GIFT_CODE_CLAIM_LIMIT_REACHED; null otherwise
+RedemptionList { rows: RedemptionRow[], total: number,
+                 errorCodes: { errorCode: string, count: number }[],   // failures among what the code, player
+                                                                       // and mine filters leave
+                 codes: string[] }   // the codes a code filter matched; [] without one
 SearchResults  { users: SearchUser[], players: { playerId, name, kingdom }[], codes: { code }[], guilds: SearchGuild[] }
 BulkResult     { changed: string[], refused: string[], notFound: string[] }   // Governor IDs
 
@@ -1195,11 +1459,15 @@ ServerOverview {
     myPlayers: number,                         // of them, added by the visitor
     myOwned: number,                           // everything the visitor added anywhere: counts against limits.maxOwned
     limitUsed: number,                         // accounts members added here: counts against limits.serverLimit
-    codes: number, codesActive: number, codesPending: number,   // the game's codes, the same for every server
-    redemptions30d: number, redemptionsOk30d: number            // for this server's accounts
+    codes: number, codesActive: number, codesPending: number,   // the game's codes, the same for every server;
+                                                                // codesActive leaves out rejected codes
+    redemptions30d: number, redemptionsOk30d: number,           // for this server's accounts: accounts per
+    redemptionsAlready30d: number                               // code, as DayCount (all, redeemed, already had it)
   },
   redemptionsByDay: DayCount[],   // the last 30 UTC days, oldest first; a day without redemptions is left out
-  recentCodes: CodeRow[]          // newest 6
+  recentCodes: CodeRow[],         // newest 6
+  setup: { kingdom: boolean, giftCodeChannel: boolean, calendarChannel: boolean } | null
+                                  // which settings are set; for managers and owners, null for a member
 }
 ```
 
@@ -1211,12 +1479,19 @@ Parameters of `GET …/players` (all optional):
 | `kingdom` | Exactly this kingdom |
 | `state` | `on` (enabled) or `off` (disabled) |
 | `mine` | `true`: only the accounts the visitor added |
-| `sort` | `created` (newest first, the default), `updated`, `name`, `kingdom` |
+| `sort` | `created` (newest first, the default), `updated`, `name`, `kingdom`, `castle` (lowest Town Center first; a Truegold level such as `TG3` is above every number, an unknown level first) |
 | `limit`, `offset` | Paging |
 
-Parameters of `GET …/redemptions`: `code` (exact), `player` (exact Governor ID, or part of
-a name), `result` (`ok` or `failed`), `error` (exact error code; `errorCodes` in the answer
-lists the 40 most frequent), `limit`, `offset`. Newest first.
+Parameters of `GET …/redemptions` (and the owners' `GET /api/redemptions`), newest first:
+
+| Parameter | Meaning |
+|---|---|
+| `code` | A code in any letter case, or part of one: the API looks the text up in `gift_codes` (the code itself, else up to 50 codes that contain it) and filters the log by those exact codes, listed in `codes` of the answer. A text that names no known code is matched as typed |
+| `player` | Exact Governor ID, or part of a name |
+| `result` | `ok`, `already` or `failed` |
+| `error` | An exact error code; applies only to failures, ignored with `result=ok` or `already`. `errorCodes` in the answer lists the 40 most frequent among what `code`, `player` and `mine` leave |
+| `mine` | `true`: only the accounts the visitor added (added on 2026-12-13) |
+| `limit`, `offset` | Paging |
 
 **Changing accounts.** `canManage` on a row says whether the visitor may change it; the
 server checks again. For a member that is the accounts they added; a member may add
@@ -1281,7 +1556,9 @@ GameData<Data> {
   data: Data | null,           // the copy; null: none yet
   fetchedAt: string | null,    // when the bot fetched it
   refreshing: boolean,         // the bot is fetching a new copy: ask again in a few seconds
-  error: "unavailable" | "not_tracked" | "empty" | "busy" | null,   // the last try failed (data may still be the older copy)
+  error: "unavailable" | "not_tracked" | "empty" | "busy" | "queue_down" | null,
+                               // the last try failed, or the bot was not asked: "busy" too many requests
+                               // are open, "queue_down" the job queue did not answer (data may still be the older copy)
   boards: { type: number, name: string, alliance: boolean }[] | null   // /leaderboard only
 }
 KingdomCalendar {
@@ -1338,7 +1615,7 @@ owners**:
 | `PATCH …/reminders/{reminderId}` | Body `ReminderEdit` → `202` and a `JobView` (kind `reminders.save`); 404 not this server's; `409` when it is no longer active; `422` for a wrong form |
 | `POST …/reminders/{reminderId}/cancel` | No body → `202` and a `JobView` (kind `reminders.cancel`); 404 not this server's; `409` when it is no longer active |
 | `GET …/calendar-pings` | `CalendarPings`: the server's event pings and what to choose from, with both Bear Traps (`bearTraps`) |
-| `PUT …/calendar-pings` | Body `CalendarPingsChange` (optional `bearTraps: [{trap, start}]`, game time UTC; null keeps them) → `202` and a `JobView` (kind `calendar_pings.save`); `422` for a wrong form (`invalid_bear_trap` for a time it cannot read) |
+| `PUT …/calendar-pings` | Body `CalendarPingsChange` (optional `bearTraps: [{trap, start}]`, game time UTC; null keeps them) → `202` and a `JobView` (kind `calendar_pings.save`); `422` for a wrong form (`invalid_bear_trap` for a time it cannot read, with `trap`: 1 or 2, the field it belongs to, and `reason`: `format` or `too_far`) |
 | `POST …/alliances/lookup` | Body `{"kingdom": number}` → `202` and a `JobView` (kind `alliances.list`) |
 | `POST …/alliances/import` | Body `{"kingdom": number, "alliance": string}` → `202` and a `JobView` (kind `alliances.import`) |
 | `GET …/codes/{code}/rerun` | `RerunState`; 404 for a code the bot does not have |
@@ -1362,7 +1639,7 @@ settings, inside a `done` result with `saved: false`.
 ```ts
 SettingsValues {
   kingdom: number | null,
-  giftCodeChannelId: string | null,     // where code summaries and the sign-up panel go
+  giftCodeChannelId: string | null,     // where code summaries and the gift-code panel go
   calendarChannelId: string | null,     // the daily event calendar; needs a kingdom
   updateNewsChannelId: string | null,   // null: the server's general channel
   updateNewsEnabled: boolean,
@@ -1458,8 +1735,9 @@ both; `posted: false` comes with the calendar's own sentence (for example that i
 retry). A job can also fail with `invalid` (a payload that is not a settings form: not
 reachable from this address).
 
-Not on the site: posting the gift-code sign-up panel (a button of `/settings` that posts a
-message, not a setting); it stays `/giftadmin panel` in Discord.
+Not on the site: posting the gift-code panel (a button of `/settings` that posts a message,
+not a setting); it stays **Post the gift-code panel** in `/settings` in Discord, the one way
+to post it since `/giftadmin panel` was removed on 2026-12-13.
 
 #### Reminders
 
@@ -1677,17 +1955,21 @@ bot a *new* code stays in Discord.
 ```ts
 RerunState {
   code: string,
-  status: string,                // the code's state; "pending": it is being redeemed right now
+  status: string,                // the code's state; "pending": it is being redeemed right now; "rejected": the game
+                                 // refused it for everyone, so the page offers no run
   lastRerunAt: string | null,    // the last run a manager of THIS server asked for (in Discord or here)
   nextRerunAt: string | null,    // when a manager of this server may ask again; null: now. Always null for an owner
-  canRerun: boolean              // nextRerunAt is null and the code is not being redeemed
+  canRerun: boolean              // nextRerunAt is null and the code is neither being redeemed nor rejected
 }
 ```
 
 The shape is as it was; since 2026-12-06 `lastRerunAt` and `nextRerunAt` are this server's
 only (before, one hour was shared by all servers and its time shown to each). `status` is
 the code's own state and the same for every server: while the code is being redeemed for
-anyone it is `pending` and `canRerun` is false.
+anyone it is `pending` and `canRerun` is false. A `rejected` code has `canRerun: false` too
+(since 2026-12-13), but `POST` is not refused for it: the bot reopens the code and its
+first account asks the game once more, which marks it rejected again if the game still
+refuses it.
 
 `POST …/codes/{code}/rerun`:
 
@@ -1842,7 +2124,11 @@ over every server; a server's own reminders are in the managers' part above.
 The shapes of `Overview`, `UserRow`, `UserDetail`, `GuildRow`, `GuildDetail`, `ChannelRow`,
 `RoleRow`, `ReminderRow` and `TranslationRow` are in `api/schemas.py`; apart from
 `GuildDetail` (new: `roles`, `members`, `managers`, `channels[].botCanPost`) they did not
-change with the server model.
+change with the server model. On 2026-12-13 they gained the per-account counts:
+`Overview.totals.redemptionsAlready30d` (as in a server's overview),
+`UserDetail.redemptionsAlready` beside `redemptionsOk` and `redemptionsFailed` (codes per
+account of theirs, each with its best outcome), and `GuildDetail.languages` (the server's
+chat languages with their names, as `ServerSettings.languages`).
 
 ### Pictures
 
@@ -1888,8 +2174,8 @@ names the file's version and the browser may keep the picture for 30 days.
   site refuses a manager's change of the manager role (not an owner's).
 - A new reminder from the site pings `@everyone` or nobody, as one made with `/reminders`;
   neither has a choice of roles. Reminders cannot be created in threads from the site.
-- The site does not post the gift-code sign-up panel and does not hand the bot a new gift
-  code; both stay in Discord (`/giftadmin panel`, `/giftadmin redeem`).
+- The site does not post the gift-code panel and does not hand the bot a new gift code;
+  both stay in Discord (**Post the gift-code panel** in `/settings`, `/giftadmin redeem`).
 - When a server's next re-run is allowed is read from `gift_code_reruns`, which the bot
   writes from this release on. A re-run made in the hour before the release is known
   only to the old bot's memory, so right after the deploy the page may offer a run the
@@ -1911,7 +2197,7 @@ names the file's version and the browser may keep the picture for 30 days.
 - A job's progress is written at most once a second and only by the alliance import.
 - Members do not see reminders on the site (in Discord they see a channel's with
   `/reminders`), nor the event pings' settings (in Discord they see them read-only under
-  `/calendar` → Event pings).
+  `/reminders` or `/calendar` → Event pings).
 - Game pages show copies: up to 10 minutes old for the calendar, 30 for KvK, 5 for a
   ranking, and older while the source is down. A first visit waits for the bot (seconds;
   the page gives up after a minute and offers to try again).
@@ -1958,10 +2244,13 @@ names the file's version and the browser may keep the picture for 30 days.
 - Players with the game's own portrait have no picture (see "Names and pictures").
 - A server the bot was in only before names were saved, and that has no settings, is shown
   by id until it is seen again.
-- The page starts in English whatever the browser's language is; Ukrainian is chosen by
-  hand. Texts that come from the data (reminder messages, the game's answers, error
-  messages stored by the bot, a job's `message`) are shown as stored.
-- Charts and "30 days" windows use UTC days.
+- The page starts in Ukrainian only for a browser that lists Ukrainian; a browser set to
+  Russian alone gets English. Texts that come from the data (reminder messages, the game's
+  answers, error messages stored by the bot, a job's `message`) are shown as stored.
+- Charts and "30 days" windows use UTC days. A day of the chart counts an account on the
+  day of its last attempt at a code, so an account retried the next day moves to that day.
+  The Codes page and the redemption log are on the visitor's clock, the game pages and
+  reminders on the server's; each page says which.
 - Offset paging on the redemptions log; fine at the current size (tens of thousands of rows).
 - **The worker sees Discord through a picture** taken every 10 minutes: a role or
   permission changed since may be seen late when it decides whether it may post in a
@@ -1980,6 +2269,59 @@ names the file's version and the browser may keep the picture for 30 days.
   daily post.
 - An entered code waits for the worker's answer in the bot for up to 110 s; Discord's
   interaction stays deferred meanwhile, as it did while the bot tested the code itself.
+
+From the UI/UX overhaul (2026-12-13):
+
+- **Codes refused before 2026-12-13 are not backfilled.** They are marked `rejected` the
+  next time a run or a member's check meets the refusal; until then one without an expiry
+  still reads as valid. Only the game's three global refusals mark a code; a code that
+  simply stops being listed by the source is not marked.
+- A manager can still run a rejected code again in Discord (`/giftadmin redeem`), and a
+  direct `POST …/codes/{code}/rerun` is not refused: the game is asked once more. The site
+  itself offers no button for it.
+- Gift-code panels posted before this release keep their **Web site** link to `/me/players`
+  until a manager posts the panel again (**Post the gift-code panel** in `/settings`); new
+  ones open `/s/{server}/players`.
+- Public picture cards (rankings, KvK, the calendar) carry no link to the site: a link in an
+  embed footer is not clickable, and the cards are shared by everyone in the channel.
+- **What stays English in the bot's private replies:** free-text reasons that come from
+  `services/` (some `services/reminder_rules.py` checks, `services/server_settings.py`
+  messages that `/settings` does not map), the private copy of a shared panel someone else
+  opens by pressing it (calendar, leaderboard, KvK comparison: the copy keeps the shared
+  panel's English labels), and the operator-only values of `/status`. The rule in
+  `assets/update_news.toml` that "the bot's buttons are in English" holds now only for what
+  a channel sees.
+- Signing out asks only when unsaved changes would be lost; a mistaken sign-out tap otherwise
+  signs out at once (it loses nothing).
+- The `/reminders` panel does not list every reminder's full text for a channel with few of
+  them; the select menu stays the way to read one.
+- The redemption log and the Codes page are on the visitor's clock, the game and reminder
+  pages on the server's. Each page names its clock, but moving between them still means
+  two clocks.
+- Jobs followed across pages are kept in the tab's `sessionStorage`: another tab, or the
+  same visitor on another device, does not see them.
+
+## Decisions of the UI/UX overhaul (2026-12-13)
+
+Taken with the owner before the audit's findings were implemented:
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | "My accounts": a member of a server adds with **Add to {server}** (that server's `players?add=1`); **Add without a server** is secondary, only while the public sign-up is open, with its conditions in one line | The public sign-up's accounts get codes last and must pass its checks; a member's accounts belong with their server |
+| 2 | KvK comparison: `kvk_service`'s score is not changed; the page shows the two missing rows | The score was right, the page showed six of its eight categories |
+| 3 | The bot is bilingual for what one person sees (`interaction.locale`); command descriptions through `app_commands.Translator`; what a channel sees stays English | The site already speaks Ukrainian and the bot did not; a channel message cannot follow each reader's language, and the cards are drawn for English text |
+| 4 | One glossary for the site and the bot ("The site and the bot in two languages") | The same thing had several names (player ID, castle level, operators) |
+| 5 | "Already had it" is its own neutral outcome, counted per account with the best outcome per code | It is how the bot's result card counts; the site showed a code everyone had as failing |
+| 6 | The bot marks a code the game refused for everyone as `rejected`; the site says "No longer valid", and an unknown expiry "not stated" | A code without an expiry looked valid forever |
+| 7 | The site opens in Ukrainian for a browser that lists Ukrainian, unless a choice is stored | Visitors should not have to find the switch |
+| 8 | The web router becomes a data router around the existing `<Routes>` | `useBlocker` and `ScrollRestoration` exist only there |
+| 9 | Paused accounts: the gift-code channel's post mentions who added each one (`AllowedMentions(users=True)`); someone whose accounts no channel was told about gets a DM with a link to `/me/players` | The fix (correct the ID, press **Switch codes on**) is theirs, and nobody was telling them |
+| 10 | The gift-code panel's **Web site** button opens that server's players page | The panel is in a server; that is where its accounts are added and seen |
+| 11 | Owners: closing the public sign-up asks first; the move dialog names each server's kingdom; a player's drawer has **Move to a server** | Closing affects everyone; a server is chosen by its kingdom |
+| 12 | Event pings have one place on the site, the Reminders page (`#event-pings`); the Calendar page keeps a manager-only link | Two copies of one form; managers look for pings with the reminders |
+| 13 | Someone else's press on a user's panel gets a private copy of it in the same state, as `/calendar` did, not a refusal. The `/leaderboard` browser and **Prep dossier** stay | A refusal left the presser with nothing |
+| 14 | `/giftadmin panel` is removed; the `/settings` button is **Post the gift-code panel**; `/help` says so | One place per action: the panel goes to the server's gift-code channel |
+| 15 | The "FKA" brand is not renamed | — |
 
 ## History
 
@@ -2008,6 +2350,46 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 `/giftadmin roster` lists the accounts added in the server.
 
 ## Verification performed
+
+### The UI/UX overhaul (2026-12-13)
+
+An audit of the site and the bot (91 findings, each proposal checked against the code by a
+second reader) was implemented in nine parts, merged and reviewed against the findings.
+
+- New tests: `tests/test_api_redemption_outcomes.py` (12: "already had it" is no failure
+  and an account counts once per code; the log filtered by outcome, by part of a code and
+  by the visitor's accounts; `lastRedemption` and `sort=castle`; a rejected code shown as
+  no longer valid, kept rejected when its run ends, reopened; a run marking a code on each
+  global refusal, and a failed mark not ending the run; `ServerOverview.setup` for
+  managers; `GuildDetail.languages`; `invalid_bear_trap` naming its trap),
+  `tests/test_i18n.py` (`tr` by client language, Ukrainian plurals, `BotTranslator` gives
+  Ukrainian descriptions and keeps names English for every registered command, refusals,
+  `/help`, the gift-code panel and its form in Ukrainian), `tests/test_card_text_sizes.py`
+  (no card draws text under 9 pt). Changed to match: the game-data tests (`queue_down`),
+  and the help, gift-code, roster, settings, event, KvK, leaderboard, player and status
+  handler tests.
+- On the merged branch: `uv run pytest -q` 1441 passed; `BOT_THEME=classic uv run pytest -q
+  tests/test_card_theme.py tests/test_*_card_renderer.py` 76 passed; `uv run ruff check .`
+  clean; `npx tsc -b` in `web/` clean; `npm run build --prefix web` built. (`ruff format
+  --check` reports files that were already unformatted on `main`; CI runs `ruff check`
+  only.)
+- The bot's cards: `tests/test_card_text_sizes.py` draws every card and checks that no
+  text is under 9 pt. Whether long text overflows was not checked by eye on this branch.
+- In the browser against the development CockroachDB (API and site run locally, no bot,
+  no Redis): both overviews first failed with a 503. CockroachDB sums integers as
+  `DECIMAL`, and `COALESCE(sum, 0)` with an `INT` zero is refused there while SQLite
+  accepts it, so the tests did not catch it; `_code_select` now casts the sum of attempts
+  to `BIGINT`. After the fix every GET route of the API answered (57 requests, the
+  players and redemption filters and `sort=castle` included; only the two job routes 503
+  without Redis, as they should). Seen at 375 px and on a desktop: the empty server's
+  overview (add button first, the setup notice, no list of empty codes), a server's
+  overview and codes counted per account with "already had it", the players table with
+  the name first and the last code, the calendar with its clock named and the
+  link to event pings, and `reminders#event-pings` scrolling to its section.
+- Not verified: the site against a running bot (the jobs that outlive their page, the
+  unsaved-changes prompts), the
+  Ukrainian command descriptions in a real Discord client, and the paused-account mentions
+  and DMs in a real server.
 
 ### Public sign-up (2026-12-11)
 

@@ -396,6 +396,15 @@ class GiftCodeService(IGiftCodeService):
 
         return await run_db_operation(await self._get_db_manager(), _inner)
 
+    async def mark_gift_code_rejected(self, gift_code: str) -> bool:
+        """Remember that the game refused ``gift_code`` for everyone (expired, unknown or
+        used up), so the site shows it as no longer valid. True when it was not yet marked."""
+
+        async def _inner(db_session: AsyncSession):
+            return await GiftCodeRepository(db_session).mark_rejected(gift_code)
+
+        return await run_db_operation(await self._get_db_manager(), _inner)
+
     async def reopen_gift_code(self, code_id: int) -> bool:
         """Queue a finished code for another automatic pass; True when it was reopened."""
 

@@ -10,9 +10,10 @@ from datetime import date, datetime, UTC
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field, model_validator
 from pydantic.alias_generators import to_camel
 
+from services.gift_redemption_service import ALREADY_REDEEMED_ERROR_CODES
 from services.picture_store import photo_version, player_photo_url
 
 
@@ -26,6 +27,17 @@ Timestamp = Annotated[datetime, AfterValidator(_as_utc)]
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, coerce_numbers_to_str=True)
+
+
+# A redemption's outcome as the bot's cards count it: ``ok`` (redeemed), ``already`` (the
+# player had the code before: they have the reward, so it is no failure) or ``failed``.
+Outcome = Literal["ok", "already", "failed"]
+
+
+def outcome_of(success: bool, error_code: str | None) -> Outcome:
+    if success:
+        return "ok"
+    return "already" if error_code in ALREADY_REDEEMED_ERROR_CODES else "failed"
 
 
 # Pictures are served by this site from the folder the bot fills (api/images.py), never
@@ -137,8 +149,12 @@ class PublicSignupChange(ApiModel):
 
 
 class DayCount(ApiModel):
+    """Accounts per outcome on a (UTC) day: each account once per code, on the day of its
+    last attempt, with the best outcome of its attempts."""
+
     day: date
     ok: int
+    already: int = 0
     failed: int
 
 
@@ -151,11 +167,17 @@ class CodeRow(ApiModel):
     code: str
     discovered_at: Timestamp
     expires_at: Timestamp | None
+    # pending: being redeemed; completed; rejected: the game refused it for everyone
+    # (expired, unknown or used up), so it no longer works whatever ``expires_at`` says.
     status: str
     completed_at: Timestamp | None
+    # Accounts, each once with the best outcome of its attempts: ok + already + failed = players.
     ok: int
+    already: int = 0
     failed: int
     players: int
+    # Attempts, retries and re-runs included.
+    attempts: int = 0
 
 
 class PingEvent(ApiModel):
@@ -207,6 +229,15 @@ class UserRow(ApiModel):
         return _picture_from(data, "avatar_hash", user_avatar, "id")
 
 
+class LastRedemption(ApiModel):
+    code: str
+    # The best outcome of the account's attempts at this code.
+    outcome: Outcome
+    # Why it failed; null unless ``outcome`` is ``failed`` or ``already``.
+    error_code: str | None = None
+    created_at: Timestamp
+
+
 class PlayerRow(ApiModel):
     id: str
     player_id: str
@@ -232,6 +263,9 @@ class PlayerRow(ApiModel):
     added_by_avatar: str | None = None
     # The photo uploaded in the game; null for the game's own portraits.
     avatar: str | None = None
+    # The code the account was tried with last, and how that went; null: never tried.
+    # Only in lists of accounts and in one account's answers.
+    last_redemption: LastRedemption | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -271,6 +305,11 @@ class RedemptionRow(ApiModel):
     message: str | None
     created_at: Timestamp
 
+    @computed_field
+    @property
+    def outcome(self) -> Outcome:
+        return outcome_of(self.success, self.error_code)
+
 
 class Totals(ApiModel):
     players: int
@@ -284,8 +323,10 @@ class Totals(ApiModel):
     reminders_active: int | None = None
     reminders_failing: int | None = None
     translations: int | None = None
+    # Accounts per code over thirty days (see DayCount): all, redeemed, already had it.
     redemptions_30d: int = Field(alias="redemptions30d")
     redemptions_ok_30d: int = Field(alias="redemptionsOk30d")
+    redemptions_already_30d: int = Field(default=0, alias="redemptionsAlready30d")
 
 
 class Overview(ApiModel):
@@ -301,7 +342,9 @@ class UserDetail(ApiModel):
     user: UserRow
     players: list[PlayerRow]
     translations: list[TranslationRow]
+    # Codes per account of theirs, each with its best outcome.
     redemptions_ok: int
+    redemptions_already: int = 0
     redemptions_failed: int
     guild_ids: list[str]
 
@@ -360,8 +403,17 @@ class RoleRow(ApiModel):
     managed: bool
 
 
+class LanguageChoice(ApiModel):
+    code: str
+    name: str
+    native: str
+    flag: str
+
+
 class GuildDetail(ApiModel):
     guild: GuildRow
+    # The languages chat is translated between, named (guild.translation_languages has the codes).
+    languages: list[LanguageChoice] = []
     channels: list[ChannelRow] = []
     roles: list[RoleRow] = []
     # People in the server the bot knows of (bots left out), and how many manage the bot.
@@ -398,13 +450,16 @@ class PlayerList(ApiModel):
 
 class PlayerDetail(ApiModel):
     player: PlayerRow
+    # The codes tried for the account, each with the best outcome of its attempts.
     ok: int
+    already: int = 0
     failed: int
     redemptions: list[RedemptionRow]
 
 
 class ErrorBreakdown(ApiModel):
     error_code: str | None
+    # Accounts that never got the code, by the reason of their last failed attempt.
     count: int
     sample: str | None
 
@@ -421,6 +476,9 @@ class CodeDetail(ApiModel):
     code: CodeRow
     errors: list[ErrorBreakdown]
     announcements: list[Announcement]
+    # For a rejected code: the game's answer that refused it for everyone
+    # (GIFT_CODE_EXPIRED, GIFT_CODE_NOT_FOUND or GIFT_CODE_CLAIM_LIMIT_REACHED).
+    rejected_reason: str | None = None
 
 
 class ErrorCodeCount(ApiModel):
@@ -431,7 +489,11 @@ class ErrorCodeCount(ApiModel):
 class RedemptionList(ApiModel):
     rows: list[RedemptionRow]
     total: int
+    # Failure reasons among the rows the code, player and ``mine`` filters leave.
     error_codes: list[ErrorCodeCount]
+    # The codes a ``code`` filter matched (the typed text in any letter case, or every code
+    # that contains it); [] without one.
+    codes: list[str] = []
 
 
 class SearchUser(ApiModel):
@@ -486,9 +548,21 @@ class ServerTotals(ApiModel):
     codes: int
     codes_active: int
     codes_pending: int
-    # Redemptions for this server's accounts.
+    # Redemptions for this server's accounts: accounts per code (see DayCount).
     redemptions_30d: int = Field(alias="redemptions30d")
     redemptions_ok_30d: int = Field(alias="redemptionsOk30d")
+    redemptions_already_30d: int = Field(default=0, alias="redemptionsAlready30d")
+
+
+class ServerSetup(ApiModel):
+    """Which of the settings the bot's features wait for are set."""
+
+    # The calendar, KvK, rankings and event pings follow the server's kingdom.
+    kingdom: bool
+    # Where code summaries and the sign-up panel are posted.
+    gift_code_channel: bool
+    # Where the daily calendar is posted.
+    calendar_channel: bool
 
 
 class ServerOverview(ApiModel):
@@ -497,6 +571,8 @@ class ServerOverview(ApiModel):
     totals: ServerTotals
     redemptions_by_day: list[DayCount]
     recent_codes: list[CodeRow]
+    # For the server's managers (and owners): what is still to set. Null for a member.
+    setup: ServerSetup | None = None
 
 
 # --- changes ---------------------------------------------------------------------------
@@ -633,13 +709,6 @@ class SettingsValues(ApiModel):
     # The role whose holders manage the bot; null: only members with Manage Server.
     manager_role_id: str | None
     ai_replies: bool
-
-
-class LanguageChoice(ApiModel):
-    code: str
-    name: str
-    native: str
-    flag: str
 
 
 class RoleChoice(RoleRow):
@@ -860,7 +929,8 @@ class RerunState(ApiModel):
     """Whether this server's managers may run a code again now."""
 
     code: str
-    # ``pending``: the code is being redeemed right now.
+    # ``pending``: the code is being redeemed right now; ``rejected``: the game refused it
+    # for everyone, so it is not run again.
     status: str
     # When a manager of this server last ran it again. Another server's runs are not here.
     last_rerun_at: Timestamp | None
@@ -909,7 +979,8 @@ class GameData(ApiModel):
     refreshing: bool = False
     # ``unavailable``: the source did not answer; ``not_tracked``: kingshot.net has no
     # calendar for the kingdom; ``empty``: an empty ranking; ``busy``: the bot was not asked
-    # (too many requests open). The data, when any, is the last good copy.
+    # (too many requests open); ``queue_down``: the bot could not be asked at all (its job
+    # queue did not answer). The data, when any, is the last good copy.
     error: str | None = None
     # ``/leaderboard`` only: the rankings to choose from.
     boards: list[BoardOption] | None = None

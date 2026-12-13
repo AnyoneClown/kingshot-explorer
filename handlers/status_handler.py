@@ -7,6 +7,7 @@ import discord
 from discord.ext import commands
 
 from config.bot_config import BotConfig
+from handlers.i18n import tr
 from handlers.ui import EmbedColors, build_status_embed, status_value
 from services.database_health_service import DatabaseHealthService
 
@@ -109,13 +110,19 @@ class StatusHandler:
         is_operator = self._is_operator(interaction)
 
         embed = build_status_embed(
-            title="Bot Status",
+            title=tr(interaction, "Bot status", "Стан бота"),
             description=(
-                "All services are available." if all(required_checks)
-                else "Some features are unavailable. Check the affected services below."
+                tr(interaction, "All services are available.", "Усі служби доступні.")
+                if all(required_checks)
+                else tr(
+                    interaction,
+                    "Some features are unavailable. Check the affected services below.",
+                    "Частина функцій недоступна. Уражені служби — нижче.",
+                )
             ),
             color=color,
-            footer="Private status response" + (" · operator details included" if is_operator else ""),
+            footer=tr(interaction, "Only you see this", "Це бачите лише ви")
+            + (tr(interaction, " · bot owner details included", " · з подробицями для власників бота") if is_operator else ""),
         )
         embed.timestamp = now
         embed.add_field(name="Discord", value=status_value(not self._bot.is_closed()), inline=True)
@@ -132,18 +139,18 @@ class StatusHandler:
         if summary and scheduler_state == "running":
             scheduler_value = f"{scheduler_value}\n{summary}"[:1024]
         embed.add_field(name="Scheduler", value=scheduler_value, inline=True)
-        embed.add_field(name="Gift Polling", value=self._component_value(gift_polling_state), inline=True)
+        embed.add_field(name="Gift polling", value=self._component_value(gift_polling_state), inline=True)
         if self._calendar_handler is not None:
-            embed.add_field(name="Calendar Posts", value=self._component_value(calendar_state), inline=True)
+            embed.add_field(name="Calendar posts", value=self._component_value(calendar_state), inline=True)
 
-        # Deployment details are only useful to (and only shown to) bot operators.
+        # Deployment details are only useful to (and only shown to) the bot owners.
         if is_operator:
             embed.add_field(name="Guilds", value=str(len(self._bot.guilds)), inline=True)
-            embed.add_field(name="AI Models", value=self._ai_models_value(), inline=False)
-            embed.add_field(name="Chat Context", value=f"{self._config.chat_history_limit} messages", inline=True)
-            embed.add_field(name="Random Replies", value=f"{self._config.random_reply_chance:.0%}", inline=True)
+            embed.add_field(name="AI models", value=self._ai_models_value(), inline=False)
+            embed.add_field(name="Chat context", value=f"{self._config.chat_history_limit} messages", inline=True)
+            embed.add_field(name="Random replies", value=f"{self._config.random_reply_chance:.0%}", inline=True)
             embed.add_field(
-                name="Auto-Redeem Channels",
+                name="Auto-redeem channels",
                 value=str(len(self._config.auto_redeem_channels)),
                 inline=True,
             )

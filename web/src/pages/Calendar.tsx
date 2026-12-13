@@ -9,7 +9,7 @@ import { EventArt } from "../eventArt";
 
 import type { CalendarEventRow, CalendarStatus, KingdomCalendar } from "../types";
 import { Failure, Loading, Tag } from "../components/bits";
-import { onClock, plural, relative } from "../format";
+import { onClock, plural, relative, sameClockDay, yourTime, zoneLabel } from "../format";
 import { GameStatus, NoGameData, NoKingdom, useGameData } from "../game";
 import { LOCALE, t } from "../i18n";
 import { useScope } from "../me";
@@ -46,6 +46,23 @@ const shortDay = (moment: number): string => shortDayFormat.format(new Date(mome
 /** The last game day of an event whose end is exclusive. */
 const lastDay = (event: CalendarEventRow): number => startOfDay(at(event.end) - 1);
 
+const weekdayClocks = new Map<string, Intl.DateTimeFormat>();
+
+/** An hour on the server's clock with its weekday, "Fri 01:00": short enough for the hour column. */
+function weekdayClock(iso: string, zone: string): string {
+  let format = weekdayClocks.get(zone);
+  if (!format) {
+    const options: Intl.DateTimeFormatOptions = { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+    try {
+      format = new Intl.DateTimeFormat(LOCALE, { ...options, timeZone: zone });
+    } catch {
+      format = new Intl.DateTimeFormat(LOCALE, { ...options, timeZone: "UTC" });
+    }
+    weekdayClocks.set(zone, format);
+  }
+  return format.format(new Date(iso));
+}
+
 /** A time span as a countdown reads it: "4 days", "1 day 21 h", "5 h 12 min", "12 min". */
 function span(ms: number): string {
   const minutes = Math.max(1, Math.round(ms / MINUTE));
@@ -73,9 +90,19 @@ function useNow(): number {
   return now;
 }
 
+/** Which clock the page's times are on, once, for every section: the days are game days either way. */
+function clockSentence(zone: string): string {
+  if (zone === "UTC" || zone === "Etc/UTC") return t("Days start at the reset, 00:00 UTC. Times in UTC.", "Дні починаються зі скидання о 00:00 UTC. Час за UTC.");
+  const label = zoneLabel(zone);
+  return t(
+    `Days start at the reset, 00:00 UTC. Times are on the server's clock, ${zone} (${label}).`,
+    `Дні починаються зі скидання о 00:00 UTC. Час — за годинником сервера, ${zone} (${label}).`,
+  );
+}
+
 export function CalendarPage() {
   const scope = useScope();
-  const { data, error, reload, waitedTooLong } = useGameData<KingdomCalendar>(`${scope.api}/calendar`);
+  const { data, error, reload, loading, waitedTooLong } = useGameData<KingdomCalendar>(`${scope.api}/calendar`);
   const manages = scope.role === "owner" || scope.role === "manager";
 
   return (
@@ -89,14 +116,16 @@ export function CalendarPage() {
                   `What runs in kingdom ${data.kingdom} now and over the coming days, from kingshot.net: the same calendar as /calendar in Discord.`,
                   `Що триває в королівстві ${data.kingdom} зараз і що почнеться найближчими днями, із kingshot.net: той самий календар, що й /calendar у Discord.`,
                 )
-              : t("The events of the server's kingdom, as /calendar shows them in Discord.", "Події королівства сервера, як їх показує /calendar у Discord.")}
+              : t("The events of the server's kingdom, as /calendar shows them in Discord.", "Події королівства сервера, як їх показує /calendar у Discord.")}{" "}
+            {data?.data && clockSentence(data.timeZone)}
           </p>
+          {/* Pings before events are set in one place, the server's Reminders page; this only leads there. */}
+          {manages && data?.kingdom && (
+            <p>
+              <Link to={`${scope.base}/reminders#event-pings`}>{t("Pings before events are set on the Reminders page.", "Сповіщення перед подіями налаштовуються на сторінці «Нагадування».")}</Link>
+            </p>
+          )}
         </div>
-        {manages && data?.kingdom && (
-          <Link className="button" to={`${scope.base}/reminders#event-pings`}>
-            {t("Event pings", "Сповіщення про події")}
-          </Link>
-        )}
       </div>
       {error && !data ? (
         <Failure message={error} retry={reload} />
@@ -106,9 +135,12 @@ export function CalendarPage() {
         <NoKingdom />
       ) : (
         <>
-          <GameStatus data={data} waitedTooLong={waitedTooLong} retry={reload} />
+          {/* With no copy at all the empty state below says what went wrong; the status would repeat it. */}
+          {data.data || (data.refreshing && !waitedTooLong) ? (
+            <GameStatus data={data} waitedTooLong={waitedTooLong} retry={reload} loading={loading} />
+          ) : null}
           {!data.data ? (
-            data.refreshing && !waitedTooLong ? <Loading lines={8} /> : <NoGameData data={data} retry={reload} />
+            data.refreshing && !waitedTooLong ? <Loading lines={8} /> : <NoGameData data={data} waitedTooLong={waitedTooLong} retry={reload} loading={loading} />
           ) : (
             <Content calendar={data.data} zone={data.timeZone} />
           )}
@@ -174,7 +206,10 @@ function Milestone({ status, zone }: { status: CalendarStatus; zone: string }) {
         {when ? <p className="cal-milestone-when">{when}</p> : <p className="cal-milestone-when">{status.phaseName}</p>}
         {status.target && (
           <p className="cal-muted">
-            <time dateTime={status.target}>{onClock(status.target, zone)}</time>
+            <time dateTime={status.target}>
+              {onClock(status.target, zone)} {zoneLabel(zone, status.target)}
+            </time>{" "}
+            {yourTime(status.target, zone)}
           </p>
         )}
       </div>
@@ -195,7 +230,7 @@ function Now({ running, shop, now, zone, next }: { running: CalendarEventRow[]; 
         {running.length > 0 && <span className="cal-muted">{summary}</span>}
       </div>
       {running.length === 0 ? (
-        <p className="cal-empty">
+        <p className="empty-line">
           {t("No event is running right now.", "Зараз жодна подія не триває.")}{" "}
           {next && t(`${next.title} starts ${relative(next.start)}.`, `${next.title} почнеться ${relative(next.start)}.`)}
         </p>
@@ -277,14 +312,9 @@ function Agenda({ days, now, zone, missingNextWeek }: { days: { day: number; eve
     <section className="cal-agenda" aria-labelledby="cal-agenda-title">
       <div className="cal-head">
         <h2 id="cal-agenda-title">{t("Coming up", "Далі")}</h2>
-        <span className="cal-muted">
-          {zone === "UTC"
-            ? t("Days start at the reset, 00:00 UTC. Times in UTC.", "Дні починаються зі скидання о 00:00 UTC. Час за UTC.")
-            : t(`Days start at the reset, 00:00 UTC. Times on the server's clock, ${zone}.`, `Дні починаються зі скидання о 00:00 UTC. Час за годинником сервера, ${zone}.`)}
-        </span>
       </div>
       {days.length === 0 ? (
-        <p className="cal-empty">{t("Nothing else is on the calendar yet. kingshot.net adds dates about a week ahead.", "Більше в календарі поки нічого немає. kingshot.net додає дати приблизно на тиждень наперед.")}</p>
+        <p className="empty-line">{t("Nothing else is on the calendar yet. kingshot.net adds dates about a week ahead.", "Більше в календарі поки нічого немає. kingshot.net додає дати приблизно на тиждень наперед.")}</p>
       ) : (
         <ol className="cal-days">
           {days.map(({ day, events }, index) => {
@@ -306,7 +336,7 @@ function Agenda({ days, now, zone, missingNextWeek }: { days: { day: number; eve
                   {main.length > 0 && (
                     <ul className="cal-starts">
                       {main.map((event) => (
-                        <AgendaRow key={`${event.slot}@${event.start}`} event={event} zone={zone} />
+                        <AgendaRow key={`${event.slot}@${event.start}`} event={event} day={dayKey(day)} zone={zone} />
                       ))}
                     </ul>
                   )}
@@ -328,7 +358,7 @@ function Agenda({ days, now, zone, missingNextWeek }: { days: { day: number; eve
         </ol>
       )}
       {missingNextWeek && (
-        <p className="cal-empty">
+        <p className="empty-line">
           {t("Next week's dates didn't load from kingshot.net. They will appear here once it answers.", "Дати наступного тижня не завантажилися з kingshot.net. Вони з'являться тут, щойно сайт відповість.")}
         </p>
       )}
@@ -336,10 +366,15 @@ function Agenda({ days, now, zone, missingNextWeek }: { days: { day: number; eve
   );
 }
 
-function AgendaRow({ event, zone }: { event: CalendarEventRow; zone: string }) {
+/**
+ * One event under the game day (UTC) it starts on. The hours are on the server's clock, where
+ * that moment may fall on the day before or after: then the hour carries its weekday ("Fri
+ * 01:00"), so it is not read as a time of the day it is listed under. The end the same way.
+ */
+function AgendaRow({ event, day, zone }: { event: CalendarEventRow; day: string; zone: string }) {
   const whole = resetToReset(event);
-  // The end's day only when it is not the day the event starts.
-  const ends = onClock(event.end, zone, startOfDay(at(event.end) - 1) !== startOfDay(at(event.start)));
+  const start = sameClockDay(event.start, day, zone) ? onClock(event.start, zone, false) : weekdayClock(event.start, zone);
+  const ends = onClock(event.end, zone, !sameClockDay(event.end, day, zone));
   return (
     <li className="cal-start">
       <EventArt art={event.key} title={event.title} category={event.category} />
@@ -361,7 +396,7 @@ function AgendaRow({ event, zone }: { event: CalendarEventRow; zone: string }) {
       </div>
       {!whole && (
         <time className="cal-hour" dateTime={event.start}>
-          {onClock(event.start, zone, false)}
+          {start}
         </time>
       )}
     </li>

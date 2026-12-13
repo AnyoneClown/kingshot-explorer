@@ -11,8 +11,10 @@ from services import kvk_card_renderer, ranking_card_renderer
 from services.kvk_service import IKVKService
 from services.kvk_tracker import KvkRecord, add_prep_points, fill_result
 from services.ranking_card_renderer import RankedRow, VersusSection
-from handlers.kingdom_default import PublicReply, defer_for_kingdom
-from handlers.ui import EmbedColors, OwnedView, build_status_embed, card_files, render_card
+from handlers.i18n import tr
+from handlers.kingdom_default import PublicReply, defer_for_kingdom, server_kingdom
+from handlers.permissions import interaction_guild_id
+from handlers.ui import EmbedColors, OwnedView, build_status_embed, card_files, render_card, site_button, site_view
 
 logger = logging.getLogger(__name__)
 
@@ -30,26 +32,48 @@ DETAILS_SHOWN_AFTER_END_DAYS = 21
 DETAILS_TOP_PLAYERS = 3
 
 
-class KVKCompareView(OwnedView):
-    """The one control under a comparison: the prep dossier of the two kingdoms."""
+def _went_wrong(interaction) -> str:
+    return tr(interaction, "❌ Something went wrong", "❌ Щось пішло не так")
 
-    def __init__(self, handler, kingdom_number: int, opponent: int, author_id: int):
+
+class KVKCompareView(OwnedView):
+    """The one control under a comparison: the prep dossier of the two kingdoms.
+
+    The caller's press posts the dossier in the channel; anyone else's press gets the
+    same dossier privately instead of a refusal.
+    """
+
+    def __init__(self, handler, kingdom_number: int, opponent: int, author_id: int, site_path: str | None = None):
         super().__init__(author_id, timeout=BROWSE_PANEL_TIMEOUT_SECONDS)
         self.handler = handler
         self.kingdom_number = kingdom_number
         self.opponent = opponent
+        if site_path is not None:
+            self.add_item(site_button("KvK on the site", site_path))
+
+    async def _dossier(self, interaction: discord.Interaction, *, private: bool) -> None:
+        # Each click builds a dossier from several lookups, so it has a per-user limit.
+        retry_after = self.handler._dossier_button_retry_after(interaction.user.id)
+        if retry_after:
+            await interaction.response.send_message(
+                tr(
+                    interaction,
+                    f"Slow down — try again in {retry_after:.0f} s.",
+                    f"Не так швидко — спробуйте ще раз за {retry_after:.0f} с.",
+                ),
+                ephemeral=True,
+            )
+            return
+        await self.handler._handle_kvk_prep(interaction, self.kingdom_number, self.opponent, private=private)
+
+    async def send_private_copy(self, interaction: discord.Interaction) -> bool:
+        await self._dossier(interaction, private=True)
+        return True
 
     @discord.ui.button(label="Prep dossier", emoji="🛡️", style=discord.ButtonStyle.success)
     async def dossier_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         del button
-        # Each click posts a new public message, so it has a per-user limit.
-        retry_after = self.handler._dossier_button_retry_after(interaction.user.id)
-        if retry_after:
-            await interaction.response.send_message(
-                f"Slow down — try again in {retry_after:.0f}s.", ephemeral=True
-            )
-            return
-        await self.handler._handle_kvk_prep(interaction, self.kingdom_number, self.opponent)
+        await self._dossier(interaction, private=False)
 
 
 class KVKHandler:
@@ -123,21 +147,32 @@ class KVKHandler:
             await self._handle_kvk(interaction, kingdom, opponent)
 
     @staticmethod
-    def _kingdom_problem(*kingdoms: int) -> tuple[str, str] | None:
-        """Title and text of what is wrong with the kingdom numbers, or None."""
+    def _kingdom_problem(*kingdoms: int, locale=None) -> tuple[str, str] | None:
+        """Title and text of what is wrong with the kingdom numbers, or None (said privately)."""
         if any(
             not isinstance(kingdom, int) or isinstance(kingdom, bool) or not 1 <= kingdom <= MAX_KINGDOM_NUMBER
             for kingdom in kingdoms
         ):
-            title = "⚠️ Invalid Kingdom Number" if len(kingdoms) == 1 else "⚠️ Invalid Kingdom Numbers"
-            return title, f"Kingdom numbers must be between 1 and {MAX_KINGDOM_NUMBER}."
+            title = (
+                tr(locale, "⚠️ Invalid kingdom number", "⚠️ Неправильний номер королівства")
+                if len(kingdoms) == 1
+                else tr(locale, "⚠️ Invalid kingdom numbers", "⚠️ Неправильні номери королівств")
+            )
+            return title, tr(
+                locale,
+                f"Kingdom numbers must be between 1 and {MAX_KINGDOM_NUMBER}.",
+                f"Номери королівств мають бути від 1 до {MAX_KINGDOM_NUMBER}.",
+            )
         if len(kingdoms) == 2 and kingdoms[0] == kingdoms[1]:
-            return "⚠️ Duplicate Kingdom", "Please provide two different kingdoms."
+            return (
+                tr(locale, "⚠️ Same kingdom twice", "⚠️ Те саме королівство двічі"),
+                tr(locale, "Name two different kingdoms.", "Вкажіть два різні королівства."),
+            )
         return None
 
     async def _reject_invalid_kingdoms(self, interaction: discord.Interaction, *kingdoms: int) -> bool:
         """Privately reject bad input before deferring (Discord's ranges are not the only way in)."""
-        problem = self._kingdom_problem(*kingdoms)
+        problem = self._kingdom_problem(*kingdoms, locale=interaction)
         if problem is None:
             return False
         await interaction.response.send_message(
@@ -166,28 +201,47 @@ class KVKHandler:
             kingdom,
             self._guild_configuration_service,
             command="kvk",
-            receipt="KvK report ready.",
+            receipt=tr(interaction, "KvK report ready.", "Звіт KvK готовий."),
         )
         if reply is None:
             return
 
         if opponent is None:
-            await self._send_history(interaction, reply, kingdom)
+            await self._send_history(interaction, reply, kingdom, site_path=await self._site_path(interaction, reply, kingdom))
             return
         # Checked again: the first kingdom may have come from the server's settings.
-        problem = self._kingdom_problem(kingdom, opponent)
+        problem = self._kingdom_problem(kingdom, opponent, locale=interaction)
         if problem is not None:
-            if reply.private:
-                description = f"{problem[1]} This server's kingdom is {kingdom}: name another opponent."
+            if reply.from_settings:
+                description = problem[1] + tr(
+                    interaction,
+                    f" This server's kingdom is {kingdom}: name another opponent.",
+                    f" Королівство цього сервера — {kingdom}: вкажіть іншого суперника.",
+                )
             else:
                 description = problem[1]
             await reply.fail(
                 self._build_status_embed(title=problem[0], description=description, color=EmbedColors.WARNING)
             )
             return
-        await self._send_comparison(interaction, reply, kingdom, opponent)
+        site_path = await self._site_path(interaction, reply, kingdom)
+        await self._send_comparison(
+            interaction, reply, kingdom, opponent, site_path=f"{site_path}?vs={opponent}" if site_path else None
+        )
 
-    async def _send_history(self, interaction: discord.Interaction, reply: PublicReply, kingdom_number: int) -> None:
+    async def _site_path(self, interaction: discord.Interaction, reply: PublicReply, kingdom: int) -> str | None:
+        """The server's KvK page on the site, when ``kingdom`` is the server's own: the site
+        shows that kingdom only, so a link for another would show the wrong one."""
+        guild_id = interaction_guild_id(interaction)
+        if guild_id is None:
+            return None
+        if not reply.from_settings and kingdom != await server_kingdom(self._guild_configuration_service, guild_id):
+            return None
+        return f"/s/{guild_id}/kvk"
+
+    async def _send_history(
+        self, interaction: discord.Interaction, reply: PublicReply, kingdom_number: int, *, site_path: str | None = None
+    ) -> None:
         """Post a kingdom's KvK history: the card, or the same record as text."""
         logger.info("KVK history requested for kingdom %s by %s", kingdom_number, interaction.user.id)
 
@@ -196,11 +250,25 @@ class KVKHandler:
 
             if not result.get("success"):
                 embed = self._build_status_embed(
-                    title=f"❌ Could Not Fetch Kingdom {kingdom_number}",
-                    description="Match history is temporarily unavailable. Try again in a moment.",
+                    title=tr(
+                        interaction,
+                        f"❌ Could not load kingdom {kingdom_number}",
+                        f"❌ Не вдалося завантажити королівство {kingdom_number}",
+                    ),
+                    description=tr(
+                        interaction,
+                        "Match history is unavailable right now. Try again in a moment.",
+                        "Історія матчів зараз недоступна. Спробуйте за мить.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
-                embed.set_footer(text="Try again in a moment or verify the kingdom number")
+                embed.set_footer(
+                    text=tr(
+                        interaction,
+                        "Try again in a moment or check the kingdom number",
+                        "Спробуйте за мить або перевірте номер королівства",
+                    )
+                )
                 await reply.fail(embed)
                 logger.warning(f"Failed to fetch KVK stats for kingdom {kingdom_number}: {result.get('message')}")
                 return
@@ -211,21 +279,34 @@ class KVKHandler:
             embed = self._build_history_embed(kingdom_number, stats, pictures=bool(card), details=details)
             if card:
                 embed.set_image(url=f"attachment://{kvk_card_renderer.HISTORY_FILENAME}")
-            await reply.send(embed=embed, files=card_files(card, kvk_card_renderer.HISTORY_FILENAME))
+            sent: dict[str, Any] = {"embed": embed, "files": card_files(card, kvk_card_renderer.HISTORY_FILENAME)}
+            if site_path is not None:
+                sent["view"] = site_view("KvK on the site", site_path)
+            await reply.send(**sent)
             logger.info(f"Successfully sent KVK stats for kingdom {kingdom_number}")
 
         except Exception as e:
             logger.error(f"Error fetching KVK stats for kingdom {kingdom_number}: {e}", exc_info=True)
             await reply.fail(
                 self._build_status_embed(
-                    title="❌ Unexpected Error",
-                    description="An error occurred while fetching KVK stats. Please try again later.",
+                    title=_went_wrong(interaction),
+                    description=tr(
+                        interaction,
+                        "The KvK history could not be loaded. Try again later.",
+                        "Не вдалося завантажити історію KvK. Спробуйте пізніше.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
             )
 
     async def _send_comparison(
-        self, interaction: discord.Interaction, reply: PublicReply, kingdom_a: int, kingdom_b: int
+        self,
+        interaction: discord.Interaction,
+        reply: PublicReply,
+        kingdom_a: int,
+        kingdom_b: int,
+        *,
+        site_path: str | None = None,
     ) -> None:
         """Post the comparison of two kingdoms, with the prep dossier as its only button."""
         logger.info(f"KVK comparison requested for kingdoms {kingdom_a} vs {kingdom_b}")
@@ -235,8 +316,12 @@ class KVKHandler:
             if not result.get("success"):
                 await reply.fail(
                     self._build_status_embed(
-                        title="❌ Comparison Failed",
-                        description="Could not compare the selected kingdoms.",
+                        title=tr(interaction, "❌ Comparison failed", "❌ Порівняння не вдалося"),
+                        description=tr(
+                            interaction,
+                            "These kingdoms could not be compared. Try again later.",
+                            "Не вдалося порівняти ці королівства. Спробуйте пізніше.",
+                        ),
                         color=EmbedColors.ERROR,
                     )
                 )
@@ -263,7 +348,7 @@ class KVKHandler:
                 verdict = f"Dead heat ({score_a}-{score_b})"
 
             embed = discord.Embed(
-                title=f"⚔️ KvK Compare: {kingdom_a} vs {kingdom_b}",
+                title=f"⚔️ KvK compare: {kingdom_a} vs {kingdom_b}",
                 description=verdict,
                 color=EmbedColors.INFO,
             )
@@ -275,15 +360,17 @@ class KVKHandler:
             else:
                 embed.set_image(url=f"attachment://{kvk_card_renderer.COMPARE_FILENAME}")
             embed.add_field(
-                name="Direct Matchups",
+                name="Direct matchups",
                 value=self._build_direct_matchups(kingdom_a, kingdom_b, h2h),
                 inline=False,
             )
             footer = "Source: Kingshot KVK"
-            view = None
+            view: discord.ui.View | None = None
             if self.has_dossier:
-                view = KVKCompareView(self, kingdom_a, kingdom_b, interaction.user.id)
+                view = KVKCompareView(self, kingdom_a, kingdom_b, interaction.user.id, site_path)
                 footer += " · Prep dossier posts a new message in this channel"
+            elif site_path is not None:
+                view = site_view("KvK on the site", site_path)
             embed.set_footer(text=footer)
             sent: dict[str, Any] = {
                 "embed": self._fit_embed(embed),
@@ -299,8 +386,12 @@ class KVKHandler:
             logger.error(f"Error comparing kingdoms {kingdom_a} vs {kingdom_b}: {e}", exc_info=True)
             await reply.fail(
                 self._build_status_embed(
-                    title="❌ Unexpected Error",
-                    description="An error occurred while comparing kingdoms. Please try again later.",
+                    title=_went_wrong(interaction),
+                    description=tr(
+                        interaction,
+                        "The kingdoms could not be compared. Try again later.",
+                        "Не вдалося порівняти королівства. Спробуйте пізніше.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
             )
@@ -346,36 +437,56 @@ class KVKHandler:
                 f"{metric}: {self._format_metric(metric, value_a)} vs {self._format_metric(metric, value_b)}"
             )
 
-        embed.add_field(name="Overall Metrics", value="\n".join(comparison_lines), inline=False)
+        embed.add_field(name="Overall metrics", value="\n".join(comparison_lines), inline=False)
 
-    async def _handle_kvk_prep(self, interaction: discord.Interaction, kingdom_a: int, kingdom_b: int):
-        """The **Prep dossier** button: post a public KvK prep dossier for two kingdoms."""
+    async def _handle_kvk_prep(
+        self, interaction: discord.Interaction, kingdom_a: int, kingdom_b: int, *, private: bool = False
+    ):
+        """The **Prep dossier** button: a KvK prep dossier for two kingdoms.
+
+        Posted in the channel, or only to whoever pressed with ``private``. A failure is
+        always said privately.
+        """
         if await self._reject_invalid_kingdoms(interaction, kingdom_a, kingdom_b):
             return
         if self._dossier_service is None:
             await interaction.response.send_message(
                 embed=self._build_status_embed(
-                    title="❌ Prep Dossier Unavailable",
-                    description="The prep dossier needs the KingShot Data API, which is not configured.",
+                    title=tr(interaction, "❌ Prep dossier unavailable", "❌ Досьє підготовки недоступне"),
+                    description=tr(
+                        interaction,
+                        "The prep dossier needs the KingShot Data API, which this bot does not have set up.",
+                        "Для досьє підготовки потрібен KingShot Data API, а цей бот його не має.",
+                    ),
                     color=EmbedColors.ERROR,
                 ),
                 ephemeral=True,
             )
             return
 
-        await interaction.response.defer(thinking=True)
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        reply = PublicReply(
+            interaction, private=True, receipt=tr(interaction, "Prep dossier ready.", "Досьє підготовки готове.")
+        )
         logger.info("KvK prep dossier requested for %s vs %s by %s", kingdom_a, kingdom_b, interaction.user.id)
 
         try:
             dossier = await self._dossier_service.build_dossier(kingdom_a, kingdom_b)
             embeds, files = await self._build_dossier_message(kingdom_a, kingdom_b, dossier)
-            await interaction.followup.send(embeds=embeds, files=files)
+            if private:
+                await interaction.followup.send(embeds=embeds, files=files, ephemeral=True)
+            else:
+                await reply.send(embeds=embeds, files=files)
         except Exception as e:
             logger.error("Error building KvK prep dossier for %s vs %s: %s", kingdom_a, kingdom_b, e, exc_info=True)
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Unexpected Error",
-                    description="An error occurred while building the prep dossier. Please try again later.",
+            await reply.fail(
+                self._build_status_embed(
+                    title=_went_wrong(interaction),
+                    description=tr(
+                        interaction,
+                        "The prep dossier could not be built. Try again later.",
+                        "Не вдалося зібрати досьє підготовки. Спробуйте пізніше.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
             )
@@ -465,7 +576,7 @@ class KVKHandler:
         intel_b = dossier.get("kingdom_b") or {}
         head_to_head = dossier.get("head_to_head") or {"ok": False}
         embed = discord.Embed(
-            title=f"🛡️ KvK Prep · K{kingdom_a} vs K{kingdom_b}",
+            title=f"🛡️ KvK prep · K{kingdom_a} vs K{kingdom_b}",
             description=self._dossier_headline(kingdom_a, kingdom_b, intel_a, intel_b, head_to_head),
             color=EmbedColors.INFO,
         )
@@ -781,7 +892,7 @@ class KVKHandler:
         """
         history = stats.get("history") or []
         embed = discord.Embed(
-            title=f"⚔️ KVK History · Kingdom {kingdom_number}",
+            title=f"⚔️ KvK history · Kingdom {kingdom_number}",
             description=self._build_latest_match_summary(stats.get("latestMatch")) if stats.get("matchCount") is not None else "Match history unavailable.",
             color=EmbedColors.INFO,
         )
@@ -793,19 +904,19 @@ class KVKHandler:
         embed.set_footer(text=footer)
         if pictures:
             return self._fit_embed(embed)
-        embed.add_field(name="Castle Record", value=self._record(stats, "wins", "losses"), inline=True)
-        embed.add_field(name="Castle Win Rate", value=self._win_rate(stats), inline=True)
-        embed.add_field(name="Current Streak", value=self._format_metric("streak", stats.get("currentStreak")), inline=True)
-        embed.add_field(name="Prep Record", value=self._record(stats, "prepWins", "prepLosses"), inline=True)
-        embed.add_field(name="Prep Win Rate", value=self._win_rate(stats, prep=True), inline=True)
-        embed.add_field(name="Matches Tracked", value=self._format_metric("Matches", stats.get("matchCount")), inline=True)
+        embed.add_field(name="Castle record", value=self._record(stats, "wins", "losses"), inline=True)
+        embed.add_field(name="Castle win rate", value=self._win_rate(stats), inline=True)
+        embed.add_field(name="Current streak", value=self._format_metric("streak", stats.get("currentStreak")), inline=True)
+        embed.add_field(name="Prep record", value=self._record(stats, "prepWins", "prepLosses"), inline=True)
+        embed.add_field(name="Prep win rate", value=self._win_rate(stats, prep=True), inline=True)
+        embed.add_field(name="Matches tracked", value=self._format_metric("Matches", stats.get("matchCount")), inline=True)
         embed.add_field(
             name="Attack / Defense",
             value=f"{self._format_metric('attacks', stats.get('attacks'))} / {self._format_metric('defenses', stats.get('defenses'))}",
             inline=True,
         )
         embed.add_field(
-            name="Castles Captured / Held",
+            name="Castles captured / held",
             value=f"{self._format_metric('captures', stats.get('castleCaptures'))} / {self._format_metric('held', stats.get('defensesHeld'))}",
             inline=True,
         )
@@ -813,7 +924,7 @@ class KVKHandler:
         lines = [self._format_history_line(entry)[:200] for entry in history[:HISTORY_TEXT_MATCHES]]
         for start in range(0, len(lines), HISTORY_TEXT_MATCHES_PER_FIELD):
             embed.add_field(
-                name="Last Matches" if start == 0 else "Last Matches (continued)",
+                name="Last matches" if start == 0 else "Last matches (continued)",
                 value="\n".join(lines[start:start + HISTORY_TEXT_MATCHES_PER_FIELD]),
                 inline=False,
             )

@@ -6,12 +6,14 @@ import json
 from datetime import datetime, timedelta, UTC
 
 import pytest
+from redis.exceptions import RedisError
 from sqlalchemy import delete, update
 
 from api.schemas import CalendarPings, GameData
 from db.models import CalendarPingSetting, GameDataSnapshot, GuildConfiguration, ScheduledReminder
 from services.calendar_ping_service import BearTrap, Occurrence, ping_details
-from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, SAVE_REMINDER
+from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, SAVE_REMINDER, JobRefused
+from tests.redis_helpers import queue_for
 from tests.test_api_manager import A_ROLE, B_ROLE, jobs_of, site  # noqa: F401  (site is the fixture used here)
 from tests.test_api_servers import (  # noqa: F401  (db is the fixture site builds on)
     A,
@@ -92,6 +94,29 @@ async def test_a_source_that_just_failed_is_not_asked_again_at_once(site):  # no
     page = await get(site, ARNO, f"/servers/{A}/leaderboard")
     assert (page["error"], page["refreshing"], page["data"]) == ("unavailable", False, None)
     assert {board["type"] for board in page["boards"]} >= {1, 3, 5}
+    assert await game_jobs(site) == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_request_is_busy_and_a_queue_that_does_not_answer_is_not(site, monkeypatch):  # noqa: F811
+    # The page tells these apart: "busy" passes once the waiting requests are done, while a
+    # queue that is down says nothing about anyone's requests. Both keep the old copy.
+    await save_copy(site, "kvk:830", {"wins": 3, "history": []}, age=timedelta(hours=2))
+    queue = queue_for(site)
+
+    async def refused(*args, **kwargs):
+        raise JobRefused("too_many")
+
+    monkeypatch.setattr(queue, "enqueue", refused)
+    page = await get(site, ARNO, f"/servers/{A}/kvk")
+    assert (page["error"], page["refreshing"], page["data"]["wins"]) == ("busy", False, 3)
+
+    async def down(*args, **kwargs):
+        raise RedisError("connection refused")
+
+    monkeypatch.setattr(queue, "enqueue", down)
+    page = await get(site, ARNO, f"/servers/{A}/kvk")
+    assert (page["error"], page["refreshing"], page["data"]["wins"]) == ("queue_down", False, 3)
     assert await game_jobs(site) == []
 
 

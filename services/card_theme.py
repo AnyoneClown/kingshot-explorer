@@ -127,7 +127,9 @@ CHRISTMAS = Theme(
     embed_warning=0xF2B84B,
     embed_error=0xD9414E,
     embed_info=0x7CC8F2,
-    embed_neutral=0xEEF4F1,
+    # Pine, not snow white: Discord's light theme draws embeds on near-white, where a
+    # white accent bar (on /settings, the welcome message, reminders) disappears.
+    embed_neutral=0x3E7D63,
     embed_highlight=0xF6C052,
     hero_level_badge=((16, 74, 54, 232), (236, 250, 240, 255)),
     gear_level_badge=((14, 44, 36, 235), (255, 226, 140, 255)),

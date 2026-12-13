@@ -4,8 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex, nofollow" />
+    <!-- A phone browser's own bar in the colour of the sky (--sky-top); public/theme.js and
+         src/theme.ts change both to the visitor's theme when they chose one. -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#b4cee5" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#081120" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>FKA — KingShot gift codes</title>
+    <!-- Before the styles are applied, so the first paint is in the remembered theme. -->
+    <script src="/theme.js"></script>
   </head>
   <body>
     <div id="root"></div>

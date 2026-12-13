@@ -57,6 +57,10 @@ class FakeInteraction:
         )
         self.response = FakeResponse()
         self.followup = FakeFollowup()
+        self.edits = []
+
+    async def edit_original_response(self, **kwargs):
+        self.edits.append(kwargs)
 
 
 class FakeRankedAllianceService:
@@ -674,7 +678,8 @@ async def test_submission_accepts_hidden_aid_or_exact_manual_tag(selection):
     interaction = FakeInteraction()
 
     await handler._handle_add_alliance_choice_slash(interaction, 830, selection)
-    assert interaction.response.defer_kwargs == {"thinking": True}
+    # The import answers privately: progress, refusals and the list of IDs are the manager's.
+    assert interaction.response.defer_kwargs == {"thinking": True, "ephemeral": True}
     handler._handle_add_alliance_slash.assert_awaited_once_with(
         interaction,
         aid="83900009",
@@ -695,7 +700,7 @@ async def test_submission_of_loading_choice_asks_user_to_reopen_list():
     await handler._handle_add_alliance_choice_slash(interaction, 830, "loading:830")
 
     handler._handle_add_alliance_slash.assert_not_awaited()
-    assert "Still Loading" in interaction.followup.messages[0]["embed"].title
+    assert "still loading" in interaction.edits[0]["embed"].title
     assert service.calls == []
 
 
@@ -772,7 +777,7 @@ async def test_submission_rejects_values_outside_kingdom_snapshot(selection):
     await handler._handle_add_alliance_choice_slash(interaction, 830, selection)
     handler._handle_add_alliance_slash.assert_not_awaited()
     assert service.calls == []
-    assert "invalid alliance" in interaction.followup.messages[0]["embed"].title.lower()
+    assert "unknown alliance" in interaction.edits[0]["embed"].title.lower()
 
 
 @pytest.mark.asyncio
@@ -786,7 +791,7 @@ async def test_submitting_the_loading_placeholder_explains_instead_of_failing():
 
     handler._handle_add_alliance_slash.assert_not_awaited()
     assert service.calls == []
-    assert interaction.followup.messages[0]["embed"].title == "⏳ Alliances Still Loading"
+    assert interaction.edits[0]["embed"].title == "⏳ Alliances still loading"
 
 
 @pytest.mark.asyncio
@@ -813,7 +818,8 @@ def test_addalliance_command_is_hidden_from_members_by_default():
     # Discord hides per top-level command: the manager actions are a group of their own.
     admin, gift = bot.tree.get_command("giftadmin"), bot.tree.get_command("gift")
     assert admin.default_permissions is not None and admin.default_permissions.manage_guild
-    assert sorted(command.name for command in admin.commands) == ["import", "panel", "redeem", "roster"]
+    # No "panel": the gift-code panel is posted from one place, /settings.
+    assert sorted(command.name for command in admin.commands) == ["import", "redeem", "roster"]
     # Members have one command, which opens the panel: no subcommands and no options.
     assert isinstance(gift, discord.app_commands.Command) and gift.parameters == []
     assert gift.default_permissions is None and gift.guild_only and admin.guild_only

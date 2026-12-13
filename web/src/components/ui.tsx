@@ -15,11 +15,13 @@
 //   <BulkBar count={picked.size} label={plural(picked.size, …)} onClear={() => setPicked(new Set())}>…</BulkBar>
 //   <Shell switcher={<ServerSwitcher servers={…} currentId={…} onPick={…} />}>
 //
-// Empty and failed states are `Empty` (with `actions`) and `Failure` in bits.tsx.
+// Empty and failed states are `Empty` (with `actions`) and `Failure` in bits.tsx; a change
+// that can't be taken back asks in a `ConfirmDialog` with `destructive`, never inline.
 import {
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
+  type RefObject,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
   createContext,
@@ -499,11 +501,37 @@ interface BulkBarProps {
   children: ReactNode;
 }
 
-/** Put it right under the table whose rows are ticked (Table's `picked` / `onPick`). */
+/**
+ * For a bar stuck to the foot of the window (the bulk bar, the settings save bar): while
+ * `shown`, it tells the page how tall the bar is, plus a gap (`--bottom-bar-space`), so toasts
+ * rise above it instead of covering its buttons. A toast can come at any time (a failed
+ * change, a finished import, a role that changed), and one that went wrong stays until closed.
+ */
+export function useBottomBarSpace(bar: RefObject<HTMLElement | null>, shown: boolean): void {
+  useEffect(() => {
+    const element = bar.current;
+    if (!shown || !element) return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver(() => root.style.setProperty("--bottom-bar-space", `${element.offsetHeight + 12}px`));
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty("--bottom-bar-space");
+    };
+  }, [bar, shown]);
+}
+
+/**
+ * Put it right under the table whose rows are ticked (Table's `picked` / `onPick`). Toasts
+ * rise above it while it is shown (useBottomBarSpace).
+ */
 export function BulkBar({ count, label, onClear, children }: BulkBarProps) {
-  if (count === 0) return null;
+  const bar = useRef<HTMLDivElement>(null);
+  const shown = count > 0;
+  useBottomBarSpace(bar, shown);
+  if (!shown) return null;
   return (
-    <div className="bulk-bar" role="region" aria-label={t("Actions for the selected rows", "Дії з вибраними рядками")}>
+    <div ref={bar} className="bulk-bar" role="region" aria-label={t("Actions for the selected rows", "Дії з вибраними рядками")}>
       <span className="bulk-count" role="status">
         {label}
       </span>

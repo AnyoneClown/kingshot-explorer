@@ -63,19 +63,113 @@ export function percent(part: number, whole: number): string {
   return `${Math.round((part / whole) * 100)}%`;
 }
 
-/** Explanations of the redemption error codes seen most often. */
-const ERROR_NOTES: Record<string, string> = {
-  ALREADY_REDEEMED: t("already redeemed", "вже активовано"),
-  ALREADY_REDEEMED_BY_API: t("redeemed earlier", "вже активовано раніше"),
-  SPEND_REQUIREMENT_NOT_MET: t("spend requirement not met", "не виконано умову витрат"),
-  KINGDOM_MISMATCH: t("code is not for this kingdom", "код не для цього королівства"),
-  NETWORK_ERROR: t("network error", "помилка мережі"),
-  TIMEOUT_RETRY: t("timed out, will retry", "тайм-аут, буде повтор"),
-  VALIDATION_ERROR: t("validation error", "помилка перевірки"),
-  "429": t("too many requests", "забагато запитів"),
+/**
+ * Why a redemption did not go through, grouped the way the bot groups its answers
+ * (services/gift_redemption_service.py):
+ * - already: the player had the code before. Not a failure: they have the reward.
+ * - account: the Governor ID or its kingdom is wrong. Someone has to fix the account.
+ * - requirement: the account does not qualify for this code (Town Center, spending, VIP).
+ * - code: the code no longer works, for anyone.
+ * - temporary: the game or the network was busy; the bot tries again later.
+ * - other: the game refused the bot's request for its own reasons.
+ */
+export type ErrorGroup = "already" | "account" | "requirement" | "code" | "temporary" | "other";
+
+const ERROR_NOTES: Record<string, [ErrorGroup, string]> = {
+  ALREADY_REDEEMED: ["already", t("already had it", "вже мав")],
+  ALREADY_REDEEMED_BY_API: ["already", t("already had it (taken in the game)", "вже мав (отримано в грі)")],
+
+  INVALID_ID: ["account", t("not a valid Governor ID", "недійсний ID правителя")],
+  INVALID_USER_ID: ["account", t("no such Governor ID in the game", "у грі немає такого ID правителя")],
+  INVALID_PLAYER_ID: ["account", t("no such Governor ID in the game", "у грі немає такого ID правителя")],
+  "40004": ["account", t("no such Governor ID in the game", "у грі немає такого ID правителя")],
+  KINGDOM_MISMATCH: ["account", t("the kingdom doesn't match the account", "королівство не збігається з акаунтом")],
+  MISSING_KINGDOM: ["account", t("the account's kingdom is unknown", "невідоме королівство акаунта")],
+  PLAYER_LOOKUP_FAILED: ["account", t("the game couldn't find this account", "гра не знайшла цей акаунт")],
+
+  CASTLE_LEVEL_TOO_LOW: ["requirement", t("Town Center too low for this code", "Ратуша замала для цього коду")],
+  SPEND_REQUIREMENT_NOT_MET: ["requirement", t("spend requirement not met", "не виконано умову витрат")],
+  VIP_REQUIREMENT_NOT_MET: ["requirement", t("VIP level too low for this code", "замалий рівень VIP для цього коду")],
+
+  GIFT_CODE_EXPIRED: ["code", t("the code has expired", "термін дії коду минув")],
+  "40007": ["code", t("the code has expired", "термін дії коду минув")],
+  GIFT_CODE_NOT_FOUND: ["code", t("the game doesn't know this code", "гра не знає цього коду")],
+  "40014": ["code", t("the game doesn't know this code", "гра не знає цього коду")],
+  GIFT_CODE_CLAIM_LIMIT_REACHED: ["code", t("the code is used up", "код вичерпано")],
+  SKIPPED_GLOBAL_CODE_ERROR: ["code", t("skipped: the code no longer works", "пропущено: код більше не діє")],
+
+  TIMEOUT_RETRY: ["temporary", t("game server busy", "сервер гри перевантажений")],
+  RATE_LIMITED: ["temporary", t("too many requests", "забагато запитів")],
+  "40019": ["temporary", t("too many requests", "забагато запитів")],
+  "429": ["temporary", t("too many requests", "забагато запитів")],
+  NETWORK_ERROR: ["temporary", t("network error", "помилка мережі")],
+  PROXY_ERROR: ["temporary", t("connection error", "помилка з'єднання")],
+  GATEWAY_ERROR: ["temporary", t("game server unreachable", "сервер гри недоступний")],
+  MAX_RETRIES_EXCEEDED: ["temporary", t("the game server didn't answer", "сервер гри не відповів")],
+  HTTP_ERROR: ["temporary", t("game server error", "помилка сервера гри")],
+  "500": ["temporary", t("game server error", "помилка сервера гри")],
+  "502": ["temporary", t("game server error", "помилка сервера гри")],
+  "503": ["temporary", t("game server error", "помилка сервера гри")],
+  "504": ["temporary", t("game server error", "помилка сервера гри")],
+  API_ERROR: ["temporary", t("unreadable answer from the game", "незрозуміла відповідь гри")],
+  UNEXPECTED_ERROR: ["temporary", t("unexpected error", "неочікувана помилка")],
+  UNKNOWN_ERROR: ["temporary", t("unexpected error", "неочікувана помилка")],
+  PLAYER_LOOKUP_UNAVAILABLE: ["temporary", t("account lookup unavailable", "пошук акаунта недоступний")],
+  KINGDOM_REFRESH_UNAVAILABLE: ["temporary", t("couldn't check the account's kingdom", "не вдалося перевірити королівство акаунта")],
+
+  SIGN_ERROR: ["other", t("the game refused the bot's request", "гра відхилила запит бота")],
+  SESSION_REJECTED: ["other", t("the game refused the bot's session", "гра відхилила сесію бота")],
+  API_REJECTED: ["other", t("refused by the game", "відхилено грою")],
+  VALIDATION_ERROR: ["other", t("validation error", "помилка перевірки")],
+  MISSING_API_KEY: ["other", t("account lookup is not set up", "пошук акаунтів не налаштовано")],
 };
 
-export const errorNote = (code: string | null): string | undefined => (code ? ERROR_NOTES[code] : undefined);
+/** A redemption error code in words; undefined for a code the bot never explains. */
+export const errorNote = (code: string | null): string | undefined => (code ? ERROR_NOTES[code]?.[1] : undefined);
+
+/** Which kind of answer an error code is; "other" for one the bot does not know. */
+export const errorGroup = (code: string | null): ErrorGroup => (code ? ERROR_NOTES[code]?.[0] : undefined) ?? "other";
+
+/** A reason for a list or a filter: its words, or the bare code with a word around it. */
+export const errorLabel = (code: string | null): string =>
+  errorNote(code) ?? (code ? t(`error ${code}`, `помилка ${code}`) : t("no error code", "без коду помилки"));
+
+/** The groups in the order a breakdown lists them, most actionable first, with their names. */
+export const ERROR_GROUPS: { group: ErrorGroup; label: string; hint: string }[] = [
+  {
+    group: "account",
+    label: t("Account problem", "Проблема з акаунтом"),
+    hint: t("Check the Governor ID and kingdom in the account's details.", "Перевірте ID правителя і королівство в деталях акаунта."),
+  },
+  {
+    group: "requirement",
+    label: t("Not eligible", "Не відповідає умовам"),
+    hint: t("The account doesn't meet this code's conditions.", "Акаунт не відповідає умовам цього коду."),
+  },
+  {
+    group: "code",
+    label: t("Code no longer works", "Код більше не діє"),
+    hint: t("The game refuses this code for everyone.", "Гра відхиляє цей код для всіх."),
+  },
+  {
+    group: "temporary",
+    label: t("Temporary", "Тимчасово"),
+    hint: t("The game was busy; the bot tries again on its next run.", "Гра була перевантажена; бот спробує знову під час наступного запуску."),
+  },
+  {
+    group: "other",
+    label: t("Other", "Інше"),
+    hint: t("The game refused the bot's request. The bot owners can look into it.", "Гра відхилила запит бота. Власники бота можуть це перевірити."),
+  },
+  {
+    group: "already",
+    label: t("Already had it", "Вже мали"),
+    hint: t("The player took the code before: they have the reward.", "Гравець отримав код раніше: нагорода в нього є."),
+  },
+];
+
+/** Accounts that have the reward: redeemed now or had it already. What a success rate counts, as the bot's cards do. */
+export const done = (counts: { ok: number; already?: number }): number => counts.ok + (counts.already ?? 0);
 
 /** A server by its kingdom, for a server whose Discord name the bot has not saved. */
 export function serverName(kingdomId: number | null): string {
@@ -155,4 +249,123 @@ export function onClock(iso: string, zone: string, withDay = true): string {
     clockFormats.set(key, format);
   }
   return format.format(new Date(iso));
+}
+
+// --- clocks ---------------------------------------------------------------------------
+// Codes and the redemption log show times on the visitor's clock (dateTime). The calendar,
+// KvK and reminders use the server's clock (onClock): name it where a time is shown.
+
+const zoneNameFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** A time zone's short name at a moment, as the visitor's language writes it: "UTC", "GMT+2", "CET". */
+export function zoneLabel(zone: string, at: string | Date = new Date()): string {
+  if (zone === "UTC" || zone === "Etc/UTC") return "UTC";
+  let format = zoneNameFormats.get(zone);
+  if (!format) {
+    try {
+      format = new Intl.DateTimeFormat(LOCALE, { timeZone: zone, timeZoneName: "short" });
+    } catch {
+      return "UTC";
+    }
+    zoneNameFormats.set(zone, format);
+  }
+  const moment = typeof at === "string" ? new Date(at) : at;
+  return format.formatToParts(moment).find((part) => part.type === "timeZoneName")?.value ?? zone;
+}
+
+/** The visitor's own time zone, as the browser names it ("Europe/Kyiv"). */
+export function visitorZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
+/** Whether a server's clock reads differently from the visitor's at a moment (another offset). */
+export function clockDiffers(zone: string, at: string | Date = new Date()): boolean {
+  const moment = typeof at === "string" ? new Date(at) : at;
+  return onClock(moment.toISOString(), zone) !== onClock(moment.toISOString(), visitorZone());
+}
+
+/** "(14:00 your time)" when the visitor's clock reads differently from the server's; "" when it doesn't. */
+export function yourTime(iso: string, zone: string): string {
+  if (!clockDiffers(zone, iso)) return "";
+  const own = onClock(iso, visitorZone(), false);
+  return t(`(${own} your time)`, `(${own} за вашим часом)`);
+}
+
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** The YYYY-MM-DD date of a moment on a server's clock. An unknown zone is read as UTC. */
+export function clockDay(iso: string, zone: string): string {
+  let format = dayFormats.get(zone);
+  if (!format) {
+    const options: Intl.DateTimeFormatOptions = { year: "numeric", month: "2-digit", day: "2-digit" };
+    try {
+      format = new Intl.DateTimeFormat("en-CA", { ...options, timeZone: zone });
+    } catch {
+      format = new Intl.DateTimeFormat("en-CA", { ...options, timeZone: "UTC" });
+    }
+    dayFormats.set(zone, format);
+  }
+  return format.format(new Date(iso));
+}
+
+/**
+ * Whether a moment falls on a game day (YYYY-MM-DD, UTC) on the server's clock too. The
+ * calendar groups events by game day; when this is false the hour alone would put the
+ * event on the wrong weekday, so show it with its day: onClock(iso, zone, true).
+ */
+export const sameClockDay = (iso: string, gameDay: string, zone: string): boolean => clockDay(iso, zone) === gameDay;
+
+const visitorTimeFormat = new Intl.DateTimeFormat(LOCALE, {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZoneName: "short",
+});
+
+/** A moment on the visitor's clock with its zone named: "13 Dec 2026, 14:00 GMT+2". For a time that gets quoted or screenshotted. */
+export const dateTimeZoned = (iso: string): string => withoutYearMark(visitorTimeFormat.format(new Date(iso)));
+
+const GAME_CLOCK = /^(\d{1,2}):(\d{2})$/;
+const GAME_DATE = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/;
+
+/**
+ * The moment a Bear Trap time typed in game time (UTC) stands for, as the bot reads it
+ * (services/calendar_ping_service.py: parse_bear_trap_time): "19:30" is the next 19:30 UTC,
+ * "2026-12-11 19:30" that moment. Null for an empty or unreadable text; the bot's own
+ * answer says what is wrong.
+ */
+export function gameTime(text: string, now: Date = new Date()): string | null {
+  const typed = text.trim();
+  const clock = GAME_CLOCK.exec(typed);
+  if (clock) {
+    const [hour, minute] = [Number(clock[1]), Number(clock[2])];
+    if (hour > 23 || minute > 59) return null;
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute));
+    if (start <= now) start.setUTCDate(start.getUTCDate() + 1);
+    return start.toISOString();
+  }
+  const full = GAME_DATE.exec(typed);
+  if (!full) return null;
+  const [year, month, day, hour, minute] = full.slice(1).map(Number);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+  const start = new Date(Date.UTC(year, month - 1, day, hour, minute));
+  return start.getUTCDate() === day ? start.toISOString() : null;
+}
+
+/**
+ * A ranking's score in the page's language, so it reads like the gaps beside it: a Town
+ * Center level as the game names it, a score the bot writes whole (stages, prosperity) as a
+ * whole number, the rest shortened as the game does (151.2M). A score the bot could not read
+ * keeps the bot's text.
+ */
+export function scoreText(entry: { value: number | null; text: string }, how: { townCenter: boolean; exact: boolean }): string {
+  if (entry.value === null) return entry.text;
+  if (how.townCenter) return townCenter(entry.value);
+  return how.exact ? num(entry.value) : compact(entry.value);
 }

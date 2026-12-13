@@ -1,42 +1,54 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
-import type { CodeDetail, CodeRow, RerunResult, RerunState, ServerSettings } from "../types";
+import type { CodeDetail, CodeRow, ErrorBreakdown, RerunResult, RerunState, ServerSettings } from "../types";
 import { ApiError, send, useApi } from "../api";
-import { CopyId, Empty, Failure, Loading, Ratio, When } from "../components/bits";
-import { CodeStatus, ServerLink, isExpired } from "../components/domain";
+import { CopyId, Empty, Failure, Loading, When } from "../components/bits";
+import { OutcomeBar } from "../components/charts";
+import { CodeStatus, ServerLink, expiryText, isExpired, isRejected } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { Button, ConfirmDialog } from "../components/ui";
-import { channelLabel, dateTime, errorNote, num, percent, plural, relative } from "../format";
+import { ERROR_GROUPS, channelLabel, dateTime, dateTimeZoned, done, errorGroup, errorLabel, num, percent, plural, relative } from "../format";
 import { t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { useScope } from "../me";
 
+/** "12 accounts"; `of` for the count after "of" ("з 12 акаунтів"), which Ukrainian puts in the genitive. */
+const accounts = (count: number, of = false): string =>
+  of ? plural(count, ["account", "accounts"], ["акаунта", "акаунтів", "акаунтів"]) : plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
+
+/** The share of a code's accounts that have the reward: redeemed now or had it already, as the bot's cards count it. */
+const share = (code: CodeRow): number => (code.players ? done(code) / code.players : -1);
+
+// Results come before the dates: on a phone the code, its state and who has it stay in view,
+// and the dates the row's own drawer repeats are left to a wide screen.
 const COLUMNS: Column<CodeRow>[] = [
   { key: "code", header: t("Code", "Код"), sort: (code) => code.code.toLowerCase(), render: (code) => <span className="primary">{code.code}</span> },
   { key: "status", header: t("State", "Стан"), render: (code) => <CodeStatus code={code} /> },
-  { key: "found", header: t("Found", "Знайдено"), sort: (code) => code.discoveredAt, render: (code) => <When iso={code.discoveredAt} /> },
   {
-    key: "expires",
-    header: t("Valid until", "Діє до"),
-    kind: "dim",
-    sort: (code) => code.expiresAt,
-    render: (code) => (code.expiresAt ? dateTime(code.expiresAt) : t("no expiry", "без терміну")),
-  },
-  { key: "players", header: t("Players", "Гравців"), kind: "num", sort: (code) => code.players, render: (code) => num(code.players) },
-  {
-    key: "ok",
-    header: t("OK / failed", "Успішно / невдало"),
+    key: "results",
+    header: t("Have the reward", "Мають нагороду"),
     kind: "num",
-    sort: (code) => code.ok,
+    sort: share,
     render: (code) => (
       <span className="ratio-cell">
-        {num(code.ok)} / {num(code.failed)}
-        <Ratio ok={code.ok} failed={code.failed} />
+        {t(`${num(done(code))} of ${num(code.players)}`, `${num(done(code))} з ${num(code.players)}`)}
+        {code.failed > 0 && <span className="visually-hidden">{t(`, ${num(code.failed)} failed`, `, ${num(code.failed)} невдало`)}</span>}
+        <OutcomeBar ok={code.ok} already={code.already} failed={code.failed} />
       </span>
     ),
   },
+  {
+    key: "expires",
+    // Times on this page are on the visitor's clock; this one gets quoted in Discord.
+    header: t("Valid until (your time)", "Діє до (ваш час)"),
+    kind: "dim",
+    sort: (code) => code.expiresAt,
+    render: expiryText,
+  },
+  { key: "found", header: t("Found", "Знайдено"), narrow: "hide", sort: (code) => code.discoveredAt, render: (code) => <When iso={code.discoveredAt} /> },
+  { key: "players", header: t("Accounts", "Акаунтів"), kind: "num", narrow: "hide", sort: (code) => code.players, render: (code) => num(code.players) },
 ];
 
 export function CodesPage() {
@@ -68,12 +80,12 @@ export function CodesPage() {
             <p>
               {scope.kind === "server"
                 ? t(
-                    "The game's gift codes, which are the same for everyone, and how many of this server's players the bot redeemed them for.",
-                    "Подарункові коди гри, однакові для всіх, і скільком гравцям цього сервера бот їх активував.",
+                    "The game's gift codes, which are the same for everyone, and how many of this server's accounts have the reward from each.",
+                    "Подарункові коди гри, однакові для всіх, і скільки акаунтів цього сервера мають нагороду з кожного.",
                   )
                 : t(
-                    "Codes the bot found itself or got from members, and how many players it redeemed them for.",
-                    "Коди, які бот знайшов сам або отримав від учасників, і скільком гравцям він їх активував.",
+                    "Codes the bot found itself or got from members, and how many accounts have the reward from each.",
+                    "Коди, які бот знайшов сам або отримав від учасників, і скільки акаунтів мають нагороду з кожного.",
                   )}
             </p>
           </div>
@@ -91,7 +103,7 @@ export function CodesPage() {
             <option value="">{t("All states", "Усі стани")}</option>
             <option value="active">{t("Valid", "Дійсні")}</option>
             <option value="pending">{t("Redeeming now", "Активуються зараз")}</option>
-            <option value="expired">{t("Expired", "Минули")}</option>
+            <option value="expired">{t("Expired or no longer valid", "Минули або більше не діють")}</option>
           </select>
           <span className="spacer" />
           {data && <span className="count">{plural(rows.length, ["code", "codes"], ["код", "коди", "кодів"])}</span>}
@@ -110,7 +122,7 @@ export function CodesPage() {
             rowKey={(code) => code.code}
             selectedKey={id}
             initialSort={{ key: "found", descending: true }}
-            onOpen={(code) => navigate(`${page}/${encodeURIComponent(code.code)}`)}
+            rowHref={(code) => `${page}/${encodeURIComponent(code.code)}`}
           />
         )}
       </main>
@@ -126,7 +138,6 @@ function CodeDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
   const seesChannels = scope.role !== "member";
   const log = `${scope.base}/redemptions`;
   const code = data?.code.code === id ? data.code : undefined;
-  const total = code ? code.ok + code.failed : 0;
 
   return (
     <Drawer title={id} subtitle={t("Gift code", "Подарунковий код")} onClose={onClose}>
@@ -143,41 +154,50 @@ function CodeDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
             </dd>
             <dt>{t("State", "Стан")}</dt>
             <dd>
-              <CodeStatus code={code} />
+              <CodeStatus code={code} reason={data.rejectedReason} />
+              {isRejected(code) && (
+                <span className="sub">
+                  {data.rejectedReason
+                    ? t(`The game refuses it for everyone: ${errorLabel(data.rejectedReason)}.`, `Гра відхиляє його для всіх: ${errorLabel(data.rejectedReason)}.`)
+                    : t("The game refuses it for everyone.", "Гра відхиляє його для всіх.")}
+                </span>
+              )}
             </dd>
+            {/* On the visitor's clock, with its zone: a date from here gets quoted in Discord. */}
             <dt>{t("Found", "Знайдено")}</dt>
-            <dd>{dateTime(code.discoveredAt)}</dd>
+            <dd>{dateTimeZoned(code.discoveredAt)}</dd>
             <dt>{t("Valid until", "Діє до")}</dt>
-            <dd>{code.expiresAt ? dateTime(code.expiresAt) : t("no expiry", "без терміну")}</dd>
+            <dd>{code.expiresAt && !isRejected(code) ? dateTimeZoned(code.expiresAt) : expiryText(code)}</dd>
             <dt>{t("Auto-redeem", "Автоактивація")}</dt>
-            <dd>{code.completedAt ? t(`finished ${dateTime(code.completedAt)}`, `завершена ${dateTime(code.completedAt)}`) : code.status === "pending" ? t("still running", "ще триває") : t("finished", "завершена")}</dd>
+            <dd>
+              {code.status === "pending"
+                ? t("still running", "ще триває")
+                : isRejected(code)
+                  ? t("stopped: the code no longer works", "зупинена: код більше не діє")
+                  : code.completedAt
+                    ? t(`finished ${dateTime(code.completedAt)}`, `завершена ${dateTime(code.completedAt)}`)
+                    : t("finished", "завершена")}
+            </dd>
             <dt>{t("Result", "Результат")}</dt>
             <dd>
-              {t(`${num(code.ok)} successful of ${num(total)} attempts (${percent(code.ok, total)})`, `${num(code.ok)} успішних з ${num(total)} спроб (${percent(code.ok, total)})`)}
-              , {plural(code.players, ["player", "players"], ["гравець", "гравці", "гравців"])}.{" "}
-              <Link to={`${log}?code=${encodeURIComponent(code.code)}`}>{t("Full log", "Увесь журнал")}</Link>
+              <Result code={code} />
+              <span className="sub">
+                <Link to={`${log}?code=${encodeURIComponent(code.code)}`}>{t("Full log", "Увесь журнал")}</Link>
+                {" · "}
+                <Link to={`${log}?code=${encodeURIComponent(code.code)}&mine=1`}>{t("Your accounts", "Ваші акаунти")}</Link>
+              </span>
             </dd>
           </dl>
 
-          <h3>{t("Why it failed,", "Чому не вдалося,")} {num(code.failed)}</h3>
-          {data.errors.length === 0 ? (
-            <p className="count">{t("There were no failed attempts.", "Невдалих спроб не було.")}</p>
-          ) : (
-            <ul className="mini">
-              {data.errors.map((entry) => (
-                <li key={entry.errorCode ?? "none"}>
-                  <div className="line">
-                    <Link to={`${log}?code=${encodeURIComponent(code.code)}&result=failed${entry.errorCode ? `&error=${encodeURIComponent(entry.errorCode)}` : ""}`}>
-                      {errorNote(entry.errorCode) ?? (entry.errorCode ? t(`Error code ${entry.errorCode}`, `Код помилки ${entry.errorCode}`) : t("No error code", "Без коду помилки"))}
-                    </Link>
-                    <span className="right">
-                      {num(entry.count)}, {percent(entry.count, code.failed)}
-                    </span>
-                  </div>
-                  {entry.sample && <div className="detail">{entry.sample}</div>}
-                </li>
-              ))}
-            </ul>
+          {code.players > 0 && (
+            <>
+              <h3>{t(`Accounts without the reward (${num(code.failed)})`, `Акаунти без нагороди (${num(code.failed)})`)}</h3>
+              {code.failed === 0 ? (
+                <p className="empty-line">{t("Every account tried has the reward.", "Усі акаунти, для яких пробували код, мають нагороду.")}</p>
+              ) : (
+                <Reasons code={code.code} errors={data.errors} failed={code.failed} log={log} />
+              )}
+            </>
           )}
 
           {scope.kind === "server" && scope.role !== "member" && <Rerun
@@ -190,9 +210,9 @@ function CodeDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
 
           {seesChannels && (
             <>
-              <h3>{t("Announcements in Discord,", "Оголошення в Discord,")} {num(data.announcements.length)}</h3>
+              <h3>{t(`Posted in Discord (${num(data.announcements.length)})`, `Опубліковано в Discord (${num(data.announcements.length)})`)}</h3>
               {data.announcements.length === 0 ? (
-                <p className="count">
+                <p className="empty-line">
                   {scope.kind === "server"
                     ? t("The bot posted no announcement about this code in this server.", "На цьому сервері бот не публікував оголошень про цей код.")
                     : t("The bot posted no announcements about this code.", "Бот не публікував оголошень про цей код.")}
@@ -233,7 +253,63 @@ function CodeDrawer({ id, onClose, onChanged }: { id: string; onClose: () => voi
   );
 }
 
-const accounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
+/**
+ * A code's numbers in a sentence. Each account counts once, with the best outcome of its
+ * attempts; the attempts themselves (retries and re-runs) are said apart.
+ */
+function Result({ code }: { code: CodeRow }) {
+  if (code.players === 0) return <>{t("No account has been tried yet.", "Ще не пробували для жодного акаунта.")}</>;
+  const have = done(code);
+  return (
+    <>
+      {t(
+        `${num(have)} of ${accounts(code.players, true)} have the reward (${percent(have, code.players)}): ${num(code.ok)} redeemed by the bot, ${num(code.already)} already had it, ${num(code.failed)} failed.`,
+        `${num(have)} з ${accounts(code.players, true)} мають нагороду (${percent(have, code.players)}): ${num(code.ok)} активував бот, ${num(code.already)} вже мали, ${num(code.failed)} невдало.`,
+      )}
+      <span className="sub">
+        {t(
+          `${plural(code.attempts, ["attempt", "attempts"], ["спроба", "спроби", "спроб"])} in all, retries and re-runs included.`,
+          `Усього ${plural(code.attempts, ["attempt", "attempts"], ["спроба", "спроби", "спроб"])}, разом із повторами.`,
+        )}
+      </span>
+    </>
+  );
+}
+
+/**
+ * Why accounts did not get the code, grouped the way the bot groups the game's answers, the
+ * groups a person can act on first. Each reason opens the log at those accounts, whose names
+ * lead to their details (where a wrong Governor ID or kingdom is fixed).
+ */
+function Reasons({ code, errors, failed, log }: { code: string; errors: ErrorBreakdown[]; failed: number; log: string }) {
+  const groups = ERROR_GROUPS.map((group) => ({ ...group, entries: errors.filter((entry) => errorGroup(entry.errorCode) === group.group) })).filter((group) => group.entries.length > 0);
+  return (
+    <div>
+      {groups.map((group) => (
+        <div key={group.group} className="reason-group">
+          <p className="reason-head">
+            <strong>{group.label}</strong>
+            <span className="sub">{group.hint}</span>
+          </p>
+          <ul className="mini">
+            {group.entries.map((entry) => (
+              <li key={entry.errorCode ?? "none"}>
+                <div className="line">
+                  <Link to={`${log}?code=${encodeURIComponent(code)}&result=failed${entry.errorCode ? `&error=${encodeURIComponent(entry.errorCode)}` : ""}`}>{errorLabel(entry.errorCode)}</Link>
+                  <span className="right">
+                    {accounts(entry.count)}, {percent(entry.count, failed)}
+                  </span>
+                </div>
+                {entry.sample && <div className="detail">{entry.sample}</div>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** "5 minutes" after "about": in Ukrainian that takes the genitive. */
 const about = (minutes: number): string => plural(minutes, ["minute", "minutes"], ["хвилини", "хвилин", "хвилин"]);
 /** "6 Dec 2026, 14:32 (in 40 minutes)". */
@@ -349,13 +425,15 @@ function Rerun({ code, onChanged }: { code: string; onChanged: () => void }) {
             <dd>{data.lastRerunAt ? moment(data.lastRerunAt) : <span className="dim">{t("never", "ніколи")}</span>}</dd>
             <dt>{t("Next run", "Наступний запуск")}</dt>
             <dd>
-              {data.nextRerunAt
-                ? t(`possible from ${moment(data.nextRerunAt)}`, `можливий з ${moment(data.nextRerunAt)}`)
-                : redeeming
-                  ? t("after the bot finishes redeeming this code", "після того, як бот завершить активацію цього коду")
-                  : data.canRerun
-                    ? t("possible now", "можливий зараз")
-                    : t("not possible now", "зараз неможливий")}
+              {data.status === "rejected"
+                ? t("not possible: the game no longer accepts this code", "неможливий: гра більше не приймає цей код")
+                : data.nextRerunAt
+                  ? t(`possible from ${moment(data.nextRerunAt)}`, `можливий з ${moment(data.nextRerunAt)}`)
+                  : redeeming
+                    ? t("after the bot finishes redeeming this code", "після того, як бот завершить активацію цього коду")
+                    : data.canRerun
+                      ? t("possible now", "можливий зараз")
+                      : t("not possible now", "зараз неможливий")}
               {redeeming && <span className="sub">{t("The bot is redeeming this code right now.", "Бот саме зараз активує цей код.")}</span>}
             </dd>
           </dl>

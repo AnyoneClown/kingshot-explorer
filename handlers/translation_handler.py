@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from handlers.chat_actions import send_chat_posts
+from handlers.i18n import is_ukrainian, tr
 from handlers.ui import EmbedColors, build_status_embed
 from services.chat_images import ChatImageLoader, MediaRef
 from services.chat_tools import ChatOutbox, ToolContext
@@ -199,7 +200,7 @@ class TranslationHandler:
     async def _reply_blocked(self, ctx) -> None:
         await ctx.reply(
             embed=build_status_embed(
-                title="Translation Blocked",
+                title="Translation blocked",
                 description="You are currently blocked from using translation commands.",
                 color=EmbedColors.ERROR,
             )
@@ -219,18 +220,27 @@ class TranslationHandler:
         return content
 
     @staticmethod
-    def _unavailable_embed() -> discord.Embed:
+    def _unavailable_embed(locale=None) -> discord.Embed:
         return build_status_embed(
-            title="Translation Unavailable",
-            description="The translation service is unavailable right now. Try again in a moment.",
+            title=tr(locale, "Translation unavailable", "Переклад недоступний"),
+            description=tr(
+                locale,
+                "The translation service is unavailable right now. Try again in a moment.",
+                "Служба перекладу зараз недоступна. Спробуйте ще раз за хвилину.",
+            ),
             color=EmbedColors.ERROR,
         )
 
     @staticmethod
-    def _nothing_to_translate_embed() -> discord.Embed:
+    def _nothing_to_translate_embed(locale=None, *, replied: bool = True) -> discord.Embed:
         return build_status_embed(
-            title="Nothing to Translate",
-            description="The replied-to message only contains emoji, mentions, links or numbers.",
+            title=tr(locale, "Nothing to translate", "Нічого перекладати"),
+            description=tr(
+                locale,
+                ("The replied-to message" if replied else "This message")
+                + " only contains emoji, mentions, links or numbers.",
+                "Це повідомлення містить лише емодзі, згадки, посилання або числа.",
+            ),
             color=EmbedColors.WARNING,
         )
 
@@ -241,7 +251,7 @@ class TranslationHandler:
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             await ctx.reply(
                 embed=build_status_embed(
-                    title="Message Unavailable",
+                    title="Message unavailable",
                     description="I couldn't read the replied-to message. It may have been deleted.",
                     color=EmbedColors.WARNING,
                 )
@@ -252,7 +262,7 @@ class TranslationHandler:
         if not text_to_translate:
             await ctx.reply(
                 embed=build_status_embed(
-                    title="Empty Message",
+                    title="Empty message",
                     description="The replied-to message does not contain text to translate.",
                     color=EmbedColors.WARNING,
                 )
@@ -268,30 +278,41 @@ class TranslationHandler:
     async def _handle_translate_message_menu(self, interaction: discord.Interaction, message: discord.Message):
         """Translate one message into the caller's Discord language, visible only to them."""
         language = language_for_locale(getattr(interaction, "locale", None))
+        # The frame is in the reader's language too: Ukrainian for a Ukrainian client (the
+        # translation then is Ukrainian as well), English for every other one.
+        ukrainian = is_ukrainian(interaction)
         text = self._message_text(message)
         if not text.strip() or not has_translatable_text(text):
-            await interaction.response.send_message(embed=self._nothing_to_translate_embed(), ephemeral=True)
+            await interaction.response.send_message(
+                embed=self._nothing_to_translate_embed(interaction, replied=False), ephemeral=True
+            )
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             result = await self._translation_service.translate_to_language(text, language)
         except TranslationUnavailableError:
-            await interaction.followup.send(embed=self._unavailable_embed(), ephemeral=True)
+            await interaction.followup.send(embed=self._unavailable_embed(interaction), ephemeral=True)
             return
         except Exception as e:
             logger.error(f"Error in the Translate message command: {e}", exc_info=True)
-            await interaction.followup.send(embed=self._unavailable_embed(), ephemeral=True)
+            await interaction.followup.send(embed=self._unavailable_embed(interaction), ephemeral=True)
             return
 
         translated_text = (result or {}).get("text")
         if not translated_text:
-            await interaction.followup.send(embed=self._nothing_to_translate_embed(), ephemeral=True)
+            await interaction.followup.send(
+                embed=self._nothing_to_translate_embed(interaction, replied=False), ephemeral=True
+            )
             return
         if self._same_text(translated_text, text):
             await interaction.followup.send(
                 embed=build_status_embed(
-                    title=f"Already {language}",
-                    description=f"This message already appears to be in {language}.",
+                    title="Уже українською" if ukrainian else f"Already {language}",
+                    description=(
+                        "Це повідомлення вже українською."
+                        if ukrainian
+                        else f"This message already appears to be in {language}."
+                    ),
                     color=EmbedColors.SUCCESS,
                 ),
                 ephemeral=True,
@@ -299,17 +320,20 @@ class TranslationHandler:
             return
 
         author_name = getattr(getattr(message, "author", None), "display_name", None)
+        by_author = tr(interaction, f"Message by {author_name} · ", f"Повідомлення від {author_name} · ")
         embed = build_status_embed(
-            title=f"Translated to {language}",
+            title="Переклад українською" if ukrainian else f"Translated to {language}",
             description=self._quote_for_embed(translated_text),
             color=EmbedColors.INFO,
-            footer=(f"Message by {author_name} · " if author_name else "") + "Only you can see this",
+            footer=(by_author if author_name else "") + tr(interaction, "Only you can see this", "Це бачите лише ви"),
         )
         extras = {}
         jump_url = getattr(message, "jump_url", None)
         if jump_url:
             view = discord.ui.View()
-            view.add_item(discord.ui.Button(label="Original message", url=jump_url))
+            view.add_item(
+                discord.ui.Button(label=tr(interaction, "Original message", "Оригінал повідомлення"), url=jump_url)
+            )
             extras["view"] = view
         await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=NO_MENTIONS, **extras)
         await self._track_translation(
@@ -332,7 +356,7 @@ class TranslationHandler:
         if not ctx.message.reference:
             await ctx.reply(
                 embed=build_status_embed(
-                    title="Reply Required",
+                    title="Reply required",
                     description="Reply to a message first, then use this command. Example: `!t spanish`.",
                     color=EmbedColors.WARNING,
                 )
@@ -350,7 +374,7 @@ class TranslationHandler:
             except UnknownLanguageError:
                 await ctx.reply(
                     embed=build_status_embed(
-                        title="Unknown Language",
+                        title="Unknown language",
                         description=(
                             f"I don't recognise `{truncate_cleanly(target_language, 40)}` as a language. "
                             "Try a common language name like `Spanish`, `French`, or `English`."
@@ -402,7 +426,7 @@ class TranslationHandler:
         if not ctx.message.reference:
             await ctx.reply(
                 embed=build_status_embed(
-                    title="Reply Required",
+                    title="Reply required",
                     description="Reply to a message first, then use `!en`.",
                     color=EmbedColors.WARNING,
                 )
@@ -467,7 +491,7 @@ class TranslationHandler:
             prefix = getattr(ctx, "clean_prefix", None) or "!"
             await ctx.reply(
                 embed=build_status_embed(
-                    title="Language Required",
+                    title="Language required",
                     description=f"Reply to a message with `{prefix}t <language>`, for example `{prefix}t spanish`.",
                     color=EmbedColors.WARNING,
                 )
@@ -476,7 +500,7 @@ class TranslationHandler:
             logger.error("Unhandled error in command", exc_info=(type(error), error, error.__traceback__))
             await ctx.reply(
                 embed=build_status_embed(
-                    title="Command Failed",
+                    title="Command failed",
                     description="An unexpected error occurred while processing the command.",
                     color=EmbedColors.ERROR,
                 )

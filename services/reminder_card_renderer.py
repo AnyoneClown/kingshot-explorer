@@ -134,7 +134,7 @@ def _week(card: Card, top: float, rows: Sequence[ReminderRow], selected: int, no
     end = start + timedelta(days=WEEK_DAYS)
     left, width = PADDING, CARD_WIDTH - PADDING * 2
     day_width = width / WEEK_DAYS
-    label_font = get_font(8.5, 400)
+    label_font = get_font(10, 400)
     track_y = top + 30
     card.bar(left, track_y - 1.5, width, 3, TRACK)
     for offset in range(WEEK_DAYS):
@@ -146,7 +146,7 @@ def _week(card: Card, top: float, rows: Sequence[ReminderRow], selected: int, no
             x + day_width / 2,
             top + 12,
             "Today" if offset == 0 else f"{day:%a} {day.day}",
-            get_font(8.5, 600) if offset == 0 else label_font,
+            get_font(10, 600) if offset == 0 else label_font,
             TEXT if offset == 0 else MUTED,
             anchor="mm",
         )

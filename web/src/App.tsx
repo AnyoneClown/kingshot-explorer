@@ -2,14 +2,16 @@ import { type ComponentType, Fragment, type ReactNode, Suspense, lazy, useEffect
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 
 import type { Me } from "./types";
-import { access, session, useApi } from "./api";
+import { access, session, signOut, useApi } from "./api";
 import { t } from "./i18n";
 import { Empty, Failure, Loading } from "./components/bits";
 import { useToast } from "./components/ui";
+import { JobsProvider } from "./jobs";
 import { Shell } from "./components/Shell";
 import { SignIn } from "./components/SignIn";
 import { MeContext, ScopeContext, homeServer, ownerLastServer, rememberScope, scopeFor, serverLabel, useMe, useScope } from "./me";
 import { LegalLinks } from "./components/LegalLinks";
+import { usePageTitle } from "./pageTitle";
 import { OverviewPage } from "./pages/Overview";
 import { ServerOverviewPage } from "./pages/ServerOverview";
 
@@ -91,7 +93,7 @@ function Site() {
     if (signedIn) fetchPagesAhead(manages);
   }, [signedIn, manages]);
 
-  if (signedOut) return <SignIn />;
+  if (signedOut) return <SignIn expired={session.expired()} />;
   if (!me.data || !scope) {
     return <main className="page">{me.error ? <Failure message={me.error} retry={me.reload} /> : <Loading />}</main>;
   }
@@ -105,6 +107,8 @@ function Site() {
   return (
     <MeContext.Provider value={me.data}>
       <ScopeContext.Provider value={scope}>
+        {/* Under the frame's pages, so a job keeps being followed when its page is left. */}
+        <JobsProvider>
         <Shell>
           {/* Another server, or another role in it: the pages start again with what is allowed now. */}
           <Fragment key={`${scope.kind}:${scope.server?.id ?? ""}:${scope.role ?? ""}`}>
@@ -127,6 +131,7 @@ function Site() {
           </Fragment>
           <LegalLinks />
         </Shell>
+        </JobsProvider>
       </ScopeContext.Provider>
     </MeContext.Provider>
   );
@@ -219,10 +224,22 @@ function ToMyServer() {
   return me.publicSignup.open || me.publicSignup.owned > 0 ? <Navigate to="/me/players" replace /> : <NoServer />;
 }
 
+/** An address no page answers: an old link, or one typed by hand. */
 function NoSuchPage() {
+  const scope = useScope();
+  usePageTitle(t("No such page", "Такої сторінки немає"));
   return (
     <main className="page">
-      <Empty title={t("There is no such page", "Такої сторінки немає")}>{t("Pick a section in the menu.", "Оберіть розділ у меню.")}</Empty>
+      <Empty
+        title={t("There is no such page", "Такої сторінки немає")}
+        actions={
+          <Link className="button primary" to={scope.base || "/"}>
+            {t("Open the overview", "Відкрити огляд")}
+          </Link>
+        }
+      >
+        {t("The link may be old or typed with a mistake. Open the overview, or pick a section in the menu.", "Можливо, посилання застаріле або в ньому помилка. Відкрийте огляд або оберіть розділ у меню.")}
+      </Empty>
     </main>
   );
 }
@@ -276,31 +293,50 @@ function NoServer() {
   );
 }
 
-/** The address names a server this visitor can't open. Nothing is asked of the API for it. */
+/**
+ * The address names a server this visitor can't open. Nothing is asked of the API for it.
+ * The page names the Discord account signed in: a link opened with a second account is the
+ * usual cause, and the menu has nothing to offer here.
+ */
 function NotInServer() {
   const me = useMe();
+  const ownAccounts = me.publicSignup.open || me.publicSignup.owned > 0;
+  usePageTitle(t("Server not open to you", "Сервер вам не відкрито"));
   return (
     <main className="page">
       <Empty
         title={t("You can't open this server", "Цей сервер вам не відкрито")}
         actions={
-          me.servers.length > 0 ? (
-            me.servers.slice(0, 6).map((server) => (
-              <Link key={server.id} className="button" to={`/s/${server.id}`}>
-                {serverLabel(server)}
+          <>
+            {me.servers.length > 0 ? (
+              me.servers.slice(0, 6).map((server) => (
+                <Link key={server.id} className="button" to={`/s/${server.id}`}>
+                  {serverLabel(server)}
+                </Link>
+              ))
+            ) : (
+              <Link className="button" to="/">
+                {t("To the first page", "На першу сторінку")}
               </Link>
-            ))
-          ) : (
-            <Link className="button" to="/">
-              {t("To the first page", "На першу сторінку")}
-            </Link>
-          )
+            )}
+            {ownAccounts && (
+              <Link className="button" to="/me/players">
+                {t("My accounts", "Мої акаунти")}
+              </Link>
+            )}
+            <button type="button" className="button" onClick={() => void signOut()}>
+              {t("Sign in with another Discord account", "Увійти іншим Discord-акаунтом")}
+            </button>
+          </>
         }
       >
-        {t(
-          "The link leads to a Discord server you are not in, or one the bot has left. If you joined it just now, the bot notices within a few minutes: reload the page then.",
-          "Посилання веде на Discord-сервер, де вас немає або звідки бот пішов. Якщо ви щойно приєдналися, бот помітить це за кілька хвилин: тоді оновіть сторінку.",
-        )}
+        <p>
+          {t(
+            "The link leads to a Discord server you are not in, or one the bot has left. If you joined it just now, the bot notices within a few minutes: reload the page then.",
+            "Посилання веде на Discord-сервер, де вас немає або звідки бот пішов. Якщо ви щойно приєдналися, бот помітить це за кілька хвилин: тоді оновіть сторінку.",
+          )}
+        </p>
+        <p>{t(`You are signed in as ${me.name}.`, `Ви увійшли як ${me.name}.`)}</p>
       </Empty>
     </main>
   );

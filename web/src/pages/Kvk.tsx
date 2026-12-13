@@ -1,15 +1,15 @@
 // KvK (Kingdom vs Kingdom) for the server's kingdom: the latest match first (who won, and the
 // preparation day by day), then its record over every KvK, then a side-by-side comparison with
 // another kingdom, as /kvk shows them in Discord. Read-only, for every member.
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
-import type { GameData, KvkBoardEntry, KvkComparison, KvkDetails, KvkMatch, KvkPrepDay, KvkRecord } from "../types";
-import { Empty, Failure, Loading, Tag } from "../components/bits";
+import type { KvkBoardEntry, KvkComparison, KvkDetails, KvkMatch, KvkPrepDay, KvkRecord } from "../types";
+import { Failure, Loading, Tag } from "../components/bits";
 import { type Column, Table } from "../components/Table";
 import { Button } from "../components/ui";
-import { compact, num, onClock, plural, relative } from "../format";
-import { GameStatus, NoKingdom, useGameData } from "../game";
+import { compact, num, onClock, plural, relative, yourTime, zoneLabel } from "../format";
+import { GameStatus, GameUnavailable, type GameProblemWords, NoKingdom, useGameData } from "../game";
 import { LOCALE, t } from "../i18n";
 import { useScope } from "../me";
 import "./kvk.css";
@@ -41,7 +41,7 @@ function historyColumns(rows: KvkMatch[]): Column<KvkMatch>[] {
   return [
     {
       key: "date",
-      header: t("Date", "Дата"),
+      header: t("Battle day", "День битви"),
       sort: (match) => match.date ?? null,
       render: (match) => (match.date ? gameDay(match.date) : t("unknown", "невідомо")),
     },
@@ -81,12 +81,29 @@ function historyColumns(rows: KvkMatch[]): Column<KvkMatch>[] {
   ];
 }
 
+// The KvK record's words for `GameUnavailable`; the rest are the bot's and read the same everywhere.
+const RECORD_WORDS: GameProblemWords = {
+  not_tracked: [t("No KvK record yet", "Ще немає даних про KvK"), t("kingshot.net does not follow this kingdom yet. It usually starts a few weeks after a kingdom opens.", "kingshot.net ще не стежить за цим королівством. Зазвичай це починається за кілька тижнів після його відкриття.")],
+  unavailable: [t("KvK couldn't be loaded", "Не вдалося завантажити KvK"), t("The game's data service didn't answer. Try again in a minute.", "Сервіс даних гри не відповів. Спробуйте ще раз за хвилину.")],
+};
+
+const COMPARE_WORDS: GameProblemWords = {
+  not_tracked: [t("No KvK record for that kingdom", "Немає даних про KvK цього королівства"), t("kingshot.net does not follow that kingdom yet, so there is nothing to compare.", "kingshot.net ще не стежить за тим королівством, тож порівнювати нічого.")],
+  unavailable: [t("The comparison couldn't be loaded", "Не вдалося завантажити порівняння"), t("The game's data service didn't answer. Try again in a minute.", "Сервіс даних гри не відповів. Спробуйте ще раз за хвилину.")],
+};
+
 export function KvkPage() {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
   const vs = params.get("vs");
   const record = useGameData<KvkRecord>(`${scope.api}/kvk`);
   const data = record.data;
+  // The kingdom to compare with first: this KvK's opponent while it runs, else the last one met.
+  const details = data?.data?.details ?? null;
+  // A KvK whose dates are not all known is shown as the last one, so it is no running one here either.
+  const phase = details ? phaseOf(details, Date.now()) : "unknown";
+  const current = details?.opponent != null && phase !== "ended" && phase !== "unknown" ? details.opponent : null;
+  const suggestion = current ?? details?.opponent ?? data?.data?.history[0]?.opponent ?? null;
 
   return (
     <main className="page kvk-page">
@@ -112,13 +129,13 @@ export function KvkPage() {
       ) : (
         <>
           {data.data || (data.refreshing && !record.waitedTooLong) ? (
-            <GameStatus data={data} waitedTooLong={record.waitedTooLong} retry={record.reload} />
+            <GameStatus data={data} waitedTooLong={record.waitedTooLong} retry={record.reload} loading={record.loading} />
           ) : null}
           {!data.data ? (
             data.refreshing && !record.waitedTooLong ? (
               <Loading lines={8} />
             ) : (
-              <Unavailable data={data} waitedTooLong={record.waitedTooLong} retry={record.reload} />
+              <GameUnavailable data={data} waitedTooLong={record.waitedTooLong} retry={record.reload} loading={record.loading} words={RECORD_WORDS} />
             )
           ) : (
             <Latest record={data.data} kingdom={data.kingdom} timeZone={data.timeZone} />
@@ -128,7 +145,8 @@ export function KvkPage() {
             {data.data && <Record record={data.data} />}
             <Compare
               kingdom={data.kingdom}
-              suggestion={data.data?.details?.opponent ?? data.data?.history[0]?.opponent ?? null}
+              suggestion={suggestion}
+              suggestionRunning={current != null}
               opponent={vs}
               onPick={(opponent) => setParams(opponent ? { vs: opponent } : {}, { replace: true })}
             />
@@ -136,29 +154,6 @@ export function KvkPage() {
         </>
       )}
     </main>
-  );
-}
-
-/** No copy and none on its way: one sentence on why, and one way on. */
-function Unavailable({ data, waitedTooLong, retry }: { data: GameData<unknown>; waitedTooLong: boolean; retry: () => void }) {
-  const [title, text] = waitedTooLong
-    ? [t("The bot hasn't answered", "Бот не відповів"), t("It may be restarting. Try again in a minute.", "Можливо, він перезапускається. Спробуйте ще раз за хвилину.")]
-    : data.error === "busy"
-      ? [t("The bot is busy", "Бот зайнятий"), t("It is still working on your other requests. Try again once they are done.", "Він ще виконує інші ваші запити. Спробуйте ще раз, коли вони завершаться.")]
-      : data.error === "not_tracked"
-        ? [t("No KvK record yet", "Ще немає даних про KvK"), t("kingshot.net does not follow this kingdom yet. It usually starts a few weeks after a kingdom opens.", "kingshot.net ще не стежить за цим королівством. Зазвичай це починається за кілька тижнів після його відкриття.")]
-        : [t("KvK couldn't be loaded", "Не вдалося завантажити KvK"), t("The game's data service didn't answer. Try again in a minute.", "Сервіс даних гри не відповів. Спробуйте ще раз за хвилину.")];
-  return (
-    <Empty
-      title={title}
-      actions={
-        <button type="button" className="button" onClick={retry}>
-          {t("Try again", "Спробувати ще раз")}
-        </button>
-      }
-    >
-      {text}
-    </Empty>
   );
 }
 
@@ -219,7 +214,7 @@ interface Verdict {
 }
 
 function castleVerdict(winner: number | null | undefined, kingdom: number, note?: string | null): Verdict {
-  if (winner == null) return { word: t("Pending", "Невідомо"), tone: "quiet", sub: t("castle battle result", "результат битви за замок") };
+  if (winner == null) return { word: t("Not decided yet", "Ще не визначено"), tone: "quiet", sub: t("castle battle result", "результат битви за замок") };
   return winner === kingdom
     ? { word: t("Won", "Перемога"), tone: "good", sub: note ?? t("the castle battle", "у битві за замок") }
     : { word: t("Lost", "Поразка"), tone: "bad", sub: note ?? t("the castle battle", "у битві за замок") };
@@ -304,8 +299,9 @@ function LatestKvk({ details, kingdom, phase, now, timeZone }: { details: KvkDet
 
   const heading =
     phase === "matchmaking" ? t("Next KvK", "Наступний KvK") : phase === "ended" || phase === "unknown" ? t("Last KvK", "Останній KvK") : t("This KvK", "Цей KvK");
-  // On the server's clock, as the calendar and the bot's pings give times.
-  const clock = (iso: string) => onClock(iso, timeZone);
+  // On the server's clock, as the calendar and the bot's pings give times, with the clock
+  // named, and the visitor's own time beside it when theirs reads differently.
+  const clock = (iso: string) => [onClock(iso, timeZone), zoneLabel(timeZone, iso), yourTime(iso, timeZone)].filter(Boolean).join(" ");
   const battle = details.battleAt ? clock(details.battleAt) : null;
   const when =
     phase === "matchmaking"
@@ -498,12 +494,84 @@ function streakText(streak: string): string | null {
     : t(`${plural(count, ["loss", "losses"], ["поразка", "поразки", "поразок"])} in a row.`, `${plural(count, ["loss", "losses"], ["поразка", "поразки", "поразок"])} поспіль.`);
 }
 
+/** A castle battle in words: "13 Dec 2025, against #795: won". */
+function battleLabel(match: KvkMatch): string {
+  const word = match.castle === "win" ? t("won", "перемога") : match.castle === "loss" ? t("lost", "поразка") : t("not decided", "не визначено");
+  return `${match.date ? gameDay(match.date) : "?"}, ${t("against", "проти")} #${match.opponent ?? "?"}: ${word}`;
+}
+
+/**
+ * The castle battles as a row of marks, oldest first. Each mark is a button: a tap (or a
+ * hover, or the keyboard) shows which battle it was in a line under the row, so a phone gets
+ * it too. The newest is shown until another is picked.
+ *
+ * The row is one stop for Tab, whatever the number of KvKs: the arrow keys, Home and End move
+ * between the marks. A focused mark already reads out its battle, so the line under the row
+ * is not a live region (it would say each battle twice).
+ */
+function FormMarks({ matches, streak }: { matches: KvkMatch[]; streak: string | null }) {
+  const [picked, setPicked] = useState<number | null>(null);
+  const [hovered, setHovered] = useState<number | null>(null);
+  const marks = useRef<(HTMLButtonElement | null)[]>([]);
+  const current = picked != null && picked < matches.length ? picked : matches.length - 1;
+  const shown = hovered != null && hovered < matches.length ? hovered : current;
+  const pick = (index: number) => {
+    setHovered(null);
+    setPicked(index);
+  };
+  const move = (event: KeyboardEvent<HTMLOListElement>) => {
+    const last = matches.length - 1;
+    const to =
+      event.key === "ArrowRight" || event.key === "ArrowDown"
+        ? Math.min(current + 1, last)
+        : event.key === "ArrowLeft" || event.key === "ArrowUp"
+          ? Math.max(current - 1, 0)
+          : event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? last
+              : null;
+    if (to === null) return;
+    event.preventDefault();
+    // A key wins over a pointer left resting on the row, so the line names the focused battle.
+    setHovered(null);
+    setPicked(to);
+    marks.current[to]?.focus();
+  };
+  return (
+    <div className="kvk-form">
+      <span className="kvk-form-label">{t("Castle battles, oldest to newest", "Битви за замок, від найдавнішої")}</span>
+      <ol className="kvk-form-marks" onKeyDown={move} onMouseLeave={() => setHovered(null)}>
+        {matches.map((match, index) => (
+          <li key={`${match.season}-${match.date}-${index}`}>
+            <button
+              ref={(node) => {
+                marks.current[index] = node;
+              }}
+              type="button"
+              className={index === shown ? `${match.castle} shown` : match.castle}
+              aria-current={index === current ? "true" : undefined}
+              aria-label={battleLabel(match)}
+              tabIndex={index === current ? 0 : -1}
+              onClick={() => pick(index)}
+              onMouseEnter={() => setHovered(index)}
+              onFocus={() => pick(index)}
+            />
+          </li>
+        ))}
+      </ol>
+      {streak && <span className="kvk-streak">{streak}</span>}
+      {matches[shown] && <p className="kvk-form-detail">{battleLabel(matches[shown])}</p>}
+    </div>
+  );
+}
+
 function Record({ record }: { record: KvkRecord }) {
   if (record.matchCount === 0) {
     return (
       <section className="section kvk-record">
         <h2>{t("Every KvK", "Усі KvK")}</h2>
-        <p className="count">{t("kingshot.net has no KvK of this kingdom yet.", "kingshot.net ще не має жодного KvK цього королівства.")}</p>
+        <p className="empty-line">{t("kingshot.net has no KvK of this kingdom yet.", "kingshot.net ще не має жодного KvK цього королівства.")}</p>
       </section>
     );
   }
@@ -534,21 +602,7 @@ function Record({ record }: { record: KvkRecord }) {
             : num(record.matchCount)}
         </span>
       </div>
-      <div className="kvk-form">
-        <span className="kvk-form-label">{t("Castle battles, oldest to newest", "Битви за замок, від найдавнішої")}</span>
-        <ol className="kvk-form-marks">
-          {oldestFirst.map((match, index) => {
-            const word = match.castle === "win" ? t("won", "перемога") : match.castle === "loss" ? t("lost", "поразка") : t("not decided", "не визначено");
-            const label = `${match.date ? gameDay(match.date) : "?"}, ${t("against", "проти")} #${match.opponent ?? "?"}: ${word}`;
-            return (
-              <li key={`${match.season}-${match.date}-${index}`} className={match.castle} title={label}>
-                <span className="visually-hidden">{label}</span>
-              </li>
-            );
-          })}
-        </ol>
-        {streak && <span className="kvk-streak">{streak}</span>}
-      </div>
+      <FormMarks matches={oldestFirst} streak={streak} />
       <dl className="kvk-stats">
         {stat(t("Castle battles won", "Виграні битви за замок"), record.wins, decided, decided ? pct(record.winRate) : null)}
         {stat(t("Preparations won", "Виграні підготовки"), record.prepWins, prepDecided, prepDecided ? pct(record.prepWinRate) : null)}
@@ -568,23 +622,61 @@ function Record({ record }: { record: KvkRecord }) {
   );
 }
 
-const METRICS: { key: keyof KvkRecord; label: string; hint?: string; format: (value: number) => string }[] = [
-  { key: "winRate", label: t("Castle battle win rate", "Частка виграних битв за замок"), format: pct },
-  { key: "wins", label: t("Castle battles won", "Виграні битви за замок"), format: num },
-  { key: "losses", label: t("Castle battles lost", "Програні битви за замок"), hint: t("fewer is better", "менше — краще"), format: num },
-  { key: "prepWinRate", label: t("Preparation win rate", "Частка виграних підготовок"), format: pct },
-  { key: "castleCaptures", label: t("Castles taken", "Захоплені замки"), format: num },
-  { key: "defensesHeld", label: t("Castles held", "Утримані замки"), format: num },
+/**
+ * The comparison's rows: each category the bot scores (services/kvk_service.py
+ * compare_kingdoms), in the order of its card, so the marked rows add up to the score above
+ * them. A rate is shown only for a kingdom with a decided battle; head-to-head wins come from
+ * their meetings.
+ */
+interface Metric {
+  key: string;
+  label: string;
+  hint?: string;
+  value: (comparison: KvkComparison, side: "a" | "b") => number | null;
+  format: (value: number) => string;
+}
+
+const field =
+  (key: keyof KvkRecord) =>
+  (comparison: KvkComparison, side: "a" | "b"): number | null => {
+    const value = Number((side === "a" ? comparison.kingdomA : comparison.kingdomB)[key]);
+    return Number.isFinite(value) ? value : null;
+  };
+
+const rate =
+  (key: "winRate" | "prepWinRate", wins: "wins" | "prepWins", losses: "losses" | "prepLosses") =>
+  (comparison: KvkComparison, side: "a" | "b"): number | null => {
+    const record = side === "a" ? comparison.kingdomA : comparison.kingdomB;
+    return record[wins] + record[losses] > 0 ? record[key] : null;
+  };
+
+const METRICS: Metric[] = [
+  { key: "winRate", label: t("Castle battle win rate", "Частка виграних битв за замок"), value: rate("winRate", "wins", "losses"), format: pct },
+  { key: "wins", label: t("Castle battles won", "Виграні битви за замок"), value: field("wins"), format: num },
+  { key: "losses", label: t("Castle battles lost", "Програні битви за замок"), hint: t("fewer is better", "менше — краще"), value: field("losses"), format: num },
+  { key: "prepWinRate", label: t("Preparation win rate", "Частка виграних підготовок"), value: rate("prepWinRate", "prepWins", "prepLosses"), format: pct },
+  { key: "prepWins", label: t("Preparations won", "Виграні підготовки"), value: field("prepWins"), format: num },
+  { key: "castleCaptures", label: t("Castles taken", "Захоплені замки"), value: field("castleCaptures"), format: num },
+  { key: "defensesHeld", label: t("Castles held", "Утримані замки"), value: field("defensesHeld"), format: num },
+  {
+    key: "headToHeadWins",
+    label: t("Wins against each other", "Перемоги одне над одним"),
+    value: (comparison, side) => (comparison.headToHead.available ? (side === "a" ? comparison.headToHead.winsA : comparison.headToHead.winsB) : null),
+    format: num,
+  },
 ];
 
 function Compare({
   kingdom,
   suggestion,
+  suggestionRunning,
   opponent,
   onPick,
 }: {
   kingdom: number;
   suggestion: number | null;
+  /** Whether the suggestion is the opponent of the KvK under way (else the last one met). */
+  suggestionRunning: boolean;
   opponent: string | null;
   onPick: (opponent: string | null) => void;
 }) {
@@ -634,9 +726,34 @@ function Compare({
         <p className="kvk-note bad">{t("That is this server's own kingdom. Enter another one.", "Це королівство самого сервера. Введіть інше.")}</p>
       ) : !opponent ? (
         <p className="kvk-note">
-          {t(
-            "Enter the kingdom you meet next, or any other, to see both records side by side and every time they met.",
-            "Введіть королівство наступного суперника чи будь-яке інше, щоб побачити обидва підсумки поруч і всі їхні зустрічі.",
+          {suggestion && suggestion !== kingdom ? (
+            <>
+              {t("Compare with ", "Порівняйте з ")}
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => {
+                  setTyped(String(suggestion));
+                  onPick(String(suggestion));
+                }}
+              >
+                #{suggestion}
+              </button>
+              {suggestionRunning
+                ? t(
+                    ", this KvK's opponent, or enter any other kingdom to see both records side by side and every time they met.",
+                    ", суперником цього KvK, або введіть будь-яке інше королівство, щоб побачити обидва підсумки поруч і всі їхні зустрічі.",
+                  )
+                : t(
+                    ", the last opponent, or enter any other kingdom to see both records side by side and every time they met.",
+                    ", останнім суперником, або введіть будь-яке інше королівство, щоб побачити обидва підсумки поруч і всі їхні зустрічі.",
+                  )}
+            </>
+          ) : (
+            t(
+              "Enter the kingdom you meet next, or any other, to see both records side by side and every time they met.",
+              "Введіть королівство наступного суперника чи будь-яке інше, щоб побачити обидва підсумки поруч і всі їхні зустрічі.",
+            )
           )}
         </p>
       ) : comparison.error && !data ? (
@@ -646,13 +763,13 @@ function Compare({
       ) : (
         <>
           {data.data || (data.refreshing && !comparison.waitedTooLong) ? (
-            <GameStatus data={data} waitedTooLong={comparison.waitedTooLong} retry={comparison.reload} />
+            <GameStatus data={data} waitedTooLong={comparison.waitedTooLong} retry={comparison.reload} loading={comparison.loading} />
           ) : null}
           {!data.data ? (
             data.refreshing && !comparison.waitedTooLong ? (
               <Loading lines={5} />
             ) : (
-              <Unavailable data={data} waitedTooLong={comparison.waitedTooLong} retry={comparison.reload} />
+              <GameUnavailable data={data} waitedTooLong={comparison.waitedTooLong} retry={comparison.reload} loading={comparison.loading} words={COMPARE_WORDS} />
             )
           ) : (
             <Comparison comparison={data.data} />
@@ -668,12 +785,15 @@ function Comparison({ comparison }: { comparison: KvkComparison }) {
   const b = comparison.kingdomB;
   const score = (kingdom: number) => comparison.score[String(kingdom)] ?? 0;
   const head = comparison.headToHead;
-  const cell = (side: KvkRecord, metric: (typeof METRICS)[number]) => {
-    const leads = comparison.advantages[metric.key] === side.kingdom;
+  // Scored by the bot; a tie counts for neither, so the two scores may add up to less.
+  const categories = Object.keys(comparison.advantages).length;
+  const cell = (side: "a" | "b", metric: Metric) => {
+    const leads = comparison.advantages[metric.key] === (side === "a" ? a : b).kingdom;
+    const value = metric.value(comparison, side);
     return (
       <td className={leads ? "num lead" : "num"}>
         {leads && <span className="visually-hidden">{t("better: ", "краще: ")}</span>}
-        {metric.format(Number(side[metric.key]) || 0)}
+        {value == null ? <span className="dim">–</span> : metric.format(value)}
       </td>
     );
   };
@@ -686,7 +806,12 @@ function Comparison({ comparison }: { comparison: KvkComparison }) {
         </strong>
         <span>#{b.kingdom}</span>
       </p>
-      <p className="kvk-note">{t(`Categories where each kingdom is ahead, out of ${METRICS.length}. The better figure is marked.`, `Категорії, де кожне королівство попереду, з ${METRICS.length}. Краще значення позначене.`)}</p>
+      <p className="kvk-note">
+        {t(
+          `Categories where each kingdom is ahead, out of ${categories}; a tie counts for neither. The better figure is marked, as on the /kvk card in Discord.`,
+          `Категорії, де кожне королівство попереду, з ${categories}; нічия не йде нікому. Краще значення позначене, як на картці /kvk у Discord.`,
+        )}
+      </p>
       <table className="kvk-tape">
         <thead>
           <tr>
@@ -708,17 +833,17 @@ function Comparison({ comparison }: { comparison: KvkComparison }) {
               <th scope="row">
                 {metric.label} {metric.hint && <span className="dim">{metric.hint}</span>}
               </th>
-              {cell(a, metric)}
-              {cell(b, metric)}
+              {cell("a", metric)}
+              {cell("b", metric)}
             </tr>
           ))}
         </tbody>
       </table>
       <h3 className="kvk-sub">{t("Against each other", "Одне проти одного")}</h3>
       {!head.available ? (
-        <p className="kvk-note">{t("Their meetings could not be loaded.", "Їхні зустрічі не вдалося завантажити.")}</p>
+        <p className="empty-line">{t("Their meetings could not be loaded.", "Їхні зустрічі не вдалося завантажити.")}</p>
       ) : head.matches.length === 0 ? (
-        <p className="kvk-note">{t("They have not met in KvK yet.", "Вони ще не зустрічалися в KvK.")}</p>
+        <p className="empty-line">{t("They have not met in KvK yet.", "Вони ще не зустрічалися в KvK.")}</p>
       ) : (
         <>
           <p className="kvk-note">

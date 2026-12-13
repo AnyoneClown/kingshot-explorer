@@ -372,7 +372,7 @@ def render_scout_card(
     with RENDER_LOCK:
         card = Card(HEADER_HEIGHT + COLUMNS_HEIGHT + sum(_block_height(player) for player in shown) + 2)
         card.header(0, title, accent, count=len(shown) if count is None else count, note=note)
-        column_font = get_font(8.5, 500)
+        column_font = get_font(10, 500)
         columns_middle = HEADER_HEIGHT + COLUMNS_HEIGHT / 2 + 2
         name_left = PADDING + 26
         card.text(name_left, columns_middle, "Player · Arena defense", column_font, MUTED, anchor="lm")
@@ -380,7 +380,7 @@ def render_scout_card(
         card.text(power_right, columns_middle, "Power", column_font, MUTED, anchor="rm")
         card.text(score_right, columns_middle, "Trial stages", column_font, MUTED, anchor="rm")
         name_font, value_font, rank_font = get_font(11, 500), get_font(11, 600), get_font(9.5, 700)
-        note_font = get_font(8.5, 400)
+        note_font = get_font(10, 400)
         top = float(HEADER_HEIGHT + COLUMNS_HEIGHT)
         for index, player in enumerate(shown):
             if index:

@@ -235,7 +235,16 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     view.select_event._values = [str(events[25].id)]
     await view.select_event.callback(interaction())
     assert view.index == 25 and view.embed().title == f"Reminder #{events[25].id}"
-    assert not await view.interaction_check(interaction(8))
+    # Someone else's press opens their own private copy at the same reminder, not a refusal.
+    stranger = interaction(8)
+    assert not await view.interaction_check(stranger)
+    stranger.response.send_message.assert_not_awaited()
+    stranger.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+    copy = stranger.followup.send.call_args.kwargs
+    assert copy["ephemeral"] is True and copy["view"].author_id == 8 and copy["view"].index == 25
+    assert copy["embed"].title == f"Reminder #{events[25].id}"
+    # Not a manager: the copy has only the menu.
+    assert labels(copy["view"]) == ["Choose a reminder"]
 
     view.index = 0
     view._refresh_controls()
@@ -570,3 +579,34 @@ async def test_mentionable_roles_stay_pinged_for_editors_without_the_everyone_ri
     assert handler._author_targets(editor, ["R4", "Officers", "@here"]) == (None, ["R4"], ["Officers", "@here"])
     editor.permissions = CAN_PING
     assert handler._author_targets(editor, ["R4", "Officers", "@here"]) == (None, ["R4", "Officers", "@here"], [])
+
+
+@pytest.mark.asyncio
+async def test_event_pings_open_from_the_reminders_panel_for_anyone():
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    handler.open_pings_panel = AsyncMock()
+    await service.schedule_event(123, datetime(2099, 1, 1, 12, 0, tzinfo=UTC), ["everyone"], "Bear")
+    events = await service.get_events_for_channel(123)
+
+    manager = EventListView(handler, 7, 123, events, True, pings=True)
+    assert labels(manager) == ["Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder", "Event pings"]
+    member = EventListView(handler, 7, 123, events, False, pings=True)
+    assert labels(member) == ["Choose a reminder", "Event pings"]
+    assert labels(EventListView(handler, 7, 123, [], False, pings=True)) == ["Event pings"]
+
+    # Anyone may press it, on anyone's panel.
+    stranger = interaction(8, custom_id="calendar:pings")
+    assert await member.interaction_check(stranger)
+    await member.pings_button.callback(stranger)
+    handler.open_pings_panel.assert_awaited_once_with(stranger)
+
+    # /reminders offers it in a server when the bot has event pings.
+    opened = guild_interaction(7)
+    await handler._handle_list_events(opened)
+    posted = opened.followup.send.call_args.kwargs["view"]
+    assert "Event pings" in labels(posted)
+    handler.open_pings_panel = None
+    plain = guild_interaction(7)
+    await handler._handle_list_events(plain)
+    assert "Event pings" not in labels(plain.followup.send.call_args.kwargs["view"])

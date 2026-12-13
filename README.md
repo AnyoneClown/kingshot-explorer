@@ -8,7 +8,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   browsers, and a private `/help` whose commands are clickable.
 - A gift-code panel with buttons: members add their Governor ID, manage their accounts,
   copy active codes and send in codes the bot has not found yet, without knowing any
-  command. `/gift` opens it privately; `/giftadmin panel` posts it permanently in a channel.
+  command. `/gift` opens it privately; **Post the gift-code panel** in `/settings` posts it
+  permanently in the server's gift-code channel.
 - Multi-server ready: per-server settings in `/settings` (the server's kingdom, the
   gift-code channel, daily event calendar, timezone, bot manager role) and one gift-code list
   redeemed for all servers, of which each server sees and manages the accounts added in it.
@@ -17,11 +18,14 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   `/leaderboard` rankings and the
   reminders dashboard are drawn
   as images in one shared style (`services/card_drawing.py`) and attached to their embeds.
-  When a card cannot be drawn or attached, the same information is posted as text.
+  No card text is smaller than 9 pt, so it reads on a phone without zooming in; a line
+  that does not fit is left out rather than shrunk. When a card cannot be drawn or
+  attached, the same information is posted as text.
 - Kingdom event calendar from kingshot.net as picture cards with the event artwork:
   `/calendar` shows what is running today, what is next, and a timeline of this week and
   the next; a server can have the daily card posted every day at 08:00 UTC.
-- Event pings: under `/calendar` → **Event pings** (or on the site's Reminders page) a
+- Event pings: under `/reminders` or `/calendar` → **Event pings** (or on the site's
+  Reminders page, its one place there) a
   manager picks calendar events, a channel, 5 to 60 minutes and a role, and the bot pings
   before each start in the server's timezone. They go through the reminder scheduler: one
   ping per start, also across restarts, none after the event began, and the same rules for
@@ -47,6 +51,14 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
 - Right-click a message → **Apps → Translate** shows a private translation in the
   reader's own Discord language. Forwarded messages are translated from the forwarded
   text.
+- The bot answers each person in their Discord language, English or Ukrainian: private
+  replies, forms, `/help`, errors and the panels opened for one person follow the
+  client's language, and the commands' descriptions are shown in Ukrainian to Ukrainian
+  clients (the command names stay English). What a channel sees (posted panels, picture
+  cards, gift-code summaries, reminders, calendar posts) stays English. The bot and the
+  [web site](docs/web.md#the-site-and-the-bot-in-two-languages) share one glossary:
+  Governor ID / ID правителя, Town Center / Ратуша, Codes on / Коди увімк., gift-code
+  panel / панель подарункових кодів, bot owners / власники бота.
 - AI translation plus contextual chat replies: Claude when an Anthropic key is set, with
   NVIDIA NIM as the fallback (and the only provider without a key). Mentioning the bot (or
   its own role, which Discord's autocomplete also offers) can
@@ -83,7 +95,7 @@ Gift code support includes:
   `MAX_SELF_REGISTERED_PLAYERS` (3) accounts of their own; server managers can add more
   and import alliances. Each server holds at most `MAX_PLAYERS_PER_SERVER` (500)
   accounts added by its members and managers; accounts over that limit (older data)
-  are left out of redemption. What the bot operators (`ADMIN_USER_IDS`) add is not
+  are left out of redemption. What the bot owners (`ADMIN_USER_IDS`) add is not
   counted.
 - Anyone, in a server with the bot or not, can get the codes: they sign in on the
   [web site](docs/web.md) with Discord and add their Governor IDs on "My accounts" (the
@@ -94,18 +106,18 @@ Gift code support includes:
 - An account belongs to the server it was added from (`added_in_guild_id`). People of a
   server see that server's accounts and nobody else's, in Discord and on the
   [web site](docs/web.md): a member manages the accounts they added, a manager all of the
-  server's, a bot operator everything. An account without a server (added before servers
-  were recorded) is seen by whoever added it and by the bot operators, who can give it
+  server's, a bot owner everything. An account without a server (added before servers
+  were recorded) is seen by whoever added it and by the bot owners, who can give it
   to a server on the web site.
 - Members manage their own accounts in one place: **My accounts** on the panel lists
-  them with the result of the three latest codes and has **Add account**,
-  **Pause** / **Resume** and **Remove** (with confirmation).
+  them with the result of the three latest codes and has **Add my ID**,
+  **Switch codes off** / **Switch codes on** and **Remove** (with confirmation).
 - Server rosters for managers. `/giftadmin roster` shows the accounts added in this
   server, whoever of its members added them. Two servers of the same kingdom have two
-  rosters; the kingdom chosen in `/settings` plays no part. Bot operators can also open
+  rosters; the kingdom chosen in `/settings` plays no part. Bot owners can also open
   every account of a kingdom, from any server, with `/giftadmin roster kingdom:<n>`.
 - Who may remove or pause an account: the user who added it, the managers of the server
-  it was added from, and bot operators (`services/server_roles.py`, the same rule on the
+  it was added from, and bot owners (`services/server_roles.py`, the same rule on the
   web site). Managers also get a **Roster health** report for their server: how many of
   its players recent codes reached, and players whose redemptions keep failing
   permanently, with a one-click **Disable these**.
@@ -136,14 +148,15 @@ Gift code support includes:
   (`/giftadmin redeem`, or **Submit a code**), it is redeemed for the enabled accounts
   that do not have it. The manager is told how many of the server's accounts that is,
   the server's accounts whose earlier failure looked final are tried again, and the
-  server gets a fresh summary in its gift-code channel (a bot operator's re-run does
+  server gets a fresh summary in its gift-code channel (a bot owner's re-run does
   this for every account). One re-run per code per hour for each server. Members
   who enter a known code are told the bot already has it.
 - The summary posted after an automatic run carries a result card (picture): share of
   accounts that have the reward, counts of received / already had it / rejected / invalid
   ID, and the same split per kingdom (the five largest; the rest folded into one row).
   The code itself stays as copyable text, with a **Get codes for any account** link to the
-  site's "My accounts" under it. Where the bot lacks **Attach Files**, or the
+  site's "My accounts" under it and, in a server, **This code on the site** to that code's
+  page in the server's part of the site. Where the bot lacks **Attach Files**, or the
   card cannot be drawn, the counts are posted as text instead. Cards are drawn by
   `services/gift_card_renderer.py` with the same drawing code as the calendar cards
   (`services/card_drawing.py`).
@@ -169,10 +182,12 @@ Gift code support includes:
 - Accounts that keep failing are paused. After a completed run, an account whose
   Governor ID or kingdom was rejected on at least 3 of the last 5 codes (including the
   current one) and that none of them reached is disabled. The gift-code channel of
-  the server each account was added from gets that server's list, and the bot operators
-  (by DM) the whole one; a manager of that server re-enables the account in
-  `/giftadmin roster`, or the owner presses **Resume** under **My accounts**, after
-  fixing the ID.
+  the server each account was added from gets that server's list, mentioning who added
+  each account (only those people are pinged); whoever added an account that no channel
+  was told about (no server, or a server without a gift-code channel) gets a DM with a
+  **My accounts** link to the site; the bot owners get the whole list by DM. A manager of
+  that server switches the account's codes back on in `/giftadmin roster`, or whoever
+  added it presses **Switch codes on** under **My accounts**, after fixing the ID.
 - One job per code: runs and the check of an entered code share a guard, so a code is
   never redeemed twice concurrently.
 - Posting summary embeds when at least one auto-redemption succeeds: each server's
@@ -241,7 +256,7 @@ calendar post and the update news, posting to Discord over HTTP with the same to
 Only one worker runs at a time (a lease in Redis); a second one waits. See
 [docs/web.md](docs/web.md#background-work-the-worker-and-redis).
 
-Use `ADMIN_USER_IDS=123,456` instead of `ADMIN_USER_ID` if multiple Discord users should be bot operators.
+Use `ADMIN_USER_IDS=123,456` instead of `ADMIN_USER_ID` if multiple Discord users should be bot owners.
 
 The bot, the site and migrations verify the database's TLS certificate and host name
 (certifi's list of authorities, which signs CockroachDB Cloud's certificates). A database
@@ -262,7 +277,8 @@ read again every hour). The bot's own address is always used as well. See
 
 `BOT_THEME` (`christmas`) is the look of the picture cards and embeds: `christmas` puts
 snow, a string of lights, baubles and candy stripes on every card and switches embeds to
-holly green, berry red, gold and frost blue; `classic` is the everyday dark look. It is
+holly green, berry red, gold and frost blue, with pine (`0x3E7D63`) as the neutral accent
+so it shows in Discord's light theme too; `classic` is the everyday dark look. It is
 read once, when the bot starts.
 
 `TRANSLATOR_ROLE` (`Translator`) is a leftover of role-based translation. It is read only
@@ -274,11 +290,11 @@ translation otherwise. After that the role is not used and can be deleted.
 
 The bot uses three access levels, enforced by `handlers/permissions.py`:
 
-- **Bot operators** (`ADMIN_USER_ID` / `ADMIN_USER_IDS`) can do everything, including
+- **Bot owners** (`ADMIN_USER_ID` / `ADMIN_USER_IDS`; "власники бота") can do everything, including
   managing the gift-code accounts of every server.
 - **Server managers** manage the bot inside one server: members with **Manage Server**
   or **Administrator**, members with the bot manager role chosen in `/settings`, and
-  bot operators. They configure the server, create/edit/cancel reminders, start/stop
+  bot owners. They configure the server, create/edit/cancel reminders, start/stop
   alliance tracking, import alliances, run redemptions (for everyone on the shared
   list) and manage the gift-code accounts added in their server.
 - **Members** use everything else: lookups, reports, translation, AI replies, and
@@ -333,7 +349,7 @@ Docker uses one Compose file with five services:
   ([docs/web.md](docs/web.md)). Visitors sign in with Discord and see the servers they
   share with the bot: a member manages the gift-code accounts they added, a manager all
   of the server's plus the server's settings, reminders, alliance import and code
-  re-runs, a bot operator everything. Until the `WEB_DISCORD_*` settings and
+  re-runs, a bot owner everything. Until the `WEB_DISCORD_*` settings and
   `WEB_PUBLIC_URL` are set, nobody can sign in.
 
 Container logs are rotated by Docker (`json-file`, 10 MB × 3 files per container) and
@@ -388,21 +404,25 @@ The bot registers slash commands through handler modules in handlers/.
 Gift code related commands:
 
 - `/gift` (everyone) opens the gift-code panel privately: **Add my ID**, **My accounts**,
-  **Active codes**, **Submit a code** and a **Web site** link to "My accounts" on the site.
-  There are no subcommands.
-- `/giftadmin panel` (managers) posts the same panel permanently in a channel; its buttons
-  keep working after restarts. If the server has no gift-code channel yet, the panel's
-  channel becomes it.
-- `/giftadmin redeem gift_code:<code>` (managers) hands the bot a code: a new one is
+  **Active codes**, **Submit a code** and a **Web site** link to this server's players on
+  the site (`/s/{server}/players`). There are no subcommands.
+- The same panel is posted permanently in the server's gift-code channel with **Post the
+  gift-code panel** in `/settings`, the one way to post it; its buttons keep working after
+  restarts. `/giftadmin panel` was removed on 2026-12-13. A panel posted before then keeps
+  its **Web site** link to "My accounts" until it is posted again.
+- `/giftadmin redeem gift_code:<code>` (managers; "Redeem a gift code for every account
+  with codes on") hands the bot a code: a new one is
   checked and queued for every enabled account, a finished one is run again for the
   accounts without it (see Gift Code Flow).
 - `/giftadmin import kid:<id> alliance:<choice>` (managers; top 15 by power with names from
   MightPulse's public kingdom view; AIDs remain the choice values and appear as fallback
   labels when names are unavailable). Governor IDs come from the roster, the local UID
   cache, the optional key-protected MightPulse roster (`MIGHTPULSE_API_KEY`) or player profiles.
-- `/giftadmin roster` (managers) browses the accounts added in this server (operators:
-  `kingdom:<n>` for every account of a kingdom): name/ID search, enabled/disabled filter,
-  **Enable/Disable**, **Remove** and **Roster health**.
+  The progress is shown privately to the manager; the channel gets one line saying how
+  many accounts were added.
+- `/giftadmin roster` (managers) browses the accounts added in this server (bot owners
+  only: `kingdom:<n>` for every account of a kingdom, from any server): name/ID search, a
+  Codes on / Codes off filter, **Switch codes on / off**, **Remove** and **Roster health**.
 
 Gift-code redemption normally uses each Governor ID's kingdom cached in the database.
 If Century Games rejects that player/kingdom pair after a transfer, the bot refreshes the
@@ -421,11 +441,15 @@ Additional commands are provided by translation, event, player info, KVK, and da
 - `/settings` is the server managers' settings panel: the server's kingdom, gift-code
   announcement channel, event calendar channel, reminder timezone, bot manager role (only
   members with Manage Server can change it), where update news is posted and AI replies. While setup is incomplete it
-  opens as a three-step checklist (kingdom, gift-code channel and sign-up panel, daily
-  calendar channel) that marks what is done and says what to press next; **Post sign-up
-  panel** posts the gift-code panel in the chosen channel. The menus show the saved
-  values, and the panel warns when the bot cannot post in a chosen channel.
-  When the bot joins a server it posts a short hint to start with `/settings`.
+  opens as a three-step checklist (kingdom, gift-code channel and gift-code panel, daily
+  calendar channel) that marks what is done and says what to press next; **Post the
+  gift-code panel** posts the gift-code panel in the gift-code channel. The menus show the
+  saved values, and the panel warns when the bot cannot post in a chosen channel. Its list
+  also says whether event pings are on and in which channel (they are set under
+  `/reminders` → **Event pings**).
+  When the bot joins a server it posts a short welcome with clickable commands (start
+  with `/settings`), in two parts (for server managers, for everyone), and a **Set up on
+  the web** button to the server's settings on the site.
 - `/player` shows a player's profile with a hero card (portraits, stars, levels) and a
   governor gear strip (equipment with its charms; "Equipment hidden" when the player
   hides it). Lookups use the KingShot Data API; when it is unavailable the bot says so
@@ -447,7 +471,10 @@ Additional commands are provided by translation, event, player info, KVK, and da
   ranking (Personal Power by default), `kingdom` the kingdom (this server's kingdom
   when left empty), and `scope: All kingdoms` the cross-kingdom board. The panel holds
   the top 100 in pages of 15; a menu switches the board and a button switches between
-  the kingdom and all kingdoms, in the same public message. Boards are kept for two
+  the kingdom and all kingdoms, in the same public message. Anyone else who presses a
+  control gets a private copy at the same board and page. In a server, a **This board on
+  the site** link follows the board shown, for the server's own kingdom or all kingdoms
+  (the site shows no other kingdom). Boards are kept for two
   minutes. Tower scores are shown without the game's tower offset and Town Center
   levels above 30 as Truegold levels (`TG8`). An alliance that cannot be named shows
   its ID.
@@ -463,15 +490,21 @@ Additional commands are provided by translation, event, player info, KVK, and da
   With an
   opponent it posts the comparison card, the latest direct matchups and one button,
   **Prep dossier**, which posts a dossier for both kingdoms: castle holder and king
-  history, top alliances, top players by power and kills, and KvK records. Sections that
-  fail show as unavailable; results are cached for 10 minutes.
+  history, top alliances, top players by power and kills, and KvK records (pressed by
+  someone else, the dossier comes privately). Sections that fail show as unavailable;
+  results are cached for 10 minutes. For the server's own kingdom, the history and the
+  comparison carry a **KvK on the site** link to the server's KvK page (with the opponent
+  filled in for a comparison).
+- `/player`, `/kvk`, `/scout` and the prep dossier say what went wrong (a wrong kingdom
+  number, a player not found, a source that is down) privately to whoever asked; only
+  results are posted in the channel.
 - `kingdom` is optional in `/scout`, `/kvk`, `/leaderboard` and `/calendar`: left empty,
   the server's kingdom from `/settings` is used.
 - `/status` returns a private health summary for Discord, the database, KingShot Data
   API, and the worker's background loops (from the report it writes to Redis), including reminder delivery stats and the most used
-  commands of the last 30 days (this server; all servers for bot operators). Deployment
+  commands of the last 30 days (this server; all servers for bot owners). Deployment
   details (model names, server count) and scheduler error text are shown to bot
-  operators only. Usage is stored as one counter per command, server and UTC day
+  owners only. Usage is stored as one counter per command, server and UTC day
   (`command_usage_daily`, kept 180 days), without user data.
 
 After an update, apply the database migrations before starting the bot. For Docker:
@@ -484,7 +517,7 @@ docker compose up -d translator-bot-local worker
 
 ### Interactive workflows
 
-- The whole surface: `/gift` for everyone, `/giftadmin redeem|import|roster|panel` for
+- The whole surface: `/gift` for everyone, `/giftadmin redeem|import|roster` for
   server managers (hidden from members, because Discord hides whole commands, not
   subcommands), `/kvk`, `/player`, `/scout`, `/leaderboard`, `/calendar`, `/reminders`,
   `/settings`, `/status`, `/help`.
@@ -498,8 +531,9 @@ docker compose up -d translator-bot-local worker
   shaping) are left out, and a name with none left is labeled as unsupported.
 - `/help` is one private screen without buttons: what the bot does, with each command as
   a clickable mention that opens the real command (plain text when Discord's command
-  IDs are not known yet). Manager commands are listed for server managers only. Its last
-  field is the web site's address. Links to the site use `WEB_PUBLIC_URL` when the bot has
+  IDs are not known yet). Manager commands are listed for server managers only, and it
+  is in Ukrainian for a Ukrainian Discord client. Its last field is the web site's
+  address. The old prefix `!help` only points to `/help`. Links to the site use `WEB_PUBLIC_URL` when the bot has
   it, else https://kingshot.anyoneclown.com.
 - `/calendar [kingdom]` posts the kingdom's event calendar (data: kingshot.net) as
   picture cards, with **Today**, **This week** and **Next week** tabs and a category
@@ -509,13 +543,16 @@ docker compose up -d translator-bot-local worker
   else's panel gets a private copy. In `/settings`, pick an **event calendar channel**
   and set the server's **kingdom** to have the Today view posted every day at 08:00 UTC; the
   first one is posted right away, and the buttons under each post keep working after
-  restarts. See [event calendar](docs/event-calendar.md).
+  restarts; a **Calendar on the site** link goes to the server's calendar page. See
+  [event calendar](docs/event-calendar.md).
 - `/reminders` is the one reminders command. It shows a dashboard card of the channel's
   reminders (the selected one with its countdown, a strip of the next seven days with a
   mark per reminder, and the list; redrawn when another reminder is selected) above the
   selected reminder's details: its pings, last delivery and last problem. Server managers
   get **Edit reminder**, **Cancel reminder** (with confirmation) and **Create reminder**;
-  a channel without reminders still offers **Create reminder**.
+  a channel without reminders still offers **Create reminder**. In a server the panel also
+  has **🔔 Event pings**, the same panel as under `/calendar`. Anyone else who presses a
+  control gets a private copy of the panel at the same reminder.
 - The reminder form asks for the date and time the reminder is posted, the message and
   an optional repeat interval. Times are entered in the server's timezone from
   `/settings` (UTC until one is set); the form and the preview name it. Nothing is saved
@@ -537,8 +574,11 @@ recurring ones skip to their next occurrence. Reminders with stored roles ping t
 roles (the roles must be mentionable or the bot needs "Mention all roles"); others
 ping `@everyone`.
 
-Interactive panels belong to the person who opened them. Public browse panels stay
-active for 15 minutes; expired controls are disabled; rerun the command to open a fresh panel. Missing data is labeled unavailable,
+Interactive panels belong to the person who opened them; anyone else who presses a
+control on a public panel (`/calendar`, `/leaderboard`, `/reminders`, a KvK comparison)
+gets their own private copy of it in the same state instead of a refusal. Public browse
+panels stay active for 15 minutes; expired controls are disabled (a link to the site keeps
+working); rerun the command to open a fresh panel. Missing data is labeled unavailable,
 and status messages use both text and color.
 
 ## Project Layout
@@ -584,7 +624,7 @@ With `ANTHROPIC_API_KEY` set, translation uses `ANTHROPIC_MODEL` (default
 `claude-haiku-5-5`) and replies to mentions use `ANTHROPIC_CHAT_MODEL` (default
 `claude-sonnet-5-5`, with the same read-only tools). When Claude's credit is used up, its
 key or model is rejected, or it keeps failing, the NVIDIA models below answer instead and
-Claude is tried again later; `/status` shows bot operators which provider is answering and
+Claude is tried again later; `/status` shows bot owners which provider is answering and
 what the models have used. See [AI providers](docs/ai-providers.md). Embeddings for the
 knowledge base always use NVIDIA.
 

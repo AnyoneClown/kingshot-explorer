@@ -52,6 +52,7 @@ from services.card_drawing import (
     TODAY_TINT,
     TRACK,
     Card as _Card,
+    badge_width as _badge_width,
     Color,
     ellipsize as _ellipsize,
     get_font as _font,
@@ -217,8 +218,7 @@ def _event_badges(event: CalendarEvent, now: datetime, *, with_timing: bool = Tr
 def _title_with_badges(
     card: _Card, x: float, baseline: float, max_width: float, event: CalendarEvent, badges, font
 ) -> None:
-    badge_font = _font(7.5, 600)
-    badges_width = sum(_width(text, badge_font) / SCALE + 8 + 5 for text, _ in badges)
+    badges_width = sum(_badge_width(text) + 5 for text, _ in badges)
     title = _ellipsize(event.display_title, font, _px(max(40.0, max_width - badges_width)))
     cursor = x + card.text(x, baseline, title, font, TEXT) + 6
     for text, color in badges:
@@ -431,7 +431,7 @@ def _timeline_card(
             left + day_width / 2,
             HEADER_HEIGHT + TIMELINE_DAYS_HEIGHT / 2,
             f"{day:%a} {day.day}",
-            _font(8.5, 600 if is_today else 400),
+            _font(9.5, 600 if is_today else 400),
             TEXT if is_today else MUTED,
             anchor="mm",
         )
@@ -440,7 +440,9 @@ def _timeline_card(
         card.line(x, HEADER_HEIGHT + TIMELINE_DAYS_HEIGHT - 4, x, bottom + 3)
 
     label_font = _font(9.5, 500)
-    note_font = _font(7.5, 500)
+    # Hours beside a bar. At a readable size they often do not fit a short bar's
+    # neighbourhood; _timeline_bar then leaves them out (the bar still shows the span).
+    note_font = _font(9, 500)
     for index, row in enumerate(shown):
         top = rows_top + index * TIMELINE_ROW_HEIGHT
         middle = top + TIMELINE_ROW_HEIGHT / 2
@@ -456,7 +458,7 @@ def _timeline_card(
         x = x_at(now)
         card.draw.line((_px(x), _px(rows_top - 3), _px(x), _px(bottom + 3)), fill=TEXT, width=max(1, _px(0.8)))
         card.draw.ellipse((_px(x - 2), _px(rows_top - 5), _px(x + 2), _px(rows_top - 1)), fill=TEXT)
-    footer_font = _font(8.5, 400)
+    footer_font = _font(10, 400)
     if has_estimates:
         card.striped_bar(PADDING, bottom + 7.5, 16, 7, MUTED, radius=2)
         card.text(PADDING + 21, bottom + 11, "estimated date, not confirmed yet", footer_font, MUTED, anchor="lm")

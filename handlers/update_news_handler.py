@@ -17,6 +17,7 @@ from collections.abc import Sequence
 
 import discord
 
+from handlers.i18n import tr
 from handlers.setup_prompts import bot_can_post
 from handlers.ui import EmbedColors
 from services.translation_languages import ENGLISH, Language, languages_from_setting
@@ -74,19 +75,23 @@ def news_channel(guild, settings):
     return channel if channel is not None and bot_can_post(channel) else None
 
 
-def describe_destination(guild, settings) -> str:
-    """Where update news goes, as the settings panel says it."""
+def describe_destination(guild, settings, locale=None) -> str:
+    """Where update news goes, as the settings panel says it (in ``locale``, ``handlers.i18n``)."""
     if not getattr(settings, "update_news_enabled", True):
-        return "**Off**"
+        return tr(locale, "**Off**", "**Вимкнено**")
     chosen = getattr(settings, "update_news_channel_id", None)
     if chosen:
         return f"<#{chosen}>"
     if guild is None:
-        return "the server's general channel"
+        return tr(locale, "the server's general channel", "загальний канал сервера")
     channel = general_channel(guild)
     if channel is None:
-        return "no general channel I can post in · press **Update news** to pick a channel"
-    return f"<#{channel.id}> · the general channel"
+        return tr(
+            locale,
+            "no general channel I can post in · press **Update news** to pick a channel",
+            "немає загального каналу, де я можу писати · натисніть **Новини оновлень**, щоб вибрати канал",
+        )
+    return tr(locale, f"<#{channel.id}> · the general channel", f"<#{channel.id}> · загальний канал")
 
 
 def keeps_code_spans(original: str, translated: str) -> bool:

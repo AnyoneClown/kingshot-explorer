@@ -68,7 +68,7 @@ def _rate(stats: Mapping, wins: str, losses: str, rate: str) -> str:
 
 
 def _tile(card: Card, left: float, top: float, label: str, value: str, detail: str, color: Color = TEXT) -> None:
-    card.text(left, top + 15, label.upper(), get_font(8, 600), MUTED)
+    card.text(left, top + 15, label.upper(), get_font(9.5, 600), MUTED)
     card.text(left, top + 37, value, get_font(20, 700), color)
     card.text(left, top + 50, detail, get_font(9.5, 400), MUTED)
 
@@ -86,12 +86,12 @@ def _streak(stats: Mapping) -> tuple[str, str, Color]:
 def _seasons(card: Card, top: float, history: Sequence[Mapping]) -> None:
     """The latest seasons, oldest on the left: prep and castle results as colored squares."""
     shown = list(reversed(list(history[:MAX_SEASONS])))
-    label_font = get_font(9, 500)
+    label_font = get_font(10, 500)
     card.text(PADDING, top + 31, "Prep", label_font, MUTED, anchor="lm")
     card.text(PADDING, top + 51, "Castle", label_font, MUTED, anchor="lm")
     left = PADDING + 44
     cell = (CARD_WIDTH - PADDING - left) / MAX_SEASONS
-    small = get_font(8, 500)
+    small = get_font(9.5, 500)
     for index, match in enumerate(shown):
         center = left + (index + 0.5) * cell
         season = match.get("season_id")

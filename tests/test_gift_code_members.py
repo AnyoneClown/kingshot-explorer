@@ -149,14 +149,14 @@ async def test_accounts_failing_on_three_codes_are_paused_and_reported(db):  # n
         assert flags == {"951": index < 3, "953": index < 3, "952": True}
 
     report = channel.sent[-1]["embed"]
-    assert report.title == "⏸️ Paused 1 Account(s) That Keep Failing"
+    assert report.title == "⏸️ Codes off for 1 failing account"
     assert "`951`" in report.description and "kingdom does not match (3 codes)" in report.description
     assert "These accounts of this server" in report.description
     assert "953" not in report.description  # an account that is not this server's
     # 953 belongs to no server: no server is told, the operators are.
-    assert not any("Paused" in (message["embed"].title or "") for message in whole_list.sent + elsewhere.sent)
+    assert not any("Codes off" in (message["embed"].title or "") for message in whole_list.sent + elsewhere.sent)
     operator_report = operator_dm.send.await_args.kwargs["embed"]
-    assert operator_report.title == "⏸️ Paused 2 Account(s) That Keep Failing"
+    assert operator_report.title == "⏸️ Codes off for 2 failing accounts"
     assert "`951`" in operator_report.description and "`953`" in operator_report.description
     assert "(every server)" in operator_report.description
     # Paused accounts are no longer redeemed for.
@@ -196,7 +196,7 @@ async def test_paused_account_notices_go_to_the_server_each_account_belongs_to(d
     # account without a server reaches no server at all.
     assert channels[999].sent == []
     operator_report = operator_dm.send.await_args.kwargs["embed"]
-    assert operator_report.title == "⏸️ Paused 4 Account(s) That Keep Failing"
+    assert operator_report.title == "⏸️ Codes off for 4 failing accounts"
 
 
 # --------------------------------------------------- outages and retry rules
@@ -299,15 +299,15 @@ async def test_long_runs_announce_the_code_while_redeeming_and_then_edit_the_sum
     # One message: posted as "redeeming" after the first success, then edited into the summary.
     assert len(channel.sent) == 1
     live = channel.sent[0]["embed"]
-    assert live.title == "🎁 New Gift Code — Redeeming…"
+    assert live.title == "🎁 New gift code — redeeming…"
     assert "Redeeming for this server's accounts: **1/4** players processed" in live.description
-    assert field(live, "Gift Code").value.startswith("`LIVE` · expires <t:")
+    assert field(live, "Gift code").value.startswith("`LIVE` · expires <t:")
     assert "Governor ID" in field(live, "Don't want to wait?").value
     # The live message has no picture; the summary replaces the text results with the card.
     assert "files" not in channel.sent[0]
     edited = posted.edit.await_args.kwargs
     final = edited["embed"]
-    assert final.title == "🎁 New Gift Code Redeemed!" and final.image.url == "attachment://gift-code.png"
+    assert final.title == "🎁 New gift code redeemed!" and final.image.url == "attachment://gift-code.png"
     assert [file.filename for file in edited["attachments"]] == ["gift-code.png"]
     assert gift_cards[-1].stats.counts["success"] == 4 and gift_cards[-1].title == "Gift code redeemed"
     assert gift_cards[-1].stats.total == 4
@@ -339,7 +339,7 @@ async def test_a_restart_edits_the_stored_announcement_instead_of_posting_again(
     # Called without the run's targets: the account's server is read from the list, so
     # the summary still counts it for its server, and only there.
     edited = partial.edit.await_args.kwargs["embed"]
-    assert edited.title == "🎁 New Gift Code Redeemed!"
+    assert edited.title == "🎁 New gift code redeemed!"
     assert "finished for this server's accounts" in edited.description
     assert other_kingdom.sent == []
     assert handler._auto_announcements == {} and handler._announcements_loaded == set()
@@ -385,10 +385,10 @@ async def test_a_member_submitted_code_is_checked_with_their_account_and_queued(
 
     assert action.response.deferred["ephemeral"] is True
     embed = action.followup.sent[0]["embed"]
-    assert embed.title == "✅ Code Accepted — Thank You!"
+    assert embed.title == "✅ Code accepted — thank you!"
     assert "Your account already received it" in embed.description
     # The member is told how many of this server's accounts the run covers, not the list's size.
-    assert "everyone on the gift-code list, 1 account(s) of this server among them" in embed.description
+    assert "everyone on the gift-code list, 1 account of this server among them" in embed.description
     # The member's own account was the test account, and its result is stored for the run.
     assert handler._gift_code_service.calls == [(702, "FOUND2026")]
     assert pending_codes(db) == ["FOUND2026"] and started == [True]
@@ -409,7 +409,7 @@ async def test_a_member_submitted_code_is_checked_with_their_account_and_queued(
 
     again = interaction(OTHER_MEMBER)
     await handler._handle_enter_code(again, "FOUND2026")
-    assert again.followup.sent[0]["embed"].title == "ℹ️ The Bot Already Has This Code"
+    assert again.followup.sent[0]["embed"].title == "ℹ️ The bot already has this code"
 
 
 @pytest.mark.asyncio
@@ -421,7 +421,7 @@ async def test_rejected_unverifiable_and_rate_limited_submissions_are_not_queued
 
     bad_format = interaction(MEMBER)
     await handler._handle_enter_code(bad_format, "two words")
-    assert bad_format.followup.sent[0]["embed"].title == "❌ That Does Not Look Like a Gift Code"
+    assert bad_format.followup.sent[0]["embed"].title == "❌ That does not look like a gift code"
     assert handler._gift_code_service.calls == []
 
     responses[711] = {
@@ -430,18 +430,18 @@ async def test_rejected_unverifiable_and_rate_limited_submissions_are_not_queued
     }
     unknown = interaction(MEMBER)
     await handler._handle_enter_code(unknown, "NOPE")
-    assert unknown.followup.sent[0]["embed"].title == "❌ The Code Does Not Work"
+    assert unknown.followup.sent[0]["embed"].title == "❌ The code does not work"
 
     # One submission per minute per member.
     hurried = interaction(MEMBER)
     await handler._handle_enter_code(hurried, "NOPE2")
-    assert hurried.followup.sent[0]["embed"].title == "⏳ Slow Down"
+    assert hurried.followup.sent[0]["embed"].title == "⏳ Slow down"
 
     responses[711] = OUTAGE
     handler._submit_cooldowns.clear()
     down = interaction(MEMBER)
     await handler._handle_enter_code(down, "LATER")
-    assert down.followup.sent[0]["embed"].title == "⚠️ Could Not Check the Code"
+    assert down.followup.sent[0]["embed"].title == "⚠️ Could not check the code"
 
     responses[711] = MISMATCH
     handler._submit_cooldowns.clear()
@@ -457,7 +457,7 @@ async def test_rejected_unverifiable_and_rate_limited_submissions_are_not_queued
     handler._submit_cooldowns.clear()
     vip = interaction(MEMBER)
     await handler._handle_enter_code(vip, "VIPONLY")
-    assert vip.followup.sent[0]["embed"].title == "✅ Code Accepted — Thank You!"
+    assert vip.followup.sent[0]["embed"].title == "✅ Code accepted — thank you!"
     assert pending_codes(db) == ["VIPONLY"]
     assert handler._jobs.active_jobs() == []
 
@@ -489,15 +489,15 @@ async def test_my_accounts_lists_own_accounts_of_every_kingdom_with_recent_resul
     assert action.response.deferred["ephemeral"] is True
     assert action.followup.sent[0]["ephemeral"] is True
     embed = action.followup.sent[0]["embed"]
-    assert "2 account(s) on the gift-code list" in embed.description
+    assert "2 accounts on the gift-code list" in embed.description
     # The account the buttons act on is marked.
     assert [f.name for f in embed.fields] == ["▸ Gov 601", "Gov 602"]
     view = action.followup.sent[0]["view"]
-    assert [item.label for item in view.children if hasattr(item, "label")] == ["Add account", "Pause", "Remove"]
+    assert [item.label for item in view.children if hasattr(item, "label")] == ["Add my ID", "Switch codes off", "Remove"]
     first, second = embed.fields
-    assert "`601` · Kingdom 830 · ✅ receiving codes" in first.value
-    assert "`NEW` ✅ redeemed" in first.value and "`OLD` ☑️ already claimed" in first.value
-    assert "`602` · Kingdom 795 · ⏸️ paused" in second.value
+    assert "`601` · Kingdom 830 · ✅ codes on" in first.value
+    assert "`NEW` ✅ redeemed" in first.value and "`OLD` ☑️ already had it" in first.value
+    assert "`602` · Kingdom 795 · ⏸️ codes off" in second.value
     assert "`NEW` — no result yet" in second.value and "`OLD` ❌ kingdom does not match" in second.value
 
     # The list is shared: the same accounts show wherever the member asks.
@@ -511,34 +511,23 @@ async def test_my_accounts_lists_own_accounts_of_every_kingdom_with_recent_resul
 
 
 @pytest.mark.asyncio
-async def test_gift_panel_is_posted_by_managers_and_claims_an_unset_channel(db):  # noqa: F811
+async def test_the_posted_gift_code_panel_links_to_its_servers_accounts(db):  # noqa: F811
     handler = make_handler(db)
-    updates = []
-
-    async def update_for_guild(guild_id, **changes):
-        updates.append((guild_id, changes))
-
-    handler._guild_configuration_service.update_for_guild = update_for_guild
-    handler._guild_configuration_service.get_settings = AsyncMock(
-        return_value=SimpleNamespace(manager_role_id=None, gift_code_channel_id=None)
-    )
-
-    member = interaction(MEMBER)
-    await handler._handle_gift_panel(member)
-    assert member.response.sent[0]["embed"].title == "🔒 Not allowed" and member.channel.sent == []
-
-    manager = interaction(MANAGER, manage=True)
-    await handler._handle_gift_panel(manager)
-    panel = manager.channel.sent[0]
+    channel = Channel(789, GUILD)
+    # /settings is the one place that posts it (handlers/guild_config_handler.py).
+    await handler.post_panel(channel)
+    panel = channel.sent[0]
     assert panel["embed"].title == "🎁 Gift codes" and "up to 2 accounts" in panel["embed"].description
     assert isinstance(panel["view"], GiftPanelView) and panel["view"].is_persistent()
     assert [item.label for item in panel["view"].children] == [
         "Add my ID", "My accounts", "Active codes", "Submit a code", "Web site",
     ]
-    # The last is a link to the site's "My accounts", where anyone can add accounts.
-    assert panel["view"].children[-1].url.endswith("/me/players")
-    assert updates == [(GUILD, {"gift_code_channel_id": 789})]
-    assert "announcements will be posted in <#789>" in manager.followup.sent[0]["embed"].description
+    # The last is a link to this server's accounts on the site, not a remembered server.
+    assert panel["view"].children[-1].url.endswith(f"/s/{GUILD}/players")
+    assert "this server's accounts on the web" in panel["embed"].description
+    # The instance that only routes the buttons after a restart keeps a generic link.
+    assert GiftPanelView(handler).children[-1].url.endswith("/me/players")
+    assert not hasattr(handler, "_handle_gift_panel")
 
 
 @pytest.mark.asyncio
@@ -570,6 +559,7 @@ async def test_gift_command_opens_the_same_panel_privately(db):  # noqa: F811
     panel = action.response.sent[0]
     assert panel["ephemeral"] is True and panel["embed"].title == "🎁 Gift codes"
     assert isinstance(panel["view"], GiftPanelView)
+    assert panel["view"].children[-1].url.endswith(f"/s/{GUILD}/players")
     assert action.channel.sent == []  # nothing is posted in the channel
 
     outside = interaction(MEMBER, guild_id=None)
@@ -596,7 +586,7 @@ async def test_active_codes_are_a_private_copyable_list_without_controls(db):  #
     handler._gift_code_service.get_available_gift_codes = AsyncMock(return_value={"success": True, "data": []})
     empty = interaction(MEMBER)
     await handler._handle_active_codes(empty)
-    assert empty.followup.sent[0]["embed"].title == "📋 No Active Gift Codes"
+    assert empty.followup.sent[0]["embed"].title == "📋 No active gift codes"
 
 
 @pytest.mark.asyncio
@@ -609,7 +599,7 @@ async def test_an_entered_code_is_checked_with_up_to_three_accounts(db):  # noqa
     # Two test accounts are broken; the third proves the code.
     action = interaction(MEMBER)
     await handler._handle_enter_code(action, "TRIPLE")
-    assert action.followup.sent[0]["embed"].title == "✅ Code Accepted — Thank You!"
+    assert action.followup.sent[0]["embed"].title == "✅ Code accepted — thank you!"
     assert handler._gift_code_service.calls == [(741, "TRIPLE"), (742, "TRIPLE"), (743, "TRIPLE")]
     assert pending_codes(db) == ["TRIPLE"]
 
@@ -619,7 +609,7 @@ async def test_an_entered_code_is_checked_with_up_to_three_accounts(db):  # noqa
     unsure = interaction(OTHER_MEMBER)
     await handler._handle_enter_code(unsure, "UNSURE")
     embed = unsure.followup.sent[0]["embed"]
-    assert embed.title == "⚠️ Could Not Check the Code" and "was not queued" in embed.description
+    assert embed.title == "⚠️ Could not check the code" and "was not queued" in embed.description
     assert len(handler._gift_code_service.calls) == 3
     assert pending_codes(db) == ["TRIPLE"]
 
@@ -682,14 +672,14 @@ def test_an_interrupted_pass_never_reads_as_finished():
 
     handler = GiftCodeHandler(SimpleNamespace(), SimpleNamespace(), SimpleNamespace(), SimpleNamespace(admin_user_ids=set()))
     untouched = handler._build_auto_redemption_embed("CODE", 0, [], scope="kingdom 830", final=False)
-    assert untouched.title == "🎁 New Gift Code — Redeeming…"
+    assert untouched.title == "🎁 New gift code — redeeming…"
     assert "interrupted" in untouched.description and "finished" not in untouched.description.split("when it")[0]
     partly = handler._build_auto_redemption_embed(
         "CODE", 1, [{"status_category": "success"}], scope="kingdom 830", final=False
     )
-    assert partly.title == "🎁 New Gift Code Redeemed!" and "continues automatically" in partly.description
+    assert partly.title == "🎁 New gift code redeemed!" and "continues automatically" in partly.description
     done = handler._build_auto_redemption_embed("CODE", 0, [], scope="kingdom 830", final=True)
-    assert done.title == "ℹ️ Gift Code Finished Without New Rewards"
+    assert done.title == "ℹ️ Gift code finished without new rewards"
 
 
 def test_submission_budgets_are_per_member_and_per_server():

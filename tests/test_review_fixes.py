@@ -193,10 +193,12 @@ def test_translate_message_command_answers_privately_in_the_callers_language():
         assert translation.calls == [("Hello, rally at 20:00", "Ukrainian")]
         interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         sent = interaction.followup.send.call_args.kwargs
-        assert sent["ephemeral"] is True and sent["embed"].title == "Translated to Ukrainian"
+        # The frame around the translation is Ukrainian too, not only the translation.
+        assert sent["ephemeral"] is True and sent["embed"].title == "Переклад українською"
         assert "> Привіт, ралі о 20:00" in sent["embed"].description
-        assert "Message by Leader" in sent["embed"].footer.text
+        assert sent["embed"].footer.text == "Повідомлення від Leader · Це бачите лише ви"
         assert sent["view"].children[0].url == message.jump_url
+        assert sent["view"].children[0].label == "Оригінал повідомлення"
         assert tracking.calls[0]["translation_type"] == "context_menu"
         assert tracking.calls[0]["target_language"] == "Ukrainian"
 
@@ -205,6 +207,7 @@ def test_translate_message_command_answers_privately_in_the_callers_language():
         interaction.response.send_message.reset_mock()
         await handler._handle_translate_message_menu(interaction, empty)
         assert interaction.response.send_message.call_args.kwargs["ephemeral"] is True
+        assert interaction.response.send_message.call_args.kwargs["embed"].title == "Нічого перекладати"
         assert len(translation.calls) == 1
 
     asyncio.run(check())

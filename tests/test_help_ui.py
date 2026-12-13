@@ -129,15 +129,15 @@ async def test_help_loads_command_ids_itself_when_the_sync_did_not_and_survives_
     bot = make_bot()
     handler = HelpHandler(bot, {1})
     bot.tree.fetch_commands = AsyncMock(side_effect=RuntimeError("discord is down"))
-    await handler._ensure_command_ids()
+    await handler.ensure_command_ids()
     assert handler.mention("player") == "`/player`"
     # A failed lookup is not repeated on every /help.
-    await handler._ensure_command_ids()
+    await handler.ensure_command_ids()
     assert bot.tree.fetch_commands.await_count == 1
 
     handler = HelpHandler(bot, {1})
     bot.tree.fetch_commands = AsyncMock(return_value=[SimpleNamespace(name="player", id=5)])
-    await handler._ensure_command_ids()
+    await handler.ensure_command_ids()
     assert handler.mention("player") == "</player:5>"
 
 
@@ -170,7 +170,10 @@ async def test_commands_are_registered_and_help_names_only_real_ones(monkeypatch
         for command in app.bot.tree.get_commands()
         if isinstance(command, app_commands.Group)
     }
-    assert groups == {"giftadmin": ["import", "panel", "redeem", "roster"]}
+    # The gift-code panel is posted from /settings only, so the group has no "panel".
+    assert groups == {"giftadmin": ["import", "redeem", "roster"]}
+    # discord.py's default !help is gone: the prefix "help" points to /help.
+    assert app.bot.help_command is None and app.bot.get_command("help") is not None
     # Every command named in /help resolves to a registered command.
     help_handler = HelpHandler(app.bot, {1})
     assert all(
@@ -217,3 +220,81 @@ async def test_the_site_address_comes_from_the_sites_setting_or_defaults_to_the_
     assert site_url() == "http://localhost:8100"
     (button,) = site_view("Get codes", "/me/players").children
     assert (button.label, button.url) == ("Get codes", "http://localhost:8100/me/players")
+
+
+def test_help_points_to_event_pings_and_posts_the_panel_from_settings():
+    reminders = dict(dict((title[0], entries) for title, _, entries in SECTIONS)["⏰ Reminders"])["reminders"]
+    assert "Event pings" in reminders[0] and "Bear Traps" in reminders[0]
+    managers = dict(dict((title[0], entries) for title, _, entries in SECTIONS)["🛠️ Server managers"])
+    assert "giftadmin panel" not in managers and "post the gift-code panel" in managers["settings"][0]
+    assert "опублікувати панель подарункових кодів" in managers["settings"][1]
+
+
+def test_help_answers_in_ukrainian_for_a_ukrainian_discord_client():
+    handler = HelpHandler(make_bot(local=True), {1})
+    embed = handler.build_embed(in_guild=True, is_manager=True, locale=discord.Locale.ukrainian)
+    shown = fields(embed)
+    assert embed.title == "Що вміє цей бот"
+    assert "🎁 Подарункові коди" in shown and "🛠️ Менеджерам сервера" in shown
+    assert "ID правителя" in shown["🎁 Подарункові коди"] and "`/gift`" in shown["🎁 Подарункові коди"]
+    assert "Застосунки → Перекласти" in shown["🌐 Переклад"]
+    assert embed.footer.text.startswith("Команди з королівством")
+    # Every other language reads English.
+    assert handler.build_embed(in_guild=True, is_manager=True, locale="de").title == "What this bot does"
+    # Every section and line has both languages.
+    for title, _, entries in SECTIONS:
+        assert len(title) == 2 and all(len(text) == 2 and all(text) for _, text in entries)
+
+
+@pytest.mark.asyncio
+async def test_prefix_help_points_to_the_slash_command():
+    bot = commands.Bot(command_prefix="!", intents=discord.Intents.none(), help_command=None)
+    handler = HelpHandler(bot, {1})
+    handler.register_commands()
+    handler.remember_commands([SimpleNamespace(name="help", id=9)])
+    command = bot.get_command("help")
+    ctx = SimpleNamespace(reply=AsyncMock())
+    await command.callback(ctx, _rest="t")
+    text = ctx.reply.call_args.args[0]
+    assert "</help:9>" in text and ctx.reply.call_args.kwargs["mention_author"] is False
+
+    # A bot that keeps a help command of its own is left alone.
+    default = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+    HelpHandler(default, {1}).register_commands()
+    assert isinstance(default.help_command, commands.DefaultHelpCommand)
+
+
+@pytest.mark.asyncio
+async def test_the_welcome_has_clickable_commands_and_a_link_to_the_servers_settings(monkeypatch):
+    from config.bot_config import BotConfig
+    from main import TranslatorBot
+
+    monkeypatch.delenv("WEB_PUBLIC_URL", raising=False)
+    config = BotConfig(
+        discord_token="test-token",
+        database_url="postgresql+asyncpg://user:pass@localhost/test",
+        nvidia_api_key="test-key",
+    )
+    app = TranslatorBot(config, redis=fake_redis())
+    try:
+        app.help_handler.remember_commands(
+            [SimpleNamespace(name=name, id=index) for index, name in enumerate(("settings", "gift", "help"), 1)]
+        )
+        allowed = SimpleNamespace(send_messages=True)
+        channel = SimpleNamespace(send=AsyncMock(), permissions_for=lambda member: allowed)
+        guild = SimpleNamespace(id=55, system_channel=channel, me=object(), text_channels=[channel])
+        await app._send_welcome(guild)
+        sent = channel.send.call_args.kwargs
+        managers, everyone = sent["embed"].fields
+        assert (managers.name, everyone.name) == ("For server managers", "For everyone")
+        assert "</settings:1>" in managers.value and "</gift:2>" in everyone.value and "</help:3>" in everyone.value
+        text = managers.value + everyone.value
+        assert "`/settings`" not in text
+        (button,) = sent["view"].children
+        assert button.label == "Set up on the web"
+        assert button.url == "https://kingshot.anyoneclown.com/s/55/settings"
+    finally:
+        await app.bot.close()
+        await app.db_manager.close()
+        if app.nvidia_client:
+            await app.nvidia_client.close()

@@ -9,7 +9,10 @@ const ART: Record<string, string> = Object.fromEntries(
   ]),
 );
 
-const TONES: Record<string, string> = { WAR: "bad", ALLIANCE: "warn", GROWTH: "good" };
+// A category's tile, in the colors of the bot's calendar card (services/calendar_card_renderer.py):
+// war red, alliance blue, growth green, the rest plain. Named by category, not by state: green,
+// amber and red mean a state everywhere else on the site.
+const TONES: Record<string, string> = { WAR: "war", ALLIANCE: "alliance", GROWTH: "growth" };
 
 /** The artwork's name for an event slot: `castle-battle`, `kingdom-of-power:battle` → `kingdom-of-power`, both Bear Traps → `bear-trap`. */
 export function artOf(slot: string): string {

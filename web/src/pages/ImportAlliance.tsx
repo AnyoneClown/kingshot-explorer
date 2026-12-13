@@ -9,7 +9,8 @@ import { Button, Modal, Spinner, TextField, useToast } from "../components/ui";
 import { num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
-import { Group } from "./AddAccounts";
+import { useScope } from "../me";
+import { CleanupLink, Group } from "./AddAccounts";
 
 const accounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
 const members = (count: number): string => plural(count, ["member", "members"], ["учасник", "учасники", "учасників"]);
@@ -19,8 +20,8 @@ const compact = new Intl.NumberFormat(LOCALE, { notation: "compact", maximumFrac
 const FAILURES: Record<string, string> = {
   invalid_kingdom: t("Enter the kingdom's number: a whole number from 1.", "Введіть номер королівства: ціле число від 1."),
   not_configured: t(
-    "Alliance import is not set up on this bot: it has no game data service to read alliances from. Add accounts by their player IDs instead.",
-    "Імпорт альянсів на цьому боті не налаштовано: він не має сервісу даних гри, звідки читати альянси. Додайте акаунти за ID гравців.",
+    "Alliance import is not set up on this bot: it has no game data service to read alliances from. Add accounts by their Governor IDs instead.",
+    "Імпорт альянсів на цьому боті не налаштовано: він не має сервісу даних гри, звідки читати альянси. Додайте акаунти за ID правителя.",
   ),
   lookup_failed: t("The bot could not load this kingdom's alliances from the game's data service. Try again in a minute.", "Бот не зміг завантажити альянси цього королівства із сервісу даних гри. Спробуйте ще раз за хвилину."),
   none_found: t("No alliances were found in this kingdom. Check the number.", "У цьому королівстві альянсів не знайдено. Перевірте номер."),
@@ -29,7 +30,7 @@ const FAILURES: Record<string, string> = {
     "The bot found no such alliance in this kingdom: choose one from the list, or type its tag exactly (3 characters).",
     "Бот не знайшов такого альянсу в цьому королівстві: оберіть його зі списку або введіть тег точно (3 символи).",
   ),
-  invalid_alliance_id: t("The game's data has no usable id for this alliance, so it can't be imported. Add its members by their player IDs.", "У даних гри немає придатного ідентифікатора цього альянсу, тож імпортувати його не можна. Додайте його учасників за ID гравців."),
+  invalid_alliance_id: t("The game's data has no usable id for this alliance, so it can't be imported. Add its members by their Governor IDs.", "У даних гри немає придатного ідентифікатора цього альянсу, тож імпортувати його не можна. Додайте його учасників за ID правителя."),
   fetch_failed: t("The bot could not load the alliance's members. Nothing was added. Try again in a minute.", "Бот не зміг завантажити учасників альянсу. Нічого не додано. Спробуйте ще раз за хвилину."),
   wrong_alliance: t("The game's data service answered with another alliance. Nothing was added. Try again in a minute.", "Сервіс даних гри відповів іншим альянсом. Нічого не додано. Спробуйте ще раз за хвилину."),
   no_members: t("The game's data has no member list for this alliance, so there is nobody to add.", "У даних гри немає списку учасників цього альянсу, тож додавати нікого."),
@@ -62,6 +63,9 @@ const allianceName = (alliance: { tag: string | null; name: string | null; aid: 
 
 export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunning }: Props) {
   const toast = useToast();
+  const scope = useScope();
+  // Both jobs are kept in the tab (jobs.tsx): an import of up to ten minutes outlives the page.
+  const link = `${scope.base}/players?import=1`;
   // The server's own kingdom is the likely one: asked for when the dialog first opens.
   const [opened, setOpened] = useState(open);
   useEffect(() => {
@@ -84,29 +88,43 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
   openNow.current = open;
   const details = { action: { label: t("Details", "Докладніше"), onClick: onOpen } };
 
-  const lookup = useBotJob<AllianceList>(api, (job) => {
-    if (job?.status === "done" && job.result) {
-      setList(job.result);
-      setFilter("");
-      setChoice("");
-      if (!openNow.current) toast.info(t(`The alliances of kingdom ${job.result.kingdom} are loaded.`, `Альянси королівства ${job.result.kingdom} завантажено.`), details);
-    } else if (!openNow.current) {
-      toast.bad(t("The alliances could not be loaded.", "Альянси не вдалося завантажити."), details);
-    }
-  });
+  const lookup = useBotJob<AllianceList>(
+    api,
+    (job) => {
+      if (job?.status === "done" && job.result) {
+        setList(job.result);
+        setFilter("");
+        setChoice("");
+        if (!openNow.current) toast.info(t(`The alliances of kingdom ${job.result.kingdom} are loaded.`, `Альянси королівства ${job.result.kingdom} завантажено.`), details);
+      } else if (!openNow.current) {
+        toast.bad(t("The alliances could not be loaded.", "Альянси не вдалося завантажити."), details);
+      }
+    },
+    { key: "alliance-lookup", link },
+  );
+  // A list that came while the page was closed is not handed to onEnd: it is taken from the job.
+  useEffect(() => {
+    if (list === null && lookup.phase === "done" && lookup.result) setList(lookup.result);
+    // Only when the job's phase changes, not when the list is cleared to start over.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookup.phase]);
 
-  const bringing = useBotJob<AllianceImportResult>(api, (job: JobView<AllianceImportResult> | undefined) => {
-    // Done, failed or unknown: the list is read again either way.
-    onChanged();
-    if (openNow.current) return;
-    if (job?.status === "done" && job.result) {
-      const added = job.result.added.length;
-      if (added > 0) toast.good(t(`${allianceName(job.result.alliance)}: added ${accounts(added)}.`, `${allianceName(job.result.alliance)}: додано ${accounts(added)}.`), details);
-      else toast.info(t(`${allianceName(job.result.alliance)}: nobody new to add.`, `${allianceName(job.result.alliance)}: нових акаунтів немає.`), details);
-    } else {
-      toast.bad(t("The alliance import did not finish.", "Імпорт альянсу не завершився."), details);
-    }
-  });
+  const bringing = useBotJob<AllianceImportResult>(
+    api,
+    (job: JobView<AllianceImportResult> | undefined) => {
+      // Done, failed or unknown: the list is read again either way.
+      onChanged();
+      if (openNow.current) return;
+      if (job?.status === "done" && job.result) {
+        const added = job.result.added.length;
+        if (added > 0) toast.good(t(`${allianceName(job.result.alliance)}: added ${accounts(added)}.`, `${allianceName(job.result.alliance)}: додано ${accounts(added)}.`), details);
+        else toast.info(t(`${allianceName(job.result.alliance)}: nobody new to add.`, `${allianceName(job.result.alliance)}: нових акаунтів немає.`), details);
+      } else {
+        toast.bad(t("The alliance import did not finish.", "Імпорт альянсу не завершився."), details);
+      }
+    },
+    { key: "alliance-import", link },
+  );
 
   const importing = bringing.phase === "sending" || bringing.phase === "waiting" || bringing.phase === "running";
   useEffect(() => onRunning?.(importing), [importing, onRunning]);
@@ -157,10 +175,14 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
   let footer: ReactNode;
 
   if (importing) {
-    const name = picked ? allianceName(picked) : byTag ? `[${byTag.toUpperCase()}]` : "";
+    // After a reload the choice is gone, the job is not: it is then just "the alliance".
+    const name = picked ? allianceName(picked) : byTag ? `[${byTag.toUpperCase()}]` : t("the alliance", "альянс");
     body = bringing.phase === "running" ? <Progress name={name} progress={bringing.job?.progress ?? null} /> : (
       <JobWaiting running={false} waited={bringing.waited} working="">
-        {t("You can close this window: the result will show up here on the page.", "Це вікно можна закрити: результат з'явиться тут, на сторінці.")}
+        {t(
+          "You can close this window and keep using the site: the result will show up here.",
+          "Це вікно можна закрити й далі користуватися сайтом: результат з'явиться тут.",
+        )}
       </JobWaiting>
     );
     footer = <Button onClick={onClose}>{t("Close and keep going", "Закрити і продовжити")}</Button>;
@@ -220,8 +242,8 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
             <Choices alliances={shown} tag={offerTag ? tag : null} value={choice} onChange={setChoice} />
             <p className="form-notice">
               {t(
-                "Every member the bot finds a player ID for is put on this server's list, as added by you, and the bot redeems the codes valid now for them. There is no preview: the result lists what became of each member.",
-                "Кожного учасника, для якого бот знайде ID гравця, буде додано до списку цього сервера від вашого імені, і бот активує для них чинні зараз коди. Попереднього перегляду немає: результат покаже, що сталося з кожним учасником.",
+                "Every member the bot finds a Governor ID for is put on this server's list, as added by you, and the bot redeems the codes valid now for them. There is no preview: the result lists what became of each member.",
+                "Кожного учасника, для якого бот знайде ID правителя, буде додано до списку цього сервера від вашого імені, і бот активує для них чинні зараз коди. Попереднього перегляду немає: результат покаже, що сталося з кожним учасником.",
               )}
             </p>
           </>
@@ -349,7 +371,7 @@ function Progress({ name, progress }: { name: string; progress: JobProgress | nu
       : progress.step === "roster"
         ? t("Reading the alliance's member list…", "Читаю список учасників альянсу…")
         : progress.step === "ids"
-          ? t(`Finding player IDs: ${num(progress.done)} of ${num(progress.total)} members looked up`, `Шукаю ID гравців: перевірено ${num(progress.done)} з ${num(progress.total)} учасників`)
+          ? t(`Finding Governor IDs: ${num(progress.done)} of ${num(progress.total)} members looked up`, `Шукаю ID правителів: перевірено ${num(progress.done)} з ${num(progress.total)} учасників`)
           : t("Writing the list…", "Записую список…");
   return (
     <div className="job" role="status">
@@ -369,8 +391,8 @@ function Progress({ name, progress }: { name: string; progress: JobProgress | nu
         </div>
         <p>
           {t(
-            "A large alliance whose members the bot has not met takes several minutes, at most ten: one lookup per member. You can close this window: the result will show up here on the page.",
-            "Великий альянс, учасників якого бот ще не знає, імпортується кілька хвилин, щонайбільше десять: один запит на учасника. Це вікно можна закрити: результат з'явиться тут, на сторінці.",
+            "A large alliance whose members the bot has not met takes several minutes, at most ten: one lookup per member. You can close this window and keep using the site: the result will show up here.",
+            "Великий альянс, учасників якого бот ще не знає, імпортується кілька хвилин, щонайбільше десять: один запит на учасника. Це вікно можна закрити й далі користуватися сайтом: результат з'явиться тут.",
           )}
         </p>
       </div>
@@ -427,7 +449,7 @@ function Result({ result }: { result: AllianceImportResult }) {
         ids={result.alreadyElsewhere}
         title={t("Already on another list", "Уже в іншому списку")}
         note={t(
-          "An account can be on one list only, and these were added from another Discord server or before lists belonged to servers. Codes are redeemed for them all the same. If one should be on this server's list, whoever added it can remove it there and add it here, or the bot's owner can move it.",
+          "An account can be on one list only, and these were added from another Discord server or before lists belonged to servers. Codes are redeemed for them all the same. If one should be on this server's list, whoever added it can remove it there and add it here, or a bot owner can move it.",
           "Акаунт може бути лише в одному списку, а ці додано з іншого Discord-сервера або до того, як списки стали належати серверам. Коди для них активуються так само. Якщо акаунт має бути у списку цього сервера, той, хто його додав, може вилучити його там і додати тут, або власник бота може його перенести.",
         )}
       />
@@ -443,14 +465,15 @@ function Result({ result }: { result: AllianceImportResult }) {
               )
             : undefined
         }
+        action={<CleanupLink />}
       />
       <Group
         tone="bad"
         ids={result.skipped}
-        title={t("No player ID found", "ID гравця не знайдено")}
+        title={t("No Governor ID found", "ID правителя не знайдено")}
         note={t(
-          "These are in-game names: the bot found no player ID for these members, so they are not on the list. Add them by their player IDs with “Add accounts”.",
-          "Це імена у грі: для цих учасників бот не знайшов ID гравця, тож їх немає у списку. Додайте їх за ID гравця через «Додати акаунти».",
+          "These are in-game names: the bot found no Governor ID for these members, so they are not on the list. Add them by their Governor IDs with “Add accounts”.",
+          "Це імена у грі: для цих учасників бот не знайшов ID правителя, тож їх немає у списку. Додайте їх за ID правителя через «Додати акаунти».",
         )}
       />
     </div>

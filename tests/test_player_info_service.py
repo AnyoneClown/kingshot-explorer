@@ -166,6 +166,8 @@ async def test_stats_renders_modern_profile_without_second_profile_request():
         guild=None,
         response=SimpleNamespace(defer=AsyncMock()),
         followup=SimpleNamespace(send=send),
+        edit_original_response=AsyncMock(),
+        delete_original_response=AsyncMock(),
     )
 
     await handler._handle_player_stats_slash(interaction, "123949113")
@@ -174,7 +176,7 @@ async def test_stats_renders_modern_profile_without_second_profile_request():
     embed = sent[0]["embed"]
     assert embed.title == "📊 Governor"
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["Player ID"] == "`123949113`"
+    assert fields["Governor ID"] == "`123949113`"
     assert fields["Kingdom"] == "830"
     assert fields["Power"] == "123,456,789"
     api.get_player_by_fid.assert_awaited_once_with("123949113")
@@ -209,6 +211,7 @@ async def test_stats_accepts_uid_and_tracks_canonical_governor_id():
         user=SimpleNamespace(id=111, name="tester", discriminator="0", display_name="Tester"),
         guild=None, response=SimpleNamespace(defer=AsyncMock()),
         followup=SimpleNamespace(send=send),
+        edit_original_response=AsyncMock(), delete_original_response=AsyncMock(),
     )
 
     await handler._handle_player_stats_slash(interaction, "100404437")
@@ -216,7 +219,7 @@ async def test_stats_accepts_uid_and_tracks_canonical_governor_id():
     send.assert_awaited_once()
     embed = send.await_args.kwargs["embed"]
     assert embed.title == "📊 Chikawa"
-    assert {field.name: field.value for field in embed.fields}["Player ID"] == "`402436144`"
+    assert {field.name: field.value for field in embed.fields}["Governor ID"] == "`402436144`"
     api.get_player_by_fid.assert_awaited_once_with("100404437")
     api.get_player.assert_awaited_once_with("100404437")
     api.search_leaderboard.assert_awaited_once_with(20, "100404437", "830")
@@ -229,11 +232,11 @@ async def test_stats_accepts_uid_and_tracks_canonical_governor_id():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("uid_result, expected_title, tracks_failure", [
     ({"success": True, "data": {"uid": 999999999999, "fid": None, "name": None}},
-     "❌ Player Not Found", True),
-    ({"success": True, "data": {"error": "uid not found"}}, "❌ Player Not Found", True),
+     "❌ Player not found", True),
+    ({"success": True, "data": {"error": "uid not found"}}, "❌ Player not found", True),
     ({"success": False, "error_message": "gateway unavailable"},
-     "❌ Player Lookup Unavailable", False),
-    ({"success": True, "data": None}, "❌ Player Lookup Unavailable", False),
+     "❌ Player lookup unavailable", False),
+    ({"success": True, "data": None}, "❌ Player lookup unavailable", False),
 ])
 async def test_stats_distinguishes_unknown_uids_from_uid_lookup_failures(
     uid_result, expected_title, tracks_failure,
@@ -254,12 +257,14 @@ async def test_stats_distinguishes_unknown_uids_from_uid_lookup_failures(
         user=SimpleNamespace(id=111, name="tester", discriminator="0", display_name="Tester"),
         guild=None, response=SimpleNamespace(defer=AsyncMock()),
         followup=SimpleNamespace(send=send),
+        edit_original_response=AsyncMock(), delete_original_response=AsyncMock(),
     )
 
     await handler._handle_player_stats_slash(interaction, "999999999999")
 
-    send.assert_awaited_once()
-    assert send.await_args.kwargs["embed"].title == expected_title
+    # A failed lookup is said privately, in place of the private receipt.
+    send.assert_not_awaited()
+    assert interaction.edit_original_response.await_args.kwargs["embed"].title == expected_title
     if tracks_failure:
         assert tracking.track_player_lookup.await_args.kwargs["success"] is False
     else:
@@ -284,9 +289,12 @@ async def test_stats_reports_gateway_failure_without_calling_player_not_found():
         guild=None,
         response=SimpleNamespace(defer=AsyncMock()),
         followup=SimpleNamespace(send=send),
+        edit_original_response=AsyncMock(),
+        delete_original_response=AsyncMock(),
     )
 
     await handler._handle_player_stats_slash(interaction, "123949113")
 
-    assert send.await_args.kwargs["embed"].title == "❌ Player Lookup Unavailable"
+    send.assert_not_awaited()
+    assert interaction.edit_original_response.await_args.kwargs["embed"].title == "❌ Player lookup unavailable"
     tracking.track_player_lookup.assert_not_awaited()

@@ -145,7 +145,7 @@ async def test_auto_redemption_announces_mixed_results_with_a_success(monkeypatc
     assert card.title == "Gift code redeemed"
     embed = channel.sent_embeds[0]
     assert embed.image.url == "attachment://gift-code.png"
-    assert [field.name for field in embed.fields] == ["Gift Code"]
+    assert [field.name for field in embed.fields] == ["Gift code"]
     assert [file.filename for file in channel.sent_files[0]] == ["gift-code.png"]
 
 

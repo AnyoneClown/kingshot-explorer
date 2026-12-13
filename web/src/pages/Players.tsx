@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
-import type { BulkResult, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
-import { ApiError, access, notify, send, useApi, useDebounced } from "../api";
-import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When } from "../components/bits";
-import { RedemptionHistory } from "../components/domain";
+import type { BulkResult, GuildRow, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
+import { ApiError, access, get, notify, send, useApi, useDebounced } from "../api";
+import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When, stuckAbove } from "../components/bits";
+import { RedemptionHistory, ResultTag } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
-import { BulkBar, Button, Checkbox, ConfirmDialog, Modal, SelectField, Spinner, Switch, useToast } from "../components/ui";
+import { BulkBar, Button, Checkbox, Modal, SelectField, Spinner, Switch, useToast } from "../components/ui";
 import { date, num, plural } from "../format";
 import { t } from "../i18n";
 import { serverLabel, useMe, useRoleCheck, useScope } from "../me";
-import { AddAccounts, PublicSignupNote } from "./AddAccounts";
+import { usePageTitle } from "../pageTitle";
+import { AddAccounts, CleanupLink, PublicSignupNote } from "./AddAccounts";
 import { ImportAlliance } from "./ImportAlliance";
 import defaultPortrait from "../assets/default-player.webp";
 
@@ -21,11 +22,17 @@ const PHOTO_RECHECK_SECONDS = [30, 70, 120, 180];
 const PAGE = 50;
 /** The most accounts one change of several takes (api/schemas.py: MAX_BULK). */
 const MOST_AT_ONCE = 500;
+/** The longest page the API gives (api/app.py: _page_size), for selecting every match. */
+const LONGEST_PAGE = 200;
+/** The drawer's "Latest redemptions" holds this many (api/queries.py: get_player_detail). */
+const LATEST_SHOWN = 60;
 
 const accounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
 const playerName = (player: { name: string | null; playerId: string }): string => player.name ?? `ID ${player.playerId}`;
 const failure = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+// On a phone the table shows the name, whether codes are on and the last code: what a member
+// opens the page for. The rest is for a wide screen; the kingdom moves under the name.
 const NAME: Column<PlayerRow> = {
   key: "name",
   header: t("Player", "Гравець"),
@@ -33,20 +40,60 @@ const NAME: Column<PlayerRow> = {
     <Named picture={<Avatar src={player.avatar} name={player.name ?? player.playerId} square fallback={defaultPortrait} />}>
       <span className="primary">{player.name ?? t("No name", "Без імені")}</span>
       <span className="sub">ID {player.playerId}</span>
+      {player.kingdom && <span className="sub narrow-only">{t(`Kingdom ${player.kingdom}`, `Королівство ${player.kingdom}`)}</span>}
     </Named>
   ),
 };
-const KINGDOM: Column<PlayerRow> = { key: "kingdom", header: t("Kingdom", "Королівство"), render: (player) => player.kingdom ?? <span className="dim">{t("unknown", "невідоме")}</span> };
-const CASTLE: Column<PlayerRow> = { key: "castle", header: t("Castle", "Замок"), render: (player) => player.castleLevel ?? <span className="dim">{t("unknown", "невідомо")}</span> };
-const CODES: Column<PlayerRow> = {
-  key: "enabled",
-  header: t("Codes", "Коди"),
-  render: (player) => (player.enabled ? <Tag tone="good">{t("On", "Отримує")}</Tag> : <Tag tone="quiet">{t("Off", "Вимкнено")}</Tag>),
+const KINGDOM: Column<PlayerRow> = {
+  key: "kingdom",
+  header: t("Kingdom", "Королівство"),
+  narrow: "hide",
+  render: (player) => player.kingdom ?? <span className="dim">{t("unknown", "невідоме")}</span>,
+};
+const TOWN_CENTER: Column<PlayerRow> = {
+  key: "castle",
+  header: t("Town Center", "Ратуша"),
+  narrow: "hide",
+  render: (player) => player.castleLevel ?? <span className="dim">{t("unknown", "невідомо")}</span>,
+};
+
+/** Whether codes are on. `paused`: the bot owners have paused the public sign-up's codes, so its accounts get none whatever their switch says. */
+function codesColumn(paused: boolean): Column<PlayerRow> {
+  return {
+    key: "enabled",
+    header: t("Codes", "Коди"),
+    render: (player) =>
+      !player.enabled ? (
+        <Tag tone="quiet">{t("Off", "Вимк.")}</Tag>
+      ) : paused && player.public ? (
+        <span title={t("The bot owners have paused codes for accounts without a server.", "Власники бота призупинили коди для акаунтів без сервера.")}>
+          <Tag tone="warn">{t("Paused", "Призупинено")}</Tag>
+        </span>
+      ) : (
+        <Tag tone="good">{t("On", "Увімк.")}</Tag>
+      ),
+  };
+}
+
+/** The last code the bot tried for the account, with its best outcome: did today's code reach it? */
+const LAST_CODE: Column<PlayerRow> = {
+  key: "last",
+  header: t("Last code", "Останній код"),
+  render: (player) =>
+    player.lastRedemption ? (
+      <>
+        <ResultTag row={player.lastRedemption} />
+        <span className="sub">{player.lastRedemption.code}</span>
+      </>
+    ) : (
+      <span className="dim">{t("none yet", "ще не було")}</span>
+    ),
 };
 // The server tells only managers and owners who added an account; a member is told which are their own.
 const ADDED_BY: Column<PlayerRow> = {
   key: "by",
   header: t("Added by", "Хто додав"),
+  narrow: "hide",
   render: (player) =>
     player.addedById ? (
       <Named picture={<Avatar src={player.addedByAvatar} name={player.addedByName ?? player.addedById} size={22} />}>
@@ -59,11 +106,13 @@ const ADDED_BY: Column<PlayerRow> = {
 const WHOSE: Column<PlayerRow> = {
   key: "whose",
   header: t("Added by", "Хто додав"),
+  narrow: "hide",
   render: (player) => (player.mine ? <strong>{t("you", "ви")}</strong> : <span className="dim">{t("another member", "інший учасник")}</span>),
 };
 const SERVER: Column<PlayerRow> = {
   key: "server",
   header: t("Server", "Сервер"),
+  narrow: "hide",
   render: (player) =>
     player.serverId ? (
       (player.serverName ?? player.serverId)
@@ -80,8 +129,8 @@ function serverFilterLabel(value: string, name: string | null): string {
   return name ?? value;
 }
 
-const CREATED: Column<PlayerRow> = { key: "created", header: t("Added", "Додано"), kind: "dim", render: (player) => date(player.createdAt) };
-const UPDATED: Column<PlayerRow> = { key: "updated", header: t("Updated", "Оновлено"), kind: "dim", render: (player) => <When iso={player.updatedAt} /> };
+const CREATED: Column<PlayerRow> = { key: "created", header: t("Added", "Додано"), kind: "dim", narrow: "hide", render: (player) => date(player.createdAt) };
+const UPDATED: Column<PlayerRow> = { key: "updated", header: t("Updated", "Оновлено"), kind: "dim", narrow: "hide", render: (player) => <When iso={player.updatedAt} /> };
 
 /**
  * The gift-code accounts of one server, of every server at once (an owner), or with `mine`
@@ -98,12 +147,17 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   const api = mine ? "/me/players" : `${scope.api}/players`;
   const page = mine ? "/me/players" : `${scope.base}/players`;
   const seesAdders = mode !== "mine" && scope.role !== "member";
+  const paused = !me.publicSignup.redeem;
 
   const columns = useMemo(() => {
-    if (mode === "mine") return [NAME, KINGDOM, CASTLE, CODES, SERVER, CREATED, UPDATED];
-    if (mode === "all") return [NAME, KINGDOM, CASTLE, CODES, SERVER, ADDED_BY, CREATED, UPDATED];
-    return [NAME, KINGDOM, CASTLE, CODES, seesAdders ? ADDED_BY : WHOSE, CREATED, UPDATED];
-  }, [mode, seesAdders]);
+    const codes = codesColumn(paused);
+    if (mode === "mine") return [NAME, codes, LAST_CODE, KINGDOM, TOWN_CENTER, SERVER, CREATED, UPDATED];
+    if (mode === "all") return [NAME, codes, LAST_CODE, KINGDOM, TOWN_CENTER, SERVER, ADDED_BY, CREATED, UPDATED];
+    // When an account's profile was last read is for whoever looks after the list, not a member.
+    return seesAdders
+      ? [NAME, codes, LAST_CODE, KINGDOM, TOWN_CENTER, ADDED_BY, CREATED, UPDATED]
+      : [NAME, codes, LAST_CODE, KINGDOM, TOWN_CENTER, WHOSE, CREATED];
+  }, [mode, seesAdders, paused]);
 
   const [params, setParams] = useSearchParams();
   const [text, setText] = useState(params.get("q") ?? "");
@@ -117,19 +171,44 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   const offset = Number(params.get("offset") ?? 0) || 0;
   // In a server: to its list. In "My accounts": without a server, through the public sign-up.
   const canAdd = mode === "server" || (mode === "mine" && (me.isOwner || me.publicSignup.open));
+  // A member of a server adds to their server: its managers see the account, and its codes don't
+  // wait for every server's accounts. Without a server is the second choice, while it is open.
+  // On "My accounts" the scope is the server the member opened last.
+  const toServer = mode === "mine" && !me.isOwner && scope.kind === "server" && scope.server ? scope.server : null;
   const adding = canAdd && params.get("add") === "1";
   const [addRunning, setAddRunning] = useState(false);
-  // Putting a whole alliance on the list is for the server's managers (and the bot's owners).
+  // Putting a whole alliance on the list is for the server's managers (and the bot owners).
   const canImport = mode === "server" && scope.role !== "member";
   const importing = canImport && params.get("import") === "1";
   const [importRunning, setImportRunning] = useState(false);
 
-  // Changing a filter starts again from the first page.
+  // Changing a filter starts again from the first page. The next page of results is a step of
+  // its own (Back returns to the page before); a filter or a dialog replaces the address.
   const change = (name: string, value: string) => {
     const next = new URLSearchParams(params);
     if (value) next.set(name, value);
     else next.delete(name);
     if (name !== "offset") next.delete("offset");
+    setParams(next, { replace: name !== "offset" });
+  };
+
+  const turnPage = (value: number) => change("offset", value ? String(value) : "");
+  // The pager is under the table: the next page starts from its top, not from the pager.
+  // This runs after the page has moved, as the router puts back the place the last entry
+  // was scrolled to (the same list keeps one position), which would be the pager again.
+  const top = useRef<HTMLDivElement>(null);
+  const shownOffset = useRef(offset);
+  useEffect(() => {
+    if (shownOffset.current === offset) return;
+    shownOffset.current = offset;
+    const toolbar = top.current;
+    if (toolbar && toolbar.getBoundingClientRect().top < stuckAbove(toolbar)) toolbar.scrollIntoView({ block: "start" });
+  }, [offset]);
+
+  const clearFilters = () => {
+    const next = new URLSearchParams(params);
+    for (const name of ["q", "kingdom", "state", "mine", "server", "offset"]) next.delete(name);
+    setText("");
     setParams(next, { replace: true });
   };
 
@@ -158,6 +237,8 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   kept.delete("import");
   const search = kept.toString() ? `?${kept}` : "";
   const filtered = Boolean(params.get("q") || kingdom || state || onlyMine || ofServer);
+  // A member may add here unless members can't add at all on this bot (the dialog says why).
+  const mayAddHere = scope.role !== "member" || (overview.data?.limits.maxOwned ?? 1) > 0;
 
   const refresh = () => {
     reload();
@@ -166,11 +247,21 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
 
   // --- several accounts at once ------------------------------------------------------------
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  // Every row seen, by ID: what the picked ones are (public, kingdom) when they span pages.
+  const known = useRef(new Map<string, PlayerRow>());
+  useEffect(() => {
+    for (const row of data?.rows ?? []) known.current.set(row.playerId, row);
+  }, [data]);
+  const pickedRows = (): PlayerRow[] => [...picked].map((playerId) => known.current.get(playerId)).filter((row): row is PlayerRow => row !== undefined);
   const [working, setWorking] = useState<string>();
   const [removing, setRemoving] = useState(false);
   const [moving, setMoving] = useState(false);
   const canMove = me.isOwner && mode !== "mine";
   const picking = Boolean(data?.rows.some((row) => row.canManage));
+  // "Select all found" counts on the total, which is right only when every row found can be
+  // changed. A member on a server's list sees the other members' accounts too but can change
+  // only their own, so there it would promise more than it picks and never go away.
+  const everyRowManageable = mode === "mine" || scope.role !== "member";
 
   const tooMany = (): boolean => {
     if (picked.size <= MOST_AT_ONCE) return false;
@@ -179,6 +270,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   };
 
   const bulk = async (action: "enable" | "disable" | "remove") => {
+    const pausedOnes = paused && action === "enable" ? pickedRows().filter((row) => row.public).length : 0;
     const result = await send<BulkResult>("POST", `${api}/bulk`, { action, playerIds: [...picked] });
     const changed = result.changed.length;
     const left = [
@@ -199,15 +291,55 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
         action === "remove"
           ? t(`Removed ${accounts(changed)} from the list.`, `Вилучено зі списку: ${accounts(changed)}.`)
           : action === "enable"
-            ? t(
-                `Codes switched on for ${accounts(changed)}. The bot is redeeming the active codes for them.`,
-                `Коди увімкнено: ${accounts(changed)}. Бот уже активує для них чинні коди.`,
-              )
+            ? pausedOnes > 0
+              ? t(
+                  `Codes switched on for ${accounts(changed)}. ${accounts(pausedOnes)} without a server get none for now: the bot owners have paused codes for them.`,
+                  `Коди увімкнено: ${accounts(changed)}. ${accounts(pausedOnes)} без сервера поки не отримують нічого: власники бота призупинили для них коди.`,
+                )
+              : t(
+                  `Codes switched on for ${accounts(changed)}. The bot is redeeming the active codes for them.`,
+                  `Коди увімкнено: ${accounts(changed)}. Бот уже активує для них чинні коди.`,
+                )
             : t(`Codes switched off for ${accounts(changed)}.`, `Коди вимкнено: ${accounts(changed)}.`);
       toast.good(`${done} ${left}`.trim());
     }
     setPicked(new Set());
     refresh();
+    // How many the visitor may still add, and whether they can still sign in, may have changed.
+    if (action === "remove" && mode === "mine") access.doubt();
+  };
+
+  // Ticking the header box ticks the page; this goes on through every page of the search.
+  const selectAll = async () => {
+    if (!data) return;
+    setWorking("all");
+    try {
+      const next = new Set(picked);
+      const ask = new URLSearchParams(query);
+      ask.set("limit", String(LONGEST_PAGE));
+      for (let at = 0; at < data.total && next.size < MOST_AT_ONCE; at += LONGEST_PAGE) {
+        ask.set("offset", String(at));
+        const page = await get<PlayerList>(`${api}?${ask}`);
+        for (const row of page.rows) {
+          known.current.set(row.playerId, row);
+          if (row.canManage && next.size < MOST_AT_ONCE) next.add(row.playerId);
+        }
+        if (page.rows.length < LONGEST_PAGE) break;
+      }
+      setPicked(next);
+      if (next.size >= MOST_AT_ONCE && data.total > MOST_AT_ONCE) {
+        toast.info(
+          t(
+            `Selected the first ${MOST_AT_ONCE}: one change takes up to ${MOST_AT_ONCE} accounts.`,
+            `Вибрано перші ${MOST_AT_ONCE}: за одну зміну можна обробити до ${MOST_AT_ONCE} акаунтів.`,
+          ),
+        );
+      }
+    } catch (problem: unknown) {
+      toast.bad(failure(problem));
+    } finally {
+      setWorking(undefined);
+    }
   };
 
   const switchPicked = (action: "enable" | "disable") => {
@@ -218,6 +350,16 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
       .finally(() => setWorking(undefined));
   };
 
+  // Whether the removed ones could be added back: one added without a server can't while the
+  // bot owners keep that sign-up closed, and someone in no server who removes their last
+  // account can't even sign in again.
+  const removal = (() => {
+    const rows = removing ? pickedRows() : [];
+    const publicOnes = rows.filter((row) => row.public).length;
+    const noWayBack = publicOnes > 0 && !me.isOwner && !me.publicSignup.open;
+    return { publicOnes, noWayBack, lastOnes: noWayBack && me.servers.length === 0 && me.publicSignup.owned <= picked.size };
+  })();
+
   const head =
     mode === "mine" && me.servers.length === 0 && !me.isOwner
       ? {
@@ -225,6 +367,14 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
           text: t(
             "Add your Governor ID and the bot redeems every new gift code for your account as soon as it appears, the way it does for the players of its Discord servers. You don't have to join any server. You can switch the codes off or remove the account here at any time.",
             "Додайте свій ID правителя, і бот активуватиме для вашого акаунта кожен новий подарунковий код, щойно той з'явиться, так само як для гравців своїх Discord-серверів. Приєднуватися до сервера не потрібно. Вимкнути коди або вилучити акаунт можна тут будь-коли.",
+          ),
+        }
+      : mode === "mine" && toServer
+      ? {
+          title: t("My accounts", "Мої акаунти"),
+          text: t(
+            `Every KingShot account you added to the bot's gift-code list, in any server. You can switch codes off or on, or remove accounts here, one at a time or several at once. Add new ones to ${serverLabel(toServer)}: its managers see them, and they get codes with its other accounts.`,
+            `Усі акаунти KingShot, які ви додали до списку подарункових кодів бота, на будь-якому сервері. Тут можна вимкнути чи ввімкнути коди або вилучити акаунти, по одному чи кілька одразу. Нові додавайте на ${serverLabel(toServer)}: їх бачать менеджери сервера, і коди вони отримують разом з іншими його акаунтами.`,
           ),
         }
       : mode === "mine"
@@ -264,28 +414,48 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
             <h1>{head.title}</h1>
             <p>{head.text}</p>
           </div>
-          {canAdd && (
+          {toServer ? (
             <div className="page-actions">
-              {canImport && (
-                <Button aria-busy={importRunning || undefined} onClick={() => change("import", "1")}>
-                  {importRunning && <Spinner />}
-                  {importRunning ? t("Importing…", "Імпортую…") : t("Import an alliance", "Імпортувати альянс")}
+              {canAdd && (
+                <Button aria-busy={addRunning || undefined} onClick={() => change("add", "1")}>
+                  {addRunning && <Spinner />}
+                  {addRunning ? t("Adding…", "Додаю…") : t("Add without a server", "Додати без сервера")}
                 </Button>
               )}
-              <Button variant="primary" aria-busy={addRunning || undefined} onClick={() => change("add", "1")}>
-                {addRunning && <Spinner />}
-                {addRunning ? t("Adding…", "Додаю…") : t("Add accounts", "Додати акаунти")}
-              </Button>
+              <Link
+                className="button primary"
+                to={`${scope.base}/players?add=1`}
+                title={t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
+              >
+                <span className="button-label">
+                  {t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
+                </span>
+              </Link>
             </div>
+          ) : (
+            canAdd && (
+              <div className="page-actions">
+                {canImport && (
+                  <Button aria-busy={importRunning || undefined} onClick={() => change("import", "1")}>
+                    {importRunning && <Spinner />}
+                    {importRunning ? t("Importing…", "Імпортую…") : t("Import an alliance", "Імпортувати альянс")}
+                  </Button>
+                )}
+                <Button variant="primary" aria-busy={addRunning || undefined} onClick={() => change("add", "1")}>
+                  {addRunning && <Spinner />}
+                  {addRunning ? t("Adding…", "Додаю…") : t("Add accounts", "Додати акаунти")}
+                </Button>
+              </div>
+            )
           )}
         </div>
         {mode === "server" && overview.data && <LimitsNote overview={overview.data} />}
         {mode === "mine" && <PublicSignupNote />}
-        <div className="toolbar">
+        <div className="toolbar" ref={top}>
           <input
             className="field"
             type="search"
-            placeholder={seesAdders ? t("Name, player ID or who added", "Ім'я, ID гравця або хто додав") : t("Name or player ID", "Ім'я або ID гравця")}
+            placeholder={seesAdders ? t("Name, Governor ID or who added", "Ім'я, ID правителя або хто додав") : t("Name or Governor ID", "Ім'я або ID правителя")}
             aria-label={t("Search players", "Пошук гравців")}
             value={text}
             onChange={(event) => setText(event.target.value)}
@@ -316,14 +486,15 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
           </select>
           <select className="field" aria-label={t("Codes state", "Стан кодів")} value={state} onChange={(event) => change("state", event.target.value)}>
             <option value="">{t("Any state", "Будь-який стан")}</option>
-            <option value="on">{t("Codes on", "Отримують коди")}</option>
-            <option value="off">{t("Codes off", "Коди вимкнено")}</option>
+            <option value="on">{t("Codes on", "Коди увімк.")}</option>
+            <option value="off">{t("Codes off", "Коди вимк.")}</option>
           </select>
           <select className="field" aria-label={t("Order", "Порядок")} value={sort} onChange={(event) => change("sort", event.target.value)}>
             <option value="created">{t("Newest first", "Спершу нові")}</option>
             <option value="updated">{t("Recently updated", "Нещодавно оновлені")}</option>
             <option value="name">{t("By name", "За іменем")}</option>
             <option value="kingdom">{t("By kingdom", "За королівством")}</option>
+            <option value="castle">{t("Lowest Town Center first", "Найнижча Ратуша першою")}</option>
           </select>
           {mode === "server" && <Checkbox label={t("Only mine", "Лише мої")} checked={onlyMine} onChange={(on) => change("mine", on ? "true" : "")} />}
           <span className="spacer" />
@@ -334,20 +505,69 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
         ) : !data ? (
           <Loading lines={10} />
         ) : data.rows.length === 0 ? (
-          filtered ? (
-            <Empty title={t("No players found", "Гравців не знайдено")}>{t("Change the search or clear the filters.", "Змініть пошук або зніміть фільтри.")}</Empty>
+          onlyMine && !params.get("q") && !kingdom && !state ? (
+            // "Added by you: 0" on the overview leads here: the next step, not "clear the filters".
+            <Empty
+              title={t("You haven't added an account in this server", "Ви ще не додали акаунт на цьому сервері")}
+              actions={
+                <>
+                  <Button onClick={() => change("mine", "")}>{t("Show every account", "Показати всі акаунти")}</Button>
+                  {mayAddHere && (
+                    <Button variant="primary" onClick={() => change("add", "1")}>
+                      {t("Add my account", "Додати мій акаунт")}
+                    </Button>
+                  )}
+                </>
+              }
+            >
+              {mayAddHere
+                ? t(
+                    "Add your KingShot account by its Governor ID and the bot will redeem every new gift code for it.",
+                    "Додайте свій акаунт KingShot за ID правителя, і бот активуватиме для нього кожен новий подарунковий код.",
+                  )
+                : t(
+                    "On this bot members can't add accounts themselves. Ask a manager of the server to add yours.",
+                    "На цьому боті учасники не можуть самі додавати акаунти. Попросіть менеджера сервера додати ваш.",
+                  )}
+            </Empty>
+          ) : filtered ? (
+            <Empty title={t("No players found", "Гравців не знайдено")} actions={<Button onClick={clearFilters}>{t("Clear the filters", "Зняти фільтри")}</Button>}>
+              {t("Change the search or clear the filters.", "Змініть пошук або зніміть фільтри.")}
+            </Empty>
           ) : mode === "server" ? (
             <Empty
               title={t("No accounts on this server's list yet", "У списку цього сервера ще немає акаунтів")}
               actions={
-                <Button variant="primary" onClick={() => change("add", "1")}>
-                  {t("Add accounts", "Додати акаунти")}
-                </Button>
+                mayAddHere && (
+                  <Button variant="primary" onClick={() => change("add", "1")}>
+                    {t("Add accounts", "Додати акаунти")}
+                  </Button>
+                )
               }
             >
               {t(
-                "Add a KingShot account by its player ID and the bot will redeem every new gift code for it.",
-                "Додайте акаунт KingShot за ID гравця, і бот активуватиме для нього кожен новий подарунковий код.",
+                "Add a KingShot account by its Governor ID and the bot will redeem every new gift code for it.",
+                "Додайте акаунт KingShot за ID правителя, і бот активуватиме для нього кожен новий подарунковий код.",
+              )}
+            </Empty>
+          ) : mode === "mine" && toServer ? (
+            <Empty
+              title={t("You haven't added an account yet", "Ви ще не додали жодного акаунта")}
+              actions={
+                <Link
+                  className="button primary"
+                  to={`${scope.base}/players?add=1`}
+                  title={t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
+                >
+                  <span className="button-label">
+                    {t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
+                  </span>
+                </Link>
+              }
+            >
+              {t(
+                `Add your KingShot account by its Governor ID in ${serverLabel(toServer)}, and the bot will redeem every new gift code for it.`,
+                `Додайте свій акаунт KingShot за ID правителя на ${serverLabel(toServer)}, і бот активуватиме для нього кожен новий подарунковий код.`,
               )}
             </Empty>
           ) : mode === "mine" ? (
@@ -371,8 +591,8 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
                     "Додайте акаунт KingShot за ID правителя, і бот активуватиме для нього кожен новий подарунковий код.",
                   )
                 : t(
-                    "An account is added in a server: open a server's players and add it by its player ID.",
-                    "Акаунт додають на сервері: відкрийте гравців сервера і додайте його за ID гравця.",
+                    "An account is added in a server: open a server's players and add it by its Governor ID.",
+                    "Акаунт додають на сервері: відкрийте гравців сервера і додайте його за ID правителя.",
                   )}
             </Empty>
           ) : (
@@ -387,7 +607,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
               rowKey={(player) => player.playerId}
               selectedKey={id}
               stale={loading}
-              onOpen={(player) => navigate(`${page}/${encodeURIComponent(player.playerId)}${search}`)}
+              rowHref={(player) => `${page}/${encodeURIComponent(player.playerId)}${search}`}
               picked={picking ? picked : undefined}
               onPick={picking ? setPicked : undefined}
               pickLabel={playerName}
@@ -398,6 +618,16 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
               label={plural(picked.size, ["account selected", "accounts selected"], ["акаунт вибрано", "акаунти вибрано", "акаунтів вибрано"])}
               onClear={() => setPicked(new Set())}
             >
+              {everyRowManageable &&
+                data.total > data.rows.length &&
+                picked.size < Math.min(data.total, MOST_AT_ONCE) &&
+                data.rows.every((row) => !row.canManage || picked.has(row.playerId)) && (
+                <Button small busy={working === "all"} disabled={Boolean(working)} onClick={selectAll}>
+                  {data.total > MOST_AT_ONCE
+                    ? t(`Select the first ${MOST_AT_ONCE}`, `Вибрати перші ${MOST_AT_ONCE}`)
+                    : t(`Select all ${num(data.total)} found`, `Вибрати всі знайдені: ${num(data.total)}`)}
+                </Button>
+              )}
               <Button small busy={working === "enable"} disabled={Boolean(working)} onClick={() => switchPicked("enable")}>
                 {t("Switch codes on", "Увімкнути коди")}
               </Button>
@@ -413,7 +643,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
                 {t("Remove", "Вилучити")}
               </Button>
             </BulkBar>
-            <Pager total={data.total} offset={offset} limit={PAGE} onChange={(value) => change("offset", value ? String(value) : "")} />
+            <Pager total={data.total} offset={offset} limit={PAGE} onChange={turnPage} />
           </>
         )}
       </main>
@@ -451,24 +681,34 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
         <ImportAlliance api={scope.api} open={importing} onOpen={() => change("import", "1")} onClose={() => change("import", "")} onChanged={refresh} onRunning={setImportRunning} />
       )}
 
-      <ConfirmDialog
+      <RemoveDialog
         open={removing}
-        destructive
         title={t(`Remove ${accounts(picked.size)} from the list?`, `Вилучити зі списку: ${accounts(picked.size)}?`)}
-        confirmLabel={t("Remove", "Вилучити")}
         onConfirm={() => bulk("remove")}
+        alternative={removal.noWayBack ? { label: t("Switch codes off instead", "Натомість вимкнути коди"), run: () => bulk("disable") } : undefined}
         onClose={() => setRemoving(false)}
       >
-        {t(
-          "The bot will stop redeeming codes for them. They can be added again later by their player IDs.",
-          "Бот перестане активувати для них коди. Пізніше їх можна додати знову за ID гравця.",
-        )}
-      </ConfirmDialog>
+        {removal.noWayBack
+          ? t(
+              `The bot will stop redeeming codes for them. ${accounts(removal.publicOnes)} of them were added without a server, and the bot owners have closed that sign-up for now: they can't be added back until it opens again. To stop the codes for now, switch them off instead.`,
+              `Бот перестане активувати для них коди. ${accounts(removal.publicOnes)} з них додано без сервера, а власники бота поки закрили таку реєстрацію: додати їх знову не вийде, доки її не відкриють. Щоб поки зупинити коди, краще вимкніть їх.`,
+            )
+          : t(
+              "The bot will stop redeeming codes for them. They can be added again later by their Governor IDs.",
+              "Бот перестане активувати для них коди. Пізніше їх можна додати знову за ID правителя.",
+            )}
+        {removal.lastOnes &&
+          ` ${t(
+            "These are all your accounts: without one, you can't sign in to this site again while the sign-up is closed.",
+            "Це всі ваші акаунти: без жодного ви не зможете знову ввійти на сайт, поки реєстрацію закрито.",
+          )}`}
+      </RemoveDialog>
 
       {canMove && (
         <MoveAccounts
           open={moving}
           ids={picked}
+          players={moving ? pickedRows() : []}
           onClose={() => setMoving(false)}
           onMoved={() => {
             setPicked(new Set());
@@ -495,6 +735,7 @@ function LimitsNote({ overview }: { overview: ServerOverview }) {
           ),
     );
   }
+  const listFull = limits.serverLimit !== null && totals.limitUsed >= limits.serverLimit;
   if (limits.serverLimit !== null) {
     lines.push(
       t(
@@ -502,22 +743,57 @@ function LimitsNote({ overview }: { overview: ServerOverview }) {
         `У списку цього сервера ${num(totals.limitUsed)} з ${num(limits.serverLimit)} акаунтів.`,
       ),
     );
-    if (scope.role === "owner") lines.push(t("Accounts added by the bot's owners don't count.", "Акаунти, додані власниками бота, не рахуються."));
+    // What over the limit does (services/player_registry_service.py: cap_per_server): the
+    // accounts members added last wait for room, and nobody adds more.
+    if (totals.limitUsed > limits.serverLimit) {
+      lines.push(
+        t(
+          `Over the limit, the bot redeems codes only for the first ${num(limits.serverLimit)} switched-on accounts, by when they were added: the newest wait without codes, and nobody can add more, until accounts are removed.`,
+          `Понад ліміт бот активує коди лише для перших ${num(limits.serverLimit)} увімкнених акаунтів за часом додавання: найновіші чекають без кодів, і ніхто не може додати більше, доки акаунти не вилучать.`,
+        ),
+      );
+    } else if (listFull) {
+      lines.push(t("Nobody can add more until accounts are removed.", "Ніхто не може додати більше, доки акаунти не вилучать."));
+    }
+    if (scope.role === "owner") lines.push(t("Accounts added by the bot owners don't count.", "Акаунти, додані власниками бота, не рахуються."));
   }
   if (lines.length === 0) return null;
-  const full =
-    (scope.role === "member" && limits.maxOwned > 0 && totals.myOwned >= limits.maxOwned) ||
-    (limits.serverLimit !== null && totals.limitUsed >= limits.serverLimit);
-  return <p className={full ? "limits full" : "limits"}>{lines.join(" ")}</p>;
+  const full = (scope.role === "member" && limits.maxOwned > 0 && totals.myOwned >= limits.maxOwned) || listFull;
+  return (
+    <p className={full ? "limits full" : "limits"}>
+      {lines.join(" ")}
+      {listFull && scope.role !== "member" && (
+        <>
+          {" "}
+          <CleanupLink />
+        </>
+      )}
+    </p>
+  );
+}
+
+
+interface MoveProps {
+  open: boolean;
+  ids: ReadonlySet<string>;
+  /** The accounts being moved, as far as the page knows them: to warn about another kingdom. */
+  players: PlayerRow[];
+  onClose: () => void;
+  onMoved: () => void;
 }
 
 /** For an owner: give the ticked accounts to a server, or to none. */
-function MoveAccounts({ open, ids, onClose, onMoved }: { open: boolean; ids: ReadonlySet<string>; onClose: () => void; onMoved: () => void }) {
+function MoveAccounts({ open, ids, players, onClose, onMoved }: MoveProps) {
   const me = useMe();
   const toast = useToast();
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  // The servers' kingdoms, so the owner sees which server is which kingdom before moving.
+  const guilds = useApi<GuildRow[]>(open ? "/servers" : null);
+  const kingdomOf = (serverId: string): number | null => guilds.data?.find((guild) => guild.id === serverId)?.kingdomId ?? null;
+  const targetKingdom = target && target !== "none" ? kingdomOf(target) : null;
+  const elsewhere = targetKingdom === null ? 0 : players.filter((player) => player.kingdom !== null && Number(player.kingdom) !== targetKingdom).length;
 
   useEffect(() => {
     if (open) setError(undefined);
@@ -588,13 +864,33 @@ function MoveAccounts({ open, ids, onClose, onMoved }: { open: boolean; ids: Rea
           <option value="" disabled>
             {t("Choose a server", "Оберіть сервер")}
           </option>
-          {me.servers.map((server) => (
-            <option key={server.id} value={server.id}>
-              {serverLabel(server)}
-            </option>
-          ))}
-          <option value="none">{t("No server (only owners and whoever added them see these)", "Без сервера (їх бачать лише власники і той, хто додав)")}</option>
+          {me.servers.map((server) => {
+            const kingdom = kingdomOf(server.id);
+            return (
+              <option key={server.id} value={server.id}>
+                {serverLabel(server)}
+                {kingdom !== null ? ` · ${t(`kingdom ${kingdom}`, `королівство ${kingdom}`)}` : ""}
+              </option>
+            );
+          })}
+          <option value="none">{t("No server", "Без сервера")}</option>
         </SelectField>
+        {target === "none" && (
+          <p className="form-notice">
+            {t(
+              "Accounts added through the public sign-up return to it; the others join the old accounts without a server. Only the bot owners and whoever added them see these.",
+              "Акаунти з публічної реєстрації повернуться до неї; інші стануть старими акаунтами без сервера. Їх бачать лише власники бота і той, хто додав.",
+            )}
+          </p>
+        )}
+        {elsewhere > 0 && (
+          <p className="form-notice warn">
+            {t(
+              `${accounts(elsewhere)} of these play in another kingdom than this server's ${targetKingdom}.`,
+              `${accounts(elsewhere)} з цих грають не в королівстві цього сервера (${targetKingdom}).`,
+            )}
+          </p>
+        )}
       </div>
     </Modal>
   );
@@ -618,6 +914,12 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
   const player = data?.player.playerId === id ? data.player : undefined;
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [moving, setMoving] = useState(false);
+  usePageTitle(player ? playerName(player) : null);
+  // The bot owners have paused the codes of every account without a server: its own switch waits.
+  const paused = Boolean(player?.public) && !me.publicSignup.redeem;
+  // Removed while the sign-up without a server is closed, it can't come back (docs/web.md).
+  const noWayBack = Boolean(player?.public) && !me.isOwner && !me.publicSignup.open;
 
   // The bot checks the player's in-game photo within a minute or two (at most once a day per
   // player); the player is read again meanwhile, so a new photo shows without a reload.
@@ -644,14 +946,19 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
     if (before?.id === id && before.avatar !== photo) onChanged();
   }, [id, photo, onChanged]);
 
-  const flip = (enabled: boolean) => {
+  const flip = (enabled: boolean): Promise<void> => {
     setSaving(true);
-    send<PlayerRow>("PATCH", address, { enabled })
+    return send<PlayerRow>("PATCH", address, { enabled })
       .then((changed) => {
         toast.good(
-          enabled
-            ? t(`Codes are on for ${playerName(changed)}. The bot is redeeming the active ones now.`, `Коди увімкнено для ${playerName(changed)}. Бот уже активує чинні.`)
-            : t(`Codes are off for ${playerName(changed)}.`, `Коди вимкнено для ${playerName(changed)}.`),
+          !enabled
+            ? t(`Codes are off for ${playerName(changed)}.`, `Коди вимкнено для ${playerName(changed)}.`)
+            : paused
+              ? t(
+                  `Codes are on for ${playerName(changed)}, but the bot owners have paused codes for accounts without a server: it gets them once that is back on.`,
+                  `Коди для ${playerName(changed)} увімкнено, але власники бота призупинили коди для акаунтів без сервера: він отримає їх, щойно це ввімкнуть.`,
+                )
+              : t(`Codes are on for ${playerName(changed)}. The bot is redeeming the active ones now.`, `Коди увімкнено для ${playerName(changed)}. Бот уже активує чинні.`),
         );
         reload();
         onChanged();
@@ -689,7 +996,7 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
       ) : (
         <>
           <dl className="props">
-            <dt>{t("Player ID", "ID гравця")}</dt>
+            <dt>{t("Governor ID", "ID правителя")}</dt>
             <dd>
               <CopyId value={player.playerId} />
             </dd>
@@ -703,14 +1010,27 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
             )}
             <dt>{t("Kingdom", "Королівство")}</dt>
             <dd>{player.kingdom ?? t("unknown", "невідоме")}</dd>
-            <dt>{t("Castle", "Замок")}</dt>
+            <dt>{t("Town Center", "Ратуша")}</dt>
             <dd>{player.castleLevel ?? t("unknown", "невідомо")}</dd>
             {mode !== "server" && (
               <>
                 <dt>{t("Server", "Сервер")}</dt>
                 <dd>
-                  {!player.serverId ? (
-                    <span title={t("Added before accounts belonged to servers", "Додано до того, як акаунти стали належати серверам")}>{t("no server", "без сервера")}</span>
+                  {!player.serverId && player.public ? (
+                    <>
+                      <Tag tone="quiet">{t("public sign-up", "публічна реєстрація")}</Tag>
+                      <span className="sub">
+                        {t(
+                          "Belongs to no server: its codes come after every server's accounts.",
+                          "Не належить жодному серверу: коди для нього йдуть після акаунтів усіх серверів.",
+                        )}
+                      </span>
+                    </>
+                  ) : !player.serverId ? (
+                    <>
+                      {t("no server", "без сервера")}
+                      <span className="sub">{t("Added before accounts belonged to servers.", "Додано до того, як акаунти стали належати серверам.")}</span>
+                    </>
                   ) : me.servers.some((server) => server.id === player.serverId) ? (
                     <Link to={`/s/${player.serverId}/players`}>{player.serverName ?? player.serverId}</Link>
                   ) : (
@@ -735,9 +1055,13 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
             </dd>
             <dt>{t("Added", "Додано")}</dt>
             <dd>{date(player.createdAt)}</dd>
-            <dt>{t("Redemptions", "Активації")}</dt>
+            <dt>{t("Gift codes", "Подарункові коди")}</dt>
             <dd>
-              {t(`${num(data.ok)} successful, ${num(data.failed)} failed.`, `${num(data.ok)} успішних, ${num(data.failed)} невдалих.`)}{" "}
+              {/* Codes, each once with its best outcome: "already had it" has the reward, so it is no failure. */}
+              {t(
+                `${num(data.ok)} redeemed, ${num(data.already)} already had it, ${num(data.failed)} failed.`,
+                `Активовано: ${num(data.ok)}, вже мав: ${num(data.already)}, не вдалося: ${num(data.failed)}.`,
+              )}{" "}
               {logBase !== null && <Link to={`${logBase}/redemptions?player=${encodeURIComponent(player.playerId)}`}>{t("Full log", "Увесь журнал")}</Link>}
             </dd>
           </dl>
@@ -747,21 +1071,38 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
               <Switch
                 label={t("Redeem gift codes for this account", "Активувати подарункові коди для цього акаунта")}
                 hint={
-                  player.enabled
-                    ? t("On: the bot redeems every new code for it.", "Увімкнено: бот активує для нього кожен новий код.")
-                    : t("Off: the bot skips it until you switch it back on.", "Вимкнено: бот пропускає його, доки ви не ввімкнете знову.")
+                  player.enabled && paused
+                    ? t(
+                        "On, but paused: the bot owners have paused codes for accounts without a server. It gets codes again once that is back on.",
+                        "Увімкнено, але призупинено: власники бота призупинили коди для акаунтів без сервера. Він знову отримуватиме коди, щойно це ввімкнуть.",
+                      )
+                    : player.enabled
+                      ? t("On: the bot redeems every new code for it.", "Увімкнено: бот активує для нього кожен новий код.")
+                      : t("Off: the bot skips it until you switch it back on.", "Вимкнено: бот пропускає його, доки ви не ввімкнете знову.")
                 }
                 checked={player.enabled}
                 busy={saving}
                 onChange={flip}
               />
-              <Button variant="destructive" small onClick={() => setRemoving(true)}>
-                {t("Remove from the list", "Вилучити зі списку")}
-              </Button>
+              <div className="manage-actions">
+                {me.isOwner && (
+                  <Button small onClick={() => setMoving(true)}>
+                    {t("Move to a server", "Перенести на сервер")}
+                  </Button>
+                )}
+                <Button variant="destructive" small onClick={() => setRemoving(true)}>
+                  {t("Remove from the list", "Вилучити зі списку")}
+                </Button>
+              </div>
             </div>
           ) : (
             <p className="manage-note">
-              {player.enabled
+              {player.enabled && paused
+                ? t(
+                    "Codes are paused: the bot owners have paused codes for accounts without a server.",
+                    "Коди призупинено: власники бота призупинили коди для акаунтів без сервера.",
+                  )
+                : player.enabled
                 ? t("The bot redeems codes for this account. Whoever added it, or a manager of the server, can switch that off.", "Бот активує коди для цього акаунта. Вимкнути це може той, хто його додав, або менеджер сервера.")
                 : t("Codes are switched off for this account. Whoever added it, or a manager of the server, can switch them on.", "Коди для цього акаунта вимкнено. Увімкнути їх може той, хто його додав, або менеджер сервера.")}
             </p>
@@ -769,37 +1110,134 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
 
           <h3>{t("Latest redemptions", "Останні активації")}</h3>
           {data.redemptions.length === 0 ? (
-            <p className="count">
+            <p className="empty-line">
               {t(
                 "The bot hasn't redeemed any code for this player yet.",
                 "Для цього гравця бот ще не активував жодного коду.",
               )}
             </p>
           ) : (
-            <RedemptionHistory rows={data.redemptions} by="code" />
+            <>
+              <RedemptionHistory rows={data.redemptions} by="code" />
+              {data.redemptions.length >= LATEST_SHOWN && (
+                <p className="count">{t(`Showing the latest ${LATEST_SHOWN}.`, `Показано останні ${LATEST_SHOWN}.`)}</p>
+              )}
+            </>
           )}
 
-          <ConfirmDialog
+          <RemoveDialog
             open={removing}
-            destructive
             title={t(`Remove ${playerName(player)} from the list?`, `Вилучити ${playerName(player)} зі списку?`)}
-            confirmLabel={t("Remove", "Вилучити")}
             onConfirm={() =>
               send("DELETE", address).then(() => {
                 toast.good(t(`${playerName(player)} is removed from the list.`, `${playerName(player)} вилучено зі списку.`));
+                // How many the visitor may still add, and whether they can still sign in, may have changed.
+                if (player.mine) access.doubt();
                 onChanged();
                 onClose();
               })
             }
+            alternative={
+              noWayBack && player.enabled ? { label: t("Switch codes off instead", "Натомість вимкнути коди"), run: () => flip(false) } : undefined
+            }
             onClose={() => setRemoving(false)}
           >
-            {t(
-              "The bot will stop redeeming codes for this account. It can be added again later by its player ID.",
-              "Бот перестане активувати коди для цього акаунта. Пізніше його можна додати знову за ID гравця.",
-            )}
-          </ConfirmDialog>
+            {noWayBack
+              ? t(
+                  "The bot will stop redeeming codes for this account. It was added without a server, and the bot owners have closed that sign-up for now: it can't be added back until it opens again. To stop the codes for now, switch them off instead.",
+                  "Бот перестане активувати коди для цього акаунта. Його додано без сервера, а власники бота поки закрили таку реєстрацію: додати його знову не вийде, доки її не відкриють. Щоб поки зупинити коди, краще вимкніть їх.",
+                )
+              : t(
+                  "The bot will stop redeeming codes for this account. It can be added again later by its Governor ID.",
+                  "Бот перестане активувати коди для цього акаунта. Пізніше його можна додати знову за ID правителя.",
+                )}
+            {noWayBack &&
+              me.servers.length === 0 &&
+              me.publicSignup.owned <= 1 &&
+              ` ${t(
+                "It is your only account: without it, you can't sign in to this site again while the sign-up is closed.",
+                "Це ваш єдиний акаунт: без нього ви не зможете знову ввійти на сайт, поки реєстрацію закрито.",
+              )}`}
+          </RemoveDialog>
+
+          {me.isOwner && (
+            <MoveAccounts
+              open={moving}
+              ids={new Set([player.playerId])}
+              players={[player]}
+              onClose={() => setMoving(false)}
+              onMoved={() => {
+                reload();
+                onChanged();
+              }}
+            />
+          )}
         </>
       )}
     </Drawer>
+  );
+}
+
+interface RemoveProps {
+  open: boolean;
+  title: string;
+  children: ReactNode;
+  /** Removes. While the promise runs the dialog stays open and busy; a rejection is shown in it. */
+  onConfirm: () => Promise<unknown>;
+  /** A milder way to the same end, offered beside Remove: switching the codes off. */
+  alternative?: { label: string; run: () => Promise<unknown> | void };
+  onClose: () => void;
+}
+
+/**
+ * Asks before removing accounts. Like ConfirmDialog, with room for the milder choice when a
+ * removal can't be undone (an account without a server while that sign-up is closed).
+ */
+function RemoveDialog({ open, title, children, onConfirm, alternative, onClose }: RemoveProps) {
+  const [busy, setBusy] = useState<"remove" | "other">();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    if (open) setError(undefined);
+  }, [open]);
+
+  const run = (which: "remove" | "other", action: () => Promise<unknown> | void) => {
+    setBusy(which);
+    setError(undefined);
+    Promise.resolve()
+      .then(action)
+      .then(onClose)
+      .catch((problem: unknown) => setError(failure(problem)))
+      .finally(() => setBusy(undefined));
+  };
+
+  return (
+    <Modal
+      open={open}
+      title={title}
+      onClose={() => !busy && onClose()}
+      footer={
+        <>
+          {error && (
+            <span className="modal-error" role="alert">
+              {error}
+            </span>
+          )}
+          <Button disabled={Boolean(busy)} onClick={onClose} data-autofocus={alternative ? undefined : ""}>
+            {t("Cancel", "Скасувати")}
+          </Button>
+          {alternative && (
+            <Button busy={busy === "other"} disabled={Boolean(busy)} onClick={() => run("other", alternative.run)} data-autofocus="">
+              {alternative.label}
+            </Button>
+          )}
+          <Button variant="destructive" busy={busy === "remove"} disabled={Boolean(busy)} onClick={() => run("remove", onConfirm)}>
+            {t("Remove", "Вилучити")}
+          </Button>
+        </>
+      }
+    >
+      <p>{children}</p>
+    </Modal>
   );
 }

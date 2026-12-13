@@ -4,10 +4,11 @@
 //
 // The privacy text follows what the code really stores (db/models.py, docs/web.md,
 // docs/ai-providers.md): change it when that changes.
-import { type ReactNode, useEffect } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router";
 
 import { LANG, t } from "../i18n";
+import { usePageTitle } from "../pageTitle";
 import { LanguageButton } from "../components/bits";
 import { BrandMark, Drift } from "../components/Winter";
 
@@ -83,7 +84,7 @@ const TERMS_EN: Section[] = [
         </p>
         <p>
           A game account is on the list of one Discord server. The people of that server see it and its results on the
-          site. Whoever added it, the managers of that server and the bot's operators can switch its codes off or remove
+          site. Whoever added it, the managers of that server and the bot owners can switch its codes off or remove
           it from the list. There is a limit on how many accounts one member may add and how many one server may hold.
         </p>
       </>
@@ -183,7 +184,7 @@ const TERMS_UK: Section[] = [
         <p>
           Ігровий акаунт входить до списку одного Discord-сервера. Учасники цього сервера бачать його та його результати
           на сайті. Вимкнути для нього коди чи вилучити його зі списку може той, хто його додав, менеджери цього сервера
-          й оператори бота. Кількість акаунтів, які може додати один учасник і які вміщує один сервер, обмежена.
+          й власники бота. Кількість акаунтів, які може додати один учасник і які вміщує один сервер, обмежена.
         </p>
       </>
     ),
@@ -329,8 +330,8 @@ const PRIVACY_EN: Section[] = [
           <b>Other people</b>: on the site, the people in a Discord server see the game accounts added in that server
           and their gift-code results. That server's managers also see which member added each account, the names of
           the server's channels and roles, and the server's reminders, including the Discord ID and display name of
-          whoever created each one. An account that belongs to no server is seen only by whoever added it. The bot's
-          operators see everything, and only they see the lists of Discord accounts, of all servers and of
+          whoever created each one. An account that belongs to no server is seen only by whoever added it. The bot
+          owners see everything, and only they see the lists of Discord accounts, of all servers and of
           translations.
         </li>
       </ul>
@@ -484,7 +485,7 @@ const PRIVACY_UK: Section[] = [
           результати подарункових кодів для них. Менеджери цього сервера бачать також, хто з учасників додав кожен
           акаунт, назви каналів і ролей сервера та нагадування сервера разом з ID у Discord і відображуваним іменем
           того, хто створив кожне з них. Акаунт, що не належить жодному серверу, бачить лише той, хто його додав.
-          Оператори бота бачать усе, і лише вони бачать списки акаунтів Discord, усіх серверів і перекладів.
+          Власники бота бачать усе, і лише вони бачать списки акаунтів Discord, усіх серверів і перекладів.
         </li>
       </ul>
     ),
@@ -541,14 +542,8 @@ const DOCS: Record<Doc, { title: () => string; sections: Record<"en" | "uk", Sec
 export function LegalPage({ doc }: { doc: Doc }) {
   const { title, sections } = DOCS[doc];
 
-  useEffect(() => {
-    const before = document.title;
-    document.title = `${title()} — FKA`;
-    window.scrollTo(0, 0);
-    return () => {
-      document.title = before;
-    };
-  }, [title]);
+  // The tab's title; the router opens the page at its top (main.tsx).
+  usePageTitle(title());
 
   return (
     <main className="legal">

@@ -1,10 +1,10 @@
 """Commands whose ``kingdom`` option falls back to the server's kingdom.
 
-``/scout`` and ``/kvk`` post a public answer. With a kingdom in the command they
-acknowledge publicly at once. Without one they first have to look the server's kingdom
-up, and the answer to "this server has no kingdom" is for the caller only, so they
-acknowledge privately, post the public answer as a follow-up and remove the private
-receipt.
+``/scout`` and ``/kvk`` post a public answer. They always acknowledge privately: a
+problem (no kingdom set, a kingdom the game does not know, a failed lookup) is for the
+caller only, whether the kingdom was typed or came from the server's settings, so a typo
+never ends up in the channel. The answer itself is posted publicly as a follow-up and
+the private receipt is removed.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import logging
 
 import discord
 
+from handlers.i18n import tr
 from handlers.permissions import interaction_guild_id
 from handlers.ui import EmbedColors, build_status_embed
 
@@ -32,12 +33,25 @@ async def server_kingdom(guild_configuration_service, guild_id: int | None) -> i
 
 
 class PublicReply:
-    """Sends a command's answer after a defer that was public or private."""
+    """Sends a command's answer after a defer that was public or private.
 
-    def __init__(self, interaction: discord.Interaction, *, private: bool, receipt: str = "Ready."):
+    ``private`` is the usual case: problems replace the private receipt and only the
+    answer is public. ``from_settings`` says the kingdom was not typed but taken from the
+    server's settings, so a problem can say so.
+    """
+
+    def __init__(
+        self,
+        interaction: discord.Interaction,
+        *,
+        private: bool,
+        receipt: str = "Ready.",
+        from_settings: bool = False,
+    ):
         self._interaction = interaction
         self.private = private
         self._receipt = receipt
+        self.from_settings = from_settings
 
     async def send(self, **kwargs):
         """Post the public answer and return its message."""
@@ -63,6 +77,32 @@ class PublicReply:
             await self._interaction.followup.send(embed=embed)
 
 
+def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool, *, extra_en="", extra_uk=""):
+    """The private "Which kingdom?" answer of a command that needs a kingdom number.
+
+    ``example`` is the command with a number; ``extra_*`` is another way out, such as
+    ``scope: All kingdoms`` of ``/leaderboard``, already worded as ", or ...".
+    """
+    hint = (
+        tr(
+            interaction,
+            f" A server manager can set this server's kingdom in `/settings`, then `/{command}` works without a number.",
+            f" Менеджер сервера може вибрати королівство сервера в `/settings`, і тоді `/{command}` працює без номера.",
+        )
+        if in_guild
+        else ""
+    )
+    return build_status_embed(
+        title=tr(interaction, "Which kingdom?", "Яке королівство?"),
+        description=tr(
+            interaction,
+            f"Add the kingdom number: {example}{extra_en}.{hint}",
+            f"Додайте номер королівства: {example}{extra_uk}.{hint}",
+        ),
+        color=EmbedColors.INFO,
+    )
+
+
 async def defer_for_kingdom(
     interaction: discord.Interaction,
     kingdom: int | None,
@@ -71,33 +111,22 @@ async def defer_for_kingdom(
     command: str,
     receipt: str,
 ) -> tuple[int | None, PublicReply | None]:
-    """Acknowledge the command and settle its kingdom.
+    """Acknowledge the command privately and settle its kingdom.
 
     Returns ``(kingdom, reply)``. Without a kingdom in the command or in the server's
     settings, the caller is told privately how to give one and ``(None, None)`` is
-    returned.
+    returned. ``receipt`` is the private acknowledgement, in the caller's language.
     """
-    if kingdom is not None:
-        await interaction.response.defer(thinking=True)
-        return kingdom, PublicReply(interaction, private=False)
-
-    guild_id = interaction_guild_id(interaction)
     # Acknowledge first: the settings lookup below may wait on the database.
     await interaction.response.defer(thinking=True, ephemeral=True)
+    if kingdom is not None:
+        return kingdom, PublicReply(interaction, private=True, receipt=receipt)
+
+    guild_id = interaction_guild_id(interaction)
     kingdom = await server_kingdom(guild_configuration_service, guild_id)
     if kingdom is None:
-        hint = (
-            " A server manager can set this server's kingdom in `/settings`, "
-            f"then `/{command}` works without a number."
-            if guild_id is not None
-            else ""
-        )
         await interaction.edit_original_response(
-            embed=build_status_embed(
-                title="Which kingdom?",
-                description=f"Add the kingdom number: `/{command} kingdom:830`.{hint}",
-                color=EmbedColors.INFO,
-            ),
+            embed=which_kingdom_embed(interaction, f"`/{command} kingdom:830`", command, guild_id is not None),
         )
         return None, None
-    return int(kingdom), PublicReply(interaction, private=True, receipt=receipt)
+    return int(kingdom), PublicReply(interaction, private=True, receipt=receipt, from_settings=True)

@@ -9,8 +9,9 @@ import { Link, useSearchParams } from "react-router";
 import type { GameData, PlayerList, Ranking } from "../types";
 import { useApi } from "../api";
 import { Empty, Failure, Loading } from "../components/bits";
-import { compact, num, plural } from "../format";
-import { GameStatus, useGameData } from "../game";
+import { Button } from "../components/ui";
+import { compact, num, plural, scoreText } from "../format";
+import { GameStatus, GameUnavailable, type GameProblemWords, useGameData } from "../game";
 import { t } from "../i18n";
 import { useScope } from "../me";
 import "./rankings.css";
@@ -29,7 +30,7 @@ const BOARD_WORDS: Record<number, { name?: [string, string]; unit: [string, stri
   4: { name: ["Kill Count", "Убивства"], unit: ["Kills", "Убивства"] },
   1: { name: ["Alliance Power", "Сила альянсу"], unit: ["Power", "Сила"] },
   2: { name: ["Alliance Kills", "Убивства альянсу"], unit: ["Kills", "Убивства"] },
-  5: { name: ["Town Center Level", "Рівень ратуші"], unit: ["Level", "Рівень"] },
+  5: { name: ["Town Center Level", "Рівень Ратуші"], unit: ["Level", "Рівень"] },
   8: { name: ["Heroes' Total Power", "Сила всіх героїв"], unit: ["All heroes", "Усі герої"] },
   7: { name: ["Hero Power", "Сила героя"], unit: ["Strongest hero", "Найсильніший герой"] },
   16: { name: ["Total Pet Power", "Сила улюбленців"], unit: ["Pet power", "Сила улюбленців"] },
@@ -86,6 +87,9 @@ function reading(ranking: Ranking): Reading {
     exact: ranking.entries.every((entry) => !/[KMB]$/.test(entry.text)),
   };
 }
+
+/** A score in the page's language, as the gaps beside it are written (format.ts scoreText). */
+const score = (entry: Entry, ranking: Ranking, read: Reading): string => scoreText(entry, { townCenter: ranking.board === TOWN_CENTER_BOARD, exact: read.exact });
 
 /** How far an entry is behind the one above it; null when that can't be told. */
 function gapTo(entry: Entry, above: Entry | undefined, read: Reading): { text: string; tied: boolean } | null {
@@ -201,12 +205,12 @@ function Board({
     if (data.refreshing && !waitedTooLong) {
       return (
         <>
-          <GameStatus data={data} waitedTooLong={waitedTooLong} retry={retry} />
+          <GameStatus data={data} waitedTooLong={waitedTooLong} retry={retry} loading={loading} />
           <Loading lines={10} />
         </>
       );
     }
-    return <NoRanking data={data} waitedTooLong={waitedTooLong} retry={retry} />;
+    return <GameUnavailable data={data} waitedTooLong={waitedTooLong} retry={retry} loading={loading} words={RANKING_WORDS} />;
   }
 
   // While another ranking loads, the last one stays, dimmed, rather than jumping away.
@@ -219,14 +223,14 @@ function Board({
 
   return (
     <>
-      <GameStatus data={data} waitedTooLong={waitedTooLong} retry={retry} />
+      <GameStatus data={data} waitedTooLong={waitedTooLong} retry={retry} loading={loading} />
       {entries.length === 0 ? (
         <Empty
           title={t("This ranking is empty right now", "Цей рейтинг зараз порожній")}
           actions={
-            <button type="button" className="button" onClick={retry}>
+            <Button busy={loading} onClick={retry}>
               {t("Check again", "Перевірити ще раз")}
-            </button>
+            </Button>
           }
         >
           {t("Seasonal rankings are empty between seasons. Pick another ranking above.", "Сезонні рейтинги порожні між сезонами. Виберіть інший рейтинг вище.")}
@@ -237,7 +241,7 @@ function Board({
             {boardName(ranking.board, ranking.name)}
             {ranking.kingdom ? `, ${t(`kingdom ${ranking.kingdom}`, `королівство ${ranking.kingdom}`)}` : `, ${t("all kingdoms", "усі королівства")}`}
           </h2>
-          {ownChecked && !outdated && <WhereYouStand entries={entries} mine={mine} read={read} />}
+          {ownChecked && !outdated && <WhereYouStand entries={entries} mine={mine} ranking={ranking} read={read} />}
           <ol className="podium">
             {entries.slice(0, 3).map((entry, index) => {
               const above = entries[index - 1];
@@ -252,7 +256,7 @@ function Board({
                     {isMine(entry) && <YourMark />}
                   </span>
                   <span className="place-score">
-                    <b>{entry.text}</b>
+                    <b>{score(entry, ranking, read)}</b>
                     {entry.value !== null && <span className="place-unit"> {unit.toLocaleLowerCase()}</span>}
                   </span>
                   {gap && <span className="place-gap">{behind(gap, above)}</span>}
@@ -270,9 +274,7 @@ function Board({
                   <th className="name-cell" scope="col">
                     {ranking.alliance ? t("Alliance", "Альянс") : t("Player", "Гравець")}
                   </th>
-                  {read.bars && (
-<th className="size" aria-hidden="true" />
-                  )}
+                  {read.bars && <th className="size" aria-hidden="true" />}
                   <th className="num score" scope="col">
                     {unit}
                   </th>
@@ -302,7 +304,7 @@ function Board({
                           <i style={{ width: `${share * 100}%` }} />
                         </td>
                       )}
-                      <td className="num score">{entry.text}</td>
+                      <td className="num score">{score(entry, ranking, read)}</td>
                       {read.gaps && <td className={gap && !gap.tied ? "num gap" : "num gap dim"}>{gap ? gap.text : "–"}</td>}
                     </tr>
                   );
@@ -350,20 +352,21 @@ function YourMark() {
 }
 
 /** Where the visitor's accounts stand, above the list. Said only when one of them is in it. */
-function WhereYouStand({ entries, mine, read }: { entries: Entry[]; mine: Entry[]; read: Reading }) {
+function WhereYouStand({ entries, mine, ranking, read }: { entries: Entry[]; mine: Entry[]; ranking: Ranking; read: Reading }) {
   if (mine.length === 0) return null;
   const best = mine[0];
   const above = entries[entries.indexOf(best) - 1];
   const gap = gapTo(best, above, read);
   const others = mine.length - 1;
   let first: string;
-  if (best.rank === 1) first = t(`${best.name} leads this ranking.`, `${best.name} очолює цей рейтинг.`);
+  const value = score(best, ranking, read);
+  if (best.rank === 1) first = t(`${best.name} leads this ranking with ${value}.`, `${best.name} очолює цей рейтинг: ${value}.`);
   else if (gap && !gap.tied)
     first = t(
-      `${best.name} is ${ordinal(best.rank)}, ${gap.text} behind ${above.name || ordinal(above.rank)}.`,
-      `${best.name} на ${num(best.rank)}-му місці, на ${gap.text} позаду ${above.name || `${num(above.rank)}-го`}.`,
+      `${best.name} is ${ordinal(best.rank)} with ${value}, ${gap.text} behind ${above.name || ordinal(above.rank)}.`,
+      `${best.name} на ${num(best.rank)}-му місці (${value}), на ${gap.text} позаду ${above.name || `${num(above.rank)}-го`}.`,
     );
-  else first = t(`${best.name} is ${ordinal(best.rank)}.`, `${best.name} на ${num(best.rank)}-му місці.`);
+  else first = t(`${best.name} is ${ordinal(best.rank)} with ${value}.`, `${best.name} на ${num(best.rank)}-му місці (${value}).`);
   return (
     <p className="where-you-stand">
       <span className="your-mark" aria-hidden="true" />
@@ -379,37 +382,17 @@ function WhereYouStand({ entries, mine, read }: { entries: Entry[]; mine: Entry[
   );
 }
 
-/** No copy and none coming: one sentence of why, one way on. */
-function NoRanking({ data, waitedTooLong, retry }: { data: GameData<Ranking>; waitedTooLong: boolean; retry: () => void }) {
-  const [title, text] = waitedTooLong
-    ? [t("The bot hasn't answered", "Бот не відповів"), t("It may be restarting. Try again in a minute.", "Можливо, він перезапускається. Спробуйте ще раз за хвилину.")]
-    : data.error === "busy"
-      ? [
-          t("The bot is busy with your other requests", "Бот зайнятий іншими вашими запитами"),
-          t("It fetches a few rankings at a time. Try again in a few seconds.", "Він завантажує кілька рейтингів за раз. Спробуйте ще раз за кілька секунд."),
-        ]
-      : data.error === "empty"
-        ? [
-            t("This ranking is empty right now", "Цей рейтинг зараз порожній"),
-            t("Seasonal rankings are empty between seasons. Pick another ranking above.", "Сезонні рейтинги порожні між сезонами. Виберіть інший рейтинг вище."),
-          ]
-        : [
-            t("The game didn't answer", "Гра не відповіла"),
-            t("The bot could not get this ranking from the game right now. Try again in a minute.", "Бот не зміг зараз отримати цей рейтинг із гри. Спробуйте ще раз за хвилину."),
-          ];
-  return (
-    <Empty
-      title={title}
-      actions={
-        <button type="button" className="button" onClick={retry}>
-          {t("Try again", "Спробувати ще раз")}
-        </button>
-      }
-    >
-      {text}
-    </Empty>
-  );
-}
+// The rankings' words for `GameUnavailable`; the bot's own troubles read the same everywhere.
+const RANKING_WORDS: GameProblemWords = {
+  empty: [
+    t("This ranking is empty right now", "Цей рейтинг зараз порожній"),
+    t("Seasonal rankings are empty between seasons. Pick another ranking above.", "Сезонні рейтинги порожні між сезонами. Виберіть інший рейтинг вище."),
+  ],
+  unavailable: [
+    t("The game didn't answer", "Гра не відповіла"),
+    t("The bot could not get this ranking from the game right now. Try again in a minute.", "Бот не зміг зараз отримати цей рейтинг із гри. Спробуйте ще раз за хвилину."),
+  ],
+};
 
 /** The server has no kingdom: rankings of all kingdoms still work, and managers can set one. */
 function NoKingdomHere({ onAll }: { onAll: () => void }) {
@@ -425,9 +408,7 @@ function NoKingdomHere({ onAll }: { onAll: () => void }) {
               {t("Set the kingdom", "Вказати королівство")}
             </Link>
           )}
-          <button type="button" className="button" onClick={onAll}>
-            {t("See all kingdoms", "Показати всі королівства")}
-          </button>
+          <Button onClick={onAll}>{t("See all kingdoms", "Показати всі королівства")}</Button>
         </>
       }
     >

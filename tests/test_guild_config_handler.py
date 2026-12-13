@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 from handlers.guild_config_handler import GuildConfigHandler, GuildConfigView
+from handlers.ui import site_url
 
 
 class FakeGuildConfigService:
@@ -85,7 +86,7 @@ def test_guild_config_view_builds_embed_with_default_off_statuses():
 
     assert embed.title == "Bot settings"
     assert "Voice replies" not in embed.description
-    assert "AI replies: **Disabled**" in embed.description
+    assert "AI replies: **Off**" in embed.description
     # Nothing is set up yet: the panel opens with the checklist, first step marked.
     assert "**Setup: 0 of 3 steps done**" in embed.description
     assert _step(embed, 1).startswith("➡️ **1. Kingdom** — next: press **Set kingdom**")
@@ -105,7 +106,7 @@ def test_toggle_random_replies_button_updates_config_and_message():
     assert service.random_reply_updates == [True]
     assert interaction.response.deferred == (False, False)
     assert interaction.edited_original_embed.title == "Bot settings"
-    assert "AI replies: **Enabled**" in interaction.edited_original_embed.description
+    assert "AI replies: **On**" in interaction.edited_original_embed.description
 
 
 def test_interaction_check_rejects_other_users():
@@ -118,7 +119,7 @@ def test_interaction_check_rejects_other_users():
     allowed = asyncio.run(run_test())
 
     assert allowed is False
-    assert interaction.response.sent_message == ("Only the command user can control this panel.", True)
+    assert interaction.response.sent_message == ("Only the person who opened this panel can use its buttons.", True)
 
 
 def test_configure_rejects_members_without_manage_server():
@@ -343,7 +344,7 @@ def test_setup_checklist_marks_done_steps_and_the_next_one():
         "Bot manager role: Not set\nReminder timezone: **UTC**\n"
         "Chat translation: **Off** · pick the server's languages in the **Chat translation** menu\n"
         "Update news: the server's general channel\n"
-        "AI replies: **Disabled**"
+        "AI replies: **Off**"
     ) in description
 
 
@@ -367,19 +368,53 @@ def test_finished_setup_reads_as_plain_settings():
         "Reminder timezone: **Europe/Kyiv**",
         "Chat translation: **English ↔ Ukrainian**",
         "Update news: the server's general channel",
-        "AI replies: **Disabled**",
+        "AI replies: **Off**",
     ]
     assert not any("Setup:" in line or "**1. " in line for line in lines)
+    # Event pings have no control here, so the settings say where they are, and the
+    # same settings are one link away on the web site.
+    assert "Event pings: `/reminders` → **Event pings**" in lines
+    assert lines[-1] == f"Also on the web: [this server's settings]({site_url('/s/999/settings')})."
     # Refresh is gone; without a gift handler there is no panel button either.
     assert [item.label for item in view.children if hasattr(item, "label")] == [
-        "Kingdom: 795", "Timezone: Europe/Kyiv", "AI Replies: Off", "Update news",
+        "Kingdom: 795", "Timezone: Europe/Kyiv", "AI replies: off", "Update news",
     ]
     assert [item.placeholder for item in view.children if hasattr(item, "placeholder")] == [
-        "Gift-code channel (new codes, results and the sign-up panel)",
+        "Gift-code channel (new codes, results and the gift-code panel)",
         "Event calendar channel (daily post at 08:00 UTC)",
         "Bot manager role (optional)",
         "Chat translation: the server's languages (up to 3, none = off)",
     ]
+
+
+def test_settings_say_whether_event_pings_are_on_and_in_which_channel():
+    class Pings:
+        def __init__(self, settings):
+            self.settings = settings
+
+        async def get(self, guild_id):
+            assert guild_id == 999
+            return self.settings
+
+    def line(settings, locale=None):
+        async def run_test():
+            view = _calendar_view(
+                CalendarConfigService(kingdom_id=795, gift_code_channel_id=444, calendar_channel_id=555),
+                SimpleNamespace(ping_service=Pings(settings)),
+            )
+            view.locale = locale
+            lines = (await view.build_embed()).description.splitlines()
+            return next(entry for entry in lines if entry.startswith(("Event pings", "Сповіщення про події")))
+
+        return asyncio.run(run_test())
+
+    on = SimpleNamespace(enabled=True, channel_id=777)
+    assert line(on) == "Event pings: **On** · <#777> · `/reminders` → **Event pings**"
+    assert line(SimpleNamespace(enabled=False, channel_id=777)) == "Event pings: **Off** · `/reminders` → **Event pings**"
+    # Never set up reads as off.
+    assert line(None) == "Event pings: **Off** · `/reminders` → **Event pings**"
+    # The Ukrainian panel names the button as the Ukrainian /reminders shows it.
+    assert line(on, "uk") == "Сповіщення про події: **Увімкнено** · <#777> · `/reminders` → **Сповіщення про події**"
 
 
 def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom():
@@ -531,7 +566,7 @@ def test_server_kingdom_form_is_only_for_the_panel_owner():
     assert service.updates == []
 
 
-# ---------------------------------------------------------- sign-up panel
+# --------------------------------------------------------- gift-code panel
 
 
 class FakeGiftHandler:
@@ -558,7 +593,7 @@ def _button_labels(view):
     return [item.label for item in view.children if hasattr(item, "label")]
 
 
-def test_sign_up_panel_button_needs_a_gift_handler_and_a_gift_channel():
+def test_gift_code_panel_button_needs_a_gift_handler_and_a_gift_channel():
     async def run_test(gift, **values):
         view = _panel_view(CalendarConfigService(**values), gift)
         embed = await view.build_embed()
@@ -567,24 +602,24 @@ def test_sign_up_panel_button_needs_a_gift_handler_and_a_gift_channel():
     # No handler injected (or one that cannot post panels yet): no button at all.
     for gift in (None, SimpleNamespace()):
         view, embed = asyncio.run(run_test(gift, gift_code_channel_id=444))
-        assert "Post sign-up panel" not in _button_labels(view)
+        assert "Post the gift-code panel" not in _button_labels(view)
         assert _step(embed, 2) == "✅ **2. Gift codes** — <#444>"
 
     view, embed = asyncio.run(run_test(FakeGiftHandler()))
     assert _button_labels(view) == [
-        "Set kingdom", "Post sign-up panel", "Timezone: UTC", "AI Replies: Off", "Update news",
+        "Set kingdom", "Post the gift-code panel", "Timezone: UTC", "AI replies: off", "Update news",
     ]
     assert view.post_panel_button.disabled
-    assert _step(embed, 2).endswith("menu, then post the sign-up panel there.")
+    assert _step(embed, 2).endswith("menu, then post the gift-code panel there.")
 
     view, embed = asyncio.run(run_test(FakeGiftHandler(), gift_code_channel_id=444))
     assert not view.post_panel_button.disabled
     assert _step(embed, 2) == (
-        "✅ **2. Gift codes** — <#444> · press **Post sign-up panel** to put the sign-up buttons there"
+        "✅ **2. Gift codes** — <#444> · press **Post the gift-code panel** to put its buttons there"
     )
 
 
-def test_picking_the_gift_channel_points_at_the_sign_up_panel_button():
+def test_picking_the_gift_channel_points_at_the_gift_code_panel_button():
     service = CalendarConfigService(kingdom_id=795)
     interaction = ModalInteraction()
 
@@ -601,13 +636,13 @@ def test_picking_the_gift_channel_points_at_the_sign_up_panel_button():
     description = interaction.edited_original_embed.description
     assert "**Setup: 2 of 3 steps done**" in description
     assert (
-        "✅ New gift codes are announced in <#444>. Press **Post sign-up panel** to put the sign-up buttons there."
+        "✅ New gift codes are announced in <#444>. Press **Post the gift-code panel** to put its buttons there."
         in description
     )
     assert not view.post_panel_button.disabled
 
 
-def test_sign_up_panel_is_posted_in_the_gift_channel():
+def test_gift_code_panel_is_posted_in_the_gift_channel():
     service = CalendarConfigService(kingdom_id=795, gift_code_channel_id=444)
     gift = FakeGiftHandler()
     interaction = ModalInteraction()
@@ -621,12 +656,12 @@ def test_sign_up_panel_is_posted_in_the_gift_channel():
 
     assert gift.posted == [444]
     embed = interaction.edited_original_embed
-    assert "✅ The sign-up panel is posted in <#444>. Pin it so members can always find it." in embed.description
+    assert "✅ The gift-code panel is posted in <#444>. Pin it so members can always find it." in embed.description
     # Once posted, the checklist stops asking for it.
     assert _step(embed, 2) == "✅ **2. Gift codes** — <#444>"
 
 
-def test_sign_up_panel_problems_are_explained_in_the_panel():
+def test_gift_code_panel_problems_are_explained_in_the_panel():
     import discord
 
     forbidden = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
@@ -640,7 +675,7 @@ def test_sign_up_panel_problems_are_explained_in_the_panel():
 
     channel = {444: SimpleNamespace(id=444)}
     description = asyncio.run(run_test(FakeGiftHandler(forbidden), channel, gift_code_channel_id=444))
-    assert "⚠️ I could not post the sign-up panel in <#444>." in description
+    assert "⚠️ I could not post the gift-code panel in <#444>." in description
     assert "View Channel, Send Messages and Embed Links" in description
 
     gift = FakeGiftHandler()
@@ -648,7 +683,7 @@ def test_sign_up_panel_problems_are_explained_in_the_panel():
     assert "I can't find <#444>. Pick the gift-code channel again." in description
 
     description = asyncio.run(run_test(gift, channel))
-    assert "Pick the gift-code channel first, then post the sign-up panel." in description
+    assert "Pick the gift-code channel first, then post the gift-code panel." in description
     assert gift.posted == []
 
 
@@ -871,4 +906,4 @@ def test_update_news_panel_is_only_for_the_manager_who_opened_settings():
     allowed, stranger = asyncio.run(run_test())
 
     assert allowed is False
-    assert stranger.response.sent_message == ("Only the command user can control this panel.", True)
+    assert stranger.response.sent_message == ("Only the person who opened this panel can use its buttons.", True)

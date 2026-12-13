@@ -38,6 +38,7 @@ from services.card_drawing import (
     TEXT,
     Card,
     Color,
+    badge_width,
     ellipsize,
     get_font,
     mix,
@@ -151,7 +152,7 @@ def _row(card: Card, item: PingItem, top: float, *, large: bool) -> None:
 
     title_font = get_font(17 if large else 13.5, 600)
     badges = [("EST.", MUTED)] if item.estimated else []
-    badge_room = sum(text_width(text, get_font(7.5, 600)) / SCALE + 13 for text, _ in badges)
+    badge_room = sum(badge_width(text) + 5 for text, _ in badges)
     middle = tile_y + tile / 2
     title = ellipsize(item.title, title_font, px(max(40.0, right - text_x - badge_room)))
     cursor = text_x + card.text(text_x, middle - (2 if large else 1.5), title, title_font, TEXT) + 6

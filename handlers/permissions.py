@@ -2,11 +2,11 @@
 
 Three levels are used across the bot and the web site (``services.server_roles``):
 
-* **Bot operators** (``ADMIN_USER_IDS``), the owners, can do everything in every
+* **Bot owners** (``ADMIN_USER_IDS``, "operators" in the code) can do everything in every
   server: the shared knowledge base, accounts without a server, any server's roster.
 * **Server managers** can manage the bot inside one server: members with the
   Discord *Manage Server* or *Administrator* permission, members holding the
-  manager role chosen in ``/settings``, and bot operators.
+  manager role chosen in ``/settings``, and the bot owners.
 * Everyone else can use member features.
 
 Slash commands that only managers should see are additionally hidden with
@@ -24,6 +24,7 @@ from collections.abc import Iterable
 import discord
 from discord import app_commands
 
+from handlers.i18n import tr
 from handlers.ui import EmbedColors
 from services.server_roles import is_server_manager
 
@@ -45,13 +46,19 @@ def interaction_guild_id(interaction) -> int | None:
     return guild_id
 
 
-def build_denied_embed(description: str) -> discord.Embed:
-    return discord.Embed(title="🔒 Not allowed", description=description, color=EmbedColors.WARNING)
+def build_denied_embed(description: str, locale=None) -> discord.Embed:
+    """The refusal embed; ``locale`` (an interaction or a locale) picks the title's language."""
+    return discord.Embed(
+        title=tr(locale, "🔒 Not allowed", "🔒 Немає доступу"), description=description, color=EmbedColors.WARNING
+    )
 
 
 async def send_denied(interaction: discord.Interaction, description: str) -> None:
-    """Send the standard ephemeral permission denial, whatever the response state."""
-    embed = build_denied_embed(description)
+    """Send the standard ephemeral permission denial, whatever the response state.
+
+    ``description`` is already in the reader's language (``handlers.i18n.tr``).
+    """
+    embed = build_denied_embed(description, interaction)
     try:
         if interaction.response.is_done():
             await interaction.followup.send(embed=embed, ephemeral=True)
@@ -117,15 +124,24 @@ class AccessPolicy:
     async def can_manage(self, interaction: discord.Interaction) -> bool:
         return await self.is_guild_manager(interaction.user, interaction_guild_id(interaction))
 
-    async def require_manager(self, interaction: discord.Interaction, action: str = "do this") -> bool:
-        """Return True if allowed; otherwise send the standard denial and return False."""
+    async def require_manager(
+        self, interaction: discord.Interaction, action: str = "do this", action_uk: str = "зробити це"
+    ) -> bool:
+        """Return True if allowed; otherwise send the standard denial and return False.
+
+        ``action`` finishes "You need ... to", ``action_uk`` finishes "Щоб ..." (an infinitive).
+        """
         if interaction_guild_id(interaction) is None and not self.is_super_admin(interaction.user.id):
-            await send_denied(interaction, "Use this in a server.")
+            await send_denied(interaction, tr(interaction, "Use this in a server.", "Скористайтеся цим на сервері."))
             return False
         if await self.can_manage(interaction):
             return True
         await send_denied(
             interaction,
-            f"You need **Manage Server** or the bot manager role to {action}.",
+            tr(
+                interaction,
+                f"You need **Manage Server** or the bot manager role to {action}.",
+                f"Щоб {action_uk}, потрібен дозвіл **Керувати сервером** або роль менеджера бота.",
+            ),
         )
         return False

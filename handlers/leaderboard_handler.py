@@ -8,8 +8,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from handlers.i18n import tr
+from handlers.kingdom_default import which_kingdom_embed
 from handlers.permissions import interaction_guild_id
-from handlers.ui import EmbedColors, OwnedView, build_status_embed, card_files, render_card
+from handlers.ui import EmbedColors, OwnedView, build_status_embed, card_files, render_card, site_button
 from services import ranking_card_renderer
 from services.leaderboard_service import (
     BOARDS,
@@ -42,7 +44,10 @@ def entry_name(board: Board, entry: BoardEntry) -> str:
 
 
 class LeaderboardView(OwnedView):
-    """One message that pages through a board and switches board and scope."""
+    """One message that pages through a board and switches board and scope.
+
+    The controls are the caller's; anyone else who presses one gets a private copy.
+    """
 
     def __init__(
         self,
@@ -52,10 +57,17 @@ class LeaderboardView(OwnedView):
         board: Board,
         kingdom: int | None,
         global_scope: bool,
+        guild_id: int | None = None,
+        server_kingdom: int | None = None,
     ):
         super().__init__(author_id, timeout=BROWSE_PANEL_TIMEOUT_SECONDS)
         self.handler = handler
         self.board = board
+        # The server the panel was opened in and its kingdom: the site shows that server's
+        # rankings, so the link is there only for its kingdom or for all kingdoms.
+        self.guild_id = guild_id
+        self.server_kingdom = server_kingdom
+        self.site_link: discord.ui.Button | None = None
         # The kingdom of the kingdom scope; None when the panel was opened without one.
         self.kingdom = kingdom
         self.global_scope = global_scope or kingdom is None
@@ -105,6 +117,26 @@ class LeaderboardView(OwnedView):
         else:
             self.scope_button.label = "All kingdoms"
             self.scope_button.disabled = False
+        self._update_site_link()
+
+    def site_path(self) -> str | None:
+        """The same board on the site, or None where the site cannot show it."""
+        if self.guild_id is None:
+            return None
+        if self.global_scope:
+            return f"/s/{self.guild_id}/rankings?board={self.board.type}&scope=all"
+        if self.kingdom is not None and self.kingdom == self.server_kingdom:
+            return f"/s/{self.guild_id}/rankings?board={self.board.type}"
+        return None
+
+    def _update_site_link(self) -> None:
+        if self.site_link is not None:
+            self.remove_item(self.site_link)
+            self.site_link = None
+        path = self.site_path()
+        if path is not None:
+            self.site_link = site_button("This board on the site", path)
+            self.add_item(self.site_link)
 
     async def load(self) -> None:
         """Fetch the selected board and draw its first page."""
@@ -166,11 +198,37 @@ class LeaderboardView(OwnedView):
 
     # --------------------------------------------------------------- controls
 
+    async def send_private_copy(self, interaction: discord.Interaction) -> bool:
+        """Someone else's press: their own panel at the same board, scope and page, privately."""
+        copy = LeaderboardView(
+            self.handler,
+            interaction.user.id,
+            board=self.board,
+            kingdom=self.kingdom,
+            global_scope=self.global_scope,
+            guild_id=self.guild_id,
+            server_kingdom=self.server_kingdom,
+        )
+        # The board is loaded already: the copy starts from what the channel sees.
+        copy.snapshot, copy.page, copy.card = self.snapshot, self.page, self.card
+        copy._update_controls()
+        await interaction.response.send_message(
+            embed=copy.build_embed(), files=copy.files(), view=copy, ephemeral=True
+        )
+        try:
+            copy.message = await interaction.original_response()
+        except discord.HTTPException:
+            logger.debug("Could not keep the private leaderboard copy", exc_info=True)
+        return True
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if not await super().interaction_check(interaction):
             return False
         if self._loading:
-            await interaction.response.send_message("Still loading. Try again in a moment.", ephemeral=True)
+            await interaction.response.send_message(
+                tr(interaction, "Still loading. Try again in a moment.", "Ще завантажується. Спробуйте за мить."),
+                ephemeral=True,
+            )
             return False
         return True
 
@@ -276,24 +334,19 @@ class LeaderboardHandler:
         await interaction.response.defer(thinking=True, ephemeral=True)
         board = BOARDS_BY_TYPE.get(board_type, DEFAULT_BOARD) if board_type is not None else DEFAULT_BOARD
         global_scope = scope == SCOPE_GLOBAL
+        own_kingdom = await self._server_kingdom(guild_id)
         if kingdom is None:
             # Also for the global board: its panel can then switch to the server's kingdom.
-            kingdom = await self._server_kingdom(guild_id)
+            kingdom = own_kingdom
         if kingdom is None and not global_scope:
-            hint = (
-                " A server manager can set this server's kingdom in `/settings`, "
-                "then `/leaderboard` works without a number."
-                if guild_id is not None
-                else ""
-            )
             await interaction.edit_original_response(
-                embed=build_status_embed(
-                    title="Which kingdom?",
-                    description=(
-                        "Add the kingdom number: `/leaderboard kingdom:830`, "
-                        f"or choose `scope: All kingdoms`.{hint}"
-                    ),
-                    color=EmbedColors.INFO,
+                embed=which_kingdom_embed(
+                    interaction,
+                    "`/leaderboard kingdom:830`",
+                    "leaderboard",
+                    guild_id is not None,
+                    extra_en=", or choose `scope: All kingdoms`",
+                    extra_uk=", або виберіть `scope: All kingdoms`",
                 ),
             )
             return
@@ -306,11 +359,17 @@ class LeaderboardHandler:
             guild_id if guild_id is not None else "DM",
         )
         view = LeaderboardView(
-            self, interaction.user.id, board=board, kingdom=kingdom, global_scope=global_scope
+            self,
+            interaction.user.id,
+            board=board,
+            kingdom=kingdom,
+            global_scope=global_scope,
+            guild_id=guild_id,
+            server_kingdom=own_kingdom,
         )
         await view.load()
         # Complete the private defer before posting the public panel.
-        await interaction.edit_original_response(content="Leaderboard ready.")
+        await interaction.edit_original_response(content=tr(interaction, "Leaderboard ready.", "Рейтинг готовий."))
         view.message = await interaction.followup.send(
             embed=view.build_embed(), files=view.files(), view=view, wait=True
         )

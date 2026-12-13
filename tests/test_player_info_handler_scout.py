@@ -80,12 +80,12 @@ def test_build_stats_embed_matches_stats_style_for_scout_data():
 
     assert embed.title == "📊 Amoeba"
     assert embed.description is None
-    assert fields["Player ID"] == "`121704562`"
+    assert fields["Governor ID"] == "`121704562`"
     assert player_data["playerUid"] == "30669644"
     assert fields["Kingdom"] == "830"
-    assert fields["Castle Level"] == "55"
+    assert fields["Town Center"] == "55"
     assert fields["Power"] == "572,264,916"
-    assert fields["VIP Level"] == "Hidden"
+    assert fields["VIP level"] == "Hidden"
     assert fields["Alliance"] == "`[FKA]` FateKillsAll (`83900009`)"
     assert fields["Mystic Trial"] == "Kingdom Rank: #93\nScore: 1,239"
     assert "Links" not in fields
@@ -254,14 +254,15 @@ def test_scout_posts_one_card_of_the_top_five_without_controls():
         assert service.get_player.await_count == 5 and peak == 5
         assert [call.args for call in service.get_arena.await_args_list] == [(str(uid),) for uid in range(200, 205)]
         service.get_player_by_fid.assert_not_awaited()
-        interaction.response.defer.assert_awaited_once_with(thinking=True)
+        # Acknowledged privately even with a typed kingdom; the report is the one public post.
+        interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
         interaction.followup.send.assert_awaited_once()
         sent = interaction.followup.send.call_args.kwargs
-        assert "view" not in sent
+        assert "view" not in sent and "ephemeral" not in sent
         assert [file.filename for file in sent["files"]] == ["scout_1.png"]
         assert sent["files"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
         (embed,) = sent["embeds"]
-        assert embed.title == "🔎 Scout Report · Kingdom 830"
+        assert embed.title == "🔎 Scout report · Kingdom 830"
         headline, legend = embed.description.split("\n")
         assert headline == "**Mystic Trial · top 5**" and "Arena defense" in legend
         assert embed.image.url == "attachment://scout_1.png"
@@ -459,7 +460,7 @@ def test_scout_uses_the_servers_kingdom_and_asks_privately_when_there_is_none():
         interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
         assert service.get_kingdom_board.await_args.args == (20, 795)
         sent = interaction.followup.send.call_args.kwargs
-        assert sent["embeds"][0].title == "🔎 Scout Report · Kingdom 795" and "ephemeral" not in sent
+        assert sent["embeds"][0].title == "🔎 Scout report · Kingdom 795" and "ephemeral" not in sent
         interaction.edit_original_response.assert_awaited_once_with(content="Scout report ready.")
         interaction.delete_original_response.assert_awaited_once()
 
@@ -489,21 +490,24 @@ def test_scout_reports_board_problems():
             get_arena=AsyncMock(),
         )
         handler = PlayerInfoHandler(object(), object(), object(), service, guild_configuration_service=_settings(795))
-        public = _scout_interaction()
-        await handler._handle_scout_slash(public, 830)
-        failed = public.followup.send.call_args.kwargs["embed"]
-        assert failed.title == "❌ Could Not Scout Kingdom 830" and failed.description == "gateway down"
+        # A problem always replaces the private receipt, so it never reaches the channel,
+        # whether the kingdom was typed or came from the server's settings.
+        typed = _scout_interaction()
+        await handler._handle_scout_slash(typed, 830)
+        failed = typed.edit_original_response.call_args.kwargs["embed"]
+        assert failed.title == "❌ Could not scout kingdom 830" and failed.description == "gateway down"
+        typed.followup.send.assert_not_awaited()
 
-        # After a private acknowledgement the problem replaces the private receipt.
         private = _scout_interaction(guild_id=10)
         await handler._handle_scout_slash(private)
-        assert private.edit_original_response.call_args.kwargs["embed"].title == "❌ Could Not Scout Kingdom 795"
+        assert private.edit_original_response.call_args.kwargs["embed"].title == "❌ Could not scout kingdom 795"
         private.followup.send.assert_not_awaited()
 
         service.get_kingdom_board = AsyncMock(return_value={"success": True, "data": {"entries": []}})
         empty = _scout_interaction()
         await handler._handle_scout_slash(empty, 830)
-        assert "No Mystic Trial leaderboard entries" in empty.followup.send.call_args.kwargs["embed"].description
+        assert "Mystic Trial ranking of this kingdom came back empty" in empty.edit_original_response.call_args.kwargs["embed"].description
+        empty.followup.send.assert_not_awaited()
         service.get_player.assert_not_awaited()
         service.get_arena.assert_not_awaited()
 
@@ -516,6 +520,8 @@ def _stats_interaction():
         guild=None,
         response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
         followup=SimpleNamespace(send=AsyncMock()),
+        edit_original_response=AsyncMock(),
+        delete_original_response=AsyncMock(),
     )
 
 
@@ -538,8 +544,11 @@ def test_stats_reports_lookup_outage_instead_of_not_found():
 
     asyncio.run(handler._handle_player_stats_slash(interaction, "277720981"))
 
-    embed = interaction.followup.send.call_args.kwargs["embed"]
-    assert "Unavailable" in embed.title and "Not Found" not in embed.title
+    # Problems stay private: they replace the private receipt instead of being posted.
+    interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+    interaction.followup.send.assert_not_awaited()
+    embed = interaction.edit_original_response.call_args.kwargs["embed"]
+    assert "unavailable" in embed.title and "not found" not in embed.title
     assert "try again" in embed.description.lower()
     tracking.track_player_lookup.assert_not_awaited()
 
@@ -549,7 +558,8 @@ def test_stats_not_found_and_invalid_id():
     handler = PlayerInfoHandler(_PlayerInfo(None), object(), tracking, None)
     interaction = _stats_interaction()
     asyncio.run(handler._handle_player_stats_slash(interaction, "123"))
-    assert interaction.followup.send.call_args.kwargs["embed"].title == "❌ Player Not Found"
+    assert interaction.edit_original_response.call_args.kwargs["embed"].title == "❌ Player not found"
+    interaction.followup.send.assert_not_awaited()
     assert tracking.track_player_lookup.await_args.kwargs["success"] is False
 
     invalid = _stats_interaction()
@@ -593,7 +603,11 @@ def test_stats_renders_card_off_the_event_loop_with_gear(monkeypatch):
     service.get_player.assert_awaited_once_with("85826384")
     service.get_player_by_fid.assert_not_awaited()
     service.get_arena.assert_awaited_once_with("85826384")
+    # The card is the public post; the private receipt is removed.
     sent = interaction.followup.send.call_args.kwargs
+    assert "ephemeral" not in sent
+    interaction.edit_original_response.assert_awaited_once_with(content="Player card ready.")
+    interaction.delete_original_response.assert_awaited_once()
     embed = sent["embed"]
     fields = {field.name: field.value for field in embed.fields}
     assert sent["file"].filename == "player_card.png"
@@ -640,4 +654,4 @@ def test_scout_options_are_optional_and_bad_values_are_rejected_privately():
     interaction = _scout_interaction()
     asyncio.run(unconfigured._handle_scout_slash(interaction, 830))
     interaction.response.defer.assert_not_awaited()
-    assert "Not Configured" in interaction.response.send_message.call_args.kwargs["embed"].title
+    assert "Scout unavailable" in interaction.response.send_message.call_args.kwargs["embed"].title

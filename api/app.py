@@ -84,6 +84,7 @@ from services.calendar_ping_service import (
     BEAR_TRAPS,
     DEFAULT_LEAD,
     LEAD_CHOICES,
+    BearTrapTooFar,
     check_events,
     event_choices,
     parse_bear_trap_time,
@@ -391,7 +392,7 @@ async def _players(request: Request, view: View, q, kingdom, state, sort, limit,
     )
 
 
-async def _redemptions(request: Request, view: View, code, player, result, error, limit, offset):
+async def _redemptions(request: Request, view: View, code, player, result, error, limit, offset, mine=False):
     return await _read(
         request,
         lambda session: queries.list_redemptions(
@@ -401,6 +402,7 @@ async def _redemptions(request: Request, view: View, code, player, result, error
             player=player.strip()[:100],
             result=result,
             error=error[:100],
+            mine=mine,
             limit=_page_size(limit),
             offset=_offset(offset),
         ),
@@ -609,8 +611,11 @@ server_router = APIRouter(prefix="/api/servers/{guild_id}", dependencies=[Depend
 async def server_overview(request: Request):
     view = _server_view(request)
     operators = request.app.state.auth.settings.admin_ids
-    totals, by_day, recent_codes = await _read(
-        request, lambda session: queries.get_server_overview(session, view, operator_ids=operators)
+    # The server's managers are told which settings are still missing; members are not.
+    manages = request.state.server.manages
+    totals, by_day, recent_codes, setup = await _read(
+        request,
+        lambda session: queries.get_server_overview(session, view, operator_ids=operators, with_setup=manages),
     )
     return ServerOverview(
         server=_server_ref(request.state.server),
@@ -618,6 +623,7 @@ async def server_overview(request: Request):
         totals=totals,
         redemptions_by_day=by_day,
         recent_codes=recent_codes,
+        setup=setup,
     )
 
 
@@ -681,9 +687,10 @@ async def server_code(code: str, request: Request):
 @server_router.get("/redemptions", response_model=RedemptionList)
 async def server_redemptions(
     request: Request, code: str = "", player: str = "", result: str = "", error: str = "",
-    limit: int = 50, offset: int = 0,
+    mine: bool = False, limit: int = 50, offset: int = 0,
 ):
-    return await _redemptions(request, _server_view(request), code, player, result, error, limit, offset)
+    """The log of this server's accounts; ``mine``: only the accounts the visitor added."""
+    return await _redemptions(request, _server_view(request), code, player, result, error, limit, offset, mine)
 
 
 @server_router.get("/search", response_model=SearchResults)
@@ -957,12 +964,14 @@ async def _game_data(request: Request, key: str | None, *, kingdom: int | None, 
                 GAME_REFRESH, user_id=signed_in(request).id, guild_id=request.state.server.id, payload=request_payload
             )
     except JobRefused:
+        # Too many requests are waiting for the bot: this one was not added to them.
         answer.error = "busy"
         return answer
     except (QueueUnavailable, RedisError):
-        # The copy there is still answers; a new one waits until the bot can be asked.
+        # The copy there is still answers; a new one waits until the bot can be asked. Not
+        # "busy": nobody's requests are to blame, and waiting for them would not help.
         logger.warning("Could not ask for fresh game data: the job queue is unavailable")
-        answer.error = "busy"
+        answer.error = "queue_down"
         return answer
     answer.refreshing = True
     return answer
@@ -1102,7 +1111,14 @@ async def change_server_calendar_pings(body: CalendarPingsChange, request: Reque
             try:
                 start = parse_bear_trap_time(change.start, now)
             except ValueError as error:
-                return _refused(f"Bear Trap {change.trap}: {error}", "invalid_bear_trap")
+                # ``trap`` names the field, so the form shows the sentence under the right one;
+                # ``reason`` says whether the time could not be read or is too far away.
+                return _refused(
+                    f"Bear Trap {change.trap}: {error}",
+                    "invalid_bear_trap",
+                    trap=change.trap,
+                    reason="too_far" if isinstance(error, BearTrapTooFar) else "format",
+                )
             if start is not None:
                 bear_traps.append({"trap": change.trap, "start": start.isoformat()})
     if not body.events:
@@ -1320,9 +1336,9 @@ async def code_detail(code: str, request: Request):
 @owner_router.get("/redemptions", response_model=RedemptionList)
 async def redemptions(
     request: Request, code: str = "", player: str = "", result: str = "", error: str = "",
-    limit: int = 50, offset: int = 0,
+    mine: bool = False, limit: int = 50, offset: int = 0,
 ):
-    return await _redemptions(request, _owner_view(request), code, player, result, error, limit, offset)
+    return await _redemptions(request, _owner_view(request), code, player, result, error, limit, offset, mine)
 
 
 @owner_router.get("/search", response_model=SearchResults)

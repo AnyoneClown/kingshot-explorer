@@ -1,6 +1,6 @@
-import { useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 
-import type { ChannelRow, GuildDetail, GuildRow } from "../types";
+import type { ChannelRow, GuildDetail, GuildRow, LanguageChoice } from "../types";
 import { useApi } from "../api";
 import { Avatar, CopyId, Empty, Failure, Loading, Named, Tag, When } from "../components/bits";
 import { CommandBars } from "../components/charts";
@@ -9,15 +9,25 @@ import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { channelLabel, date, messageText, num, plural, serverName, serverTitle, shortDay } from "../format";
 import { t } from "../i18n";
+import { useMe } from "../me";
 
-function Languages({ value }: { value: string | null }) {
+/**
+ * A server's translation languages. The list has only their codes (upper case, so "UK" reads
+ * as a code); the drawer has their names from the bot (`named`), as the settings show them.
+ */
+function Languages({ value, named }: { value: string | null; named?: LanguageChoice[] }) {
   if (value === null) return <span className="dim">{t("not chosen", "не обрано")}</span>;
   if (value === "") return <Tag tone="quiet">{t("off", "вимкнено")}</Tag>;
   return (
     <span className="tags">
-      {value.split(",").map((code) => (
-        <span key={code}>{code}</span>
-      ))}
+      {value.split(",").map((code) => {
+        const language = named?.find((entry) => entry.code === code);
+        return (
+          <span key={code} title={language ? `${language.name} (${code})` : undefined}>
+            {language ? `${language.flag} ${language.native}` : code.toUpperCase()}
+          </span>
+        );
+      })}
     </span>
   );
 }
@@ -57,7 +67,7 @@ const COLUMNS: Column<GuildRow>[] = [
       const on = [
         guild.giftCodeChannelId && t("codes", "коди"),
         guild.calendarChannelId && t("calendar", "календар"),
-        guild.useRandomReplies && t("AI replies", "AI-відповіді"),
+        guild.useRandomReplies && t("AI replies", "відповіді ШІ"),
         guild.updateNewsEnabled && t("news", "новини"),
       ].filter((entry): entry is string => Boolean(entry));
       return on.length ? on.join(", ") : <span className="dim">{t("nothing", "нічого")}</span>;
@@ -110,7 +120,7 @@ export function ServersPage() {
             rowKey={(guild) => guild.id}
             selectedKey={id}
             initialSort={{ key: "uses", descending: true }}
-            onOpen={(guild) => navigate(`/servers/${guild.id}`)}
+            rowHref={(guild) => `/servers/${guild.id}`}
           />
         )}
       </main>
@@ -162,6 +172,10 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const { data, error, reload } = useApi<GuildDetail>(`/servers/${id}`);
   const guild = data?.guild.id === id ? data.guild : undefined;
   const channels = new Map((data?.channels ?? []).map((channel) => [channel.id, channel]));
+  // The server's own pages are where its settings and reminders are changed: an owner can
+  // open every server the bot is still in.
+  const reachable = useMe().servers.some((server) => server.id === id);
+  const managerRole = guild?.managerRoleId ? data?.roles.find((role) => role.id === guild.managerRoleId) : undefined;
 
   return (
     <Drawer
@@ -176,6 +190,19 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
         <Loading />
       ) : (
         <>
+          {reachable && (
+            <div className="manage-actions server-links">
+              <Link className="button small" to={`/s/${id}/settings`}>
+                {t("Settings", "Налаштування")}
+              </Link>
+              <Link className="button small" to={`/s/${id}/reminders`}>
+                {t("Reminders", "Нагадування")}
+              </Link>
+              <Link className="button small" to={`/s/${id}/players`}>
+                {t("Players", "Гравці")}
+              </Link>
+            </div>
+          )}
           <dl className="props">
             <dt>Discord ID</dt>
             <dd>
@@ -193,14 +220,30 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             </dd>
             <dt>{t("Chat translation", "Переклад чату")}</dt>
             <dd>
-              <Languages value={guild.translationLanguages} />
+              <Languages value={guild.translationLanguages} named={data.languages} />
             </dd>
             <dt>{t("Time zone", "Часовий пояс")}</dt>
             <dd>{guild.timeZone ?? "UTC"}</dd>
-            <dt>{t("AI replies", "AI-відповіді")}</dt>
+            <dt>{t("AI replies", "Відповіді ШІ")}</dt>
             <dd>{guild.useRandomReplies ? t("on", "увімкнено") : t("off", "вимкнено")}</dd>
             <dt>{t("Manager role", "Роль менеджера")}</dt>
-            <dd>{guild.managerRoleId ? <CopyId value={guild.managerRoleId} /> : <span className="dim">{t("not set", "не задано")}</span>}</dd>
+            <dd>
+              {!guild.managerRoleId ? (
+                <span className="dim">{t("not set", "не задано")}</span>
+              ) : managerRole ? (
+                <>
+                  @{managerRole.name}
+                  <span className="sub">
+                    ID <CopyId value={guild.managerRoleId} />
+                  </span>
+                </>
+              ) : (
+                <>
+                  <CopyId value={guild.managerRoleId} />
+                  {data.roles.length > 0 && <span className="sub">{t("not in the server any more", "її вже немає на сервері")}</span>}
+                </>
+              )}
+            </dd>
             <dt>{t("Codes channel", "Канал кодів")}</dt>
             <dd>
               <Channel id={guild.giftCodeChannelId} channels={channels} />

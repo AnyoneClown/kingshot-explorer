@@ -9,6 +9,7 @@ from io import BytesIO
 
 import discord
 
+from handlers.i18n import tr
 from services.card_theme import THEME
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,12 @@ def site_view(label: str = "Open the site", path: str = "") -> discord.ui.View:
 
 
 class OwnedView(discord.ui.View):
-    """Controls belong to their requester and visibly expire."""
+    """Controls belong to their requester and visibly expire.
+
+    A public panel overrides ``send_private_copy``: anyone else who presses one of its
+    controls then gets their own private copy of the panel, as it is shown, instead of
+    a refusal (the way the daily calendar post works).
+    """
 
     def __init__(self, author_id: int, timeout: float = 180.0):
         super().__init__(timeout=timeout)
@@ -46,15 +52,27 @@ class OwnedView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
-            await interaction.response.send_message(
-                "Only the command user can control this panel.", ephemeral=True
-            )
+            if not await self.send_private_copy(interaction):
+                await interaction.response.send_message(
+                    tr(
+                        interaction,
+                        "Only the person who opened this panel can use its buttons.",
+                        "Кнопками цієї панелі може користуватися лише той, хто її відкрив.",
+                    ),
+                    ephemeral=True,
+                )
             return False
         return True
 
+    async def send_private_copy(self, interaction: discord.Interaction) -> bool:
+        """Answer someone else's press with a private copy; False when the panel has none."""
+        del interaction
+        return False
+
     async def on_timeout(self) -> None:
         for item in self.children:
-            if hasattr(item, "disabled"):
+            # A link to the site needs no bot to answer it, so it keeps working.
+            if hasattr(item, "disabled") and getattr(item, "url", None) is None:
                 item.disabled = True
         if self.message is not None:
             try:
@@ -91,7 +109,14 @@ async def edit_panel_message(message, **kwargs):
 async def send_ui_error(interaction: discord.Interaction, error: Exception) -> None:
     logger.error("Panel action failed", exc_info=(type(error), error, error.__traceback__))
     send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
-    await send("That action could not be completed. Try again or reopen the command.", ephemeral=True)
+    await send(
+        tr(
+            interaction,
+            "That action could not be completed. Try again or reopen the command.",
+            "Не вдалося це зробити. Спробуйте ще раз або відкрийте команду знову.",
+        ),
+        ephemeral=True,
+    )
 
 
 class EmbedColors:

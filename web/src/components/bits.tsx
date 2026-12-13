@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { dateTime, num, relative } from "../format";
 import { OTHER_LANG, switchLanguage, t } from "../i18n";
+// ui.tsx imports pieces from here too; both only use each other inside components, at render.
+import { Button, useToast } from "./ui";
 
 /** A state: its word, with a shape before it for each tone. */
 export function Tag({ tone, children }: { tone?: "good" | "warn" | "bad" | "quiet"; children: ReactNode }) {
@@ -85,24 +87,44 @@ export function Named({ picture, children }: { picture: ReactNode; children: Rea
   );
 }
 
-/** An id that copies itself when clicked. */
+/**
+ * An id or a code that copies itself when pressed. The icon says what a press does (a tooltip
+ * never shows on a phone), the button is read out as "Copy <value>", and "Copied" is said in
+ * a live region. A browser that refuses the clipboard gets the value in a message to copy by hand.
+ */
 export function CopyId({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);
+  const toast = useToast();
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
   return (
-    <button
-      type="button"
-      className="copy-id"
-      title={t("Copy", "Скопіювати")}
-      onClick={(event) => {
-        event.stopPropagation();
-        void navigator.clipboard.writeText(value).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        });
-      }}
-    >
-      {copied ? t("Copied", "Скопійовано") : value}
-    </button>
+    <span className="copy-id-wrap">
+      <button
+        type="button"
+        className="copy-id"
+        aria-label={t(`Copy ${value}`, `Скопіювати ${value}`)}
+        title={t("Copy", "Скопіювати")}
+        onClick={(event) => {
+          event.stopPropagation();
+          // Older in-app browsers have no clipboard at all; others may refuse it.
+          Promise.resolve()
+            .then(() => navigator.clipboard.writeText(value))
+            .then(
+              () => setCopied(true),
+              () => toast.bad(t(`Couldn't copy. Select it and copy it by hand: ${value}`, `Не вдалося скопіювати. Виділіть і скопіюйте вручну: ${value}`)),
+            );
+        }}
+      >
+        <span className="copy-id-value">{value}</span>
+        {copied ? <TickIcon /> : <CopyIcon />}
+      </button>
+      <span className="copy-id-done" role="status">
+        {copied ? t("Copied", "Скопійовано") : ""}
+      </span>
+    </span>
   );
 }
 
@@ -123,54 +145,6 @@ export function Ratio({ ok, failed }: { ok: number; failed: number }) {
   );
 }
 
-/** A change that cannot be taken back: the first press asks, the second one does it. */
-export function ConfirmButton({
-  label,
-  question,
-  confirmLabel,
-  onConfirm,
-}: {
-  label: string;
-  question: string;
-  confirmLabel: string;
-  onConfirm: () => Promise<unknown>;
-}) {
-  const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-
-  if (!asking) {
-    return (
-      <button type="button" className="button" onClick={() => setAsking(true)}>
-        {label}
-      </button>
-    );
-  }
-  return (
-    <span className="confirm" role="group" aria-label={question}>
-      <span>{error ?? question}</span>
-      <button
-        type="button"
-        className="button danger"
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          setError(undefined);
-          onConfirm()
-            .then(() => setAsking(false))
-            .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)))
-            .finally(() => setBusy(false));
-        }}
-      >
-        {busy ? t("Saving…", "Зберігаю…") : confirmLabel}
-      </button>
-      <button type="button" className="button" disabled={busy} onClick={() => setAsking(false)}>
-        {t("No, keep it", "Ні, залишити")}
-      </button>
-    </span>
-  );
-}
-
 export function Loading({ lines = 6 }: { lines?: number }) {
   return (
     <div className="skeleton" role="status" aria-label={t("Loading", "Завантаження")}>
@@ -181,21 +155,33 @@ export function Loading({ lines = 6 }: { lines?: number }) {
   );
 }
 
-export function Failure({ message, retry }: { message: string; retry: () => void }) {
+/**
+ * A load that failed, with the way to ask again. A lost connection that comes back asks again
+ * by itself, once. `busy` keeps the button busy while the page asks.
+ */
+export function Failure({ message, retry, busy = false }: { message: string; retry: () => void; busy?: boolean }) {
+  useEffect(() => {
+    window.addEventListener("online", retry, { once: true });
+    return () => window.removeEventListener("online", retry);
+  }, [retry]);
   return (
     <div className="state failed" role="alert">
       <strong>{t("Couldn't load", "Не вдалося завантажити")}</strong>
       {message}
       <div>
-        <button type="button" className="button" onClick={retry}>
+        <Button busy={busy} onClick={retry}>
           {t("Try again", "Спробувати ще раз")}
-        </button>
+        </Button>
       </div>
     </div>
   );
 }
 
-/** Nothing to show. `actions` are the ways on: buttons or links, the main one first. */
+/**
+ * Nothing to show. `actions` are the ways on: buttons or links, the main one first. A list
+ * inside a section that already has a heading says "none" in one muted line instead:
+ * <p className="empty-line">…</p>.
+ */
 export function Empty({ title, children, actions }: { title: string; children?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="state">
@@ -205,7 +191,6 @@ export function Empty({ title, children, actions }: { title: string; children?: 
     </div>
   );
 }
-
 
 export function Pager({
   total,
@@ -227,15 +212,23 @@ export function Pager({
         {num(from)}–{num(to)} {t("of", "з")} {num(total)}
       </span>
       <div className="pager-buttons">
-        <button type="button" className="button" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>
+        <Button disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>
           {t("Previous", "Попередні")}
-        </button>
-        <button type="button" className="button" disabled={to >= total} onClick={() => onChange(offset + limit)}>
+        </Button>
+        <Button disabled={to >= total} onClick={() => onChange(offset + limit)}>
           {t("Next", "Наступні")}
-        </button>
+        </Button>
       </div>
     </div>
   );
+}
+
+/**
+ * How far down the window the top of `element` must be to be seen: its scroll-margin-top,
+ * which the CSS sets to the height of the sticky bar (and section strip) above it.
+ */
+export function stuckAbove(element: Element): number {
+  return parseFloat(getComputedStyle(element).scrollMarginTop) || 0;
 }
 
 /** Switches between English and Ukrainian. It names the other language, in that language. */
@@ -293,6 +286,23 @@ export function SortIcon({ descending }: { descending: boolean }) {
   return (
     <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
       {descending ? <path d="M1 3h8L5 8z" /> : <path d="M1 7h8L5 2z" />}
+    </svg>
+  );
+}
+
+export function CopyIcon() {
+  return (
+    <svg className="copy-id-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+      <path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" />
+    </svg>
+  );
+}
+
+export function TickIcon() {
+  return (
+    <svg className="copy-id-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 8.4l3.2 3.2L13 4.6" />
     </svg>
   );
 }

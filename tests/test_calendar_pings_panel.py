@@ -8,8 +8,15 @@ from unittest.mock import AsyncMock
 import discord
 
 from handlers.calendar_handler import CalendarView
-from handlers.calendar_pings import PINGS_BUTTON_ID, BearTrapModal, CalendarPingView, open_ping_panel
-from services.calendar_ping_service import PingSettings
+from handlers.calendar_pings import (
+    PINGS_BUTTON_ID,
+    BearTrapModal,
+    CalendarPingView,
+    bear_trap_lines,
+    open_ping_panel,
+    utc_offset_note,
+)
+from services.calendar_ping_service import BearTrap, PingSettings
 from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
 from tests.test_calendar_handler import make_handler, make_interaction
 
@@ -198,5 +205,34 @@ def test_preview_shows_the_next_ping_privately_with_its_picture():
         nothing = interaction(Channel())
         await view._preview(nothing)
         assert "nothing to preview" in nothing.response.send_message.call_args.args[0]
+
+    asyncio.run(check())
+
+
+# Winter: no summer time anywhere below, so the offsets are fixed.
+WINTER = datetime(2026, 12, 10, 10, tzinfo=UTC)
+
+
+def test_bear_trap_times_are_also_shown_on_the_servers_clock():
+    trap = BearTrap(1, datetime(2026, 12, 1, 19, 30, tzinfo=UTC))
+    lines = bear_trap_lines([trap], WINTER, time_zone="Europe/Kyiv").splitlines()
+    assert lines[0].startswith("**Trap 1** · every 2 days at 19:30 UTC (21:30 Europe/Kyiv) · next <t:")
+    # A server on UTC has nothing to convert.
+    assert "(" not in bear_trap_lines([trap], WINTER, time_zone="UTC")
+    assert utc_offset_note("Europe/Kyiv", WINTER) == "Europe/Kyiv = UTC+2"
+    assert utc_offset_note("Asia/Kolkata", WINTER) == "Asia/Kolkata = UTC+5:30"
+    assert utc_offset_note("America/New_York", WINTER) == "America/New_York = UTC−5"
+    assert utc_offset_note("UTC", WINTER) == "" and utc_offset_note("Nowhere/Else", WINTER) == ""
+
+
+def test_the_bear_trap_form_says_how_game_time_stands_to_the_servers_clock():
+    async def check():
+        service = Service()
+        view = await _panel(service)
+        view.time_zone = "Europe/Kyiv"
+        service.now = lambda: WINTER
+        modal = BearTrapModal(view)
+        assert modal.inputs[1].placeholder == "19:30, or 2026-12-11 19:30 · empty: no pings · Europe/Kyiv = UTC+2"
+        assert all(len(field.placeholder) <= 100 for field in modal.inputs.values())
 
     asyncio.run(check())

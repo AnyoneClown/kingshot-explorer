@@ -24,7 +24,8 @@ from discord.ext import commands, tasks
 from config.bot_config import BotConfig
 from handlers.gift_panel import GiftPanelView
 from handlers.permissions import AccessPolicy
-from handlers.ui import EmbedColors, build_status_embed
+from handlers.i18n import plural
+from handlers.ui import EmbedColors, build_status_embed, site_view
 from services.gift_code_service import IGiftCodeService
 from services.gift_redemption_service import (
     JOB_AUTO,
@@ -242,12 +243,12 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
         admin = app_commands.Group(
             name="giftadmin",
-            description="Managers: redeem a code, import an alliance, manage the roster, post the panel",
+            description="Managers: redeem a code, import an alliance, manage the roster",
             guild_only=True,
             default_permissions=discord.Permissions(manage_guild=True),
         )
 
-        @admin.command(name="redeem", description="Redeem a gift code for every enabled account on the list")
+        @admin.command(name="redeem", description="Redeem a gift code for every account with codes on")
         @app_commands.describe(gift_code="The gift code, exactly as published (e.g., KINGSHOTXMAS)")
         async def redeem_gift_code(interaction: discord.Interaction, gift_code: str):
             """Check a new code and queue it, or run a known one again for accounts without it."""
@@ -273,7 +274,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         ) -> list[app_commands.Choice[str]]:
             """Offer alliances from the kingdom option without exposing their IDs."""
             kid = getattr(interaction.namespace, "kid", None)
-            return await self._get_alliance_autocomplete_choices(kid, current)
+            return await self._get_alliance_autocomplete_choices(kid, current, locale=interaction)
 
         @add_alliance.autocomplete("kid")
         async def kid_autocomplete(
@@ -284,18 +285,13 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             return await self._get_kid_autocomplete_choices(interaction, current)
 
         @admin.command(name="roster", description="Manage the accounts added to the gift-code list in this server")
-        @app_commands.describe(kingdom="Bot operators only: every account of a kingdom, from any server")
+        @app_commands.describe(kingdom="Bot owners only: every account of a kingdom, from any server")
         async def list_players(
             interaction: discord.Interaction,
             kingdom: app_commands.Range[int, 1, 99999] | None = None,
         ):
             """List the accounts added in this server."""
             await self._handle_list_players_slash(interaction, kingdom)
-
-        @admin.command(name="panel", description="Post the gift-code panel with buttons in this channel")
-        async def gift_panel(interaction: discord.Interaction):
-            """Post the permanent gift-code panel."""
-            await self._handle_gift_panel(interaction)
 
         self._bot.tree.add_command(admin)
 
@@ -783,40 +779,72 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             logger.exception("Could not check for repeatedly failing accounts after '%s'", gift_code)
             return []
         try:
-            await self._notify_disabled_accounts(failing, self._servers_of(targets))
+            await self._notify_disabled_accounts(failing, self._servers_of(targets), self._owners_of(targets))
         except Exception:
             logger.exception("Could not report the paused accounts after '%s'", gift_code)
         return failing
 
-    def _build_disabled_accounts_embed(self, failing: Sequence[Any], *, scope: str) -> discord.Embed:
-        lines = [
-            f"{discord.utils.escape_markdown(str(player.player_name or 'Unnamed player'))[:60]} · "
-            f"`{player.player_id}` — {ACCOUNT_ERROR_HINTS.get(player.error_code, 'invalid account')} "
-            f"({player.failed_codes} codes)"
-            for player in failing
-        ]
+    # How the fix is put to each reader of the paused-accounts notice.
+    PAUSED_FIX_CHANNEL = (
+        "Check the Governor ID in game (a kingdom transfer or a typo are the usual causes). "
+        "Whoever added the account replaces a wrong ID (Remove, then Add my ID) or presses "
+        "**Switch codes on** once it works, under **My accounts** in `/gift` or on the web site."
+    )
+    PAUSED_FIX_OWNER = (
+        "Check the Governor ID in game (a kingdom transfer or a typo are the usual causes). "
+        "Replace a wrong ID (Remove, then add it again) or press **Switch codes on** once it works, "
+        "under **My accounts** on the web site."
+    )
+    PAUSED_FIX_OPERATORS = (
+        "Check the Governor ID in game (a kingdom transfer or a typo are the usual causes). "
+        "Whoever added it replaces a wrong ID (Remove, then Add my ID) or presses **Switch codes on** "
+        "once it works under **My accounts** in `/gift`; managers do the same in `/giftadmin roster`."
+    )
+
+    def _build_disabled_accounts_embed(
+        self,
+        failing: Sequence[Any],
+        *,
+        scope: str,
+        fix: str | None = None,
+        owners: dict[str, Any] | None = None,
+    ) -> discord.Embed:
+        """The paused accounts; with ``owners``, each line names who added the account."""
+
+        def line(player: Any) -> str:
+            text = (
+                f"{discord.utils.escape_markdown(str(player.player_name or 'Unnamed player'))[:60]} · "
+                f"`{player.player_id}` — {ACCOUNT_ERROR_HINTS.get(player.error_code, 'invalid account')} "
+                f"({plural(player.failed_codes, 'code')})"
+            )
+            owner = (owners or {}).get(str(player.player_id))
+            return f"{text} · <@{owner}>" if owner else text
+
         embed = discord.Embed(
-            title=f"⏸️ Paused {len(failing)} Account(s) That Keep Failing",
+            title=f"⏸️ Codes off for {plural(len(failing), 'failing account')}",
             description=(
                 f"These accounts {scope} failed as invalid on the latest gift codes and never received one, "
-                "so the bot stopped redeeming for them:\n\n" + bounded_join(lines, limit=3000)
+                "so the bot switched their codes off:\n\n" + bounded_join([line(p) for p in failing], limit=3000)
             ),
             color=EmbedColors.WARNING,
         )
-        embed.add_field(
-            name="How to fix",
-            value=(
-                "Check the Governor ID in game (a kingdom transfer or a typo are the usual causes). "
-                "The owner replaces a wrong ID (Remove, then Add account) or presses **Resume** once it "
-                "works under **My accounts** in `/gift`; managers do the same in `/giftadmin roster`."
-            ),
-            inline=False,
-        )
+        embed.add_field(name="How to fix it", value=fix or self.PAUSED_FIX_OPERATORS, inline=False)
         return embed
 
-    async def _notify_disabled_accounts(self, failing: Sequence[Any], servers: dict[str, Any]) -> None:
-        """Tell each server's gift-code channel about its own paused accounts, and DM the operators
-        about all of them. ``servers`` is the server of each account, by Governor ID."""
+    async def _notify_disabled_accounts(
+        self, failing: Sequence[Any], servers: dict[str, Any], owners: dict[str, Any] | None = None
+    ) -> None:
+        """Tell the people who can fix the paused accounts.
+
+        Each server's gift-code channel hears about its own accounts and mentions who
+        added each one, since the fix (correct the ID, switch its codes back on) is theirs. Whoever
+        added an account that no channel was told about (an account with no server, or
+        a server without a gift-code channel) gets a DM with a link to their accounts on
+        the web site. The operators get a DM about all of them. ``servers`` is the
+        server and ``owners`` the adder of each account, by Governor ID.
+        """
+        owners = {key: value for key, value in (owners or {}).items() if value}
+        told: set[str] = set()
         all_settings: Sequence[Any] = ()
         if self._guild_configuration_service is not None:
             try:
@@ -824,29 +852,55 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             except Exception:
                 # The accounts are paused already: the operators must still hear about it.
                 logger.exception("Could not load server settings to report paused accounts")
-        if all_settings:
-            for settings in all_settings:
-                channel = self._guild_gift_channel(settings)
-                mine = [player for player in failing if servers.get(str(player.player_id)) == settings.guild_id]
-                if channel is None or not mine:
-                    continue
-                try:
-                    await channel.send(embed=self._build_disabled_accounts_embed(mine, scope="of this server"))
-                except discord.HTTPException:
-                    logger.warning("Could not report paused accounts to guild %s", settings.guild_id, exc_info=True)
-        embed = self._build_disabled_accounts_embed(failing, scope="(every server)")
-        for admin_id in sorted(self._access.super_admin_ids):
+        for settings in all_settings or ():
+            channel = self._guild_gift_channel(settings)
+            mine = [player for player in failing if servers.get(str(player.player_id)) == settings.guild_id]
+            if channel is None or not mine:
+                continue
+            mentioned = list(dict.fromkeys(owners[pid] for p in mine if (pid := str(p.player_id)) in owners))
             try:
-                get_user = getattr(self._bot, "get_user", None)
-                user = get_user(admin_id) if callable(get_user) else None
-                if user is None:
-                    fetch_user = getattr(self._bot, "fetch_user", None)
-                    if not callable(fetch_user):
-                        continue
-                    user = await fetch_user(admin_id)
-                await user.send(embed=embed)
+                await channel.send(
+                    content=" ".join(f"<@{owner}>" for owner in mentioned) or None,
+                    embed=self._build_disabled_accounts_embed(
+                        mine, scope="of this server", fix=self.PAUSED_FIX_CHANNEL, owners=owners
+                    ),
+                    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
+                )
+                told.update(str(player.player_id) for player in mine)
             except discord.HTTPException:
+                logger.warning("Could not report paused accounts to guild %s", settings.guild_id, exc_info=True)
+
+        operators = self._access.super_admin_ids
+        untold: dict[Any, list[Any]] = {}
+        for player in failing:
+            owner = owners.get(str(player.player_id))
+            # The operators hear about every account below anyway.
+            if owner and str(player.player_id) not in told and int(owner) not in operators:
+                untold.setdefault(owner, []).append(player)
+        for owner, theirs in untold.items():
+            embed = self._build_disabled_accounts_embed(theirs, scope="of yours", fix=self.PAUSED_FIX_OWNER)
+            if not await self._send_dm(owner, embed=embed, view=site_view("My accounts", "/me/players")):
+                logger.info("Could not DM user %s about their paused accounts", owner)
+
+        embed = self._build_disabled_accounts_embed(failing, scope="(every server)", owners=owners)
+        for admin_id in sorted(self._access.super_admin_ids):
+            if not await self._send_dm(admin_id, embed=embed):
                 logger.info("Could not DM operator %s about paused accounts", admin_id)
+
+    async def _send_dm(self, user_id: Any, **message: Any) -> bool:
+        """DM ``user_id``; False when the user cannot be found or does not take DMs."""
+        try:
+            get_user = getattr(self._bot, "get_user", None)
+            user = get_user(int(user_id)) if callable(get_user) else None
+            if user is None:
+                fetch_user = getattr(self._bot, "fetch_user", None)
+                if not callable(fetch_user):
+                    return False
+                user = await fetch_user(int(user_id))
+            await user.send(**message)
+            return True
+        except (discord.HTTPException, ValueError, TypeError):
+            return False
 
     @staticmethod
     def _build_status_embed(title: str, description: str, color: discord.Color) -> discord.Embed:

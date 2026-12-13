@@ -7,7 +7,7 @@ from datetime import date, datetime, UTC
 from typing import Any
 from collections.abc import Iterable, Iterator, Sequence
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import (
@@ -29,6 +29,10 @@ _IN_CLAUSE_CHUNK = 500
 
 AUTO_REDEEM_PENDING = "pending"
 AUTO_REDEEM_COMPLETED = "completed"
+# The game refused the code for everyone (expired, unknown or used up): no run will
+# redeem it again, and the site shows it as no longer valid. Reopened only when a run is
+# queued again (mark_pending); that run marks it again if the game still refuses it.
+AUTO_REDEEM_REJECTED = "rejected"
 
 
 def _chunks(values: Sequence[Any], size: int = _IN_CLAUSE_CHUNK) -> Iterator[Sequence[Any]]:
@@ -789,12 +793,34 @@ class GiftCodeRepository:
         return list(result.scalars().all())
 
     async def mark_completed(self, code_id: int, completed_at: datetime | None = None) -> bool:
+        # A code the game refused for everyone stays refused: the run that found out ends
+        # by marking its code completed like any other.
         result = await self._session.execute(
             update(GiftCode)
             .where(GiftCode.id == code_id)
             .values(
-                auto_redeem_status=AUTO_REDEEM_COMPLETED,
+                auto_redeem_status=case(
+                    (GiftCode.auto_redeem_status == AUTO_REDEEM_REJECTED, AUTO_REDEEM_REJECTED),
+                    else_=AUTO_REDEEM_COMPLETED,
+                ),
                 auto_redeem_completed_at=completed_at or datetime.now(UTC),
+            )
+        )
+        return bool(result.rowcount)
+
+    async def mark_rejected(self, code: str, rejected_at: datetime | None = None) -> bool:
+        """Record that the game refused ``code`` for everyone; True when it was not yet marked.
+
+        The time it was found out is kept as the end of its automatic run (a code that is
+        never run again has no other end).
+        """
+        moment = rejected_at or datetime.now(UTC)
+        result = await self._session.execute(
+            update(GiftCode)
+            .where(GiftCode.code == code, GiftCode.auto_redeem_status != AUTO_REDEEM_REJECTED)
+            .values(
+                auto_redeem_status=AUTO_REDEEM_REJECTED,
+                auto_redeem_completed_at=func.coalesce(GiftCode.auto_redeem_completed_at, moment),
             )
         )
         return bool(result.rowcount)
@@ -803,11 +829,16 @@ class GiftCodeRepository:
         """Queue a finished code again; True when it was reopened.
 
         ``auto_redeem_completed_at`` is kept: a pending code that has it is a re-run
-        (for accounts added later), not a newly found code.
+        (for accounts added later), not a newly found code. A code the game refused for
+        everyone is reopened too: its first player asks the game again, and if the game
+        still refuses it, the run marks it refused again.
         """
         result = await self._session.execute(
             update(GiftCode)
-            .where(GiftCode.id == code_id, GiftCode.auto_redeem_status == AUTO_REDEEM_COMPLETED)
+            .where(
+                GiftCode.id == code_id,
+                GiftCode.auto_redeem_status.in_((AUTO_REDEEM_COMPLETED, AUTO_REDEEM_REJECTED)),
+            )
             .values(auto_redeem_status=AUTO_REDEEM_PENDING)
         )
         return bool(result.rowcount)

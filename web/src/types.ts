@@ -54,9 +54,17 @@ export interface PublicSignupSettings {
   people: number; // who added them
 }
 
+/**
+ * A redemption's outcome, as the bot's cards count it: redeemed; the player already had the
+ * code (they have the reward: never a failure); or failed.
+ */
+export type Outcome = "ok" | "already" | "failed";
+
+/** Accounts per outcome on a day: each account once per code, on the day of its last attempt, with its best outcome. */
 export interface DayCount {
   day: string; // YYYY-MM-DD, UTC
   ok: number;
+  already: number;
   failed: number;
 }
 
@@ -68,12 +76,15 @@ export interface CommandUse {
 export interface CodeRow {
   code: string;
   discoveredAt: string;
-  expiresAt: string | null;
-  status: string; // pending | completed
+  expiresAt: string | null; // null: the game did not say
+  status: string; // pending | completed | rejected (the game refused it for everyone: no longer valid)
   completedAt: string | null;
+  // Accounts, each once with the best outcome of its attempts: ok + already + failed = players.
   ok: number;
+  already: number;
   failed: number;
   players: number;
+  attempts: number; // retries and re-runs included
 }
 
 export interface ReminderRow {
@@ -102,8 +113,10 @@ export interface Overview {
     codes: number;
     codesActive: number;
     codesPending: number;
+    // Accounts per code over thirty days (see DayCount): all, redeemed, already had it.
     redemptions30d: number;
     redemptionsOk30d: number;
+    redemptionsAlready30d: number;
     users: number | null;
     usersActive7d: number | null;
     guilds: number | null;
@@ -151,6 +164,16 @@ export interface PlayerRow {
   addedByName: string | null;
   addedByAvatar: string | null;
   avatar: string | null; // the photo uploaded in the game, served by the site
+  // The code the account was tried with last and the best outcome of its attempts; null: never tried.
+  // In lists of accounts and one account's answers only (not in a person's page).
+  lastRedemption?: LastRedemption | null;
+}
+
+export interface LastRedemption {
+  code: string;
+  outcome: Outcome;
+  errorCode: string | null; // why it failed, or how the game said "already"; null for a success
+  createdAt: string;
 }
 
 export interface TranslationRow {
@@ -172,7 +195,9 @@ export interface UserDetail {
   user: UserRow;
   players: PlayerRow[];
   translations: TranslationRow[];
+  // Codes per account of theirs, each with its best outcome.
   redemptionsOk: number;
+  redemptionsAlready: number;
   redemptionsFailed: number;
   guildIds: string[];
 }
@@ -224,6 +249,7 @@ export interface RoleRow {
 
 export interface GuildDetail {
   guild: GuildRow;
+  languages: LanguageChoice[]; // guild.translationLanguages, named; [] when translation is off
   channels: ChannelRow[];
   roles: RoleRow[];
   members: number; // people in the server the bot knows of, bots left out
@@ -252,6 +278,7 @@ export interface RedemptionRow {
   userId: string | null; // who asked and where: owners only
   guildId: string | null;
   success: boolean;
+  outcome: Outcome; // one attempt: the log lists every attempt, retries included
   errorCode: string | null;
   message: string | null;
   createdAt: string;
@@ -259,14 +286,16 @@ export interface RedemptionRow {
 
 export interface PlayerDetail {
   player: PlayerRow;
+  // The codes tried for the account, each with the best outcome of its attempts.
   ok: number;
+  already: number;
   failed: number;
   redemptions: RedemptionRow[];
 }
 
 export interface ErrorBreakdown {
   errorCode: string | null;
-  count: number;
+  count: number; // accounts that never got the code, by the reason of their last failed attempt
   sample: string | null;
 }
 
@@ -274,12 +303,14 @@ export interface CodeDetail {
   code: CodeRow;
   errors: ErrorBreakdown[];
   announcements: { channelId: string; channelName: string | null; guildId: string | null; messageId: string; createdAt: string }[];
+  rejectedReason: string | null; // status "rejected": the game's answer that refused it for everyone
 }
 
 export interface RedemptionList {
   rows: RedemptionRow[];
   total: number;
-  errorCodes: { errorCode: string; count: number }[];
+  errorCodes: { errorCode: string; count: number }[]; // failures among what the code, player and mine filters leave
+  codes: string[]; // what a code filter matched (any letter case, or every code containing it); [] without one
 }
 
 export interface SearchResults {
@@ -305,9 +336,18 @@ export interface ServerOverview {
     codesPending: number;
     redemptions30d: number;
     redemptionsOk30d: number;
+    redemptionsAlready30d: number;
   };
   redemptionsByDay: DayCount[];
   recentCodes: CodeRow[];
+  setup: ServerSetup | null; // for its managers and owners; null for a member
+}
+
+/** Which of the settings the bot's features wait for a server has. */
+export interface ServerSetup {
+  kingdom: boolean; // the calendar, KvK, rankings and event pings
+  giftCodeChannel: boolean; // code summaries and the gift-code panel
+  calendarChannel: boolean; // the daily calendar post
 }
 
 // --- changes -------------------------------------------------------------------------------
@@ -369,7 +409,7 @@ export interface JobProgress {
 
 export interface SettingsValues {
   kingdom: number | null;
-  giftCodeChannelId: string | null; // where code summaries and the sign-up panel go
+  giftCodeChannelId: string | null; // where code summaries and the gift-code panel go
   calendarChannelId: string | null; // the daily event calendar; needs a kingdom
   updateNewsChannelId: string | null; // null: the server's general channel
   updateNewsEnabled: boolean;
@@ -478,7 +518,7 @@ export interface AllianceImportResult {
 
 export interface RerunState {
   code: string;
-  status: string; // "pending": the code is being redeemed right now
+  status: string; // "pending": the code is being redeemed right now; "rejected": the game refused it for everyone
   lastRerunAt: string | null;
   nextRerunAt: string | null; // when a manager may ask again; null: now
   canRerun: boolean;
@@ -508,7 +548,8 @@ export interface GameData<Data> {
   data: Data | null;
   fetchedAt: string | null;
   refreshing: boolean; // the bot is fetching a new copy: ask again in a few seconds
-  error: "unavailable" | "not_tracked" | "empty" | "busy" | null;
+  // busy: too many requests wait for the bot; queue_down: the bot can't be asked at all.
+  error: "unavailable" | "not_tracked" | "empty" | "busy" | "queue_down" | null;
   boards?: { type: number; name: string; alliance: boolean }[] | null; // /leaderboard only
 }
 

@@ -416,8 +416,8 @@ def test_translate_command_distinguishes_unknown_language_from_outage():
     asyncio.run(unknown._handle_translate_to_language(ctx_unknown, "Elvish"))
     asyncio.run(down._handle_translate_to_language(ctx_down, "French"))
 
-    assert ctx_unknown.replies[0]["embed"].title == "Unknown Language"
-    assert ctx_down.replies[0]["embed"].title == "Translation Unavailable"
+    assert ctx_unknown.replies[0]["embed"].title == "Unknown language"
+    assert ctx_down.replies[0]["embed"].title == "Translation unavailable"
 
 
 def test_en_command_handles_lowercase_and_missing_language():
@@ -440,7 +440,7 @@ def test_command_skips_llm_for_wordless_messages():
     asyncio.run(handler._handle_translate_to_english(ctx))
 
     assert translation.calls == []
-    assert ctx.replies[0]["embed"].title == "Nothing to Translate"
+    assert ctx.replies[0]["embed"].title == "Nothing to translate"
 
 
 # ---------------------------------------------------------------- chat controls

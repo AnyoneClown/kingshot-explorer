@@ -48,3 +48,27 @@ def test_value_bars_and_presents_keep_their_color():
     card.present(12, 60, 16, card_drawing.BLUE)
 
     assert {card_drawing.GOOD, card_drawing.RED, card_drawing.BLUE} <= colors(card)
+
+
+def _luminance(color: int) -> float:
+    def channel(value: int) -> float:
+        value /= 255
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (channel(color >> shift & 0xFF) for shift in (16, 8, 0))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(first: int, second: int) -> float:
+    lighter, darker = sorted((_luminance(first), _luminance(second)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_every_embed_color_shows_in_both_discord_themes():
+    # The accent bar of an embed sits on Discord's light (0xF2F3F5) or dark (0x2B2D31)
+    # embed background; a color too close to either one makes the bar vanish.
+    for theme in card_theme.THEMES.values():
+        for name in ("success", "warning", "error", "info", "neutral", "highlight"):
+            color = getattr(theme, f"embed_{name}")
+            for background in (0xF2F3F5, 0x2B2D31):
+                assert _contrast(color, background) >= 1.4, (theme.name, name, hex(background))

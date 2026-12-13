@@ -15,7 +15,8 @@ from services.leaderboard_service import town_center_label
 from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError, uploaded_photo
 from services.interaction_tracking_service import InteractionTrackingService
 from services.kingshot_data_service import KingshotDataService
-from handlers.kingdom_default import defer_for_kingdom
+from handlers.i18n import tr
+from handlers.kingdom_default import PublicReply, defer_for_kingdom
 from handlers.ui import EmbedColors, card_file, render_card
 from config.logging_config import describe_error
 
@@ -127,15 +128,24 @@ class PlayerInfoHandler:
         if not player_id.isdigit():
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    title="⚠️ Invalid Governor ID",
-                    description="Enter the numeric Governor ID shown on the in-game profile, for example `123456789`.",
+                    title=tr(interaction, "⚠️ Invalid Governor ID", "⚠️ Неправильний ID правителя"),
+                    description=tr(
+                        interaction,
+                        "Enter the numeric Governor ID shown on the in-game profile, for example `123456789`.",
+                        "Введіть числовий ID правителя з профілю в грі, наприклад `123456789`.",
+                    ),
                     color=EmbedColors.WARNING,
                 ),
                 ephemeral=True,
             )
             return
 
-        await interaction.response.defer(thinking=True)
+        # Acknowledge privately: a typo's "not found" is for the caller only, and the card
+        # itself is posted publicly once it is ready.
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        reply = PublicReply(
+            interaction, private=True, receipt=tr(interaction, "Player card ready.", "Картка гравця готова.")
+        )
 
         user_info = f"{interaction.user.name}#{interaction.user.discriminator} (ID: {interaction.user.id})"
         guild_info = f"{interaction.guild.name} (ID: {interaction.guild.id})" if interaction.guild else "DM"
@@ -150,32 +160,36 @@ class PlayerInfoHandler:
             if card is None:
                 logger.warning(f"Player {player_id} not found for request by {user_info}")
                 not_found_embed = discord.Embed(
-                    title="❌ Player Not Found",
-                    description=(
-                        f"Could not find a player with ID `{player_id}`.\n"
-                        "Please verify the ID in-game and try again."
+                    title=tr(interaction, "❌ Player not found", "❌ Гравця не знайдено"),
+                    description=tr(
+                        interaction,
+                        f"No player has the ID `{player_id}`.\nCheck the Governor ID in the game and try again.",
+                        f"Немає гравця з ID `{player_id}`.\nПеревірте ID правителя в грі й спробуйте ще раз.",
                     ),
                     color=EmbedColors.ERROR,
                 )
-                await interaction.followup.send(embed=not_found_embed)
+                await reply.fail(not_found_embed)
                 await self.track_player_card(interaction.user, player_id, None)
                 return
 
             if card.file:
-                await interaction.followup.send(embed=card.embed, file=card.file)
+                await reply.send(embed=card.embed, file=card.file)
             else:
-                await interaction.followup.send(embed=card.embed)
+                await reply.send(embed=card.embed)
             logger.info(f"Successfully displayed stats for {card.player_name} (ID: {player_id}) to {user_info}")
             await self.track_player_card(interaction.user, player_id, card)
 
         except PlayerInfoUnavailableError as e:
             logger.warning("Player lookup unavailable for ID %s requested by %s: %s", player_id, user_info, describe_error(e))
-            await interaction.followup.send(
-                embed=discord.Embed(
-                    title="❌ Player Lookup Unavailable",
-                    description=(
+            await reply.fail(
+                discord.Embed(
+                    title=tr(interaction, "❌ Player lookup unavailable", "❌ Пошук гравців недоступний"),
+                    description=tr(
+                        interaction,
                         "The player data service is unavailable right now, so this ID could not be checked. "
-                        "Please try again in a minute."
+                        "Try again in a minute.",
+                        "Сервіс даних гравців зараз недоступний, тож цей ID не вдалося перевірити. "
+                        "Спробуйте за хвилину.",
                     ),
                     color=EmbedColors.ERROR,
                 )
@@ -185,10 +199,14 @@ class PlayerInfoHandler:
                 f"Error handling stats command for player {player_id} by {user_info}: {e}",
                 exc_info=True,
             )
-            await interaction.followup.send(
-                embed=discord.Embed(
-                    title="❌ Unexpected Error",
-                    description="An error occurred while fetching player stats. Please try again later.",
+            await reply.fail(
+                discord.Embed(
+                    title=tr(interaction, "❌ Something went wrong", "❌ Щось пішло не так"),
+                    description=tr(
+                        interaction,
+                        "The player's stats could not be loaded. Try again later.",
+                        "Не вдалося завантажити статистику гравця. Спробуйте пізніше.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
             )
@@ -296,9 +314,23 @@ class PlayerInfoHandler:
         """
         problem = None
         if kingdom_number is not None and not 1 <= kingdom_number <= MAX_KINGDOM_NUMBER:
-            problem = ("⚠️ Invalid Kingdom Number", f"Kingdom number must be between 1 and {MAX_KINGDOM_NUMBER}.")
+            problem = (
+                tr(interaction, "⚠️ Invalid kingdom number", "⚠️ Неправильний номер королівства"),
+                tr(
+                    interaction,
+                    f"The kingdom number must be between 1 and {MAX_KINGDOM_NUMBER}.",
+                    f"Номер королівства має бути від 1 до {MAX_KINGDOM_NUMBER}.",
+                ),
+            )
         elif not 1 <= top <= self.SCOUT_MAX_PLAYERS:
-            problem = ("⚠️ Invalid Number of Players", f"`top` must be between 1 and {self.SCOUT_MAX_PLAYERS}.")
+            problem = (
+                tr(interaction, "⚠️ Invalid number of players", "⚠️ Неправильна кількість гравців"),
+                tr(
+                    interaction,
+                    f"`top` must be between 1 and {self.SCOUT_MAX_PLAYERS}.",
+                    f"`top` має бути від 1 до {self.SCOUT_MAX_PLAYERS}.",
+                ),
+            )
         if problem is not None:
             await interaction.response.send_message(
                 embed=discord.Embed(title=problem[0], description=problem[1], color=EmbedColors.WARNING),
@@ -309,8 +341,12 @@ class PlayerInfoHandler:
         if self._kingshot_data_service is None:
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    title="❌ KingShot Data API Not Configured",
-                    description="Scout requires the KingShot Data API service.",
+                    title=tr(interaction, "❌ Scout unavailable", "❌ Розвідка недоступна"),
+                    description=tr(
+                        interaction,
+                        "Scout needs the KingShot Data API, which this bot does not have set up.",
+                        "Розвідці потрібен KingShot Data API, а цей бот його не має.",
+                    ),
                     color=EmbedColors.ERROR,
                 ),
                 ephemeral=True,
@@ -322,7 +358,7 @@ class PlayerInfoHandler:
             kingdom_number,
             self._guild_configuration_service,
             command="scout",
-            receipt="Scout report ready.",
+            receipt=tr(interaction, "Scout report ready.", "Звіт розвідки готовий."),
         )
         if reply is None:
             return
@@ -344,11 +380,21 @@ class PlayerInfoHandler:
             )
             if not board_result.get("success"):
                 embed = discord.Embed(
-                    title=f"❌ Could Not Scout Kingdom {kingdom_number}",
+                    title=tr(
+                        interaction,
+                        f"❌ Could not scout kingdom {kingdom_number}",
+                        f"❌ Не вдалося розвідати королівство {kingdom_number}",
+                    ),
                     description=board_result.get("error_message", "KingShot Data API request failed."),
                     color=EmbedColors.ERROR,
                 )
-                embed.set_footer(text="Try again in a moment or verify the kingdom number")
+                embed.set_footer(
+                    text=tr(
+                        interaction,
+                        "Try again in a moment or check the kingdom number",
+                        "Спробуйте за мить або перевірте номер королівства",
+                    )
+                )
                 await reply.fail(embed)
                 return
 
@@ -356,8 +402,16 @@ class PlayerInfoHandler:
             if not entries:
                 await reply.fail(
                     discord.Embed(
-                        title=f"🔎 Scout Report · Kingdom {kingdom_number}",
-                        description="No Mystic Trial leaderboard entries were returned for this kingdom.",
+                        title=tr(
+                            interaction,
+                            f"🔎 Scout report · Kingdom {kingdom_number}",
+                            f"🔎 Звіт розвідки · Королівство {kingdom_number}",
+                        ),
+                        description=tr(
+                            interaction,
+                            "The Mystic Trial ranking of this kingdom came back empty.",
+                            "Рейтинг Mystic Trial цього королівства прийшов порожнім.",
+                        ),
                         color=EmbedColors.WARNING,
                     )
                 )
@@ -379,8 +433,12 @@ class PlayerInfoHandler:
             logger.error("Error handling scout command for kingdom %s: %s", kingdom_number, e, exc_info=True)
             await reply.fail(
                 discord.Embed(
-                    title="❌ Unexpected Error",
-                    description="An error occurred while scouting the kingdom. Please try again later.",
+                    title=tr(interaction, "❌ Something went wrong", "❌ Щось пішло не так"),
+                    description=tr(
+                        interaction,
+                        "The kingdom could not be scouted. Try again later.",
+                        "Не вдалося розвідати королівство. Спробуйте пізніше.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
             )
@@ -504,7 +562,7 @@ class PlayerInfoHandler:
         The first embed carries the title and the Governor IDs, the last one the footer.
         """
         embed = discord.Embed(
-            title=f"🔎 Scout Report · Kingdom {kingdom_number}",
+            title=f"🔎 Scout report · Kingdom {kingdom_number}",
             description=f"**Mystic Trial · top {len(players)}**",
             color=EmbedColors.INFO,
         )
@@ -679,12 +737,12 @@ class PlayerInfoHandler:
             inline=True,
         )
         embed.add_field(
-            name="Castle Level",
+            name="Town Center",
             value=str(player_data.get("levelRenderedDetailed") or (player_data.get("level") if player_data.get("level") is not None else "Unavailable")),
             inline=True,
         )
-        embed.add_field(name="Player ID", value=f"`{player_data.get('playerId') or player_id}`", inline=True)
-        embed.add_field(name="VIP Level", value=cls._format_vip(ks_data), inline=True)
+        embed.add_field(name="Governor ID", value=f"`{player_data.get('playerId') or player_id}`", inline=True)
+        embed.add_field(name="VIP level", value=cls._format_vip(ks_data), inline=True)
         embed.add_field(name="Alliance", value=alliance_text, inline=True)
         embed.add_field(name="Mystic Trial", value=cls._format_mystic_trial(mystic_trial), inline=True)
 

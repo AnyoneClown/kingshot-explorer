@@ -75,7 +75,7 @@ async def test_roster_toggle_is_acknowledged_before_the_database_write(db):  # n
     assert looked_up == [True] and written == [True]
     assert click.response.deferred == {} and click.response.edits == []
     edited = click.edit_original_response.call_args.kwargs
-    assert edited["view"] is view and view.toggle_button.label == "Enable"
+    assert edited["view"] is view and view.toggle_button.label == "Switch codes on"
     assert await registry.get_auto_redeem_targets() == []
 
     # A player removed meanwhile is reported privately after the acknowledgement,
@@ -84,7 +84,7 @@ async def test_roster_toggle_is_acknowledged_before_the_database_write(db):  # n
     gone = interaction(MEMBER)
     await view.toggle_button.callback(gone)
     assert gone.response.deferred == {}
-    assert gone.followup.sent[0]["content"].startswith("This player is no longer on the gift-code list")
+    assert gone.followup.sent[0]["content"].startswith("This account is no longer on the gift-code list")
     assert gone.followup.sent[0]["ephemeral"] is True
     assert len(written) == 1 and gone.edit_original_response.call_count == 0
 
@@ -103,7 +103,7 @@ async def test_remove_confirmation_is_acknowledged_before_the_database_write(db)
 
     assert seen == [True]
     assert click.response.deferred == {}
-    assert click.edit_original_response.call_args.kwargs["embed"].title == "✅ Player Removed"
+    assert click.edit_original_response.call_args.kwargs["embed"].title == "✅ Account removed"
     assert await registry.get_entry("301") is None
     assert await registry.list_kingdom_roster(KINGDOM) == []
 
@@ -135,8 +135,8 @@ async def test_disable_failing_players_is_acknowledged_before_the_database_write
     assert click.edit_original_response.call_args.kwargs["view"] is health_view
     assert health_view.disable_button.disabled
     done = click.followup.sent[0]["embed"]
-    assert done.title == "✅ Players Disabled"
-    assert done.description.startswith("Disabled 1 player(s) on the gift-code list.")
+    assert done.title == "✅ Codes switched off"
+    assert done.description.startswith("Codes are off for 1 account on the gift-code list")
     assert [p.player_id for p in await registry.get_auto_redeem_targets()] == ["601"]
 
 

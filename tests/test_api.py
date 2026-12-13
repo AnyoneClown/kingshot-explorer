@@ -189,12 +189,15 @@ async def test_overview_counts_what_is_in_the_database(api):
         "remindersActive": 1,
         "remindersFailing": 1,
         "translations": 1,
-        "redemptions30d": 5,
-        "redemptionsOk30d": 2,
+        # Accounts per code, not attempts: Dragon's two successes and Zed's two failures count once each.
+        "redemptions30d": 3,
+        "redemptionsOk30d": 1,
+        "redemptionsAlready30d": 0,
     }
     by_day = {entry["day"]: (entry["ok"], entry["failed"]) for entry in overview["redemptionsByDay"]}
-    assert by_day[ago(days=2).date().isoformat()] == (1, 0)
-    assert sum(ok for ok, _ in by_day.values()) == 2 and sum(failed for _, failed in by_day.values()) == 3
+    # An account counts on the day of its last attempt: Dragon's earlier success is not counted again.
+    assert ago(days=2).date().isoformat() not in by_day
+    assert sum(ok for ok, _ in by_day.values()) == 1 and sum(failed for _, failed in by_day.values()) == 2
     # Direct messages count as use of the bot; the 60-day-old run is outside the window.
     assert overview["commands"] == [
         {"command": "help", "uses": 100},
@@ -223,7 +226,7 @@ async def test_user_page_lists_their_players_translations_and_servers(api):
     assert [player["playerId"] for player in detail["players"]] == ["1002", "1001"]
     assert detail["players"][0]["addedByName"] == "Anna K"
     assert [entry["original"] for entry in detail["translations"]] == ["Привіт"]
-    assert (detail["redemptionsOk"], detail["redemptionsFailed"]) == (3, 1)
+    assert (detail["redemptionsOk"], detail["redemptionsAlready"], detail["redemptionsFailed"]) == (2, 0, 1)
     assert detail["guildIds"] == [str(FKA_SERVER), str(QUIET_SERVER)]
 
 
@@ -276,7 +279,8 @@ async def test_player_page_shows_their_redemptions(api):
     assert (detail["player"]["serverId"], detail["player"]["mine"], detail["player"]["canManage"]) == (
         str(FKA_SERVER), True, True,
     )
-    assert (detail["ok"], detail["failed"]) == (3, 0)
+    # Codes, not attempts: FRESH2026 twice and OLDCODE once.
+    assert (detail["ok"], detail["already"], detail["failed"]) == (2, 0, 0)
     assert [entry["code"] for entry in detail["redemptions"]] == ["FRESH2026", "FRESH2026", "OLDCODE"]
     assert detail["redemptions"][1]["guildId"] is None
 
@@ -286,8 +290,9 @@ async def test_codes_carry_their_redemption_counts(api):
     fresh, old = await get(api, "/codes")
 
     assert (fresh["code"], fresh["status"], fresh["ok"], fresh["failed"], fresh["players"]) == (
-        "FRESH2026", "pending", 2, 3, 3,
+        "FRESH2026", "pending", 1, 2, 3,
     )
+    assert (fresh["already"], fresh["attempts"]) == (0, 5)
     assert (old["code"], old["status"], old["ok"], old["failed"], old["players"]) == ("OLDCODE", "completed", 1, 0, 1)
     assert old["completedAt"] is not None and fresh["completedAt"] is None
 

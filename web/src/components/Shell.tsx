@@ -1,14 +1,16 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router";
 
 import type { SearchResults } from "../types";
 import { signOut, useApi, useDebounced } from "../api";
 import { serverTitle } from "../format";
 import { t } from "../i18n";
-import { type Scope, serverLabel, useMe, useScope } from "../me";
-import { currentTheme, setTheme } from "../theme";
+import { type Scope, sectionOf, serverLabel, useMe, useScope } from "../me";
+import { useFrameTitle } from "../pageTitle";
+import { setTheme, useTheme } from "../theme";
+import { confirmLeaving } from "../unsaved";
 import { Avatar, LanguageButton, SearchIcon, SignOutIcon, ThemeIcon } from "./bits";
-import { RoleBadge, ServerSwitcher } from "./ui";
+import { RoleBadge, ServerSwitcher, useToast } from "./ui";
 import { BrandMark, Drift, KeepScene } from "./Winter";
 
 interface Section {
@@ -53,6 +55,45 @@ function sectionsOf(scope: Scope, publicOnly: boolean): Section[] {
   ];
 }
 
+const MINE: Section = { to: "/me/players", label: t("My accounts", "Мої акаунти") };
+
+/** The section an address belongs to, for the tab's title: the longest one that holds it. */
+function currentSection(sections: Section[], pathname: string): Section | undefined {
+  const holds = (section: Section) =>
+    section.end ? pathname === section.to || pathname === `${section.to}/` : pathname === section.to || pathname.startsWith(`${section.to}/`);
+  return [...sections, MINE].filter(holds).sort((a, b) => b.to.length - a.to.length)[0];
+}
+
+/**
+ * After a move to another page, focus goes to its heading, so a screen reader says where the
+ * visitor is and Tab starts from the top of the new page (not from the link in the menu). A
+ * page loaded in parts may show its heading a moment later: it is waited for, a few seconds at
+ * most. Something on the page that took focus itself (a drawer, a dialog) keeps it.
+ */
+function focusPageHeading(content: HTMLElement | null): (() => void) | undefined {
+  if (!content) return undefined;
+  const settle = (): boolean => {
+    const active = document.activeElement;
+    if ((active && active !== document.body && content.contains(active)) || document.querySelector("dialog[open]")) return true;
+    const heading = content.querySelector<HTMLElement>("h1");
+    if (!heading) return false;
+    if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    return true;
+  };
+  if (settle()) return undefined;
+  const observer = new MutationObserver(() => {
+    if (settle()) stop();
+  });
+  const timer = setTimeout(() => stop(), 4000);
+  function stop() {
+    observer.disconnect();
+    clearTimeout(timer);
+  }
+  observer.observe(content, { childList: true, subtree: true });
+  return stop;
+}
+
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 /** The section of a page that every scope has: switching servers stays in it. */
 const SHARED_SECTION = /^(?:\/s\/[^/]+)?\/(players|codes|redemptions|reminders)(?:\/|$)/;
@@ -82,12 +123,48 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [canSearch]);
 
-  // On a narrow screen the sections are a strip that scrolls sideways: keep the current one in view.
+  // On a narrow screen the sections are a strip that scrolls sideways: the current one is
+  // brought to its middle (not to an edge, where the fade would cover it).
   const sections = useRef<HTMLElement>(null);
   const { pathname } = useLocation();
   useEffect(() => {
-    sections.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const strip = sections.current;
+    const current = strip?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!strip || !current || strip.scrollWidth <= strip.clientWidth) return;
+    const box = strip.getBoundingClientRect();
+    const item = current.getBoundingClientRect();
+    strip.scrollBy({ left: item.left + item.width / 2 - (box.left + box.width / 2) });
   }, [pathname]);
+
+  // The strip fades out on each side that has more to scroll to, so it shows that it scrolls.
+  // Marked again on every page: another server or role may list other sections.
+  useEffect(() => {
+    const strip = sections.current;
+    if (!strip) return;
+    const mark = () => {
+      const room = strip.scrollWidth - strip.clientWidth;
+      strip.toggleAttribute("data-more-before", room > 1 && strip.scrollLeft > 1);
+      strip.toggleAttribute("data-more-after", room > 1 && strip.scrollLeft < room - 1);
+    };
+    mark();
+    strip.addEventListener("scroll", mark, { passive: true });
+    const resized = new ResizeObserver(mark);
+    resized.observe(strip);
+    return () => {
+      strip.removeEventListener("scroll", mark);
+      resized.disconnect();
+    };
+  }, [pathname]);
+
+  // A move to another page (not a drawer or a filter of this one) focuses its heading.
+  const content = useRef<HTMLDivElement>(null);
+  const section = sectionOf(pathname);
+  const sectionShown = useRef(section);
+  useEffect(() => {
+    if (sectionShown.current === section) return;
+    sectionShown.current = section;
+    return focusPageHeading(content.current);
+  }, [section]);
 
   const brand = (
     <Link to={scope.base || "/"} className="brand" aria-label={t("FKA, home", "FKA, на головну")}>
@@ -120,6 +197,12 @@ export function Shell({ children }: { children: ReactNode }) {
   );
   const all = scope.kind === "all";
   const shownSections = sectionsOf(scope, me.publicSignup.open || me.publicSignup.owned > 0);
+  // The tab's title: the section and the server ("Players · Kingdom 812 · FKA").
+  useFrameTitle(currentSection(shownSections, pathname)?.label ?? null, scope.server ? serverLabel(scope.server) : null);
+
+  const theme = useTheme();
+  const toast = useToast();
+  const note = whoNote(scope);
 
   return (
     <div className="app">
@@ -132,9 +215,12 @@ export function Shell({ children }: { children: ReactNode }) {
               {section.label}
             </NavLink>
           ))}
-          {/* What the visitor added themselves, in any server or none. */}
+          {/* What the visitor added themselves, in any server or none. A phone's strip shows it
+              right after the overview (styles.css), where it is in view without scrolling. */}
           {shownSections.length > 0 && <span className="nav-sep" aria-hidden="true" />}
-          <NavLink to="/me/players">{t("My accounts", "Мої акаунти")}</NavLink>
+          <NavLink to={MINE.to} className="nav-mine">
+            {MINE.label}
+          </NavLink>
         </nav>
         <KeepScene crop="keep" className="scene rail-scene" />
       </div>
@@ -158,29 +244,46 @@ export function Shell({ children }: { children: ReactNode }) {
           </button>
         )}
         <div className="bar-tools">
+          {/* Names the theme it switches to; the icon turns with the theme on screen. */}
           <button
             type="button"
-            className="icon-button"
-            aria-label={t("Switch theme", "Змінити тему")}
-            title={t("Light or dark theme", "Світла або темна тема")}
-            onClick={() => setTheme(currentTheme() === "dark" ? "light" : "dark")}
+            className={`icon-button theme-button ${theme}`}
+            aria-label={theme === "dark" ? t("Switch to the light theme", "Увімкнути світлу тему") : t("Switch to the dark theme", "Увімкнути темну тему")}
+            title={theme === "dark" ? t("Switch to the light theme", "Увімкнути світлу тему") : t("Switch to the dark theme", "Увімкнути темну тему")}
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
           >
             <ThemeIcon />
           </button>
           <LanguageButton short />
-          <span className="who" title={whoNote(scope)}>
+          {/* Who is signed in, and their role here. A phone shows the picture and the role's
+              sign only; a tap tells the name and what the role allows (no hover on a phone). */}
+          <button
+            type="button"
+            className="who"
+            title={note}
+            onClick={() => toast.info(note ? `${me.name}. ${note}.` : me.name)}
+          >
             <Avatar src={me.avatar} name={me.name} size={24} />
             <span className="who-name">{me.name}</span>
             {scope.role && <RoleBadge role={scope.role} />}
-          </span>
+          </button>
           {/* A narrow screen shows the door alone; the words stay for screen readers. */}
-          <button type="button" className="link-button sign-out" title={t("Sign out", "Вийти")} onClick={() => void signOut()}>
+          <button
+            type="button"
+            className="link-button sign-out"
+            title={t("Sign out", "Вийти")}
+            onClick={() => {
+              if (confirmLeaving()) void signOut();
+            }}
+          >
             <SignOutIcon />
             <span>{t("Sign out", "Вийти")}</span>
           </button>
         </div>
       </header>
-      <div className="content">{children}</div>
+      <div className="content" ref={content}>
+        {children}
+      </div>
       {searching && canSearch && <Palette scope={scope} onClose={() => setSearching(false)} />}
     </div>
   );
@@ -188,7 +291,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
 /** What the visitor's role lets them do here, for the hint over their name. */
 function whoNote(scope: Scope): string | undefined {
-  if (scope.role === "owner") return t("You run the bot: you see and change everything, in every server", "Ви керуєте ботом: бачите і змінюєте все, на кожному сервері");
+  if (scope.role === "owner") return t("You are one of the bot owners: you see and change everything, in every server", "Ви один із власників бота: бачите й змінюєте все на кожному сервері");
   if (scope.role === "manager") return t("You manage the bot in this server: you can change any of its accounts", "Ви керуєте ботом на цьому сервері: можете змінювати будь-який його акаунт");
   if (scope.role === "member") return t("You are a member of this server: you can change the accounts you added", "Ви учасник цього сервера: можете змінювати акаунти, які додали самі");
   return undefined;
@@ -230,47 +333,95 @@ function toHits(results: SearchResults, base: string): Hit[] {
   ];
 }
 
+/**
+ * The search over the page: a <dialog> opened with showModal, like the site's other dialogs,
+ * so the browser keeps focus inside and the page behind out of reach. Closing it without
+ * opening a result gives focus back to where it was (the search button).
+ */
 function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
   // Only an owner's search over everything also finds Discord users and servers.
   const admin = scope.kind === "all";
   const navigate = useNavigate();
   const [text, setText] = useState("");
   const [index, setIndex] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const listId = useId();
   const term = useDebounced(text.trim(), 180);
   const results = useApi<SearchResults>(term.length >= 2 ? `${scope.api}/search?q=${encodeURIComponent(term)}` : null);
   const hits = useMemo(() => (results.data && term.length >= 2 ? toHits(results.data, scope.base) : []), [results.data, term, scope.base]);
+  const groups = useMemo(() => {
+    const list: { name: string; hits: { hit: Hit; position: number }[] }[] = [];
+    hits.forEach((hit, position) => {
+      const last = list[list.length - 1];
+      if (last && last.name === hit.group) last.hits.push({ hit, position });
+      else list.push({ name: hit.group, hits: [{ hit, position }] });
+    });
+    return list;
+  }, [hits]);
 
-  useEffect(() => input.current?.focus(), []);
+  // Where focus was: given back when the palette closes without going anywhere.
+  const cameFrom = useRef<Element | null>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    const element = dialog.current;
+    cameFrom.current = document.activeElement;
+    if (element && !element.open) element.showModal();
+    input.current?.focus();
+    return () => {
+      if (element?.open) element.close();
+      const back = cameFrom.current;
+      if (!opened.current && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
+    };
+  }, []);
   useEffect(() => setIndex(0), [hits]);
+  // The highlighted result stays in view while the arrows move through a long list.
+  useEffect(() => {
+    document.getElementById(`${listId}-${index}`)?.scrollIntoView({ block: "nearest" });
+  }, [index, listId]);
 
   const open = (hit: Hit) => {
+    opened.current = true;
     navigate(hit.to);
     onClose();
   };
+  const listed = term.length >= 2 && !results.error && hits.length > 0;
 
   return (
-    <div className="scrim" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="palette" role="dialog" aria-modal="true" aria-label={t("Search", "Пошук")}>
+    <dialog
+      ref={dialog}
+      className="palette-dialog"
+      aria-label={t("Search", "Пошук")}
+      onCancel={(event) => {
+        // Escape: closed by the state above, not by the browser alone.
+        event.preventDefault();
+        onClose();
+      }}
+      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+    >
+      <div className="palette">
         <div className="palette-input">
           <SearchIcon />
           <input
             ref={input}
             value={text}
+            role="combobox"
+            aria-expanded={listed}
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={listed && hits[index] ? `${listId}-${index}` : undefined}
             placeholder={admin ? t("Player name, ID, @user or code", "Ім'я гравця, ID, @користувач або код") : t("Player name, ID or code", "Ім'я гравця, ID або код")}
             aria-label={t("What to find", "Що шукати")}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                onClose();
-              } else if (event.key === "ArrowDown") {
+              if (event.key === "ArrowDown") {
                 event.preventDefault();
                 setIndex((value) => Math.min(value + 1, hits.length - 1));
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
                 setIndex((value) => Math.max(value - 1, 0));
               } else if (event.key === "Enter" && hits[index]) {
+                event.preventDefault();
                 open(hits[index]);
               }
             }}
@@ -289,30 +440,41 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
                 )}
           </p>
         ) : results.error ? (
-          <p className="palette-hint">{results.error}</p>
+          <p className="palette-hint" role="status">
+            {results.error}
+          </p>
         ) : hits.length === 0 ? (
-          <p className="palette-hint">{results.loading ? t("Searching…", "Шукаю…") : t(`Nothing found for “${term}”.`, `Нічого не знайдено за запитом «${term}».`)}</p>
+          <p className="palette-hint" role="status">
+            {results.loading ? t("Searching…", "Шукаю…") : t(`Nothing found for “${term}”.`, `Нічого не знайдено за запитом «${term}».`)}
+          </p>
         ) : (
-          <div className="palette-results" role="listbox">
-            {hits.map((hit, position) => (
-              <div key={hit.to}>
-                {(position === 0 || hits[position - 1].group !== hit.group) && <div className="palette-group">{hit.group}</div>}
-                <button
-                  type="button"
-                  role="option"
-                  className="palette-item"
-                  aria-selected={position === index}
-                  onMouseEnter={() => setIndex(position)}
-                  onClick={() => open(hit)}
-                >
-                  <span>{hit.label}</span>
-                  <span>{hit.note}</span>
-                </button>
+          // Focus stays in the box; the arrows move the highlight, which the box announces.
+          <div className="palette-results" role="listbox" id={listId} aria-label={t("Results", "Результати")}>
+            {groups.map((group, at) => (
+              <div key={group.name} role="group" aria-labelledby={`${listId}-group-${at}`}>
+                <div className="palette-group" id={`${listId}-group-${at}`} role="presentation">
+                  {group.name}
+                </div>
+                {group.hits.map(({ hit, position }) => (
+                  <div
+                    key={hit.to}
+                    id={`${listId}-${position}`}
+                    role="option"
+                    className="palette-item"
+                    aria-selected={position === index}
+                    onMouseEnter={() => setIndex(position)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => open(hit)}
+                  >
+                    <span>{hit.label}</span>
+                    <span>{hit.note}</span>
+                  </div>
+                ))}
               </div>
             ))}
           </div>
         )}
       </div>
-    </div>
+    </dialog>
   );
 }

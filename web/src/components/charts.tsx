@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import type { CommandUse, DayCount } from "../types";
-import { commandLabel, lastDays, longDay, num, shortDay } from "../format";
+import { commandLabel, lastDays, longDay, num, percent, shortDay } from "../format";
 import { t } from "../i18n";
 
 function useWidth<T extends HTMLElement>(): [React.RefObject<T | null>, number] {
@@ -37,17 +37,29 @@ const BOTTOM = 24;
 const LEFT = 44;
 const GAP = 2;
 
-/** Redemptions per day for the last `days` days: successful below, failed stacked above. */
+// The three outcomes from the bottom of a bar up: what got the reward first, failures on top.
+const OUTCOMES = [
+  { key: "ok", color: "var(--series-ok)", label: () => t("Successful", "Успішні") },
+  { key: "already", color: "var(--series-already)", label: () => t("Already had it", "Вже мали") },
+  { key: "failed", color: "var(--series-fail)", label: () => t("Failed", "Невдалі") },
+] as const;
+
+const totalOf = (entry: DayCount): number => entry.ok + (entry.already ?? 0) + entry.failed;
+
+/**
+ * Accounts per day for the last `days` days, stacked: successful, already had it, failed.
+ * Each account counts once per code, on the day of its last attempt (api/queries.py).
+ */
 export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?: number }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
 
   const series = useMemo(() => {
     const byDay = new Map(data.map((entry) => [entry.day, entry]));
-    return lastDays(days).map((day) => byDay.get(day) ?? { day, ok: 0, failed: 0 });
+    return lastDays(days).map((day) => byDay.get(day) ?? { day, ok: 0, already: 0, failed: 0 });
   }, [data, days]);
 
-  const top = niceCeiling(Math.max(...series.map((entry) => entry.ok + entry.failed)));
+  const top = niceCeiling(Math.max(...series.map(totalOf)));
   const plotWidth = Math.max(width - LEFT, 0);
   const plotHeight = HEIGHT - TOP - BOTTOM;
   const slot = plotWidth / series.length;
@@ -60,7 +72,7 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
   return (
     <div className="chart" ref={ref}>
       {width > 0 && (
-        <svg height={HEIGHT} role="img" aria-label={t(`Code redemptions over the last ${days} days, by day`, `Активації кодів за останні ${days} днів, по днях`)} onMouseLeave={() => setHover(null)}>
+        <svg height={HEIGHT} role="img" aria-label={t(`Code results for accounts over the last ${days} days, by day`, `Результати кодів для акаунтів за останні ${days} днів, по днях`)} onMouseLeave={() => setHover(null)}>
           {[0, 0.5, 1].map((fraction) => {
             const y = baseline - plotHeight * fraction;
             return (
@@ -74,9 +86,11 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
           })}
           {series.map((entry, index) => {
             const x = LEFT + slot * index + (slot - barWidth) / 2;
-            const okHeight = scale(entry.ok);
-            const failedHeight = scale(entry.failed);
-            const gap = okHeight > 0 && failedHeight > 0 ? GAP : 0;
+            // The segments that are there, bottom up; only the top one is rounded.
+            const segments = OUTCOMES.map((outcome) => ({ ...outcome, height: scale(entry[outcome.key] ?? 0) })).filter(
+              (segment) => segment.height > 0,
+            );
+            let y = baseline;
             return (
               <g key={entry.day}>
                 <rect
@@ -87,19 +101,14 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
                   height={plotHeight}
                   onMouseEnter={() => setHover(index)}
                 />
-                {okHeight > 0 &&
-                  (failedHeight > 0 ? (
-                    <rect x={x} y={baseline - okHeight} width={barWidth} height={okHeight} fill="var(--series-ok)" pointerEvents="none" />
+                {segments.map((segment, position) => {
+                  y -= (position > 0 ? GAP : 0) + segment.height;
+                  return position === segments.length - 1 ? (
+                    <path key={segment.key} d={topRounded(x, y, barWidth, segment.height, 4)} fill={segment.color} pointerEvents="none" />
                   ) : (
-                    <path d={topRounded(x, baseline - okHeight, barWidth, okHeight, 4)} fill="var(--series-ok)" pointerEvents="none" />
-                  ))}
-                {failedHeight > 0 && (
-                  <path
-                    d={topRounded(x, baseline - okHeight - gap - failedHeight, barWidth, failedHeight, 4)}
-                    fill="var(--series-fail)"
-                    pointerEvents="none"
-                  />
-                )}
+                    <rect key={segment.key} x={x} y={y} width={barWidth} height={segment.height} fill={segment.color} pointerEvents="none" />
+                  );
+                })}
                 {(series.length - 1 - index) % labelEvery === 0 && (
                   <text className="axis" x={LEFT + slot * index + slot / 2} y={HEIGHT - 6} textAnchor="middle">
                     {shortDay(entry.day)}
@@ -120,14 +129,12 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
           }
         >
           <strong>{longDay(hovered.day)}</strong>
-          <div>
-            <i style={{ background: "var(--series-ok)" }} />
-            {t("Successful", "Успішні")} <b>{num(hovered.ok)}</b>
-          </div>
-          <div>
-            <i style={{ background: "var(--series-fail)" }} />
-            {t("Failed", "Невдалі")} <b>{num(hovered.failed)}</b>
-          </div>
+          {OUTCOMES.map((outcome) => (
+            <div key={outcome.key}>
+              <i style={{ background: outcome.color }} />
+              {outcome.label()} <b>{num(hovered[outcome.key] ?? 0)}</b>
+            </div>
+          ))}
         </div>
       )}
       <details className="as-table">
@@ -137,16 +144,22 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
             <thead>
               <tr>
                 <th>{t("Day", "День")}</th>
-                <th className="num">{t("Successful", "Успішні")}</th>
-                <th className="num">{t("Failed", "Невдалі")}</th>
+                {OUTCOMES.map((outcome) => (
+                  <th key={outcome.key} className="num">
+                    {outcome.label()}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {[...series].reverse().map((entry) => (
                 <tr key={entry.day}>
                   <td>{longDay(entry.day)}</td>
-                  <td className="num">{num(entry.ok)}</td>
-                  <td className="num">{num(entry.failed)}</td>
+                  {OUTCOMES.map((outcome) => (
+                    <td key={outcome.key} className="num">
+                      {num(entry[outcome.key] ?? 0)}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>
@@ -160,15 +173,38 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
 export function RedemptionLegend() {
   return (
     <div className="legend">
-      <span>
-        <i style={{ background: "var(--series-ok)" }} />
-        {t("Successful", "Успішні")}
-      </span>
-      <span>
-        <i style={{ background: "var(--series-fail)" }} />
-        {t("Failed", "Невдалі")}
-      </span>
+      {OUTCOMES.map((outcome) => (
+        <span key={outcome.key}>
+          <i style={{ background: outcome.color }} />
+          {outcome.label()}
+        </span>
+      ))}
     </div>
+  );
+}
+
+/**
+ * A code's results in one thin bar: successful, already had it, failed. The share that
+ * has the reward (successful and already) is in the title, as the bot's cards count it.
+ */
+export function OutcomeBar({ ok, already = 0, failed }: { ok: number; already?: number; failed: number }) {
+  const total = ok + already + failed;
+  const title =
+    total === 0
+      ? t("No results yet", "Ще немає результатів")
+      : t(`${percent(ok + already, total)} have it`, `${percent(ok + already, total)} мають нагороду`);
+  return (
+    <span className="ratio" title={title} aria-hidden="true">
+      {total === 0 ? (
+        <i className="none" />
+      ) : (
+        <>
+          {ok > 0 && <i className="ok" style={{ flex: ok }} />}
+          {already > 0 && <i className="already" style={{ flex: already }} />}
+          {failed > 0 && <i className="fail" style={{ flex: failed }} />}
+        </>
+      )}
+    </span>
   );
 }
 

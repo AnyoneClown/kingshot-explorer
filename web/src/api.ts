@@ -26,6 +26,9 @@ function cached<T>(path: string): T | undefined {
 // listens here and shows the sign-in page instead of a row of failed requests.
 
 let ended = false;
+/** Some request of this page load was answered: a 401 after that means the session ran out. */
+let answered = false;
+let expired = false;
 const listeners = new Set<() => void>();
 
 export const session = {
@@ -34,9 +37,15 @@ export const session = {
     return () => listeners.delete(listener);
   },
   ended: (): boolean => ended,
+  /**
+   * The session ended while the page was open (signed out in another tab, or it ran out), not
+   * a first visit without one: the sign-in page then says why it is shown.
+   */
+  expired: (): boolean => expired,
   end(): void {
     if (ended) return;
     ended = true;
+    expired = answered;
     forgetAll();
     for (const listener of listeners) listener();
   },
@@ -77,6 +86,8 @@ export class ApiError extends Error {
     readonly problems?: SettingsProblem[],
     /** 409 "too_soon" from running a code again: when it may be asked again. */
     readonly nextRerunAt?: string,
+    /** 422 "invalid_bear_trap": which trap's time (1 or 2), and whether it can't be read or is too far away. */
+    readonly trap?: { trap: number; reason: "format" | "too_far" },
   ) {
     super(message);
   }
@@ -86,7 +97,7 @@ const NO_CONNECTION = t(
   "Can't reach the server. Check your connection and try again.",
   "Немає зв'язку з сервером. Перевірте інтернет і спробуйте ще раз.",
 );
-const SIGNED_OUT = t("Your session has ended. Sign in again.", "Сесія закінчилась. Увійдіть знову.");
+const SIGNED_OUT = t("Your session has ended. Sign in again.", "Сесія закінчилася. Увійдіть знову.");
 
 async function call(path: string, init: RequestInit): Promise<Response> {
   let response: Response;
@@ -100,6 +111,7 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     session.end();
     throw new ApiError(SIGNED_OUT, 401);
   }
+  if (response.ok) answered = true;
   return response;
 }
 
@@ -108,11 +120,14 @@ const MANAGERS_PATH = /^\/servers\/[^/]+\/(settings|reminders|calendar-pings|all
 const MANAGERS_ONLY = t("Only this server's managers can do this.", "Це можуть робити лише менеджери цього сервера.");
 const OWNERS_ONLY = t("Only the bot's owners can open this.", "Це відкрито лише власникам бота.");
 const DATABASE = t("The database didn't answer. Try again in a minute.", "База даних не відповіла. Спробуйте ще раз за хвилину.");
+const NO_BOT = t("The bot can't be reached right now. Try again in a minute.", "Зараз не вдається зв'язатися з ботом. Спробуйте ще раз за хвилину.");
+const RESTARTING = t("The site is restarting or unreachable. Try again in a minute.", "Сайт перезапускається або недоступний. Спробуйте ще раз за хвилину.");
+const SITE_FAILED = t("Something went wrong on the site. Try again.", "На сайті сталася помилка. Спробуйте ще раз.");
 const TOO_MANY = t("Too many requests at once. Wait a few seconds and try again.", "Забагато запитів підряд. Зачекайте кілька секунд і спробуйте ще раз.");
 
 /** Errors are `{"error": "<a sentence in English>"}`, some with `code` or `room`. */
 async function refusal(response: Response, path: string, changing: boolean): Promise<ApiError> {
-  let body: { code?: unknown; room?: unknown; problems?: unknown; nextRerunAt?: unknown } = {};
+  let body: { code?: unknown; room?: unknown; problems?: unknown; nextRerunAt?: unknown; trap?: unknown; reason?: unknown } = {};
   try {
     body = (await response.json()) as typeof body;
   } catch {
@@ -122,12 +137,27 @@ async function refusal(response: Response, path: string, changing: boolean): Pro
   const room = typeof body.room === "number" ? body.room : undefined;
   const problems = Array.isArray(body.problems) ? (body.problems as SettingsProblem[]) : undefined;
   const nextRerunAt = typeof body.nextRerunAt === "string" ? body.nextRerunAt : undefined;
+  // The message of a 422 is replaced below, so the trap it is about is kept on its own.
+  const trap =
+    typeof body.trap === "number" ? { trap: body.trap, reason: body.reason === "too_far" ? ("too_far" as const) : ("format" as const) } : undefined;
   const status = response.status;
   const ofServer = path.startsWith("/servers/");
   const forManagers = MANAGERS_PATH.test(path);
   if (status === 403 || (status === 404 && ofServer)) access.doubt();
 
-  let message = changing ? t("Couldn't save. Try again in a minute.", "Не вдалося зберегти. Спробуйте ще раз за хвилину.") : DATABASE;
+  // Say what failed. The API answers 503 for its database, and 503 with "queue_unavailable"
+  // when the bot can't be handed the work (nothing was done); 502 and 504 come from the proxy
+  // in front while the API restarts. Anything else on a read is a fault of the site itself.
+  let message =
+    code === "queue_unavailable"
+      ? NO_BOT
+      : changing
+        ? t("Couldn't save. Try again in a minute.", "Не вдалося зберегти. Спробуйте ще раз за хвилину.")
+        : status === 503
+          ? DATABASE
+          : status === 502 || status === 504
+            ? RESTARTING
+            : SITE_FAILED;
   if (status === 404) {
     message = changing ? t("That record no longer exists.", "Такого запису вже немає.") : t("There is no such record.", "Такого запису немає.");
   } else if (status === 403) {
@@ -145,7 +175,7 @@ async function refusal(response: Response, path: string, changing: boolean): Pro
   } else if (status === 429) {
     message = TOO_MANY;
   }
-  return new ApiError(message, status, code, room, problems, nextRerunAt);
+  return new ApiError(message, status, code, room, problems, nextRerunAt, trap);
 }
 
 async function request<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -168,6 +198,14 @@ function load<T>(path: string): Promise<T> {
     .finally(() => inFlight.delete(path));
   inFlight.set(path, promise);
   return promise;
+}
+
+/**
+ * Reads `/api{path}` once, outside a component: for a page that walks through a list (every
+ * page of a search), where useApi's one address per hook does not fit. Shares the cache.
+ */
+export function get<T>(path: string): Promise<T> {
+  return load<T>(path);
 }
 
 /**
@@ -207,7 +245,7 @@ export function notify<T = unknown>(path: string): Promise<T | undefined> {
     .catch(() => undefined);
 }
 
-/** Ends the session on the server, then opens the sign-in page. */
+/** Ends the session on the server, then opens the sign-in page. Ask about unsaved changes before. */
 export async function signOut(): Promise<void> {
   try {
     await fetch("/auth/logout", { method: "POST" });

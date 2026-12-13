@@ -36,11 +36,12 @@ from handlers import (
 )
 from handlers.chat_actions import register_chat_actions
 from handlers.game_site_jobs import GameSiteJobs
+from handlers.i18n import BotTranslator, tr
 from handlers.gift_runs import RemoteGiftRuns
 from handlers.permissions import AccessPolicy, build_denied_embed
 from handlers.setup_prompts import bot_can_post
 from handlers.site_jobs import SiteJobs
-from handlers.ui import EmbedColors
+from handlers.ui import EmbedColors, site_view
 from handlers.worker_status import WorkerStatus
 from services import (
     ChatbotService,
@@ -125,7 +126,10 @@ class BotCommandTree(app_commands.CommandTree):
             # Autocomplete interactions cannot receive a message response.
             if interaction.type is discord.InteractionType.autocomplete:
                 return False
-            embed = build_denied_embed("You can't use this bot.")
+            embed = build_denied_embed(
+                tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом."),
+                interaction,
+            )
             if not interaction.response.is_done():
                 try:
                     await interaction.response.send_message(embed=embed, ephemeral=True)
@@ -143,7 +147,12 @@ class BotCommandTree(app_commands.CommandTree):
         )
         # CommandOnCooldown subclasses CheckFailure, so it must be tested first.
         if isinstance(error, app_commands.CommandOnCooldown):
-            message = f"Slow down — try again in {error.retry_after:.0f}s."
+            seconds = f"{error.retry_after:.0f}"
+            message = tr(
+                interaction,
+                f"Slow down — try again in {seconds} s.",
+                f"Не так швидко — спробуйте ще раз за {seconds} с.",
+            )
         elif isinstance(error, app_commands.CheckFailure):
             logger.info(
                 "Check failed for /%s by %s: %s",
@@ -151,7 +160,11 @@ class BotCommandTree(app_commands.CommandTree):
                 interaction.user.id,
                 error,
             )
-            message = "You can't use this command here."
+            message = tr(
+                interaction,
+                "You can't use this command here.",
+                "Тут цією командою користуватися не можна.",
+            )
         else:
             original = getattr(error, "original", error)
             logger.error(
@@ -161,7 +174,11 @@ class BotCommandTree(app_commands.CommandTree):
                 interaction.guild_id,
                 exc_info=(type(original), original, original.__traceback__),
             )
-            message = "Something went wrong while running this command. Please try again in a moment."
+            message = tr(
+                interaction,
+                "Something went wrong while running this command. Try again in a moment.",
+                "Під час виконання команди щось пішло не так. Спробуйте ще раз за хвилину.",
+            )
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(message, ephemeral=True)
@@ -188,6 +205,8 @@ class DSBot(commands.Bot):
         self._cleanup_callbacks.append((name, callback))
 
     async def setup_hook(self) -> None:
+        # Ukrainian descriptions of the commands, sent with them when they are synced.
+        await self.tree.set_translator(BotTranslator())
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:
@@ -248,6 +267,9 @@ class TranslatorBot:
             intents=intents,
             allowed_mentions=DEFAULT_ALLOWED_MENTIONS,
             tree_cls=BotCommandTree,
+            # discord.py's own help lists only the prefix commands; the prefix "help" that
+            # HelpHandler registers points to /help, which explains everything.
+            help_command=None,
         )
         self.bot.add_cleanup("database pool", self.db_manager.close)
         # Jobs of the web site, questions to the worker and its status (services/site_jobs.py).
@@ -478,6 +500,9 @@ class TranslatorBot:
             access_policy=self.access_policy,
             ping_service=self.calendar_ping_service,
         )
+        # Event pings live with the reminders too: that is where managers look for them.
+        if self.calendar_handler.ping_service is not None:
+            self.event_handler.open_pings_panel = self.calendar_handler.open_pings
         # Chat tools that post what a command would: a /player card, a reminder preview,
         # the calendar (handlers/chat_actions.py). The chat services hold the same registry.
         register_chat_actions(
@@ -655,14 +680,15 @@ class TranslatorBot:
                 )
                 await ctx.send(
                     f"❌ Missing required argument: `{error.param.name}`. "
-                    f"Use `!help {ctx.command}` to see command usage."
+                    f"See {self.help_handler.mention('help')} for how to use it."
                 )
             elif isinstance(error, commands.BadArgument):
                 logger.warning(
                     f"Bad argument for command by {ctx.author}: {ctx.command} - {error}"
                 )
                 await ctx.send(
-                    "❌ Invalid argument provided. Please check command format with `!help`."
+                    "❌ Invalid argument provided. "
+                    f"See {self.help_handler.mention('help')} for how to use the command."
                 )
             else:
                 logger.error(
@@ -899,20 +925,38 @@ class TranslatorBot:
             )
         if channel is None:
             return
+        # Clickable commands: a manager on a phone taps one instead of typing it.
+        await self.help_handler.ensure_command_ids()
+        mention = self.help_handler.mention
+        # Two fields, so members can skip straight past the managers' part.
         embed = discord.Embed(
             title=f"Thanks for adding {getattr(self.bot.user, 'display_name', None) or 'the bot'}",
-            description=(
-                "**Server managers:** run `/settings`. Its three-step checklist sets the server's kingdom, "
-                "the gift-code channel with the sign-up panel, and the daily event calendar. Pick the "
-                "server's languages there too, and chat is translated between them automatically.\n"
-                "**Everyone:** run `/gift` to get new gift codes redeemed for you automatically, and `/help` "
-                "for everything else: player lookups, rankings, KvK, the event calendar, reminders and "
-                "translation (right-click a message → Apps → Translate)."
-            ),
             color=EmbedColors.NEUTRAL,
         )
+        embed.add_field(
+            name="For server managers",
+            value=(
+                f"Run {mention('settings')}. Its three-step checklist sets the server's kingdom, the "
+                "gift-code channel with the gift-code panel, and the daily event calendar. Pick the "
+                "server's languages there too, and chat is translated between them automatically. The "
+                "button below opens the same settings on the web site."
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="For everyone",
+            value=(
+                f"Run {mention('gift')} to get new gift codes redeemed for you automatically, and "
+                f"{mention('help')} for everything else: player lookups, rankings, KvK, the event "
+                "calendar, reminders and translation (right-click a message → Apps → Translate)."
+            ),
+            inline=False,
+        )
         try:
-            await channel.send(embed=embed)
+            await channel.send(
+                embed=embed,
+                view=site_view("Set up on the web", f"/s/{guild.id}/settings"),
+            )
         except discord.HTTPException:
             logger.debug(
                 "Could not send welcome message in guild %s", guild.id, exc_info=True

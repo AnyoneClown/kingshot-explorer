@@ -163,10 +163,15 @@ def bear_traps_json(traps: Iterable[BearTrap]) -> str | None:
     return json.dumps(sorted(rows, key=lambda row: row["trap"])) if rows else None
 
 
+class BearTrapTooFar(ValueError):
+    """A trap time that reads fine but is more than 60 days away: the form says so in its
+    own words, not as a wrong format."""
+
+
 def parse_bear_trap_time(text: str, now: datetime) -> datetime | None:
     """A trap's opening as a manager types it, in game time (UTC): ``19:30`` (the next
     19:30) or ``2026-12-11 19:30``. Empty means the trap is not set. Raises ValueError
-    with a sentence for the manager."""
+    with a sentence for the manager (BearTrapTooFar for a time too far away)."""
     text = (text or "").strip()
     if not text:
         return None
@@ -182,7 +187,7 @@ def parse_bear_trap_time(text: str, now: datetime) -> datetime | None:
     except ValueError:
         raise ValueError("Use HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).") from None
     if abs(start - now) > timedelta(days=60):
-        raise ValueError("Give an opening within the next few days.")
+        raise BearTrapTooFar("Give an opening within the next few days.")
     return start
 
 

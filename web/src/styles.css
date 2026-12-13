@@ -40,6 +40,8 @@
   --ice-wash: light-dark(#dcebf7, #17324f);
 
   --series-ok: light-dark(#1d6fd6, #4699fe);
+  /* "Already had it": the ok hue, lighter. It is done, only not by this run. */
+  --series-already: light-dark(#8fb9ec, #2c5f9e);
   --series-fail: light-dark(#d0393d, #f0565a);
 
   --good: light-dark(#0f6e47, #6fd3a0);
@@ -88,6 +90,10 @@
      Cyrillic of its own and lining figures by default. Headings differ by weight alone. */
   --font-ui: "Ysabeau Office Variable", system-ui, sans-serif;
   --heading: 760;
+  /* Two sizes that are roles, not picks: the smallest text (dates, counts, notes under a
+     line), which a phone still reads, and a big figure (a total, a KvK record). */
+  --text-meta: 14px;
+  --text-figure: 36px;
 
   /* What flat content sits on: the page, or the surface of something that floats over it. */
   --ground: var(--bg);
@@ -96,7 +102,14 @@
   --radius-control: 9px;
   --radius-tag: 6px;
 
+  /* The shapes a state is told by besides its colour (see .tag): one copy of each. */
+  --shape-triangle: polygon(50% 0, 100% 100%, 0 100%);
+  --shape-cross: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%);
+
   --bar-height: 56px;
+  /* All that stays stuck at the top of the window: the bar, and below 1024px the strip of
+     sections under it too. A link or a pager that scrolls to a part stops this far down. */
+  --sticky-height: var(--bar-height);
   --rail-width: 212px;
   --drawer-width: clamp(380px, 32vw, 460px);
   --page-pad: clamp(16px, 3vw, 36px);
@@ -555,17 +568,30 @@ kbd {
   background: var(--raised);
 }
 
+/* A button: a tap tells the role (a phone has no hover for the title). */
 .who {
   display: flex;
   align-items: center;
   gap: 7px;
   max-width: 220px;
+  min-height: 36px;
   margin-left: 6px;
+  padding: 0 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
+  font: inherit;
   font-size: 15px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.who:hover {
+  color: var(--text);
+  background: var(--raised);
 }
 
 .who .avatar {
@@ -614,6 +640,17 @@ kbd {
 
 .sign-out svg {
   display: none;
+}
+
+/* The half-lit circle turns over with the theme: its lit half shows which one is on. */
+.theme-button.dark svg {
+  transform: scaleX(-1);
+}
+
+/* A page's heading takes focus after a move to the page (Shell.tsx), for screen readers and
+   the keyboard; it is not a control, so it shows no ring. */
+.content h1[tabindex="-1"]:focus {
+  outline: none;
 }
 
 /* --- sign-in ---------------------------------------------------------------------- */
@@ -697,11 +734,9 @@ kbd {
 }
 
 .signin .signin-problem {
-  padding: 11px 14px;
+  --tone: var(--bad);
   color: var(--text);
   background: var(--bad-wash);
-  border-left: 3px solid var(--bad);
-  border-radius: 0 var(--radius-control) var(--radius-control) 0;
   font-size: 17px;
 }
 
@@ -828,6 +863,13 @@ kbd {
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
+  /* The pager brings a list's toolbar back into view: below the sticky bar, not under it. */
+  scroll-margin-top: calc(var(--sticky-height) + 12px);
+}
+
+/* The top of a list the pager scrolls back to (one with no toolbar of its own). */
+.list-top {
+  scroll-margin-top: calc(var(--sticky-height) + 12px);
 }
 
 .toolbar .spacer {
@@ -914,6 +956,20 @@ select.field {
   cursor: pointer;
 }
 
+/* A label that can be long (a Discord server name runs up to 100 characters)
+   goes in .button-label so the button can shrink to its row and cut the text
+   with an ellipsis instead of pushing the page sideways on a phone. */
+.button:has(> .button-label) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .button:hover:not(:disabled) {
   border-color: var(--control-line);
   background: var(--raised);
@@ -945,17 +1001,6 @@ a.button:hover {
 
 .button.primary:disabled {
   color: var(--on-accent);
-}
-
-/* A change that can be taken back, or the first press of one that can't. */
-.button.danger {
-  color: var(--bad);
-  border-color: var(--bad);
-}
-
-.button.danger:hover:not(:disabled) {
-  background: var(--bad-wash);
-  border-color: var(--bad);
 }
 
 /* The press that destroys. */
@@ -999,42 +1044,15 @@ a.button:hover {
   }
 }
 
-/* An admin's change, with a line saying what it does or why it failed. */
-.action {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
-  margin-top: 10px;
-}
-
-.action-note {
-  flex: 1 1 180px;
-  color: var(--muted);
-  font-size: 15px;
-}
-
-.action-note.bad {
-  color: var(--bad);
-}
-
-.confirm {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 230px;
-  padding: 8px 0;
-  white-space: normal;
-}
-
-.confirm > span {
-  flex: 1 1 100%;
-  color: var(--muted);
-  font-size: 15px;
-}
-
 .count {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* "None" for a list under a heading that already says what the list is: one muted line, not
+   the big empty state (.state). The heading carries the weight; .count is for counters. */
+.empty-line {
+  padding: 6px 0;
   color: var(--muted);
   font-size: 15px;
 }
@@ -1129,7 +1147,7 @@ td.pick {
 }
 
 .sort:hover,
-.sort[aria-pressed="true"] {
+th[aria-sort] .sort {
   color: var(--text);
 }
 
@@ -1137,7 +1155,7 @@ td.pick {
   opacity: 0;
 }
 
-.sort[aria-pressed="true"] svg {
+th[aria-sort] .sort svg {
   opacity: 1;
 }
 
@@ -1145,12 +1163,26 @@ tbody tr.clickable {
   cursor: pointer;
 }
 
-tbody tr.clickable:hover td {
+tbody tr.clickable:hover td,
+tbody tr:has(.row-link:focus-visible) td {
   background: var(--raised);
 }
 
-tbody tr.clickable:focus-visible {
-  outline-offset: -2px;
+/* The first cell of a row that opens: a link that reads as the row's own text, so Tab, Enter
+   and "open in a new tab" work while the row looks as it did. */
+.row-link {
+  display: block;
+  color: inherit;
+}
+
+.row-link:hover {
+  text-decoration: none;
+}
+
+/* Shown on a wide screen only (Column `narrow: "hide"`), or on a phone only: a column's
+   value moved under the row's name when its own column is hidden. */
+.table-wrap .narrow-only {
+  display: none;
 }
 
 tbody tr.selected td {
@@ -1230,7 +1262,7 @@ a.primary {
 
 .tag.warn::before {
   width: 9px;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  clip-path: var(--shape-triangle);
 }
 
 .tag.bad {
@@ -1238,7 +1270,7 @@ a.primary {
 }
 
 .tag.bad::before {
-  clip-path: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%);
+  clip-path: var(--shape-cross);
 }
 
 .tag.quiet {
@@ -1250,6 +1282,21 @@ a.primary {
   background: none;
   border: 1.5px solid currentColor;
   border-radius: 50%;
+}
+
+/* "Already had it": the player has the reward from before. Ice and a diamond: done, but
+   not by the bot's run, and never a failure. */
+.tag.already {
+  color: var(--ice);
+}
+
+.tag.already::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: currentColor;
+  transform: rotate(45deg) scale(0.8);
 }
 
 /* A role a reminder calls, as Discord draws one in a message. */
@@ -1272,17 +1319,74 @@ td .tags {
   flex-wrap: nowrap;
 }
 
+/* An id or code that copies itself. The icon is what tells a phone it can be pressed; the
+   padding (taken back by the margin, so lines keep their height) makes a target a thumb hits. */
+.copy-id-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
 .copy-id {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 4px;
+  margin: -7px -4px;
   background: none;
   border: 0;
+  border-radius: var(--radius-tag);
   color: inherit;
   cursor: copy;
+}
+
+.copy-id-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-bottom: 1px dashed var(--line-strong);
 }
 
-.copy-id:hover {
+.copy-id-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.copy-id:hover .copy-id-value {
   border-bottom-color: var(--text);
+}
+
+.copy-id:hover .copy-id-icon {
+  color: var(--text);
+}
+
+.copy-id-done {
+  color: var(--good);
+  font-size: var(--text-meta);
+}
+
+/* Empty, it takes no room but stays in the accessibility tree: a live region that appears
+   together with its text is often not read out. */
+.copy-id-done:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* A note in a box, told by the tone of its left edge (--tone) and a wash behind it. One edge
+   for all of them: an inset shadow, so every corner stays round and the edge stays straight. */
+.notice,
+.signin-problem,
+.outcome-group,
+.reminder-text,
+.game-status.warn {
+  --tone: var(--line-strong);
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  box-shadow: inset 3px 0 0 var(--tone);
 }
 
 .ratio {
@@ -1299,6 +1403,10 @@ td .tags {
 
 .ratio .ok {
   background: var(--series-ok);
+}
+
+.ratio .already {
+  background: var(--series-already);
 }
 
 .ratio .fail {
@@ -1346,6 +1454,7 @@ td .tags {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  max-width: 100%;
 }
 
 .skeleton {
@@ -1421,7 +1530,7 @@ td .tags {
 
 .facts .figure {
   display: block;
-  font: 700 36px/1 var(--font-ui);
+  font: var(--heading) var(--text-figure)/1 var(--font-ui);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.01em;
 }
@@ -1600,19 +1709,25 @@ details.as-table .table-wrap {
   white-space: nowrap;
 }
 
+/* A warning on a page: the status amber (--warn), not the lantern, which marks where you are
+   and the one thing to do. */
 .notice {
+  --tone: var(--warn);
   display: flex;
   gap: 12px;
-  padding: 12px 16px;
   margin-top: 16px;
   background: var(--warn-wash);
-  border-left: 3px solid var(--accent);
-  border-radius: 0 var(--radius-control) var(--radius-control) 0;
   color: var(--text);
 }
 
 .notice strong {
   color: var(--warn);
+}
+
+/* A server's missing settings, for its managers: one line each, then the way to fix them. */
+.setup-note ul {
+  margin: 6px 0 8px;
+  padding-left: 18px;
 }
 
 /* --- drawer ----------------------------------------------------------------------- */
@@ -1707,6 +1822,16 @@ details.as-table .table-wrap {
   overflow-wrap: anywhere;
 }
 
+/* A code's reasons for failing, in the bot's groups (Codes drawer): the group's name and what
+   to do over its list. */
+.reason-group + .reason-group {
+  margin-top: 18px;
+}
+
+.reason-head {
+  margin-bottom: 6px;
+}
+
 .quote {
   margin-top: 4px;
   padding-left: 10px;
@@ -1720,14 +1845,27 @@ details.as-table .table-wrap {
 
 /* --- search palette --------------------------------------------------------------- */
 
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
+/* A <dialog> as wide and high as the window: the palette sits at its top, and a click on the
+   rest of it (the dimmed page) closes it. */
+.palette-dialog {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 12vh 16px 0;
+  color: var(--text);
+  background: none;
+  border: 0;
+}
+
+.palette-dialog[open] {
   display: grid;
   justify-items: center;
   align-content: start;
-  padding: 12vh 16px 0;
+}
+
+.palette-dialog::backdrop {
   background: var(--scrim);
 }
 
@@ -2121,7 +2259,8 @@ details.as-table .table-wrap {
   display: block;
 }
 
-/* On or off, at once: the lantern lights when it is on. */
+/* On or off, at once. On is ice, as a ticked checkbox is: amber stays for the one thing to do
+   and the place you are, so a page of switches does not light up like a row of main buttons. */
 .switch {
   position: relative;
   flex: none;
@@ -2148,12 +2287,12 @@ details.as-table .table-wrap {
 }
 
 .switch[aria-checked="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--ice);
+  border-color: var(--ice);
 }
 
 .switch[aria-checked="true"]::after {
-  background: var(--on-accent);
+  background: var(--on-ice);
   transform: translateX(16px);
 }
 
@@ -2289,25 +2428,22 @@ details.as-table .table-wrap {
 }
 
 .outcome-group {
-  padding: 12px 14px;
   background: var(--raised);
-  border-radius: var(--radius-control);
-  border-left: 3px solid var(--line-strong);
 }
 
 .outcome-group.good {
+  --tone: var(--good);
   background: var(--good-wash);
-  border-left-color: var(--good);
 }
 
 .outcome-group.warn {
+  --tone: var(--warn);
   background: var(--warn-wash);
-  border-left-color: var(--warn);
 }
 
 .outcome-group.bad {
+  --tone: var(--bad);
   background: var(--bad-wash);
-  border-left-color: var(--bad);
 }
 
 .outcome-group h3 {
@@ -2354,8 +2490,19 @@ details.as-table .table-wrap {
   font-size: 15px;
 }
 
+/* Full is a state to act on: the status amber with the warning's triangle, as a warn tag. */
 .limits.full {
-  color: var(--accent-ink);
+  color: var(--warn);
+}
+
+.limits.full::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 8px;
+  margin-right: 7px;
+  background: currentColor;
+  clip-path: var(--shape-triangle);
 }
 
 /* What the visitor may do to the account in the drawer. */
@@ -2367,6 +2514,13 @@ details.as-table .table-wrap {
   padding: 14px;
   background: var(--raised);
   border-radius: var(--radius-control);
+}
+
+/* Moving (owners) and removing: side by side, wrapping on a narrow drawer. */
+.manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .manage-note {
@@ -2391,11 +2545,15 @@ details.as-table .table-wrap {
   font-weight: 500;
 }
 
-/* The buttons at the head of a page, the main one last. */
+/* The buttons at the head of a page, the main one last. They may shrink to the row, so a
+   button whose label is cut (Add to {server}) ends in an ellipsis instead of pushing the
+   page sideways at any width. */
 .page-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* A block of an outcome that is a sentence, not a list. */
@@ -2427,11 +2585,56 @@ details.as-table .table-wrap {
 
 .settings-outcome:not(:empty) {
   margin-bottom: 18px;
-  scroll-margin-top: calc(var(--bar-height) + 16px);
+  scroll-margin-top: calc(var(--sticky-height) + 16px);
 }
 
 .settings {
   display: grid;
+}
+
+/* The fields of a form the bot is saving: greyed out (disabled) until it answers. */
+.saving-fields {
+  display: grid;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* One tap for the visitor's own zone and a few common ones: typing a zone name is slow on a phone. */
+.zone-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: -6px;
+}
+
+.zone-picks:empty {
+  display: none;
+}
+
+.zone-pick {
+  min-height: 32px;
+  padding: 2px 10px;
+  color: var(--text);
+  font-size: 14px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.zone-pick:hover:not(:disabled) {
+  border-color: var(--line-strong);
+}
+
+.zone-pick.own {
+  color: var(--link);
+}
+
+.zone-pick:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .settings-panel {
@@ -2541,6 +2744,11 @@ details.as-table .table-wrap {
   font-weight: 600;
 }
 
+/* The line under the clock note that leads to the event pings below the list. */
+.zone-note.pings-note {
+  margin-top: -10px;
+}
+
 /* A long text in a table cell: three lines, the rest in the drawer. */
 .clamp {
   display: -webkit-box;
@@ -2551,11 +2759,9 @@ details.as-table .table-wrap {
 
 /* The text of a reminder, as the bot will post it. */
 .reminder-text {
+  --tone: var(--ice);
   margin: 0;
-  padding: 12px 14px;
   background: var(--raised);
-  border-left: 3px solid var(--ice);
-  border-radius: var(--radius-control);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2566,12 +2772,6 @@ details.as-table .table-wrap {
 
 .bad-text {
   color: var(--bad);
-}
-
-.manage-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .manage.rerun {
@@ -2716,9 +2916,10 @@ details.as-table .table-wrap {
 }
 
 @media (max-width: 860px) {
+  /* Flush with the page head, as every other page's sections are. */
   .settings-panel {
     grid-template-columns: minmax(0, 1fr);
-    padding: 18px 16px;
+    padding: 18px 0;
   }
 
   .settings-panel-head p {
@@ -2730,6 +2931,8 @@ details.as-table .table-wrap {
   .page-actions,
   .page-actions .button {
     flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .save-bar {
@@ -2764,11 +2967,13 @@ details.as-table .table-wrap {
   }
 }
 
-/* What an action came to: bottom corner, above everything, gone by itself. */
+/* What an action came to: bottom corner, above everything, gone by itself. Over a bar stuck
+   to the foot of the window, the bar of ticked rows or the settings save bar (which tells its
+   height and a gap in --bottom-bar-space), so a toast does not hide its buttons. */
 .toasts {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: calc(16px + var(--bottom-bar-space, 0px));
   z-index: 70;
   display: grid;
   gap: 8px;
@@ -3014,6 +3219,8 @@ details.as-table .table-wrap {
 @media (max-width: 1023px) {
   :root {
     --bar-height: 52px;
+    /* The section strip (.rail): 44px and its 1px border. */
+    --sticky-height: calc(var(--bar-height) + 45px);
   }
 
   /* The bar first, then the sections, whatever their order in the page. */
@@ -3057,7 +3264,8 @@ details.as-table .table-wrap {
 
   .bar .icon-button:hover,
   .bar .link-button.lang:hover,
-  .bar .link-button.sign-out:hover {
+  .bar .link-button.sign-out:hover,
+  .bar .who:hover {
     color: var(--sky-text);
     background: var(--sky-hover);
   }
@@ -3090,7 +3298,7 @@ details.as-table .table-wrap {
     display: none;
   }
 
-  /* The strip fades out at its right edge: there is more to scroll to. */
+  /* The strip fades out at each edge that has more to scroll to (Shell.tsx marks them). */
   .nav {
     display: flex;
     gap: 0;
@@ -3099,7 +3307,36 @@ details.as-table .table-wrap {
     overflow-x: auto;
     scrollbar-width: none;
     scroll-padding-inline: 28px;
+  }
+
+  .nav[data-more-after] {
     mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
+  }
+
+  .nav[data-more-before] {
+    mask-image: linear-gradient(90deg, transparent, #000 32px);
+  }
+
+  .nav[data-more-before][data-more-after] {
+    mask-image: linear-gradient(90deg, transparent, #000 32px, #000 calc(100% - 32px), transparent);
+  }
+
+  /* "My accounts" right after the overview, in view without scrolling; then the divider and
+     the rest of the server's sections. The page keeps one order for the rail and the strip. */
+  .nav > * {
+    order: 3;
+  }
+
+  .nav > :first-child {
+    order: 0;
+  }
+
+  .nav > .nav-mine {
+    order: 1;
+  }
+
+  .nav > .nav-sep {
+    order: 2;
   }
 
   .nav a {
@@ -3163,9 +3400,30 @@ details.as-table .table-wrap {
   }
 
   .search-open span,
-  .search-open kbd,
-  .who {
+  .search-open kbd {
     display: none;
+  }
+
+  /* The picture and the role's sign stay; the name and the role's word are still read out,
+     so the button keeps a name for a screen reader (the name alone where there is no role). */
+  .who-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .who {
+    position: relative;
+    gap: 4px;
+    margin-left: 0;
+  }
+
+  .who .role-badge {
+    gap: 0;
+    font-size: 0;
   }
 
   .signin-scene {
@@ -3249,9 +3507,10 @@ details.as-table .table-wrap {
     box-shadow: none;
   }
 
-  /* A wide table scrolls sideways under its first column, so a row keeps its name. */
-  .table-wrap th:first-child,
-  .table-wrap td:first-child {
+  /* A wide table scrolls sideways under its first column, so a row keeps its name. With a
+     column of checkboxes both stay: the box at the edge and the name (.row-name) after it. */
+  .table-wrap :is(th, td):first-child,
+  .table-wrap .pick + .row-name {
     position: sticky;
     left: 0;
     z-index: 1;
@@ -3260,8 +3519,20 @@ details.as-table .table-wrap {
     box-shadow: 1px 0 0 var(--line);
   }
 
-  .table-wrap tbody tr.clickable:hover td:first-child,
-  .table-wrap tbody tr.selected td:first-child {
+  .table-wrap :is(th, td).pick {
+    min-width: 44px;
+    max-width: 44px;
+    box-shadow: none;
+  }
+
+  .table-wrap .pick + .row-name {
+    left: 44px;
+    max-width: calc(52vw - 44px);
+  }
+
+  .table-wrap tbody tr.clickable:hover td:is(:first-child, .row-name),
+  .table-wrap tbody tr:has(.row-link:focus-visible) td:is(:first-child, .row-name),
+  .table-wrap tbody tr.selected td:is(:first-child, .row-name) {
     background: var(--raised);
   }
 
@@ -3269,26 +3540,48 @@ details.as-table .table-wrap {
     box-shadow: inset 3px 0 0 var(--accent), 1px 0 0 var(--line);
   }
 
-  .table-wrap tbody tr.picked td:first-child {
+  .table-wrap tbody tr.selected td.pick:first-child {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  .table-wrap tbody tr.picked td:is(:first-child, .row-name) {
     background: var(--ice-wash);
   }
 
-  .table-wrap td:first-child {
+  /* The name keeps to its share of the screen: a long one ends in an ellipsis. */
+  .table-wrap td:is(:first-child:not(.pick), .row-name) {
     overflow: hidden;
   }
 
-  .table-wrap td:first-child .named {
+  .table-wrap td:first-child .named,
+  .table-wrap td.row-name .named {
     max-width: calc(52vw - 20px);
   }
 
-  .table-wrap td:first-child .named-text > * {
+  .table-wrap .pick + td.row-name .named {
+    max-width: calc(52vw - 64px);
+  }
+
+  .table-wrap td:is(:first-child, .row-name) .named-text > * {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .table-wrap td.wrap:first-child {
+  .table-wrap td.wrap:is(:first-child, .row-name) {
     min-width: 0;
+  }
+
+  .table-wrap .wide-only {
+    display: none;
+  }
+
+  .table-wrap .narrow-only {
+    display: block;
+  }
+
+  .ratio {
+    width: 64px;
   }
 
   /* Under 16px, phones zoom the page when a field takes focus. */
@@ -3306,7 +3599,7 @@ details.as-table .table-wrap {
     min-width: 0;
   }
 
-  .scrim {
+  .palette-dialog {
     padding-top: 8px;
   }
 
@@ -3325,7 +3618,7 @@ details.as-table .table-wrap {
   .toasts {
     right: 12px;
     left: 12px;
-    bottom: 12px;
+    bottom: calc(12px + var(--bottom-bar-space, 0px));
     width: auto;
   }
 
@@ -3342,96 +3635,57 @@ details.as-table .table-wrap {
   }
 }
 
+/* A small phone (360-400px): the bar's fixed buttons leave the server switcher only a few
+   letters of the server's name. Where the role's sign is shown it stands for the visitor
+   (a tap still says who), so the picture goes and the switcher gets its room. */
+@media (max-width: 400px) {
+  .who:has(.role-badge) .avatar {
+    display: none;
+  }
+}
+
 /* --- game pages: calendar, KvK, rankings, event pings ------------------------------- */
 
-/* A figure that is not a link (the KvK record, the calendar's KvK phase). */
-.facts .fact {
-  padding: 16px 22px;
-  box-shadow: 1px 0 0 var(--line), 0 1px 0 var(--line);
-}
-
-.facts .figure.small {
-  font-size: 24px;
-  line-height: 1.15;
-}
-
-.facts + .zone-note,
-.game-status + .facts {
-  margin-top: 12px;
-}
-
+/* How old the copy is, under the title. A problem with it (old copy, bot busy) is a boxed
+   warning with a real button: the only sign that the page shows an old copy, on pages members
+   open on their phones from Discord. */
 .game-status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin: -12px 0 16px;
+  margin: 0 0 16px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-meta);
 }
 
 .game-status.warn {
-  color: var(--warn);
+  --tone: var(--warn);
+  gap: 8px 16px;
+  padding: 8px 8px 8px 14px;
+  color: var(--text);
+  background: var(--warn-wash);
+}
+
+.game-status.warn > p {
+  flex: 1 1 240px;
+}
+
+.game-status.warn > p::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 8px;
+  margin-right: 8px;
+  background: var(--warn);
+  clip-path: var(--shape-triangle);
 }
 
 .toolbar + .game-status {
   margin-top: -4px;
 }
 
-.calendar-note {
-  margin: 16px 0 12px;
-}
-
-/* Today, the next days, this week, next week. */
-.segmented {
-  display: inline-flex;
-  padding: 3px;
-  gap: 2px;
-  background: var(--raised);
-  border-radius: var(--radius-control);
-}
-
-.segmented button {
-  height: 30px;
-  padding: 0 12px;
-  font-weight: 500;
-  color: var(--muted);
-  background: none;
-  border: 0;
-  border-radius: calc(var(--radius-control) - 2px);
-  cursor: pointer;
-}
-
-.segmented button:hover {
-  color: var(--text);
-}
-
-.segmented button.on {
-  color: var(--text);
-  background: var(--surface);
-  box-shadow: var(--rim), 0 1px 2px var(--rim-shade);
-}
-
-.calendar-columns {
-  margin-top: 16px;
-}
-
-.mini > li.dim {
-  color: var(--muted);
-}
-
-/* Calendar events: the event's picture on a tile in its category color, then its lines. */
-.mini > li.event-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.event-row .event-body {
-  flex: 1;
-  min-width: 0;
-}
-
+/* An event's picture on a tile in its category color (the calendar, event pings). */
 .event-art {
   flex: none;
   display: grid;
@@ -3443,17 +3697,18 @@ details.as-table .table-wrap {
   background: var(--surface);
 }
 
-.event-art.bad {
+/* The bot's card colors per category; alliance is blue there, so ice here, not the warning amber. */
+.event-art.war {
   border-color: color-mix(in srgb, var(--bad) 55%, transparent);
   background: var(--bad-wash);
 }
 
-.event-art.warn {
-  border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-  background: var(--warn-wash);
+.event-art.alliance {
+  border-color: color-mix(in srgb, var(--ice) 55%, transparent);
+  background: var(--ice-wash);
 }
 
-.event-art.good {
+.event-art.growth {
   border-color: color-mix(in srgb, var(--good) 55%, transparent);
   background: var(--good-wash);
 }
@@ -3484,7 +3739,7 @@ details.as-table .table-wrap {
 
 .event-art-more {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-meta);
 }
 
 .reminder-events {
@@ -3503,41 +3758,6 @@ details.as-table .table-wrap {
   color: var(--muted);
 }
 
-.mini > li.dim .event-art {
-  opacity: 0.55;
-}
-
-.compare-form .field {
-  width: 220px;
-}
-
-.compare-score {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  margin: 4px 0 16px;
-  font: 600 26px/1.2 var(--font-display);
-}
-
-.compare-score .sub {
-  font: 400 13px/1.4 var(--font-ui);
-  color: var(--muted);
-}
-
-.compare-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: 20px 32px;
-  margin-bottom: 20px;
-}
-
-.compare-grid h3 {
-  margin-bottom: 6px;
-  font-size: 14px;
-  font-weight: 600;
-}
-
 .event-choices {
   border: 0;
   padding: 0;
@@ -3549,6 +3769,27 @@ details.as-table .table-wrap {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
   gap: 10px 24px;
   margin-top: 8px;
+}
+
+/* Event pings: reached by a link (reminders#event-pings), so it stops below the top bar
+   (and on a narrower screen below the strip of sections too). */
+.event-pings {
+  scroll-margin-top: calc(var(--sticky-height) + 16px);
+}
+
+/* The Bear Traps and the channel, time and mention selects: side by side where they fit,
+   one under another on a phone. */
+.ping-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.pings-unsaved {
+  align-self: center;
+  color: var(--muted);
+  font-size: 15px;
 }
 
 @media (prefers-reduced-motion: reduce) {

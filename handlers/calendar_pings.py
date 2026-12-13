@@ -1,22 +1,25 @@
 """**Event pings** of ``/calendar``: a server manager picks calendar events, a channel, how
 early and whom to ping; the bot pings before each start (``services/calendar_ping_service.py``).
 
-It lives under ``/calendar`` because that is where the events are: the menu offers the
-events of the calendar on screen. ``/settings`` has no free place left (Discord allows
-five rows of controls, and it uses all of them). Members who press the button see what
-the server is pinged about, without the controls.
+Its button is on the ``/reminders`` panel, where managers look for pings, like the
+web site's Reminders page, and under ``/calendar``, where the events are: the menu offers
+the events of the calendar. ``/settings`` has no free place left (Discord allows five rows
+of controls, and it uses all of them). Members who press the button see what the server
+is pinged about, without the controls.
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, UTC
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any
 from collections.abc import Iterable
 
 import discord
 
 from handlers.calendar_ping_post import BEAR_EMOJI, build_post, emoji_for, parse_details
+from handlers.i18n import locale_of, tr
 from handlers.permissions import AccessPolicy, interaction_guild_id
 from handlers.ui import EmbedColors, OwnedView, build_status_embed
 from services.calendar_ping_service import (
@@ -67,16 +70,48 @@ def events_by_category(slots: Iterable[str], choices: dict[str, EventChoice]) ->
     return text if len(text) <= 1000 else text[:999] + "…"
 
 
-def bear_trap_lines(traps: Iterable[BearTrap], now: datetime) -> str:
+def _zone(time_zone: str | None) -> ZoneInfo | None:
+    """The server's time zone, or None for UTC (nothing to convert) or a name Python lacks."""
+    if not time_zone or time_zone == "UTC":
+        return None
+    try:
+        return ZoneInfo(time_zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def utc_offset_note(time_zone: str | None, now: datetime) -> str:
+    """``Europe/Kyiv = UTC+2``: how the server's clock, where reminders are typed, stands to
+    the game's (Bear Trap times are game time). Empty for a server on UTC."""
+    zone = _zone(time_zone)
+    if zone is None:
+        return ""
+    offset = now.astimezone(zone).utcoffset() or timedelta(0)
+    minutes = int(offset.total_seconds() // 60)
+    sign = "+" if minutes >= 0 else "−"
+    hours, rest = divmod(abs(minutes), 60)
+    return f"{time_zone} = UTC{sign}{hours}" + (f":{rest:02d}" if rest else "")
+
+
+def bear_trap_lines(traps: Iterable[BearTrap], now: datetime, locale=None, time_zone: str | None = None) -> str:
+    """Each trap's time in game time (UTC), which is how it is typed, and on the server's
+    clock too, which is how reminders are typed."""
     known = {trap.trap: trap for trap in traps}
+    zone = _zone(time_zone)
     lines = []
     for number in BEAR_TRAPS:
         trap = known.get(number)
+        name = tr(locale, f"**Trap {number}**", f"**Пастка {number}**")
         if trap is None:
-            lines.append(f"**Trap {number}** · not set")
+            lines.append(name + tr(locale, " · not set", " · не задано"))
         else:
-            stamp = int(trap.next_start(now).timestamp())
-            lines.append(f"**Trap {number}** · {bear_trap_label(trap)} · next <t:{stamp}:R>")
+            start = trap.next_start(now)
+            stamp = int(start.timestamp())
+            local = f" ({start.astimezone(zone):%H:%M} {time_zone})" if zone is not None else ""
+            lines.append(
+                f"{name} · {bear_trap_label(trap)}{local} · "
+                + tr(locale, f"next <t:{stamp}:R>", f"наступна <t:{stamp}:R>")
+            )
     return "\n".join(lines)
 
 
@@ -84,7 +119,7 @@ def _when(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def next_ping_lines(rows: Iterable[Any]) -> str:
+def next_ping_lines(rows: Iterable[Any], locale=None) -> str:
     """``<t:…:R> · Castle Battle, Swordland Showdown`` for the next reminders."""
     lines = []
     for row in list(rows)[:NEXT_PINGS]:
@@ -96,7 +131,9 @@ def next_ping_lines(rows: Iterable[Any]) -> str:
             names = row.message.split(" · ")[0].removeprefix("⏰ ")
             start = _when(row.expires_at) if getattr(row, "expires_at", None) else _when(row.reminder_time)
         ping = int(_when(row.reminder_time).timestamp())
-        lines.append(f"<t:{int(start.timestamp())}:R> · {names[:150]} · ping <t:{ping}:t>")
+        lines.append(
+            f"<t:{int(start.timestamp())}:R> · {names[:150]} · " + tr(locale, f"ping <t:{ping}:t>", f"сповіщення <t:{ping}:t>")
+        )
     return "\n".join(lines)[:1024]
 
 
@@ -107,30 +144,46 @@ def describe_settings(
     upcoming: list[Any] | None = None,
     time_zone: str = DEFAULT_TIME_ZONE,
     now: datetime | None = None,
+    locale=None,
 ) -> discord.Embed:
-    """What the server is pinged about, for anyone who asks."""
+    """What the server is pinged about, for anyone who asks (privately, in ``locale``)."""
     now = now or datetime.now(UTC)
     on = settings is not None and settings.enabled
-    embed = discord.Embed(title="🔔 Event pings", color=EmbedColors.SUCCESS if on else EmbedColors.NEUTRAL)
+    embed = discord.Embed(
+        title=tr(locale, "🔔 Event pings", "🔔 Сповіщення про події"),
+        color=EmbedColors.SUCCESS if on else EmbedColors.NEUTRAL,
+    )
     if not on:
-        embed.description = (
+        embed.description = tr(
+            locale,
             "**Off.** The bot can ping before the kingdom's calendar events and the alliance's "
-            "Bear Traps, with the event's picture and a countdown. A server manager sets it up here."
+            "Bear Traps, with the event's picture and a countdown. A server manager sets it up here.",
+            "**Вимкнено.** Бот може сповіщати перед подіями календаря королівства й Bear Traps "
+            "альянсу, з картинкою події та зворотним відліком. Налаштовує це менеджер сервера тут.",
         )
     else:
-        whom = ", ".join(target_labels(settings.targets, _role_names(guild))) or "nobody (no mention)"
-        embed.description = (
-            f"🟢 **On** · <#{settings.channel_id}> · **{settings.lead_minutes} min** before each start · {whom}"
+        whom = ", ".join(target_labels(settings.targets, _role_names(guild))) or tr(
+            locale, "nobody (no mention)", "нікого (без згадки)"
+        )
+        minutes = settings.lead_minutes
+        embed.description = tr(
+            locale,
+            f"🟢 **On** · <#{settings.channel_id}> · **{minutes} min** before each start · {whom}",
+            f"🟢 **Увімкнено** · <#{settings.channel_id}> · за **{minutes} хв** до кожного початку · {whom}",
         )
         embed.add_field(
-            name=f"📅 Events · {len(settings.events)}",
-            value=events_by_category(settings.events, choices) or "none",
+            name=tr(locale, f"📅 Events · {len(settings.events)}", f"📅 Події · {len(settings.events)}"),
+            value=events_by_category(settings.events, choices) or tr(locale, "none", "жодної"),
             inline=False,
         )
     if settings is not None and settings.bear_traps:
-        embed.add_field(name="🐻 Bear Trap", value=bear_trap_lines(settings.bear_traps, now), inline=False)
+        embed.add_field(
+            name="🐻 Bear Trap", value=bear_trap_lines(settings.bear_traps, now, locale, time_zone), inline=False
+        )
     if on and upcoming:
-        embed.add_field(name="⏭️ Next pings", value=next_ping_lines(upcoming), inline=False)
+        embed.add_field(
+            name=tr(locale, "⏭️ Next pings", "⏭️ Найближчі сповіщення"), value=next_ping_lines(upcoming, locale), inline=False
+        )
     return embed
 
 
@@ -138,16 +191,30 @@ class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
     """The next opening of each trap, in game time (UTC); empty turns a trap's pings off."""
 
     def __init__(self, view: CalendarPingView):
-        super().__init__(timeout=PANEL_TIMEOUT_SECONDS)
+        super().__init__(timeout=PANEL_TIMEOUT_SECONDS, title=tr(view.locale, "Bear Trap times", "Час Bear Trap"))
         self.view = view
         now = view.service.now()
         known = {trap.trap: trap for trap in view.bear_traps}
+        # The form takes game time (UTC) only, while reminders are typed on the server's clock:
+        # the hint says how the two stand (the label has no room, Discord allows 45 characters).
+        offset = utc_offset_note(view.time_zone, now)
         self.inputs: dict[int, discord.ui.TextInput] = {}
         for number in BEAR_TRAPS:
             trap = known.get(number)
             field = discord.ui.TextInput(
-                label=f"Bear Trap {number}: next opening (UTC)",
-                placeholder="19:30, or 2026-12-11 19:30 · empty: no pings",
+                label=tr(
+                    view.locale,
+                    f"Bear Trap {number}: next opening (UTC, game time)",
+                    f"Bear Trap {number}: наступне відкриття (UTC)",
+                ),
+                placeholder=(
+                    tr(
+                        view.locale,
+                        "19:30, or 2026-12-11 19:30 · empty: no pings",
+                        "19:30 або 2026-12-11 19:30 · порожньо: без сповіщень",
+                    )
+                    + (f" · {offset}" if offset else "")
+                )[:100],
                 default=f"{trap.next_start(now):%Y-%m-%d %H:%M}" if trap else None,
                 required=False,
                 max_length=20,
@@ -163,12 +230,12 @@ class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
             try:
                 start = parse_bear_trap_time(field.value, now)
             except ValueError as error:
-                problems.append(f"Trap {number}: {error}")
+                problems.append(tr(interaction, f"Trap {number}: {error}", f"Пастка {number}: {error}"))
                 continue
             if start is not None:
                 traps.append(BearTrap(number, start))
         if problems:
-            view.notes = problems + ["Nothing was saved."]
+            view.notes = problems + [tr(interaction, "Nothing was saved.", "Нічого не збережено.")]
             await view._redraw(interaction)
             return
         view.set_bear_traps(traps)
@@ -190,8 +257,18 @@ class CalendarPingView(OwnedView):
         settings: PingSettings | None,
         default_channel_id: int | None,
         time_zone: str,
+        locale=None,
     ):
         super().__init__(author_id, timeout=PANEL_TIMEOUT_SECONDS)
+        # The manager's Discord language: the panel is private to them.
+        self.locale = locale
+        self.event_select.placeholder = tr(locale, "Events to ping before", "Події, перед якими сповіщати")
+        self.channel_select.placeholder = tr(locale, "Channel for the pings", "Канал для сповіщень")
+        self.lead_select.placeholder = tr(locale, "How many minutes before", "За скільки хвилин")
+        self.role_select.placeholder = tr(locale, "Role to ping (empty: @everyone)", "Яку роль кликати (порожньо: @everyone)")
+        self.save_button.label = tr(locale, "Save", "Зберегти")
+        self.preview_button.label = tr(locale, "Preview", "Перегляд")
+        self.off_button.label = tr(locale, "Turn off", "Вимкнути")
         self.service = service
         self.access = access
         self.guild = guild
@@ -241,16 +318,22 @@ class CalendarPingView(OwnedView):
                 value=choice.slot,
                 emoji=_choice_emoji(choice),
                 description=(
-                    f"Next: {choice.next_start:%a %d %b, %H:%M} UTC" if choice.next_start else "Running now"
+                    tr(self.locale, f"Next: {choice.next_start:%a %d %b, %H:%M} UTC", f"Наступна: {choice.next_start:%d.%m, %H:%M} UTC")
+                    if choice.next_start
+                    else tr(self.locale, "Running now", "Триває зараз")
                 )[:100],
                 default=choice.slot in self.events,
             )
             for choice in self.choices
-        ] or [discord.SelectOption(label="No events on the calendar", value="none")]
+        ] or [discord.SelectOption(label=tr(self.locale, "No events on the calendar", "У календарі немає подій"), value="none")]
         self.event_select.max_values = max(1, len(self.choices))
         self.event_select.disabled = not self.choices
         self.lead_select.options = [
-            discord.SelectOption(label=f"{minutes} minutes before", value=str(minutes), default=minutes == self.lead)
+            discord.SelectOption(
+                label=tr(self.locale, f"{minutes} minutes before", f"За {minutes} хв"),
+                value=str(minutes),
+                default=minutes == self.lead,
+            )
             for minutes in LEAD_CHOICES
         ]
         self.channel_select.default_values = (
@@ -269,29 +352,45 @@ class CalendarPingView(OwnedView):
     async def build_embed(self) -> discord.Embed:
         upcoming = await self.service.upcoming(self.guild.id) if self.settings and self.settings.enabled else []
         now = self.service.now()
-        embed = describe_settings(self.settings, self.choices_by_slot, self.guild, upcoming, self.time_zone, now)
+        locale = self.locale
+        embed = describe_settings(
+            self.settings, self.choices_by_slot, self.guild, upcoming, self.time_zone, now, locale=locale
+        )
         if not any(field.name == "🐻 Bear Trap" for field in embed.fields):
             embed.add_field(
                 name="🐻 Bear Trap",
-                value=bear_trap_lines(self.bear_traps, now) + "\nSet the times with **🐻 Bear Trap**.",
+                value=bear_trap_lines(self.bear_traps, now, locale, self.time_zone)
+                + tr(locale, "\nSet the times with **🐻 Bear Trap**.", "\nЧас задається кнопкою **🐻 Bear Trap**."),
                 inline=False,
             )
         if self._dirty():
-            role = f"<@&{self.role_id}>" if self.role_id else "@everyone (when you may mention it)"
+            role = (
+                f"<@&{self.role_id}>" if self.role_id
+                else tr(locale, "@everyone (when you may mention it)", "@everyone (якщо вам можна його згадувати)")
+            )
+            events = events_by_category(self.events, self.choices_by_slot) or tr(
+                locale, "No events: Save turns pings off.", "Жодної події: «Зберегти» вимкне сповіщення."
+            )
+            channel = f"<#{self.channel_id}>" if self.channel_id else tr(locale, "pick a channel", "виберіть канал")
             embed.add_field(
-                name="✏️ Not saved yet · press Save",
+                name=tr(locale, "✏️ Not saved yet · press Save", "✏️ Ще не збережено · натисніть «Зберегти»"),
                 value=(
-                    f"{events_by_category(self.events, self.choices_by_slot) or 'No events: Save turns pings off.'}\n"
-                    f"📣 {f'<#{self.channel_id}>' if self.channel_id else 'pick a channel'} · "
-                    f"**{self.lead} min** before · {role}"
+                    f"{events}\n📣 {channel} · "
+                    + tr(locale, f"**{self.lead} min** before", f"за **{self.lead} хв**")
+                    + f" · {role}"
                 )[:1024],
                 inline=False,
             )
         if self.notes:
-            embed.add_field(name="ℹ️ Note", value="\n".join(self.notes)[:1024], inline=False)
+            embed.add_field(name=tr(locale, "ℹ️ Note", "ℹ️ Примітка"), value="\n".join(self.notes)[:1024], inline=False)
         embed.set_footer(
-            text="Each ping shows the start in every reader's own time. Events that start together "
-            "share one ping. Cancel a single ping in /reminders."
+            text=tr(
+                locale,
+                "Each ping shows the start in every reader's own time. Events that start together "
+                "share one ping. Cancel a single ping in /reminders.",
+                "Кожне сповіщення показує початок у часі кожного читача. Події, що починаються разом, "
+                "мають одне сповіщення. Скасувати окреме сповіщення можна в /reminders.",
+            )
         )
         return embed
 
@@ -307,7 +406,9 @@ class CalendarPingView(OwnedView):
         if not await super().interaction_check(interaction):
             return False
         # The role may have been taken away while the panel was open.
-        return await self.access.require_manager(interaction, action="set event pings")
+        return await self.access.require_manager(
+            interaction, action="set event pings", action_uk="налаштовувати сповіщення про події"
+        )
 
     @discord.ui.select(placeholder="Events to ping before", min_values=0, max_values=1, row=0)
     async def event_select(self, interaction: discord.Interaction, select: discord.ui.Select):
@@ -368,7 +469,11 @@ class CalendarPingView(OwnedView):
         details = parse_details(planned.details) if planned is not None else None
         if details is None:
             await interaction.response.send_message(
-                "None of the picked events starts in the next two weeks, so there is nothing to preview.",
+                tr(
+                    interaction,
+                    "None of the picked events starts in the next two weeks, so there is nothing to preview.",
+                    "Жодна з вибраних подій не починається найближчі два тижні, тож показувати нічого.",
+                ),
                 ephemeral=True,
             )
             return
@@ -381,7 +486,12 @@ class CalendarPingView(OwnedView):
         if file is not None:
             kwargs["file"] = file
         await interaction.followup.send(
-            f"**Preview** of the next ping (only you see this):\n{post.content}",
+            tr(
+                interaction,
+                "**Preview** of the next ping (only you see this):",
+                "**Перегляд** наступного сповіщення (бачите лише ви):",
+            )
+            + f"\n{post.content}",
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
             **kwargs,
@@ -391,7 +501,7 @@ class CalendarPingView(OwnedView):
         guild = interaction.guild or self.guild
         channel = guild.get_channel(self.channel_id) if self.channel_id else None
         if channel is None:
-            self.notes = ["Pick the channel the pings go to."]
+            self.notes = [tr(interaction, "Pick the channel the pings go to.", "Виберіть канал для сповіщень.")]
             await self._redraw(interaction)
             return
         member = guild.get_member(interaction.user.id) or interaction.user
@@ -406,7 +516,7 @@ class CalendarPingView(OwnedView):
             lead_minutes=self.lead,
         )
         if not check.ok:
-            self.notes = [check.message or "This can't be saved."]
+            self.notes = [check.message or tr(interaction, "This can't be saved.", "Це не можна зберегти.")]
             await self._redraw(interaction)
             return
         await interaction.response.defer()
@@ -422,9 +532,21 @@ class CalendarPingView(OwnedView):
         )
         self.events = list(self.settings.events)
         if not events:
-            self.notes = ["Event pings are off. Pings already due may still go out."]
+            self.notes = [
+                tr(
+                    interaction,
+                    "Event pings are off. Pings already due may still go out.",
+                    "Сповіщення про події вимкнено. Ті, що вже на черзі, ще можуть вийти.",
+                )
+            ]
         else:
-            self.notes = ["✅ Saved. The next pings are listed above; **👁️ Preview** shows how they look."] + [
+            self.notes = [
+                tr(
+                    interaction,
+                    "✅ Saved. The next pings are listed above; **👁️ Preview** shows how they look.",
+                    "✅ Збережено. Найближчі сповіщення вгорі; **👁️ Перегляд** показує, який вигляд вони матимуть.",
+                )
+            ] + [
                 message for _, message in check.warnings
             ]
         await self._redraw(interaction)
@@ -440,7 +562,14 @@ async def open_ping_panel(
     """The **Event pings** button: a manager gets the controls, anyone else what is set."""
     guild_id = interaction_guild_id(interaction)
     if guild_id is None or interaction.guild is None:
-        await interaction.response.send_message("Event pings are set per server: use this in a server.", ephemeral=True)
+        await interaction.response.send_message(
+            tr(
+                interaction,
+                "Event pings are set per server: use this in a server.",
+                "Сповіщення про події налаштовуються для сервера: скористайтеся цим на сервері.",
+            ),
+            ephemeral=True,
+        )
         return
     await interaction.response.defer(thinking=True, ephemeral=True)
     settings = await service.get(guild_id)
@@ -460,14 +589,18 @@ async def open_ping_panel(
 
     if not await access.can_manage(interaction):
         upcoming = await service.upcoming(guild_id) if settings and settings.enabled else []
-        embed = describe_settings(settings, choices, interaction.guild, upcoming, time_zone)
+        embed = describe_settings(settings, choices, interaction.guild, upcoming, time_zone, locale=interaction)
         await interaction.followup.send(embed=embed, ephemeral=True)
         return
     if kingdom is None:
         await interaction.followup.send(
             embed=build_status_embed(
-                title="Set the server's kingdom first",
-                description="Event pings follow the server's kingdom. Set it in `/settings`, then come back here.",
+                title=tr(interaction, "Set the server's kingdom first", "Спершу виберіть королівство сервера"),
+                description=tr(
+                    interaction,
+                    "Event pings follow the server's kingdom. Set it in `/settings`, then come back here.",
+                    "Сповіщення про події йдуть за королівством сервера. Виберіть його в `/settings` і поверніться сюди.",
+                ),
                 color=EmbedColors.WARNING,
             ),
             ephemeral=True,
@@ -482,7 +615,14 @@ async def open_ping_panel(
         settings=settings,
         default_channel_id=interaction.channel_id,
         time_zone=time_zone,
+        locale=locale_of(interaction),
     )
     if calendar is None:
-        view.notes.append("The calendar did not load, so only the events chosen before are offered. Try again later.")
+        view.notes.append(
+            tr(
+                interaction,
+                "The calendar did not load, so only the events chosen before are offered. Try again later.",
+                "Календар не завантажився, тож пропонуються лише події, вибрані раніше. Спробуйте пізніше.",
+            )
+        )
     view.message = await interaction.followup.send(embed=await view.build_embed(), view=view, ephemeral=True, wait=True)

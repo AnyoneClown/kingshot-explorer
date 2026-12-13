@@ -187,10 +187,25 @@ async def test_the_ranking_is_text_when_the_card_cannot_be_drawn(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_only_the_requester_controls_the_panel_and_not_while_it_loads():
-    view = LeaderboardView(handler(), 1, board=BOARDS_BY_TYPE[3], kingdom=830, global_scope=False)
+    service = FakeLeaderboardService()
+    view = LeaderboardView(handler(service), 1, board=BOARDS_BY_TYPE[3], kingdom=830, global_scope=False)
+    await view.load()
+    view.page = 1
+    view._update_controls()
     stranger = interaction()
     stranger.user.id = 2
+    stranger.original_response = AsyncMock(return_value=SimpleNamespace(edit=AsyncMock()))
     assert not await view.interaction_check(stranger)
+    # Anyone else gets their own private copy at the same board and page, not a refusal,
+    # without the board being fetched again.
+    sent = stranger.response.send_message.call_args.kwargs
+    assert sent["ephemeral"] is True
+    copy = sent["view"]
+    assert isinstance(copy, LeaderboardView) and copy is not view
+    assert copy.author_id == 2 and copy.page == 1 and copy.board is view.board
+    assert copy.message is stranger.original_response.return_value
+    assert sent["embed"].footer.text == view.build_embed().footer.text
+    assert len(service.requests) == 1
 
     owner = interaction()
     view._loading = True

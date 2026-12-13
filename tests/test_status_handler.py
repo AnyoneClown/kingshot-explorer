@@ -115,13 +115,13 @@ async def test_status_distinguishes_disabled_and_stopped_workers():
     fields = field_values(embed)
 
     assert fields["Scheduler"] == "⚠️ Stopped"
-    assert fields["Gift Polling"] == "⏸️ Disabled"
+    assert fields["Gift polling"] == "⏸️ Disabled"
     # Without an Anthropic key the NVIDIA model answers everything.
-    assert fields["AI Models"] == "**NVIDIA** · answering\n`nvidia/nemotron-3.5-super-vl-120b-a12b`"
+    assert fields["AI models"] == "**NVIDIA** · answering\n`nvidia/nemotron-3.5-super-vl-120b-a12b`"
     assert embed.color == EmbedColors.WARNING
 
     member_fields = field_values(await render_status(handler, user_id=999))
-    assert "AI Models" not in member_fields
+    assert "AI models" not in member_fields
     assert "Guilds" not in member_fields
     assert member_fields["Scheduler"] == "⚠️ Stopped"
 
@@ -147,7 +147,7 @@ async def test_enabled_gift_polling_and_data_gateway_failures_affect_health():
     assert "do-not-leak" not in str(embed.to_dict())
     assert fields["KingShot Data API"] == "⚠️ Degraded"
     assert fields["Scheduler"] == "✅ Running"
-    assert fields["Gift Polling"] == "⚠️ Stopped"
+    assert fields["Gift polling"] == "⚠️ Stopped"
     assert embed.color == EmbedColors.WARNING
 
 
@@ -233,7 +233,7 @@ async def test_status_shows_which_ai_provider_answers_and_what_it_used():
         claude_health=health,
     )
 
-    healthy = field_values(await render_status(handler))["AI Models"]
+    healthy = field_values(await render_status(handler))["AI models"]
     assert healthy.splitlines() == [
         "**Claude** · answering",
         "`claude-sonnet-5-5` chat · `claude-haiku-5-5` translation",
@@ -251,5 +251,5 @@ async def test_status_shows_which_ai_provider_answers_and_what_it_used():
     )
     now[0] += 30 * 60 + 5
 
-    paused = field_values(await render_status(handler))["AI Models"]
+    paused = field_values(await render_status(handler))["AI models"]
     assert paused.splitlines()[0] == "**Claude** · paused for 30m (credit balance or spend limit reached)"

@@ -1,15 +1,17 @@
 // A server's settings, for its managers: what /settings does in Discord, as one form.
 // Saving is work for the bot (docs/web.md, "Settings"): the form is saved whole or not at all.
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
 
 import type { ChannelRow, ServerSettings, SettingName, SettingsProblem, SettingsResult, SettingsValues } from "../types";
 import { ApiError, send, useApi } from "../api";
 import { Failure, Loading } from "../components/bits";
-import { Button, Checkbox, SelectField, TextField } from "../components/ui";
+import { Button, Checkbox, SelectField, TextField, useBottomBarSpace } from "../components/ui";
 import { channelLabel, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { serverLabel, useScope } from "../me";
+import { useUnsavedChanges } from "../unsaved";
 
 /** The form as it is typed: a channel or role that is not chosen is "", the kingdom is text. */
 interface Form {
@@ -72,8 +74,10 @@ function problemText(problem: SettingsProblem, max: number): string {
       return t("The daily calendar needs a kingdom: enter the kingdom too.", "Щоденному календарю потрібне королівство: введіть і його.");
     case "unknown_language":
       return t("Choose languages from the list.", "Оберіть мови зі списку.");
-    case "too_many_languages":
-      return t(`Choose at most ${num(max)} languages.`, `Оберіть щонайбільше ${num(max)} мови.`);
+    case "too_many_languages": {
+      const most = plural(max, ["language", "languages"], ["мову", "мови", "мов"]);
+      return t(`Choose at most ${most}.`, `Оберіть щонайбільше ${most}.`);
+    }
     case "unknown_time_zone":
       return t(
         "Choose a time zone from the list, for example Europe/Kyiv. An offset like GMT+2 is not accepted: it would ignore summer time.",
@@ -96,8 +100,18 @@ function problemText(problem: SettingsProblem, max: number): string {
   }
 }
 
+const UNKNOWN_ZONE = t(
+  "Choose a time zone from the list, for example Europe/Kyiv: start typing a city and pick its name.",
+  "Оберіть часовий пояс зі списку, наприклад Europe/Kyiv: почніть вводити місто й оберіть його назву.",
+);
+
 /** What the form would change, and what is wrong with it before anyone is asked. */
-function planOf(form: Form, saved: SettingsValues, canChangeManagerRole: boolean): { changes: Partial<SettingsValues>; local: Partial<Record<SettingName, string>> } {
+function planOf(
+  form: Form,
+  saved: SettingsValues,
+  canChangeManagerRole: boolean,
+  timeZones: string[],
+): { changes: Partial<SettingsValues>; local: Partial<Record<SettingName, string>> } {
   const changes: Partial<SettingsValues> = {};
   const local: Partial<Record<SettingName, string>> = {};
 
@@ -125,6 +139,9 @@ function planOf(form: Form, saved: SettingsValues, canChangeManagerRole: boolean
 
   const zone = form.timeZone.trim();
   if (zone === "") local.timeZone = t("Choose a time zone from the list.", "Оберіть часовий пояс зі списку.");
+  // A name the bot doesn't know ("Kyiv", "GMT+2") is caught here, not after a round trip.
+  // The saved zone stays acceptable even if the list no longer has it.
+  else if (zone !== saved.timeZone && !timeZones.includes(zone)) local.timeZone = UNKNOWN_ZONE;
   else if (zone !== saved.timeZone) changes.timeZone = zone;
 
   if (canChangeManagerRole && (form.managerRoleId || null) !== saved.managerRoleId) changes.managerRoleId = form.managerRoleId || null;
@@ -135,7 +152,9 @@ function planOf(form: Form, saved: SettingsValues, canChangeManagerRole: boolean
 }
 
 type Outcome =
-  | { kind: "saved"; result: SettingsResult }
+  // `edited`: the form was changed after this answer, so "Saved" is no longer the news;
+  // its warnings (a channel the bot can't post in, the calendar) still are.
+  | { kind: "saved"; result: SettingsResult; edited?: boolean }
   | { kind: "refused"; text: string }
   | { kind: "failed"; text: string; reread: boolean };
 
@@ -199,7 +218,22 @@ export function ServerSettingsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refusal]);
 
-  const plan = useMemo(() => (form && saved && data ? planOf(form, saved, data.canChangeManagerRole) : null), [form, saved, data]);
+  const plan = useMemo(() => (form && saved && data ? planOf(form, saved, data.canChangeManagerRole, data.timeZones) : null), [form, saved, data]);
+  // The news switch travels with the news channel; it counts as a change only when it differs.
+  const changed =
+    plan && form && saved ? (Object.keys(plan.changes) as SettingName[]).filter((name) => name !== "updateNewsEnabled" || form.updateNewsEnabled !== saved.updateNewsEnabled) : [];
+  useUnsavedChanges(changed.length > 0);
+  // The save bar sticks to the foot of the window while there is something to save or say;
+  // toasts rise above it then (useBottomBarSpace) instead of covering Save and Discard.
+  const saveBar = useRef<HTMLDivElement>(null);
+  const saveBarStuck =
+    changed.length > 0 ||
+    Boolean(plan && Object.keys(plan.local).length > 0) ||
+    run.phase === "sending" ||
+    run.phase === "waiting" ||
+    run.phase === "running" ||
+    Boolean(run.refusal);
+  useBottomBarSpace(saveBar, saveBarStuck);
 
   if (error && !data) {
     return (
@@ -220,6 +254,7 @@ export function ServerSettingsPage() {
     setForm((current) => (current ? { ...current, [name]: value } : current));
     // The refusal was about the form as it was.
     if (run.refusal !== undefined) run.reset();
+    setOutcome((current) => (current?.kind === "saved" && !current.edited ? { ...current, edited: true } : current));
     setProblems((current) => {
       if (!(name in current)) return current;
       const { [name]: _gone, ...rest } = current;
@@ -228,8 +263,6 @@ export function ServerSettingsPage() {
   };
 
   const working = run.phase === "sending" || run.phase === "waiting" || run.phase === "running";
-  // The news switch travels with the news channel; it counts as a change only when it differs.
-  const changed = (Object.keys(plan.changes) as SettingName[]).filter((name) => name !== "updateNewsEnabled" || form.updateNewsEnabled !== saved.updateNewsEnabled);
   const localProblems = Object.keys(plan.local).length > 0;
   const whyNot = { ...problems, ...plan.local };
 
@@ -274,14 +307,14 @@ export function ServerSettingsPage() {
           <p>
             {t(
               `How the bot works in ${scope.server ? serverLabel(scope.server) : "this server"}: the same settings as /settings in Discord. Changes are saved together when you press Save, and the bot uses them at once.`,
-              `Як бот працює на сервері ${scope.server ? serverLabel(scope.server) : ""}: ті самі налаштування, що й /settings у Discord. Зміни зберігаються разом, коли ви натискаєте «Зберегти», і бот одразу ними користується.`,
+              `Як бот працює ${scope.server ? `на сервері ${serverLabel(scope.server)}` : "на цьому сервері"}: ті самі налаштування, що й /settings у Discord. Зміни зберігаються разом, коли ви натискаєте «Зберегти», і бот одразу ними користується.`,
             )}
           </p>
         </div>
       </div>
 
       <div ref={top} className="settings-outcome" aria-live="polite">
-        {outcome?.kind === "saved" && <Saved result={outcome.result} channelName={channelName} />}
+        {outcome?.kind === "saved" && <Saved result={outcome.result} edited={outcome.edited ?? false} channelName={channelName} />}
         {run.phase === "failed" && run.failure && (
           <JobFailed title={run.failure.code === "timeout" || run.failure.code === "lost" ? t("The bot's answer didn't arrive", "Відповідь бота не надійшла") : t("The settings were not saved", "Налаштування не збережено")}>
             {failureText(run.failure, {
@@ -302,141 +335,151 @@ export function ServerSettingsPage() {
           if (!working && changed.length > 0 && !localProblems) save();
         }}
       >
-        <Panel
-          title={t("Game", "Гра")}
-          text={t("The kingdom this server plays in. The daily event calendar and player lookups use it.", "Королівство, у якому грає цей сервер. Його використовують щоденний календар подій і пошук гравців.")}
-        >
-          <TextField
-            label={t("Kingdom", "Королівство")}
-            inputMode="numeric"
-            autoComplete="off"
-            placeholder={t("for example 830", "наприклад 830")}
-            value={form.kingdom}
-            onChange={(event) => set("kingdom", event.target.value)}
-            error={whyNot.kingdom}
-            hint={
-              saved.kingdom === null
-                ? t("A number from 1 to 99999. Once set, it can be changed but not removed.", "Число від 1 до 99999. Задане королівство можна змінити, але не прибрати.")
-                : t("Can be changed, but not removed. The bot checks a new number with the event calendar.", "Можна змінити, але не прибрати. Новий номер бот звіряє з календарем подій.")
-            }
-          />
-        </Panel>
+        {/* Greyed out while the bot saves: what it saved replaces the form when it is done, so an
+            edit made meanwhile would quietly go back. The save bar stays outside. */}
+        <fieldset className="saving-fields" disabled={working}>
+          <Panel
+            title={t("Game", "Гра")}
+            text={t("The kingdom this server plays in. The daily event calendar and player lookups use it.", "Королівство, у якому грає цей сервер. Його використовують щоденний календар подій і пошук гравців.")}
+          >
+            <TextField
+              label={t("Kingdom", "Королівство")}
+              inputMode="numeric"
+              autoComplete="off"
+              placeholder={t("for example 830", "наприклад 830")}
+              value={form.kingdom}
+              onChange={(event) => set("kingdom", event.target.value)}
+              error={whyNot.kingdom}
+              hint={
+                saved.kingdom === null
+                  ? t("A number from 1 to 99999. Once set, it can be changed but not removed.", "Число від 1 до 99999. Задане королівство можна змінити, але не прибрати.")
+                  : t("Can be changed, but not removed. The bot checks a new number with the event calendar.", "Можна змінити, але не прибрати. Новий номер бот звіряє з календарем подій.")
+              }
+            />
+          </Panel>
 
-        <Panel
-          title={t("Channels", "Канали")}
-          text={t(
-            "Where the bot posts. Text and announcement channels can be chosen; one where the bot can't post now is marked, and you can still choose it and fix its permissions after.",
-            "Куди бот пише. Обрати можна текстові канали й канали оголошень; канал, де бот зараз не може писати, позначено, але його теж можна обрати, а права виправити потім.",
-          )}
-        >
-          <ChannelSelect
-            label={t("Gift codes", "Подарункові коди")}
-            hint={t("Summaries of redeemed codes and the sign-up panel go here.", "Сюди надходять підсумки активованих кодів і панель реєстрації.")}
-            none={t("No channel: no summaries", "Без каналу: підсумків не буде")}
-            channels={data.channels}
-            value={form.giftCodeChannelId}
-            onChange={(value) => set("giftCodeChannelId", value)}
-            error={whyNot.giftCodeChannelId}
-          />
-          <ChannelSelect
-            label={t("Daily event calendar", "Щоденний календар подій")}
-            hint={t("Needs a kingdom. The bot posts the day's events here every day.", "Потрібне королівство. Бот щодня публікує тут події дня.")}
-            none={t("No channel: no calendar", "Без каналу: календаря не буде")}
-            channels={data.channels}
-            value={form.calendarChannelId}
-            onChange={(value) => set("calendarChannelId", value)}
-            error={whyNot.calendarChannelId}
-          />
-          <ChannelSelect
-            label={t("Bot news", "Новини бота")}
-            hint={t("Short notes about what is new in the bot.", "Короткі повідомлення про нове в боті.")}
-            none={t("The server's general channel", "Загальний канал сервера")}
-            channels={data.channels}
-            value={form.updateNewsChannelId}
-            onChange={(value) => {
-              set("updateNewsChannelId", value);
-              // As in Discord: choosing a channel switches the news on.
-              if (value) set("updateNewsEnabled", true);
-            }}
-            error={whyNot.updateNewsChannelId}
-          />
-          <Checkbox
-            label={t("Post bot news in this server", "Публікувати новини бота на цьому сервері")}
-            hint={whyNot.updateNewsEnabled}
-            checked={form.updateNewsEnabled}
-            onChange={(on) => set("updateNewsEnabled", on)}
-          />
-        </Panel>
+          <Panel
+            title={t("Channels", "Канали")}
+            text={t(
+              "Where the bot posts. Text and announcement channels can be chosen; one where the bot can't post now is marked, and you can still choose it and fix its permissions after.",
+              "Куди бот пише. Обрати можна текстові канали й канали оголошень; канал, де бот зараз не може писати, позначено, але його теж можна обрати, а права виправити потім.",
+            )}
+          >
+            <ChannelSelect
+              label={t("Gift codes", "Подарункові коди")}
+              hint={t("Summaries of redeemed codes and the gift-code panel go here.", "Сюди надходять підсумки активованих кодів і панель подарункових кодів.")}
+              none={t("No channel: no summaries", "Без каналу: підсумків не буде")}
+              channels={data.channels}
+              value={form.giftCodeChannelId}
+              onChange={(value) => set("giftCodeChannelId", value)}
+              error={whyNot.giftCodeChannelId}
+            />
+            <ChannelSelect
+              label={t("Daily event calendar", "Щоденний календар подій")}
+              hint={t("Needs a kingdom. The bot posts the day's events here every day.", "Потрібне королівство. Бот щодня публікує тут події дня.")}
+              more={
+                <>
+                  {t("Pings a few minutes before chosen events are set on the Reminders page:", "Сповіщення за кілька хвилин до обраних подій налаштовують на сторінці нагадувань:")}{" "}
+                  <Link to={`${scope.base}/reminders#event-pings`}>{t("Event pings", "Сповіщення про події")}</Link>
+                </>
+              }
+              none={t("No channel: no calendar", "Без каналу: календаря не буде")}
+              channels={data.channels}
+              value={form.calendarChannelId}
+              onChange={(value) => set("calendarChannelId", value)}
+              error={whyNot.calendarChannelId}
+            />
+            <ChannelSelect
+              label={t("Bot news", "Новини бота")}
+              hint={t("Short notes about what is new in the bot.", "Короткі повідомлення про нове в боті.")}
+              none={t("The server's general channel", "Загальний канал сервера")}
+              channels={data.channels}
+              value={form.updateNewsChannelId}
+              onChange={(value) => {
+                set("updateNewsChannelId", value);
+                // As in Discord: choosing a channel switches the news on.
+                if (value) set("updateNewsEnabled", true);
+              }}
+              error={whyNot.updateNewsChannelId}
+            />
+            <Checkbox
+              label={t("Post bot news in this server", "Публікувати новини бота на цьому сервері")}
+              hint={whyNot.updateNewsEnabled}
+              checked={form.updateNewsEnabled}
+              onChange={(on) => set("updateNewsEnabled", on)}
+            />
+          </Panel>
 
-        <Panel
-          title={t("Chat translation", "Переклад чату")}
-          text={t(
-            `Messages are translated between the chosen languages, at most ${num(max)}. With none chosen, translation is off.`,
-            `Повідомлення перекладаються між обраними мовами, щонайбільше ${num(max)}. Якщо не обрано жодної, переклад вимкнено.`,
-          )}
-        >
-          <Languages
-            languages={data.languages}
-            max={max}
-            value={form.translationLanguages}
-            onChange={(value) => set("translationLanguages", value)}
-            error={whyNot.translationLanguages}
-          />
-        </Panel>
+          <Panel
+            title={t("Chat translation", "Переклад чату")}
+            text={t(
+              `Messages are translated between the chosen languages, at most ${num(max)}. With none chosen, translation is off.`,
+              `Повідомлення перекладаються між обраними мовами, щонайбільше ${num(max)}. Якщо не обрано жодної, переклад вимкнено.`,
+            )}
+          >
+            <Languages
+              languages={data.languages}
+              max={max}
+              value={form.translationLanguages}
+              onChange={(value) => set("translationLanguages", value)}
+              error={whyNot.translationLanguages}
+            />
+          </Panel>
 
-        <Panel title={t("Time zone", "Часовий пояс")} text={t("Reminder times are entered and shown on this clock.", "Час нагадувань вводиться й показується за цим годинником.")}>
-          <TimeZone zones={data.timeZones} value={form.timeZone} onChange={(value) => set("timeZone", value)} error={whyNot.timeZone} known={zoneKnown} />
-        </Panel>
+          <Panel title={t("Time zone", "Часовий пояс")} text={t("Reminder times are entered and shown on this clock.", "Час нагадувань вводиться й показується за цим годинником.")}>
+            <TimeZone zones={data.timeZones} value={form.timeZone} onChange={(value) => set("timeZone", value)} error={whyNot.timeZone} known={zoneKnown} />
+          </Panel>
 
-        <Panel
-          title={t("Who manages the bot", "Хто керує ботом")}
-          text={t(
-            "Members with Discord's Manage Server or Administrator permission always manage the bot here and on this site. One more role can be given the same rights.",
-            "Учасники з правом Discord «Керувати сервером» або «Адміністратор» завжди керують ботом тут і на цьому сайті. Такі самі права можна дати ще одній ролі.",
-          )}
-        >
-          {data.canChangeManagerRole ? (
-            <SelectField
-              label={t("Manager role", "Роль менеджера")}
-              value={form.managerRoleId}
-              onChange={(event) => set("managerRoleId", event.target.value)}
-              error={whyNot.managerRoleId}
-              hint={t("A role of a bot or an integration can't be chosen.", "Роль бота чи інтеграції обрати не можна.")}
-            >
-              <option value="">{t("No extra role: only Manage Server", "Без додаткової ролі: лише «Керувати сервером»")}</option>
-              {data.roles.map((entry) => (
-                <option key={entry.id} value={entry.id} disabled={!entry.assignable}>
-                  {entry.assignable ? `@${entry.name}` : t(`@${entry.name} (a bot's or integration's role)`, `@${entry.name} (роль бота чи інтеграції)`)}
-                </option>
-              ))}
-              {form.managerRoleId && !data.roles.some((entry) => entry.id === form.managerRoleId) && (
-                <option value={form.managerRoleId}>{t(`Role ${form.managerRoleId} (not in the server any more)`, `Роль ${form.managerRoleId} (її вже немає на сервері)`)}</option>
-              )}
-            </SelectField>
-          ) : (
-            <div className="form-field">
-              <span className="form-label">{t("Manager role", "Роль менеджера")}</span>
-              <span className="settings-fixed">{role ? `@${role.name}` : saved.managerRoleId ? t(`Role ${saved.managerRoleId}`, `Роль ${saved.managerRoleId}`) : t("No extra role: only Manage Server", "Без додаткової ролі: лише «Керувати сервером»")}</span>
-              <span className="form-hint">
-                {t(
-                  "You manage the bot through this role, so you can't change it: only someone with Discord's Manage Server or Administrator permission can.",
-                  "Ви керуєте ботом завдяки цій ролі, тож не можете її змінити: це може лише той, хто має в Discord право «Керувати сервером» або «Адміністратор».",
+          <Panel
+            title={t("Who manages the bot", "Хто керує ботом")}
+            text={t(
+              "Members with Discord's Manage Server or Administrator permission always manage the bot here and on this site. One more role can be given the same rights.",
+              "Учасники з правом Discord «Керувати сервером» або «Адміністратор» завжди керують ботом тут і на цьому сайті. Такі самі права можна дати ще одній ролі.",
+            )}
+          >
+            {data.canChangeManagerRole ? (
+              <SelectField
+                label={t("Manager role", "Роль менеджера")}
+                value={form.managerRoleId}
+                onChange={(event) => set("managerRoleId", event.target.value)}
+                error={whyNot.managerRoleId}
+                hint={t("A role of a bot or an integration can't be chosen.", "Роль бота чи інтеграції обрати не можна.")}
+              >
+                <option value="">{t("No extra role: only Manage Server", "Без додаткової ролі: лише «Керувати сервером»")}</option>
+                {data.roles.map((entry) => (
+                  <option key={entry.id} value={entry.id} disabled={!entry.assignable}>
+                    {entry.assignable ? `@${entry.name}` : t(`@${entry.name} (a bot's or integration's role)`, `@${entry.name} (роль бота чи інтеграції)`)}
+                  </option>
+                ))}
+                {form.managerRoleId && !data.roles.some((entry) => entry.id === form.managerRoleId) && (
+                  <option value={form.managerRoleId}>{t(`Role ${form.managerRoleId} (not in the server any more)`, `Роль ${form.managerRoleId} (її вже немає на сервері)`)}</option>
                 )}
-              </span>
-            </div>
-          )}
-        </Panel>
+              </SelectField>
+            ) : (
+              <div className="form-field">
+                <span className="form-label">{t("Manager role", "Роль менеджера")}</span>
+                <span className="settings-fixed">{role ? `@${role.name}` : saved.managerRoleId ? t(`Role ${saved.managerRoleId}`, `Роль ${saved.managerRoleId}`) : t("No extra role: only Manage Server", "Без додаткової ролі: лише «Керувати сервером»")}</span>
+                <span className="form-hint">
+                  {t(
+                    "You manage the bot through this role, so you can't change it: only someone with Discord's Manage Server or Administrator permission can.",
+                    "Ви керуєте ботом завдяки цій ролі, тож не можете її змінити: це може лише той, хто має в Discord право «Керувати сервером» або «Адміністратор».",
+                  )}
+                </span>
+              </div>
+            )}
+          </Panel>
 
-        <Panel title={t("AI replies", "Відповіді ШІ")} text={t("Now and then the bot joins the chat with a short reply written by an AI model.", "Час від часу бот долучається до розмови короткою відповіддю, яку пише модель ШІ.")}>
-          <Checkbox
-            label={t("Let the bot reply in chat by itself", "Дозволити боту самому відповідати в чаті")}
-            hint={t("It reads recent messages of the channel to answer and does not store them.", "Щоб відповісти, він читає останні повідомлення каналу й не зберігає їх.")}
-            checked={form.aiReplies}
-            onChange={(on) => set("aiReplies", on)}
-          />
-        </Panel>
+          <Panel title={t("AI replies", "Відповіді ШІ")} text={t("Now and then the bot joins the chat with a short reply written by an AI model.", "Час від часу бот долучається до розмови короткою відповіддю, яку пише модель ШІ.")}>
+            <Checkbox
+              label={t("Let the bot reply in chat by itself", "Дозволити боту самому відповідати в чаті")}
+              hint={t("It reads recent messages of the channel to answer and does not store them.", "Щоб відповісти, він читає останні повідомлення каналу й не зберігає їх.")}
+              checked={form.aiReplies}
+              onChange={(on) => set("aiReplies", on)}
+            />
+          </Panel>
+        </fieldset>
 
-        <div className={changed.length > 0 || localProblems || working || refused ? "save-bar" : "save-bar idle"} role="region" aria-label={t("Save the settings", "Зберегти налаштування")}>
+        <div ref={saveBar} className={saveBarStuck ? "save-bar" : "save-bar idle"} role="region" aria-label={t("Save the settings", "Зберегти налаштування")}>
           <div className="save-bar-state">
             {run.phase === "waiting" || run.phase === "running" ? (
               <JobWaiting running={run.phase === "running"} waited={run.waited} working={t("The bot is saving the settings…", "Бот зберігає налаштування…")}>
@@ -483,9 +526,11 @@ function Panel({ title, text, children }: { title: string; text: string; childre
   );
 }
 
-/** What the bot answered to a form it took. */
-function Saved({ result, channelName }: { result: SettingsResult; channelName: (id: string | null) => string }) {
+/** What the bot answered to a form it took; once the form is `edited` again, only what still matters. */
+function Saved({ result, edited, channelName }: { result: SettingsResult; edited: boolean; channelName: (id: string | null) => string }) {
   if (!result.saved) {
+    // The marked fields say it on their own once the visitor is correcting them.
+    if (edited) return null;
     return (
       <div className="outcome">
         <div className="outcome-group bad" role="alert">
@@ -500,16 +545,19 @@ function Saved({ result, channelName }: { result: SettingsResult; channelName: (
       </div>
     );
   }
+  if (edited && result.warnings.length === 0 && !result.calendar) return null;
   return (
     <div className="outcome">
-      <div className="outcome-group good" role="status">
-        <strong>{result.changed.length > 0 ? t("Saved", "Збережено") : t("Nothing needed saving", "Зберігати було нічого")}</strong>
-        <p>
-          {result.changed.length > 0
-            ? t(`Changed: ${result.changed.map(fieldLabel).join(", ")}. The bot is using the new settings already.`, `Змінено: ${result.changed.map(fieldLabel).join(", ")}. Бот уже користується новими налаштуваннями.`)
-            : t("The settings already were as in the form.", "Налаштування вже були такими, як у формі.")}
-        </p>
-      </div>
+      {!edited && (
+        <div className="outcome-group good" role="status">
+          <strong>{result.changed.length > 0 ? t("Saved", "Збережено") : t("Nothing needed saving", "Зберігати було нічого")}</strong>
+          <p>
+            {result.changed.length > 0
+              ? t(`Changed: ${result.changed.map(fieldLabel).join(", ")}. The bot is using the new settings already.`, `Змінено: ${result.changed.map(fieldLabel).join(", ")}. Бот уже користується новими налаштуваннями.`)
+              : t("The settings already were as in the form.", "Налаштування вже були такими, як у формі.")}
+          </p>
+        </div>
+      )}
       {result.warnings.map((warning) => (
         <div className="outcome-group warn" key={`${warning.code}:${warning.field ?? ""}`}>
           <strong>{warning.code === "bot_cannot_post" ? t("The bot can't post in a chosen channel", "Бот не може писати в обраному каналі") : warning.code === "kingdom_unchecked" ? t("The kingdom was not checked", "Королівство не перевірено") : t("Worth a look", "Варто глянути")}</strong>
@@ -549,6 +597,8 @@ function Saved({ result, channelName }: { result: SettingsResult; channelName: (
 interface ChannelSelectProps {
   label: string;
   hint: string;
+  /** A line under the field, with links: what else belongs to this setting and where it is. */
+  more?: ReactNode;
   /** What "no channel" means for this setting. */
   none: string;
   channels: ChannelRow[];
@@ -590,9 +640,9 @@ export function ChannelOptions({ channels }: { channels: ChannelRow[] }) {
   );
 }
 
-function ChannelSelect({ label, hint, none, channels, value, onChange, error }: ChannelSelectProps) {
+function ChannelSelect({ label, hint, more, none, channels, value, onChange, error }: ChannelSelectProps) {
   const chosen = channels.find((channel) => channel.id === value);
-  return (
+  const field = (
     <SelectField
       label={label}
       hint={hint}
@@ -612,6 +662,13 @@ function ChannelSelect({ label, hint, none, channels, value, onChange, error }: 
       <ChannelOptions channels={channels} />
       {value && (!chosen || !postable(chosen)) && <option value={value}>{chosen ? channelLabel(chosen.name, chosen.kind) : t(`Channel ${value} (not in the server any more)`, `Канал ${value} (його вже немає на сервері)`)}</option>}
     </SelectField>
+  );
+  if (!more) return field;
+  return (
+    <div className="form-field">
+      {field}
+      <span className="form-hint">{more}</span>
+    </div>
   );
 }
 
@@ -666,9 +723,30 @@ function clockIn(zone: string): string | null {
   }
 }
 
+/** Old names some browsers still give for a zone the list knows by its new name. */
+const RENAMED_ZONES: Record<string, string> = { "Europe/Kiev": "Europe/Kyiv", "Asia/Calcutta": "Asia/Kolkata", "Asia/Saigon": "Asia/Ho_Chi_Minh", "Asia/Rangoon": "Asia/Yangon" };
+
+/** A few zones the servers use most, one tap each: typing a name is slow on a phone. */
+const COMMON_ZONES = ["Europe/Kyiv", "Europe/Warsaw", "Europe/Berlin", "Europe/London", "UTC"];
+
+/** The visitor's own zone, by the name the list has; null when the list doesn't have it. */
+function ownZone(zones: string[]): string | null {
+  try {
+    const own = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const name = RENAMED_ZONES[own] ?? own;
+    return zones.includes(name) ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 function TimeZone({ zones, value, onChange, error, known }: { zones: string[]; value: string; onChange: (value: string) => void; error?: string; known: boolean }) {
   const list = useId();
   const now = known ? clockIn(value.trim()) : null;
+  // While the visitor types, a half-typed name is not an error yet: the hint says what to do.
+  const [typing, setTyping] = useState(false);
+  const mine = ownZone(zones);
+  const picks = COMMON_ZONES.filter((zone) => zones.includes(zone) && zone !== value.trim() && zone !== mine);
   return (
     <>
       <TextField
@@ -679,7 +757,9 @@ function TimeZone({ zones, value, onChange, error, known }: { zones: string[]; v
         placeholder="Europe/Kyiv"
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        error={error}
+        onFocus={() => setTyping(true)}
+        onBlur={() => setTyping(false)}
+        error={typing && error === UNKNOWN_ZONE ? undefined : error}
         hint={
           now
             ? t(`It is ${now} there now.`, `Зараз там ${now}.`)
@@ -691,6 +771,18 @@ function TimeZone({ zones, value, onChange, error, known }: { zones: string[]; v
           <option key={zone} value={zone} />
         ))}
       </datalist>
+      <div className="zone-picks">
+        {mine && mine !== value.trim() && (
+          <button type="button" className="zone-pick own" onClick={() => onChange(mine)}>
+            {t(`Use my time zone (${mine})`, `Мій часовий пояс (${mine})`)}
+          </button>
+        )}
+        {picks.map((zone) => (
+          <button type="button" className="zone-pick" key={zone} onClick={() => onChange(zone)}>
+            {zone}
+          </button>
+        ))}
+      </div>
     </>
   );
 }

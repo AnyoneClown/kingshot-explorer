@@ -55,7 +55,7 @@ Server-side refusal fallback (`fallbacks`, a beta of the Messages API) is not us
 declined message is rare here and already has a fallback, and the beta would add a
 second response shape to the tool loop.
 
-`/status` shows bot operators an **AI Models** field: whether Claude is answering or
+`/status` shows the bot owners an **AI Models** field: whether Claude is answering or
 paused (with the reason and the remaining time), the configured models, and per model
 the requests, tokens and, for Claude, an estimated cost since the bot started. The
 estimate uses list prices from `_CLAUDE_PRICES`; the Console's Cost page is the source

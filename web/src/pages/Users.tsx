@@ -9,6 +9,7 @@ import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { date, num, plural } from "../format";
 import { t } from "../i18n";
+import { usePageTitle } from "../pageTitle";
 
 const COLUMNS: Column<UserRow>[] = [
   {
@@ -87,7 +88,7 @@ export function UsersPage() {
             rowKey={(user) => user.id}
             selectedKey={id}
             initialSort={{ key: "seen", descending: true }}
-            onOpen={(user) => navigate(`/users/${user.id}`)}
+            rowHref={(user) => `/users/${user.id}`}
           />
         )}
       </main>
@@ -99,6 +100,7 @@ export function UsersPage() {
 function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const { data, error, reload } = useApi<UserDetail>(`/users/${id}`);
   const user = data?.user.id === id ? data.user : undefined;
+  usePageTitle(user ? (user.displayName ?? user.username) : null);
 
   return (
     <Drawer
@@ -124,9 +126,14 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <dd>
               <When iso={user.lastSeen} />
             </dd>
-            <dt>{t("Redemptions", "Активації")}</dt>
+            <dt>{t("Gift codes", "Подарункові коди")}</dt>
             <dd>
-              {t(`${num(data.redemptionsOk)} successful, ${num(data.redemptionsFailed)} failed`, `${num(data.redemptionsOk)} успішних, ${num(data.redemptionsFailed)} невдалих`)}
+              {/* Codes per account of theirs, each with its best outcome: "already had it" is no failure. */}
+              {t(
+                `${num(data.redemptionsOk)} redeemed, ${num(data.redemptionsAlready)} already had it, ${num(data.redemptionsFailed)} failed`,
+                `${num(data.redemptionsOk)} активовано, ${num(data.redemptionsAlready)} вже мали, ${num(data.redemptionsFailed)} не вдалося`,
+              )}
+              <span className="sub">{t("One result per account and code.", "Один результат на акаунт і код.")}</span>
             </dd>
             <dt>{t("Servers", "Сервери")}</dt>
             <dd>
@@ -142,9 +149,9 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             </dd>
           </dl>
 
-          <h3>{t("Players added,", "Додані гравці,")} {num(data.players.length)}</h3>
+          <h3>{t(`Players added: ${num(data.players.length)}`, `Додані гравці: ${num(data.players.length)}`)}</h3>
           {data.players.length === 0 ? (
-            <p className="count">{t("This user hasn't added any game accounts.", "Цей користувач не додавав ігрових акаунтів.")}</p>
+            <p className="empty-line">{t("This user hasn't added any game accounts.", "Цей користувач не додавав ігрових акаунтів.")}</p>
           ) : (
             <ul className="mini">
               {data.players.map((player) => (
@@ -154,16 +161,16 @@ function UserDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                     <span className="right">{player.kingdom ? t(`kingdom ${player.kingdom}`, `королівство ${player.kingdom}`) : t("kingdom unknown", "королівство невідоме")}</span>
                   </div>
                   <div className="detail">
-                    ID {player.playerId} {!player.enabled && <Tag tone="quiet">{t("codes off", "коди вимкнено")}</Tag>}
+                    ID {player.playerId} {!player.enabled && <Tag tone="quiet">{t("Codes off", "Коди вимк.")}</Tag>}
                   </div>
                 </li>
               ))}
             </ul>
           )}
 
-          <h3>{t("Latest translations,", "Останні переклади,")} {num(user.translations)}</h3>
+          <h3>{t(`Latest translations: ${num(user.translations)}`, `Останні переклади: ${num(user.translations)}`)}</h3>
           {data.translations.length === 0 ? (
-            <p className="count">{t("No translations in the log.", "Перекладів у журналі немає.")}</p>
+            <p className="empty-line">{t("No translations in the log.", "Перекладів у журналі немає.")}</p>
           ) : (
             <ul className="mini">
               {data.translations.map((entry) => (

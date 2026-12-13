@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
+from handlers.i18n import tr
 from handlers.ui import OwnedView, build_status_embed
 
 ConfirmCallback = Callable[[discord.Interaction], Awaitable[None]]
@@ -15,7 +16,8 @@ class ConfirmView(OwnedView):
     """Two buttons owned by one user: run ``on_confirm`` or leave things unchanged.
 
     ``on_confirm`` receives the button interaction and must respond to it (for
-    example ``interaction.response.defer()`` and ``edit_original_response``).
+    example ``interaction.response.defer()`` and ``edit_original_response``). The labels
+    and texts are given in the reader's language; the view's own words follow the press.
     """
 
     def __init__(
@@ -39,7 +41,10 @@ class ConfirmView(OwnedView):
 
     async def _already_handled(self, interaction: discord.Interaction) -> bool:
         if self.handled:
-            await interaction.response.send_message("This confirmation was already used.", ephemeral=True)
+            await interaction.response.send_message(
+                tr(interaction, "This confirmation was already used.", "Це підтвердження вже використано."),
+                ephemeral=True,
+            )
             return True
         return False
 

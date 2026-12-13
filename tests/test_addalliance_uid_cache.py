@@ -15,10 +15,10 @@ class FakeResponse:
 
 class FakeFollowup:
     def __init__(self):
-        self.sent_embed = None
+        self.messages = []
 
-    async def send(self, *, embed=None):
-        self.sent_embed = embed
+    async def send(self, content=None, **kwargs):
+        self.messages.append({"content": content, **kwargs})
 
 
 class FakeInteraction:
@@ -32,6 +32,14 @@ class FakeInteraction:
         )
         self.response = FakeResponse()
         self.followup = FakeFollowup()
+        # The private reply: progress lines, then the result or the refusal.
+        self.edits = []
+        self.shown_embed = None
+
+    async def edit_original_response(self, **kwargs):
+        self.edits.append(kwargs)
+        if "embed" in kwargs:
+            self.shown_embed = kwargs["embed"]
 
 
 class FakeTrackingService:
@@ -157,8 +165,8 @@ def test_addalliance_uses_cached_uid_without_resolving_profile():
             "castle_level": "30",
         }
     ]
-    embed = interaction.followup.sent_embed
-    assert embed.title == "ℹ️ Alliance Already on the Gift-Code List"
+    embed = interaction.shown_embed
+    assert embed.title == "ℹ️ Alliance already on the gift-code list"
     assert "The new accounts belong to this server: its managers manage them in `/giftadmin roster`" in embed.description
     assert [(field.name, field.value) for field in embed.fields] == [
         ("Already on this server's list (1)", "Kept as they are."),
@@ -198,10 +206,44 @@ def test_addalliance_resolves_uncached_uid_and_stores_uid_mapping():
             "avatar_url": "",
         }
     ]
-    embed = interaction.followup.sent_embed
-    assert "Added 1 Alliance Member" in embed.title
+    embed = interaction.shown_embed
+    assert "Added 1 alliance member" in embed.title
     assert "The new accounts belong to this server: its managers manage them in `/giftadmin roster`" in embed.description
     assert [field.name for field in embed.fields] == ["Added (1)"]
+    # The private reply showed each step before the result, and the result carries no
+    # internal counters.
+    assert interaction.response.deferred == (True, True)
+    progress = [edit["content"] for edit in interaction.edits if edit.get("content")]
+    assert progress == [
+        "⏳ Reading the alliance's member list…",
+        "⏳ Finding Governor IDs: 1 of 1 members looked up…",
+        "⏳ Saving the accounts…",
+    ]
+    assert interaction.edits[-1]["content"] is None and embed.footer.text is None
+    # Only one public line, without names or IDs.
+    (note,) = interaction.followup.messages
+    assert note["content"] == "📥 Imported 1 account from **Test Alliance** into this server's gift-code list."
+    assert "ephemeral" not in note and "123456789" not in note["content"]
+
+
+def test_import_progress_shows_new_steps_and_throttles_counts():
+    from handlers.gift_alliances import import_progress
+
+    interaction = FakeInteraction()
+    progress = import_progress(interaction, every=3600)
+
+    async def run():
+        await progress("roster")
+        await progress("ids", 1, 50)
+        await progress("ids", 2, 50)
+        await progress("saving", 50, 50)
+
+    asyncio.run(run())
+    assert [edit["content"] for edit in interaction.edits] == [
+        "⏳ Reading the alliance's member list…",
+        "⏳ Finding Governor IDs: 1 of 50 members looked up…",
+        "⏳ Saving the accounts…",
+    ]
 
 
 def test_addalliance_only_resolves_cache_misses():
@@ -248,8 +290,8 @@ def test_addalliance_only_resolves_cache_misses():
         "castle_level": "29",
         "avatar_url": "",
     }
-    embed = interaction.followup.sent_embed
-    assert "Added 1 Alliance Member" in embed.title
+    embed = interaction.shown_embed
+    assert "Added 1 alliance member" in embed.title
     assert [field.name for field in embed.fields] == ["Added (1)", "Already on this server's list (1)"]
 
 
@@ -282,8 +324,8 @@ def test_addalliance_switches_a_cached_disabled_player_back_on():
             "castle_level": "30",
         }
     ]
-    already = interaction.followup.sent_embed.fields[0]
-    assert (already.name, already.value) == ("Already on this server's list (1)", "Kept as they are (1 re-enabled).")
+    already = interaction.shown_embed.fields[0]
+    assert (already.name, already.value) == ("Already on this server's list (1)", "Kept as they are; codes switched on again for 1.")
 
 
 def test_addalliance_says_no_more_of_an_account_on_another_servers_list():
@@ -298,7 +340,7 @@ def test_addalliance_says_no_more_of_an_account_on_another_servers_list():
 
     asyncio.run(build_handler(registry, kingshot)._handle_add_alliance_slash(interaction, aid="83900009", kid=830))
 
-    (field,) = interaction.followup.sent_embed.fields
+    (field,) = interaction.shown_embed.fields
     assert field.name == "Already on another list (1)"
     assert "managed where they were added" in field.value
     assert "123456789" not in field.value and "Cached Name" not in field.value
@@ -348,10 +390,10 @@ def test_addalliance_uses_external_governor_ids_only_for_current_roster_uids():
         "kingdom": "830",
         "castle_level": "30",
     }]
-    assert "Known Alliance" in interaction.followup.sent_embed.description
-    skipped = interaction.followup.sent_embed.fields[-1]
+    assert "Known Alliance" in interaction.shown_embed.description
+    skipped = interaction.shown_embed.fields[-1]
     assert skipped.name == "Skipped (1)"
-    assert "could not be mapped to a Governor ID" in skipped.value
+    assert "No Governor ID was found for these members" in skipped.value
 
 
 def test_addalliance_reports_missing_governor_ids_without_claiming_success():
@@ -365,8 +407,8 @@ def test_addalliance_reports_missing_governor_ids_without_claiming_success():
     asyncio.run(handler._handle_add_alliance_slash(interaction, aid="83900009", kid=830))
 
     assert registry.added_players == []
-    assert interaction.followup.sent_embed.title == "⚠️ No Governor IDs Available"
-    assert "**Add my ID** in `/gift`" in interaction.followup.sent_embed.description
+    assert interaction.shown_embed.title == "⚠️ No Governor IDs available"
+    assert "**Add my ID** in `/gift`" in interaction.shown_embed.description
 
 
 def test_addalliance_rejects_mismatched_alliance_payload():
@@ -381,4 +423,4 @@ def test_addalliance_rejects_mismatched_alliance_payload():
     ))
 
     assert registry.added_players == []
-    assert "does not match" in interaction.followup.sent_embed.description
+    assert "does not match" in interaction.shown_embed.description

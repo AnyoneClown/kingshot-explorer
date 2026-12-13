@@ -15,7 +15,7 @@
 .kvk-page .kvk-note {
   margin-top: 10px;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-meta);
   max-width: 70ch;
 }
 
@@ -170,7 +170,7 @@
 }
 
 .kvk-page .kvk-verdict.bad strong::before {
-  clip-path: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%);
+  clip-path: var(--shape-cross);
 }
 
 .kvk-page .kvk-verdict.warn strong {
@@ -179,7 +179,7 @@
 
 .kvk-page .kvk-verdict.warn strong::before {
   width: 16px;
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  clip-path: var(--shape-triangle);
 }
 
 .kvk-page .kvk-verdict.quiet strong {
@@ -408,12 +408,13 @@
   margin-top: 52px;
 }
 
-/* The castle battles as a row of marks, oldest first: dot for a win, cross for a loss. */
+/* The castle battles as a row of marks, oldest first: dot for a win, cross for a loss. Each
+   mark is a button big enough for a finger; the one picked is named on the line below. */
 .kvk-page .kvk-form {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
+  gap: 6px 16px;
   margin: 6px 0 22px;
 }
 
@@ -425,29 +426,53 @@
 .kvk-page .kvk-form-marks {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
 }
 
-.kvk-page .kvk-form-marks li {
+.kvk-page .kvk-form-marks button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-tag);
+  cursor: pointer;
+}
+
+.kvk-page .kvk-form-marks button::before {
+  content: "";
+  box-sizing: border-box;
   width: 13px;
   height: 13px;
   background: var(--muted);
 }
 
-.kvk-page .kvk-form-marks li.win {
+.kvk-page .kvk-form-marks button.shown {
+  background: var(--raised);
+  box-shadow: var(--rim);
+}
+
+.kvk-page .kvk-form-marks .win::before {
   background: var(--good);
   border-radius: 50%;
 }
 
-.kvk-page .kvk-form-marks li.loss {
+.kvk-page .kvk-form-marks .loss::before {
   background: var(--bad);
-  clip-path: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%);
+  clip-path: var(--shape-cross);
 }
 
-.kvk-page .kvk-form-marks li:not(.win, .loss) {
+.kvk-page .kvk-form-marks button:not(.win, .loss)::before {
   background: none;
   border: 2px solid var(--muted);
   border-radius: 50%;
+}
+
+.kvk-page .kvk-form-detail {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: var(--text-meta);
 }
 
 .kvk-page .kvk-streak {
@@ -470,8 +495,9 @@
   margin-top: 2px;
 }
 
+/* A big figure, as the overview's (.facts .figure). */
 .kvk-page .kvk-stats .kvk-figure {
-  font: var(--heading) 34px/1.05 var(--font-ui);
+  font: var(--heading) var(--text-figure)/1.05 var(--font-ui);
   font-variant-numeric: tabular-nums;
 }
 
@@ -531,7 +557,7 @@
 }
 
 .kvk-page .kvk-compare-score strong {
-  font-size: 36px;
+  font-size: var(--text-figure);
   font-weight: inherit;
   font-variant-numeric: tabular-nums;
 }

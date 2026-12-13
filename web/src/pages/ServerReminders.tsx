@@ -2,7 +2,7 @@
 // editing are work for the bot (it asks Discord what the author may do in the channel), with
 // the same preview step as Discord's form; cancelling is immediate (docs/web.md, "Reminders").
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import type { ChannelRow, JobView, ReminderCancelled, ReminderResult, ServerReminder, ServerReminders } from "../types";
 import { ApiError, send, useApi } from "../api";
@@ -15,6 +15,7 @@ import { channelLabel, dateTime, messageText, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { useScope } from "../me";
+import { useUnsavedChanges } from "../unsaved";
 import { EventArtStack } from "../eventArt";
 import { EventPings } from "./EventPings";
 import { ChannelOptions } from "./ServerSettings";
@@ -35,17 +36,41 @@ function onServerClock(local: string): string {
   return Number.isNaN(moment.getTime()) ? local : clockFormat.format(moment).replace(" р.", "");
 }
 
-/** The date and time in a zone right now, as the two halves of the API's format. */
-function nowIn(zone: string, plusHours = 0): { day: string; time: string } | null {
+/** A moment's date and time on a zone's clock, as the two halves of the API's format. */
+function wallClock(moment: Date, zone: string): { day: string; time: string } | null {
   try {
-    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(
-      new Date(Date.now() + plusHours * 3600_000),
-    );
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(moment);
     const part = (type: string) => parts.find((entry) => entry.type === type)?.value ?? "";
     return { day: `${part("year")}-${part("month")}-${part("day")}`, time: `${part("hour")}:${part("minute")}` };
   } catch {
     return null;
   }
+}
+
+/** The date and time in a zone right now, as the two halves of the API's format. */
+const nowIn = (zone: string, plusHours = 0) => wallClock(new Date(Date.now() + plusHours * 3600_000), zone);
+
+/**
+ * The moment a date and time typed on a zone's clock stand for, to show it on the visitor's
+ * own clock while they type. The zone's offset is read at a first guess and once more at the
+ * result, which settles it except in the hour the clocks skip or repeat: the bot says so then.
+ */
+function serverClockToDate(day: string, time: string, zone: string): Date | null {
+  const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  const clock = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!date || !clock) return null;
+  const wall = Date.UTC(Number(date[1]), Number(date[2]) - 1, Number(date[3]), Number(clock[1]), Number(clock[2]));
+  const offset = (at: number): number | null => {
+    const read = wallClock(new Date(at), zone);
+    if (!read) return null;
+    const [year, month, dayOf] = read.day.split("-").map(Number);
+    const [hour, minute] = read.time.split(":").map(Number);
+    return Date.UTC(year, month - 1, dayOf, hour, minute) - at;
+  };
+  const first = offset(wall);
+  if (first === null) return null;
+  const second = offset(wall - first);
+  return second === null ? null : new Date(wall - second);
 }
 
 /** Whether the visitor's own clock shows the same as the server's at that moment (zones have several names). */
@@ -97,8 +122,8 @@ function Pings({ labels }: { labels: string[] }) {
   );
 }
 
+// The text comes first: the first column is the row's link, and it names the reminder.
 const COLUMNS: Column<ServerReminder>[] = [
-  { key: "state", header: t("State", "Стан"), render: (reminder) => <ReminderState reminder={reminder} /> },
   {
     key: "message",
     header: t("Text", "Текст"),
@@ -126,6 +151,7 @@ const COLUMNS: Column<ServerReminder>[] = [
       </>
     ),
   },
+  { key: "state", header: t("State", "Стан"), render: (reminder) => <ReminderState reminder={reminder} /> },
   {
     key: "when",
     header: t("Next time", "Наступний раз"),
@@ -138,7 +164,7 @@ const COLUMNS: Column<ServerReminder>[] = [
     ),
   },
   { key: "channel", header: t("Channel", "Канал"), render: (reminder) => <span title={`ID ${reminder.channelId}`}>{channelOf(reminder)}</span> },
-  { key: "pings", header: t("Mentions", "Кого кличе"), render: (reminder) => <Pings labels={reminder.roles} /> },
+  { key: "pings", header: t("Mentions", "Згадки"), render: (reminder) => <Pings labels={reminder.roles} /> },
   {
     key: "by",
     header: t("Created by", "Хто створив"),
@@ -147,9 +173,24 @@ const COLUMNS: Column<ServerReminder>[] = [
   },
 ];
 
+/**
+ * The reminder dialog. A closed dialog stays on the page with what was typed: opening the same
+ * one again (a new reminder, or an edit of the same reminder) brings the draft back, so an
+ * Escape or a tap beside the dialog loses nothing. `round` starts a fresh form; `finished`:
+ * the draft was saved, or thrown away with Cancel; `touched`: something was typed in it.
+ */
+interface FormState {
+  open: boolean;
+  editing: ServerReminder | null;
+  round: number;
+  finished: boolean;
+  touched: boolean;
+}
+
 export function ServerRemindersPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const scope = useScope();
   const page = `${scope.base}/reminders`;
   const [state, setState] = useState<"active" | "all">("active");
@@ -157,7 +198,7 @@ export function ServerRemindersPage() {
   const { data, error, reload } = useApi<ServerReminders>(address);
   // The form: closed, a new reminder, or one being edited. It stays on the page while the
   // bot works, so a closed dialog still reports how it ended.
-  const [form, setForm] = useState<{ open: boolean; editing: ServerReminder | null; round: number }>({ open: false, editing: null, round: 0 });
+  const [form, setForm] = useState<FormState>({ open: false, editing: null, round: 0, finished: false, touched: false });
   // The reminder being cancelled: like the form, it stays while the bot works.
   const [cancelling, setCancelling] = useState<{ reminder: ServerReminder; open: boolean; round: number } | null>(null);
   // Tells an open drawer that its reminder changed.
@@ -167,8 +208,27 @@ export function ServerRemindersPage() {
     setChanges((count) => count + 1);
   };
 
+  const fresh = (editing: ServerReminder | null) => (current: FormState): FormState => ({ open: true, editing, round: current.round + 1, finished: false, touched: false });
+  const openNew = () => setForm((current) => (current.round > 0 && current.editing === null && current.touched && !current.finished ? { ...current, open: true } : fresh(null)(current)));
+  const openEdit = (reminder: ServerReminder) =>
+    setForm((current) => (current.editing?.id === reminder.id && current.touched && !current.finished ? { ...current, open: true } : fresh(reminder)(current)));
+
+  // Event pings are the section below the list; a link to reminders#event-pings (from the
+  // calendar, the settings or the line above the list) brings it into view. The section and
+  // the list load on their own, so the page scrolls once both are there and hold their height.
+  const [pingsReady, setPingsReady] = useState(false);
+  const scrolled = useRef<string | null>(null);
+  const listReady = Boolean(data || error);
+  useEffect(() => {
+    if (location.hash !== "#event-pings" || !listReady || !pingsReady || scrolled.current === location.key) return;
+    scrolled.current = location.key;
+    requestAnimationFrame(() => document.getElementById("event-pings")?.scrollIntoView({ block: "start" }));
+  }, [location.hash, location.key, listReady, pingsReady]);
+
   const zone = data?.timeZone;
   const now = zone ? nowIn(zone) : null;
+  // The pings the bot wrote from the event pings and has not sent yet (a day ahead at most).
+  const pingsDue = data ? data.reminders.filter((reminder) => reminder.fromCalendar && reminder.isActive).length : 0;
 
   return (
     <div className={id ? "layout with-drawer" : "layout"}>
@@ -183,7 +243,7 @@ export function ServerRemindersPage() {
               )}
             </p>
           </div>
-          <Button variant="primary" disabled={!data} onClick={() => setForm((current) => ({ open: true, editing: null, round: current.round + 1 }))}>
+          <Button variant="primary" disabled={!data} onClick={openNew}>
             {t("New reminder", "Нове нагадування")}
           </Button>
         </div>
@@ -191,6 +251,16 @@ export function ServerRemindersPage() {
           <p className="zone-note">
             {t("Times here are on the server's clock:", "Час тут за годинником сервера:")} <strong>{zone}</strong>
             {now ? t(` (${now.time} there now).`, ` (зараз там ${now.time}).`) : "."} <Link to={`${scope.base}/settings`}>{t("Change the time zone in the settings", "Змінити часовий пояс у налаштуваннях")}</Link>
+          </p>
+        )}
+        {data && (
+          <p className="zone-note pings-note">
+            {t("Pings before calendar events:", "Сповіщення перед подіями календаря:")}{" "}
+            {pingsDue > 0
+              ? t(`${num(pingsDue)} upcoming in the list`, `${plural(pingsDue, ["найближче", "найближчі"], ["найближче", "найближчі", "найближчих"])} у списку`)
+              : t("none upcoming", "найближчих немає")}
+            {" · "}
+            <Link to={`${page}#event-pings`}>{t("Event pings settings ↓", "Налаштування сповіщень ↓")}</Link>
           </p>
         )}
         <div className="toolbar">
@@ -209,7 +279,7 @@ export function ServerRemindersPage() {
           <Empty
             title={state === "active" ? t("No active reminders", "Активних нагадувань немає") : t("No reminders yet", "Нагадувань ще немає")}
             actions={
-              <Button variant="primary" onClick={() => setForm((current) => ({ open: true, editing: null, round: current.round + 1 }))}>
+              <Button variant="primary" onClick={openNew}>
                 {t("New reminder", "Нове нагадування")}
               </Button>
             }
@@ -225,18 +295,19 @@ export function ServerRemindersPage() {
             rows={data.reminders}
             rowKey={(reminder) => reminder.id}
             selectedKey={id}
-            onOpen={(reminder) => navigate(`${page}/${reminder.id}`)}
+            rowHref={(reminder) => `${page}/${reminder.id}`}
           />
         )}
-        <EventPings onChanged={changed} />
+        <EventPings onChanged={changed} onReady={() => setPingsReady(true)} />
       </main>
       {id && (
         <ReminderDrawer
           key={id}
           id={id}
           changes={changes}
+          pingsLink={`${page}#event-pings`}
           onClose={() => navigate(page)}
-          onEdit={(reminder) => setForm((current) => ({ open: true, editing: reminder, round: current.round + 1 }))}
+          onEdit={openEdit}
           onCancel={(reminder) => setCancelling((current) => ({ reminder, open: true, round: (current?.round ?? 0) + 1 }))}
         />
       )}
@@ -249,6 +320,9 @@ export function ServerRemindersPage() {
           channels={data.channels}
           onOpen={() => setForm((current) => ({ ...current, open: true }))}
           onClose={() => setForm((current) => ({ ...current, open: false }))}
+          onDiscard={() => setForm((current) => ({ ...current, open: false, round: current.round + 1, finished: true, touched: false }))}
+          onTouched={(touched) => setForm((current) => (current.touched === touched ? current : { ...current, touched }))}
+          onSaved={() => setForm((current) => ({ ...current, finished: true }))}
           onChanged={changed}
         />
       )}
@@ -272,12 +346,14 @@ interface DrawerProps {
   id: string;
   /** Grows when a reminder was saved or cancelled: read this one again. */
   changes: number;
+  /** Where the event pings are set: a ping's drawer leads there. */
+  pingsLink: string;
   onClose: () => void;
   onEdit: (reminder: ServerReminder) => void;
   onCancel: (reminder: ServerReminder) => void;
 }
 
-function ReminderDrawer({ id, changes, onClose, onEdit, onCancel }: DrawerProps) {
+function ReminderDrawer({ id, changes, pingsLink, onClose, onEdit, onCancel }: DrawerProps) {
   const scope = useScope();
   const { data, error, reload } = useApi<ServerReminder>(`${scope.api}/reminders/${encodeURIComponent(id)}`);
   const seen = useRef(changes);
@@ -318,7 +394,7 @@ function ReminderDrawer({ id, changes, onClose, onEdit, onCancel }: DrawerProps)
             <dd>
               <span title={`ID ${reminder.channelId}`}>{channelOf(reminder)}</span>
             </dd>
-            <dt>{t("Mentions", "Кого кличе")}</dt>
+            <dt>{t("Mentions", "Згадки")}</dt>
             <dd>
               <Pings labels={reminder.roles} />
             </dd>
@@ -355,9 +431,15 @@ function ReminderDrawer({ id, changes, onClose, onEdit, onCancel }: DrawerProps)
                 </Button>
               </div>
               <span className="form-hint">
-                {reminder.fromCalendar
-                  ? t("The bot wrote this ping from the server's event pings: change them under Event pings. A cancelled ping is not written again.", "Бот створив це сповіщення з налаштувань сповіщень про події: змінюйте їх у розділі «Сповіщення про події». Скасоване сповіщення не буде створено знову.")
-                  : t("The text, the time and the repeat can be changed; the channel can't: for another channel, create a new reminder.", "Змінити можна текст, час і повтор; канал змінити не можна: для іншого каналу створіть нове нагадування.")}
+                {reminder.fromCalendar ? (
+                  <>
+                    {t("The bot wrote this ping from the server's event pings: change them under", "Бот створив це сповіщення з налаштувань сповіщень про події: змінюйте їх у розділі")}{" "}
+                    <Link to={pingsLink}>{t("Event pings", "«Сповіщення про події»")}</Link>.{" "}
+                    {t("A cancelled ping is not written again.", "Скасоване сповіщення не буде створено знову.")}
+                  </>
+                ) : (
+                  t("The text, the time and the repeat can be changed; the channel can't: for another channel, create a new reminder.", "Змінити можна текст, час і повтор; канал змінити не можна: для іншого каналу створіть нове нагадування.")
+                )}
               </span>
             </div>
           ) : (
@@ -581,14 +663,21 @@ interface FormProps {
   zone: string;
   channels: ChannelRow[];
   onOpen: () => void;
+  /** Closed with what is typed kept: Escape, a tap beside the dialog, "Done", "Close and keep going". */
   onClose: () => void;
+  /** Closed with Cancel: what is typed is thrown away. */
+  onDiscard: () => void;
+  /** Whether anything was typed that is not saved: the page brings such a draft back. */
+  onTouched: (touched: boolean) => void;
+  /** The bot saved the reminder: the next dialog starts afresh. */
+  onSaved: () => void;
   /** Something was saved, or may have been: read the reminders again. */
   onChanged: () => void;
 }
 
 const REPEATS = ["0", "1", "7", "14"];
 
-function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onChanged }: FormProps) {
+function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscard, onTouched, onSaved, onChanged }: FormProps) {
   const scope = useScope();
   const toast = useToast();
   const start = useMemo(() => {
@@ -620,6 +709,7 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onChange
     if (job?.status === "done" && job.result) {
       if (job.result.saved) {
         setSaved(job.result);
+        onSaved();
         onChanged();
         if (!openNow.current) toast.good(editing ? t("The reminder is changed.", "Нагадування змінено.") : t("The reminder is created.", "Нагадування створено."), details);
       } else {
@@ -638,9 +728,32 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onChange
   const days = repeat === "custom" ? Number(everyDays) : Number(repeat);
   const chosen = channels.find((entry) => entry.id === channel);
 
+  // What is typed and not saved: leaving the page asks first, and the page keeps the draft.
+  const touched =
+    !saved &&
+    (channel !== (editing?.channelId ?? "") ||
+      day !== start.day ||
+      time !== start.time ||
+      message !== (editing?.message ?? "") ||
+      repeat !== (REPEATS.includes(startRepeat) ? startRepeat : "custom") ||
+      everyDays !== (REPEATS.includes(startRepeat) ? "3" : startRepeat));
+  useUnsavedChanges(touched);
+  const onTouchedNow = useRef(onTouched);
+  onTouchedNow.current = onTouched;
+  useEffect(() => {
+    onTouchedNow.current(touched);
+  }, [touched]);
+
+  // The typed time on the visitor's own clock, while they type; and whether it has passed.
+  const moment = day && time ? serverClockToDate(day, time, zone) : null;
+  const unchangedTime = editing !== null && `${day} ${time}` === editing.localTime;
+
   const local: Partial<Record<FieldName, string>> = {};
   if (!editing && !channel) local.channel = t("Choose the channel to post in.", "Оберіть канал, куди надсилати.");
   if (!day || !time) local.when = t("Enter both the date and the time.", "Введіть і дату, і час.");
+  // Said at once, not only after Check: a past time is the mistake a zone mix-up makes.
+  const past = moment !== null && !unchangedTime && moment.getTime() <= Date.now() ? t(`This time has already passed on the server's clock (${zone}). Choose a later one.`, `Цей час за годинником сервера (${zone}) уже минув. Оберіть пізніший.`) : undefined;
+  if (past) local.when = past;
   if (text.length === 0) local.message = t("Write what the bot should post.", "Напишіть, що бот має надіслати.");
   else if (text.length > LONGEST_MESSAGE) local.message = t(`The text is ${num(text.length)} characters; the most is ${num(LONGEST_MESSAGE)}.`, `У тексті ${num(text.length)} символів; найбільше ${num(LONGEST_MESSAGE)}.`);
   if (repeat === "custom" && (!/^\d{1,3}$/.test(everyDays.trim()) || days < 1 || days > MOST_DAYS)) local.repeat = t(`Enter a whole number of days, from 1 to ${MOST_DAYS}.`, `Введіть ціле число днів, від 1 до ${MOST_DAYS}.`);
@@ -649,7 +762,8 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onChange
   // What the API or the bot refused, put at its field.
   const refusedCode = run.refusal instanceof ApiError ? run.refusal.code : run.failure?.code;
   const refused = refusalOf(refusedCode, zone, editing !== null);
-  const at = (field: FieldName): string | undefined => (tried ? local[field] : undefined) ?? (refused?.field === field ? refused.text : undefined);
+  const at = (field: FieldName): string | undefined =>
+    (tried ? local[field] : undefined) ?? (field === "when" ? past : undefined) ?? (refused?.field === field ? refused.text : undefined);
 
   const edit = <Value,>(set: (value: Value) => void) => (value: Value) => {
     set(value);
@@ -753,7 +867,7 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onChange
           <dd>{repeatWords(checked.repeatEveryDays)}</dd>
           <dt>{t("Channel", "Канал")}</dt>
           <dd>{channelName(channels, checked.channelId, editing)}</dd>
-          <dt>{t("Mentions", "Кого кличе")}</dt>
+          <dt>{t("Mentions", "Згадки")}</dt>
           <dd>
             <Pings labels={checked.pings} />
           </dd>
@@ -827,6 +941,12 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onChange
               {editing
                 ? t("Leave it as it is to keep the reminder's time.", "Залиште як є, щоб зберегти час нагадування.")
                 : t("Not your own clock: the time zone set for this server in the settings.", "Не ваш власний годинник: часовий пояс, заданий для цього сервера в налаштуваннях.")}
+              {moment && !sameClock(zone, moment.toISOString()) && (
+                <>
+                  {" "}
+                  <strong>{t(`That is ${dateTime(moment.toISOString())} your time.`, `Це ${dateTime(moment.toISOString())} за вашим часом.`)}</strong>
+                </>
+              )}
             </span>
           )}
         </fieldset>
@@ -875,7 +995,7 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onChange
     );
     footer = (
       <>
-        <Button onClick={onClose}>{t("Cancel", "Скасувати")}</Button>
+        <Button onClick={onDiscard}>{t("Cancel", "Скасувати")}</Button>
         <Button variant="primary" onClick={() => ask(true)}>
           {t("Check", "Перевірити")}
         </Button>

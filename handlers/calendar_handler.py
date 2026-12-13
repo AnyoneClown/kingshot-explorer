@@ -27,9 +27,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from handlers.calendar_pings import PINGS_BUTTON_ID, open_ping_panel
+from handlers.i18n import tr
+from handlers.kingdom_default import which_kingdom_embed
 from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
 from handlers.setup_prompts import bot_can_attach
-from handlers.ui import EmbedColors, OwnedView, build_status_embed, send_ui_error
+from handlers.ui import EmbedColors, OwnedView, send_ui_error, site_button
 from services import calendar_card_renderer as card_renderer
 from services.kingshot_calendar_service import (
     CATEGORIES,
@@ -428,14 +430,25 @@ def attach_cards(embed: discord.Embed, filenames: list[str]) -> list[discord.Emb
     return embeds
 
 
-def calendar_error_message(error: Exception, kingdom: int) -> str:
-    """A sentence a member can act on."""
+def calendar_error_message(error: Exception, kingdom: int, locale=None) -> str:
+    """A sentence a member can act on, in ``locale`` when it is said privately."""
     if isinstance(error, KingdomNotTrackedError):
-        return (
+        return tr(
+            locale,
             f"Kingdom **{kingdom}** is not on the kingshot.net calendar. "
-            "Check the number; very new kingdoms appear there a little later."
+            "Check the number; very new kingdoms appear there a little later.",
+            f"Королівства **{kingdom}** немає в календарі kingshot.net. "
+            "Перевірте номер; зовсім нові королівства з'являються там трохи пізніше.",
         )
-    return "The event calendar (kingshot.net) is not answering right now. Try again in a few minutes."
+    return tr(
+        locale,
+        "The event calendar (kingshot.net) is not answering right now. Try again in a few minutes.",
+        "Календар подій (kingshot.net) зараз не відповідає. Спробуйте за кілька хвилин.",
+    )
+
+
+def _banned(interaction) -> str:
+    return tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом.")
 
 
 # ----------------------------------------------------------------------- views
@@ -470,7 +483,10 @@ class CalendarTabButton(
     async def callback(self, interaction: discord.Interaction) -> None:
         handler = type(self).handler
         if handler is None:
-            await interaction.response.send_message("The calendar is starting up. Try again in a moment.", ephemeral=True)
+            await interaction.response.send_message(
+                tr(interaction, "The calendar is starting up. Try again in a moment.", "Календар запускається. Спробуйте за мить."),
+                ephemeral=True,
+            )
             return
         try:
             await handler.send_private_panel(interaction, self.kingdom, self.tab)
@@ -478,11 +494,15 @@ class CalendarTabButton(
             await send_ui_error(interaction, error)
 
 
-def build_digest_view(kingdom: int) -> discord.ui.View:
-    """Buttons under the daily post; anyone may press them."""
+def build_digest_view(kingdom: int, guild_id: int | None = None) -> discord.ui.View:
+    """Buttons under the daily post; anyone may press them. In a server whose kingdom this
+    is, a link to its calendar on the site follows (a link needs no custom_id to survive a
+    restart)."""
     view = discord.ui.View(timeout=None)
     view.add_item(CalendarTabButton(TAB_WEEK, kingdom))
     view.add_item(CalendarTabButton(TAB_NEXT, kingdom))
+    if guild_id is not None:
+        view.add_item(site_button("Calendar on the site", f"/s/{guild_id}/calendar"))
     return view
 
 
@@ -529,10 +549,11 @@ class CalendarView(OwnedView):
         # Anyone may look at the server's pings; only a manager gets the controls.
         if (getattr(interaction, "data", None) or {}).get("custom_id") == PINGS_BUTTON_ID:
             return True
-        # Someone else's panel: give them their own private copy instead of a refusal.
-        if interaction.user.id != self.author_id:
-            await self.handler.send_private_panel(interaction, self.kingdom, self.tab)
-            return False
+        return await super().interaction_check(interaction)
+
+    async def send_private_copy(self, interaction: discord.Interaction) -> bool:
+        """Someone else's panel: give them their own private copy instead of a refusal."""
+        await self.handler.send_private_panel(interaction, self.kingdom, self.tab)
         return True
 
     def _sync_controls(self) -> None:
@@ -555,7 +576,7 @@ class CalendarView(OwnedView):
         try:
             calendar = await self.handler.service.get_calendar(self.kingdom)
         except CalendarError as error:
-            await interaction.followup.send(calendar_error_message(error, self.kingdom), ephemeral=True)
+            await interaction.followup.send(calendar_error_message(error, self.kingdom, interaction), ephemeral=True)
             return
         embeds, files = await self.build_message(calendar)
         await interaction.edit_original_response(embeds=embeds, attachments=files, view=self)
@@ -714,25 +735,15 @@ class CalendarHandler:
         if kingdom is None:
             kingdom = getattr(await self._settings(guild_id), "kingdom_id", None)
         if kingdom is None:
-            hint = (
-                "A server manager can set this server's kingdom in `/settings`, "
-                "then `/calendar` works without a number."
-                if guild_id is not None
-                else ""
-            )
             await interaction.edit_original_response(
-                embed=build_status_embed(
-                    title="Which kingdom?",
-                    description=f"Add the kingdom number: `/calendar kingdom:795`. {hint}".strip(),
-                    color=EmbedColors.INFO,
-                ),
+                embed=which_kingdom_embed(interaction, "`/calendar kingdom:795`", "calendar", guild_id is not None),
             )
             return
 
         try:
             calendar = await self.service.get_calendar(int(kingdom))
         except CalendarError as error:
-            await interaction.edit_original_response(content=calendar_error_message(error, kingdom))
+            await interaction.edit_original_response(content=calendar_error_message(error, kingdom, interaction))
             return
         except Exception as error:
             await send_ui_error(interaction, error)
@@ -741,7 +752,7 @@ class CalendarHandler:
         view = CalendarView(self, calendar, interaction.user.id, pings=self._offers_pings(guild_id))
         embeds, files = await view.build_message(calendar)
         # Complete the private defer before sending the public calendar.
-        await interaction.edit_original_response(content="Calendar ready.")
+        await interaction.edit_original_response(content=tr(interaction, "Calendar ready.", "Календар готовий."))
         view.message = await interaction.followup.send(embeds=embeds, files=files, view=view, wait=True)
         try:
             await interaction.delete_original_response()
@@ -751,13 +762,13 @@ class CalendarHandler:
     async def send_private_panel(self, interaction: discord.Interaction, kingdom: int, tab: str = TAB_TODAY) -> None:
         """Open a private copy of the calendar panel for whoever pressed a button."""
         if self._access.is_banned(interaction.user.id):
-            await send_denied(interaction, "You can't use this bot.")
+            await send_denied(interaction, _banned(interaction))
             return
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
             calendar = await self.service.get_calendar(kingdom)
         except CalendarError as error:
-            await interaction.followup.send(calendar_error_message(error, kingdom), ephemeral=True)
+            await interaction.followup.send(calendar_error_message(error, kingdom, interaction), ephemeral=True)
             return
         view = CalendarView(
             self, calendar, interaction.user.id, tab, pings=self._offers_pings(interaction_guild_id(interaction))
@@ -773,7 +784,7 @@ class CalendarHandler:
     async def open_pings(self, interaction: discord.Interaction) -> None:
         """**Event pings**: the server's pings before calendar events."""
         if self._access.is_banned(interaction.user.id):
-            await send_denied(interaction, "You can't use this bot.")
+            await send_denied(interaction, _banned(interaction))
             return
         try:
             await open_ping_panel(
@@ -871,7 +882,7 @@ class CalendarHandler:
             await channel.send(
                 embeds=embeds,
                 files=files,
-                view=build_digest_view(kingdom),
+                view=build_digest_view(kingdom, guild_id),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.NotFound:

@@ -247,7 +247,8 @@ async def test_nothing_of_another_server_is_in_anything_a_servers_people_read(db
     paths = [
         "/overview", "/players", "/players?limit=200&sort=name", "/players?q=b", "/players?q=keep", "/players?kingdom=795",
         "/players/a1", "/codes", "/codes/WINTER", "/redemptions", "/redemptions?limit=200", "/redemptions?player=b1",
-        "/redemptions?error=40014", "/search?q=b1", "/search?q=keep", "/search?q=bruno", f"/search?q={B}",
+        "/redemptions?error=40014", "/redemptions?mine=true", "/redemptions?code=win", "/redemptions?result=already",
+        "/players?sort=castle", "/search?q=b1", "/search?q=keep", "/search?q=bruno", f"/search?q={B}",
         "/search?q=arno", "/search?q=beta",
     ]
     async with browser(db, who) as client:
@@ -275,8 +276,10 @@ async def test_a_servers_lists_and_counts_cover_its_own_accounts(db):
         # Arno has one account here and three in all (one in B, one of no server).
         "myPlayers": 1, "myOwned": 3, "limitUsed": 3,
         "codes": 1, "codesActive": 1, "codesPending": 0,
-        "redemptions30d": 2, "redemptionsOk30d": 1,
+        "redemptions30d": 2, "redemptionsOk30d": 1, "redemptionsAlready30d": 0,
     }
+    # Which settings are missing is for the server's managers.
+    assert overview["setup"] is None
     assert [(day["ok"], day["failed"]) for day in overview["redemptionsByDay"]] == [(1, 1)]
 
     (code,) = await get(db, ARNO, f"/servers/{A}/codes")

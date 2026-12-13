@@ -14,8 +14,8 @@ from collections.abc import Sequence
 import discord
 
 from handlers.gift_panel import AddPlayerModal, GiftPanelView, build_panel_embed
+from handlers.i18n import locale_of, is_ukrainian, plural_uk, tr, tr_count
 from handlers.permissions import interaction_guild_id, send_denied
-from handlers.setup_prompts import is_announcement_target
 from handlers.ui import EmbedColors, OwnedView
 from services.gift_redemption_service import (
     ALREADY_REDEEMED_ERROR_CODES,
@@ -31,12 +31,15 @@ from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
 from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from handlers.gift_common import (
     ACCOUNT_ERROR_HINTS,
+    ACCOUNT_ERROR_HINTS_UK,
     AUTO_REDEEM_PENDING,
+    AUTO_REDEEM_REJECTED,
     CODE_VALID_ERROR_CODES,
     EMBED_FIELD_LIMIT,
     GIFT_CODE_PATTERN,
     JOB_PROBE,
     REDEEM_HOW_TO,
+    REDEEM_HOW_TO_UK,
 )
 
 if TYPE_CHECKING:
@@ -73,17 +76,24 @@ class CodeRerun:
 
 
 class MyAccountsView(OwnedView):
-    """A member's own accounts in one private message: add one, pause or resume it, remove it."""
+    """A member's own accounts in one private message: add one, switch its codes off or on, remove it.
+
+    ``locale`` is the member's Discord language (``handlers.i18n``).
+    """
 
     # Discord allows 25 options in a menu.
     MENU_LIMIT = 25
     PANEL_TIMEOUT_SECONDS = 600.0
 
-    def __init__(self, handler: "GiftCodeHandler", author_id: int, entries: Sequence[Any]):
+    def __init__(self, handler: "GiftCodeHandler", author_id: int, entries: Sequence[Any], locale=None):
         super().__init__(author_id, timeout=self.PANEL_TIMEOUT_SECONDS)
         self.handler = handler
         self.entries = list(entries)
+        self.locale = locale
         self.selected_id: str | None = None
+        self.account_select.placeholder = tr(locale, "Choose an account", "Виберіть акаунт")
+        self.add_button.label = tr(locale, "Add my ID", "Додати свій ID")
+        self.remove_button.label = tr(locale, "Remove", "Вилучити")
         self.refresh()
 
     @property
@@ -103,9 +113,12 @@ class MyAccountsView(OwnedView):
         if len(shown) > 1:
             self.account_select.options = [
                 discord.SelectOption(
-                    label=f"{entry.player_name or 'Unnamed player'} · {entry.player_id}"[:100],
+                    label=f"{entry.player_name or tr(self.locale, 'Unnamed player', 'Гравець без імені')} · {entry.player_id}"[:100],
                     value=str(entry.player_id),
-                    description="Receiving codes" if entry.enabled else "Paused",
+                    description=(
+                        tr(self.locale, "Codes on", "Коди увімк.") if entry.enabled
+                        else tr(self.locale, "Codes off", "Коди вимк.")
+                    ),
                     default=str(entry.player_id) == self.selected_id,
                 )
                 for entry in shown
@@ -114,12 +127,15 @@ class MyAccountsView(OwnedView):
         entry = self.selected
         self.toggle_button.disabled = self.remove_button.disabled = entry is None
         paused = entry is not None and not entry.enabled
-        self.toggle_button.label = "Resume" if paused else "Pause"
+        self.toggle_button.label = (
+            tr(self.locale, "Switch codes on", "Увімкнути коди") if paused
+            else tr(self.locale, "Switch codes off", "Вимкнути коди")
+        )
         self.toggle_button.style = discord.ButtonStyle.success if paused else discord.ButtonStyle.secondary
 
     async def build_embed(self) -> discord.Embed:
         return await self.handler._build_my_accounts_embed(
-            self.entries, selected_id=self.selected_id if len(self.shown) > 1 else None
+            self.entries, selected_id=self.selected_id if len(self.shown) > 1 else None, locale=self.locale
         )
 
     async def reload(self) -> None:
@@ -140,11 +156,11 @@ class MyAccountsView(OwnedView):
         await interaction.response.defer()
         await interaction.edit_original_response(embed=await self.build_embed(), view=self)
 
-    @discord.ui.button(label="Add account", style=discord.ButtonStyle.success, row=1)
+    @discord.ui.button(label="Add my ID", style=discord.ButtonStyle.success, row=1)
     async def add_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(AddPlayerModal(self.handler, after=self.reload))
+        await interaction.response.send_modal(AddPlayerModal(self.handler, after=self.reload, locale=interaction))
 
-    @discord.ui.button(label="Pause", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="Switch codes off", style=discord.ButtonStyle.secondary, row=1)
     async def toggle_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.handler._toggle_own_account(interaction, self)
 
@@ -152,7 +168,9 @@ class MyAccountsView(OwnedView):
     async def remove_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         entry = self.selected
         if entry is None:
-            await interaction.response.send_message("Choose an account first.", ephemeral=True)
+            await interaction.response.send_message(
+                tr(interaction, "Choose an account first.", "Спершу виберіть акаунт."), ephemeral=True
+            )
             return
         await self.handler._request_remove(interaction, entry, on_removed=self.reload)
 
@@ -184,11 +202,19 @@ class GiftMembersMixin:
 
             if not response.get("success"):
                 embed = self._build_status_embed(
-                    title="❌ Could Not Fetch Gift Codes",
-                    description="The gift code list is unavailable right now. Try again in a few minutes.",
+                    title=tr(interaction, "❌ Could not fetch the gift codes", "❌ Не вдалося отримати подарункові коди"),
+                    description=tr(
+                        interaction,
+                        "The gift code list is unavailable right now. Try again in a few minutes.",
+                        "Список подарункових кодів зараз недоступний. Спробуйте за кілька хвилин.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
-                embed.add_field(name="Details", value=str(response.get("message", "Unknown error"))[:1024], inline=False)
+                embed.add_field(
+                    name=tr(interaction, "Details", "Подробиці"),
+                    value=str(response.get("message", "Unknown error"))[:1024],
+                    inline=False,
+                )
                 await interaction.followup.send(embed=embed, ephemeral=True)
                 return
 
@@ -198,8 +224,12 @@ class GiftMembersMixin:
             if not codes:
                 await interaction.followup.send(
                     embed=self._build_status_embed(
-                        title="📋 No Active Gift Codes",
-                        description="No currently active gift codes were found.",
+                        title=tr(interaction, "📋 No active gift codes", "📋 Немає активних подарункових кодів"),
+                        description=tr(
+                            interaction,
+                            "No gift code works right now.",
+                            "Зараз не діє жоден подарунковий код.",
+                        ),
                         color=EmbedColors.INFO,
                     ),
                     ephemeral=True,
@@ -210,7 +240,7 @@ class GiftMembersMixin:
             await interaction.followup.send(
                 # Plain inline-code lines are easy to copy on mobile.
                 content="\n".join(f"`{str(code['code']).replace('`', '')[:100]}`" for code in shown),
-                embed=self._build_active_codes_embed(shown, total=len(codes)),
+                embed=self._build_active_codes_embed(shown, total=len(codes), locale=interaction),
                 ephemeral=True,
             )
 
@@ -218,33 +248,43 @@ class GiftMembersMixin:
             logger.error(f"Error listing gift codes: {e}", exc_info=True)
             await interaction.followup.send(
                 embed=self._build_status_embed(
-                    title="❌ Unexpected Error",
-                    description="Could not show the gift codes. Try again in a minute.",
+                    title=tr(interaction, "❌ Something went wrong", "❌ Щось пішло не так"),
+                    description=tr(
+                        interaction,
+                        "Could not show the gift codes. Try again in a minute.",
+                        "Не вдалося показати подарункові коди. Спробуйте ще раз за хвилину.",
+                    ),
                     color=EmbedColors.ERROR,
                 ),
                 ephemeral=True,
             )
 
     @staticmethod
-    def _build_active_codes_embed(codes: Sequence[dict], *, total: int) -> discord.Embed:
+    def _build_active_codes_embed(codes: Sequence[dict], *, total: int, locale=None) -> discord.Embed:
         embed = discord.Embed(
-            title="🎁 Active Gift Codes",
+            title=tr(locale, "🎁 Active gift codes", "🎁 Активні подарункові коди"),
             color=EmbedColors.INFO,
-            description=(
-                "Accounts on the gift-code list get these automatically; nothing to do.\n" + REDEEM_HOW_TO
+            description=tr(
+                locale,
+                "Accounts on the gift-code list get these automatically; nothing to do.\n" + REDEEM_HOW_TO,
+                "Акаунти зі списку подарункових кодів отримують їх самі, нічого робити не треба.\n"
+                + REDEEM_HOW_TO_UK,
             ),
         )
         for code in codes:
-            expiry = "Expiration unavailable"
+            expiry = tr(locale, "Expiry not stated", "Термін дії не вказано")
             if code.get("expiresAt"):
                 try:
                     dt = datetime.fromisoformat(code["expiresAt"].replace("Z", "+00:00"))
-                    expiry = f"Expires <t:{int(dt.timestamp())}:R>"
+                    stamp = f"<t:{int(dt.timestamp())}:R>"
+                    expiry = tr(locale, f"Expires {stamp}", f"Діє до {stamp}")
                 except (ValueError, TypeError, AttributeError):
                     pass
             embed.add_field(name=str(code["code"])[:256], value=expiry, inline=False)
         if total > len(codes):
-            embed.set_footer(text=f"Showing {len(codes)} of {total} codes")
+            embed.set_footer(
+                text=tr(locale, f"Showing {len(codes)} of {total} codes", f"Показано {len(codes)} з {total} кодів")
+            )
         return embed
 
     # ------------------------------------------------------------------ panel
@@ -253,63 +293,30 @@ class GiftMembersMixin:
         """Buttons bypass the command tree's ban check, so panels repeat it; True when rejected."""
         if not self._access.is_banned(interaction.user.id):
             return False
-        await send_denied(interaction, "You can't use this bot.")
+        await send_denied(interaction, tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом."))
         return True
 
     async def _handle_gift(self, interaction: discord.Interaction) -> None:
         """``/gift``: the gift-code panel, shown privately to whoever asked."""
-        if interaction_guild_id(interaction) is None:
-            await send_denied(interaction, "Use /gift in a server.")
+        guild_id = interaction_guild_id(interaction)
+        if guild_id is None:
+            await send_denied(interaction, tr(interaction, "Use /gift in a server.", "Скористайтеся /gift на сервері."))
             return
+        # Private, so it is in the member's language; the posted panel stays English.
         await interaction.response.send_message(
-            embed=build_panel_embed(self._max_self_registered), view=GiftPanelView(self), ephemeral=True
+            embed=build_panel_embed(self._max_self_registered, interaction),
+            view=GiftPanelView(self, guild_id, locale=interaction),
+            ephemeral=True,
         )
 
     async def post_panel(self, channel: Any) -> None:
-        """Post the permanent panel in ``channel``; raises ``discord.HTTPException`` when it cannot."""
-        await channel.send(embed=build_panel_embed(self._max_self_registered), view=GiftPanelView(self))
+        """Post the permanent panel in ``channel``; raises ``discord.HTTPException`` when it cannot.
 
-    async def _handle_gift_panel(self, interaction: discord.Interaction) -> None:
-        """Post the permanent panel; an unset gift-code channel becomes this channel."""
-        if not await self._access.require_manager(interaction, action="post the gift-code panel"):
-            return
-        guild_id = interaction_guild_id(interaction)
-        channel = getattr(interaction, "channel", None)
-        if guild_id is None or channel is None or not hasattr(channel, "send"):
-            await send_denied(interaction, "Use /giftadmin panel in a server text channel.")
-            return
-        await interaction.response.defer(thinking=True, ephemeral=True)
-        try:
-            await self.post_panel(channel)
-        except discord.HTTPException:
-            logger.info("Could not post the gift-code panel in channel %s", getattr(channel, "id", None), exc_info=True)
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title="❌ Could Not Post the Panel",
-                    description="I need **View Channel**, **Send Messages** and **Embed Links** in this channel.",
-                    color=EmbedColors.ERROR,
-                ),
-                ephemeral=True,
-            )
-            return
-        note = "The panel is posted. Pin it so members can always find it."
-        service = self._guild_configuration_service
-        try:
-            if service is not None and hasattr(service, "update_for_guild"):
-                settings = await service.get_settings(guild_id)
-                # A thread archives and would silently lose announcements: text channels only.
-                if not getattr(settings, "gift_code_channel_id", None) and is_announcement_target(channel):
-                    await service.update_for_guild(guild_id, gift_code_channel_id=int(channel.id))
-                    note += (
-                        f"\nGift-code announcements will be posted in <#{channel.id}> as well "
-                        "(no channel was set). Change it in `/settings`."
-                    )
-        except Exception:
-            logger.warning("Could not set the gift-code channel of guild %s from /giftadmin panel", guild_id, exc_info=True)
-        await interaction.followup.send(
-            embed=self._build_status_embed(title="✅ Gift-Code Panel Posted", description=note, color=EmbedColors.SUCCESS),
-            ephemeral=True,
-        )
+        The one way to post it is **Post the gift-code panel** in ``/settings``, which
+        posts it in the server's gift-code channel.
+        """
+        guild_id = getattr(getattr(channel, "guild", None), "id", None)
+        await channel.send(embed=build_panel_embed(self._max_self_registered), view=GiftPanelView(self, guild_id))
 
     # ------------------------------------------------------------ my accounts
 
@@ -318,14 +325,14 @@ class GiftMembersMixin:
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
             entries = await self._player_registry_service.list_owned_entries(interaction.user.id)
-            view = MyAccountsView(self, interaction.user.id, entries)
+            view = MyAccountsView(self, interaction.user.id, entries, locale=locale_of(interaction))
             embed = await view.build_embed()
         except Exception:
             logger.exception("Could not show the accounts of user %s", interaction.user.id)
             await interaction.followup.send(
                 embed=self._build_status_embed(
-                    title="❌ Could Not Load Your Accounts",
-                    description="Try again in a minute.",
+                    title=tr(interaction, "❌ Could not load your accounts", "❌ Не вдалося завантажити ваші акаунти"),
+                    description=tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                     color=EmbedColors.ERROR,
                 ),
                 ephemeral=True,
@@ -334,15 +341,19 @@ class GiftMembersMixin:
         view.message = await interaction.followup.send(embed=embed, view=view, ephemeral=True, wait=True)
 
     async def _build_my_accounts_embed(
-        self, entries: Sequence[Any], *, selected_id: str | None = None
+        self, entries: Sequence[Any], *, selected_id: str | None = None, locale=None
     ) -> discord.Embed:
         """The accounts with the result of the latest codes; ``selected_id`` marks the chosen one."""
+        title = tr(locale, "🎁 My accounts", "🎁 Мої акаунти")
         if not entries:
             return self._build_status_embed(
-                title="🎁 My Accounts",
-                description=(
-                    "You have not added an account yet. Press **Add account** and enter your Governor ID: "
-                    "new codes are then redeemed for you automatically, starting with the ones active now."
+                title=title,
+                description=tr(
+                    locale,
+                    "You have not added an account yet. Press **Add my ID** and enter your Governor ID: "
+                    "new codes are then redeemed for you automatically, starting with the ones active now.",
+                    "Ви ще не додали жодного акаунта. Натисніть **Додати свій ID** і введіть ID правителя: "
+                    "нові коди активуватимуться для вас самі, починаючи з тих, що діють зараз.",
                 ),
                 color=EmbedColors.INFO,
             )
@@ -354,41 +365,62 @@ class GiftMembersMixin:
         outcomes: dict[tuple[str, str], tuple[int, str]] = {}
         for row in rows:
             if row.success:
-                outcome = (3, "✅ redeemed")
+                outcome = (3, tr(locale, "✅ redeemed", "✅ активовано"))
             elif row.error_code in ALREADY_REDEEMED_ERROR_CODES:
-                outcome = (2, "☑️ already claimed")
+                # The account had it already: done, not a failure (the site says the same).
+                outcome = (2, tr(locale, "☑️ already had it", "☑️ вже мав"))
             else:
-                hint = ACCOUNT_ERROR_HINTS.get(str(row.error_code or ""), "not redeemed")
+                hints = ACCOUNT_ERROR_HINTS_UK if is_ukrainian(locale) else ACCOUNT_ERROR_HINTS
+                hint = hints.get(str(row.error_code or ""), tr(locale, "not redeemed", "не активовано"))
                 outcome = (1, f"❌ {hint}")
             key = (str(row.gift_code), str(row.player_id))
             if key not in outcomes or outcome[0] >= outcomes[key][0]:
                 outcomes[key] = outcome
+        count = tr_count(locale, len(entries), ("account", "accounts"), ("акаунт", "акаунти", "акаунтів"))
         embed = discord.Embed(
-            title="🎁 My Accounts",
-            description=f"You have {len(entries)} account(s) on the gift-code list.",
+            title=title,
+            description=tr(
+                locale,
+                f"You have {count} on the gift-code list.",
+                f"У списку подарункових кодів у вас {count}.",
+            ),
             color=EmbedColors.INFO,
         )
+        no_result = tr(locale, "— no result yet", "— результату ще немає")
         for entry in shown:
             active = bool(entry.enabled)
             details = [f"`{entry.player_id}`"]
             if entry.kingdom:
-                details.append(f"Kingdom {discord.utils.escape_markdown(str(entry.kingdom))[:20]}")
-            details.append("✅ receiving codes" if active else "⏸️ paused")
+                kingdom = discord.utils.escape_markdown(str(entry.kingdom))[:20]
+                details.append(tr(locale, f"Kingdom {kingdom}", f"Королівство {kingdom}"))
+            details.append(
+                tr(locale, "✅ codes on", "✅ коди увімк.") if active else tr(locale, "⏸️ codes off", "⏸️ коди вимк.")
+            )
             lines = [" · ".join(details)]
             lines.extend(
-                f"`{code[:40]}` {outcomes.get((code, str(entry.player_id)), (0, '— no result yet'))[1]}"
+                f"`{code[:40]}` {outcomes.get((code, str(entry.player_id)), (0, no_result))[1]}"
                 for code in codes
             )
             marker = "▸ " if selected_id is not None and str(entry.player_id) == selected_id else ""
+            name = entry.player_name or tr(locale, "Unnamed player", "Гравець без імені")
             embed.add_field(
-                name=(marker + discord.utils.escape_markdown(str(entry.player_name or "Unnamed player")))[:256],
+                name=(marker + discord.utils.escape_markdown(str(name)))[:256],
                 value="\n".join(lines)[:EMBED_FIELD_LIMIT],
                 inline=False,
             )
-        footer = "Paused account? Check the Governor ID in game, then press Resume."
+        footer = tr(
+            locale,
+            "Codes off? Check the Governor ID in game, then press Switch codes on.",
+            "Коди вимкнено? Перевірте ID правителя в грі, тоді натисніть «Увімкнути коди».",
+        )
         if len(entries) > len(shown):
+            # Members see the rest of their accounts on the site; the roster is the managers'.
             footer = (
-                f"Showing {len(shown)} of {len(entries)} accounts; managers find the rest in /giftadmin roster. "
+                tr(
+                    locale,
+                    f"Showing {len(shown)} of {len(entries)} accounts; all of them are under My accounts on the web site. ",
+                    f"Показано {len(shown)} з {len(entries)}; усі акаунти є в розділі «Мої акаунти» на сайті. ",
+                )
                 + footer
             )
         embed.set_footer(text=footer)
@@ -398,16 +430,25 @@ class GiftMembersMixin:
         """Pause or resume the account chosen in "My accounts"."""
         entry = view.selected
         if entry is None:
-            await interaction.response.send_message("Choose an account first.", ephemeral=True)
+            await interaction.response.send_message(
+                tr(interaction, "Choose an account first.", "Спершу виберіть акаунт."), ephemeral=True
+            )
             return
         if not await self._may_manage_entry(interaction, entry):
-            await send_denied(interaction, self.TOGGLE_DENIED)
+            await send_denied(interaction, self._toggle_denied(interaction))
             return
         # Acknowledge before the database write (Discord's 3-second deadline).
         await interaction.response.defer()
         if await self._player_registry_service.get_entry(entry.player_id) is None:
             await view.reload()
-            await interaction.followup.send("This account is no longer on the gift-code list.", ephemeral=True)
+            await interaction.followup.send(
+                tr(
+                    interaction,
+                    "This account is no longer on the gift-code list.",
+                    "Цього акаунта вже немає в списку подарункових кодів.",
+                ),
+                ephemeral=True,
+            )
             return
         new_state = not entry.enabled
         await self._player_registry_service.set_players_enabled([entry.player_id], new_state)
@@ -420,8 +461,8 @@ class GiftMembersMixin:
 
     # ------------------------------------------------------------ enter a code
 
-    def _claim_submit_slot(self, user_id: int, guild_id: int | None = None) -> str | None:
-        """Rate-limit code submissions; returns a refusal text or None when allowed.
+    def _claim_submit_slot(self, user_id: int, guild_id: int | None = None, locale=None) -> str | None:
+        """Rate-limit code submissions; returns a refusal text (in ``locale``) or None when allowed.
 
         Besides the short cooldown there are hourly budgets per member, per server and
         overall, so one person (or one server) cannot use up everybody's submissions.
@@ -429,17 +470,34 @@ class GiftMembersMixin:
         now = time.monotonic()
         wait = self.SUBMIT_USER_COOLDOWN_SECONDS - (now - self._submit_cooldowns.get(user_id, float("-inf")))
         if wait > 0:
-            return f"You just submitted a code. Try again in {int(wait) + 1} seconds."
+            seconds = int(wait) + 1
+            return tr(
+                locale,
+                f"You just submitted a code. Try again in {seconds} s.",
+                f"Ви щойно надіслали код. Спробуйте ще раз за {seconds} с.",
+            )
         self._submit_times = [entry for entry in self._submit_times if now - entry[0] < 3600]
         if sum(1 for _, user, _ in self._submit_times if user == user_id) >= self.SUBMIT_USER_MAX_PER_HOUR:
-            return "You have submitted several codes in the last hour. Try again later."
+            return tr(
+                locale,
+                "You have submitted several codes in the last hour. Try again later.",
+                "За останню годину ви надіслали кілька кодів. Спробуйте пізніше.",
+            )
         if (
             guild_id is not None
             and sum(1 for _, _, guild in self._submit_times if guild == guild_id) >= self.SUBMIT_GUILD_MAX_PER_HOUR
         ):
-            return "This server submitted many codes in the last hour. Try again later."
+            return tr(
+                locale,
+                "This server submitted many codes in the last hour. Try again later.",
+                "Цей сервер надіслав багато кодів за останню годину. Спробуйте пізніше.",
+            )
         if len(self._submit_times) >= self.SUBMIT_MAX_PER_HOUR:
-            return "Too many codes were submitted in the last hour. Try again later."
+            return tr(
+                locale,
+                "Too many codes were submitted in the last hour. Try again later.",
+                "За останню годину надіслано забагато кодів. Спробуйте пізніше.",
+            )
         self._submit_cooldowns[user_id] = now
         self._submit_times.append((now, user_id, guild_id))
         if len(self._submit_cooldowns) > 1000:
@@ -449,18 +507,29 @@ class GiftMembersMixin:
             }
         return None
 
-    def _job_busy_embed(self, job: RedemptionJob) -> discord.Embed:
-        return self._busy_embed(job.gift_code, auto=job.kind == JOB_AUTO)
+    def _job_busy_embed(self, job: RedemptionJob, locale=None) -> discord.Embed:
+        return self._busy_embed(job.gift_code, auto=job.kind == JOB_AUTO, locale=locale)
 
-    def _busy_embed(self, gift_code: str, *, auto: bool) -> discord.Embed:
+    def _busy_embed(self, gift_code: str, *, auto: bool, locale=None) -> discord.Embed:
         if auto:
-            description = (
+            description = tr(
+                locale,
                 f"`{gift_code}` is being redeemed for every account on the list right now. "
-                "The summary is posted in the gift-code channel when it finishes."
+                "The summary is posted in the gift-code channel when it finishes.",
+                f"`{gift_code}` саме зараз активується для всіх акаунтів зі списку. "
+                "Коли закінчиться, підсумок з'явиться в каналі подарункових кодів.",
             )
         else:
-            description = f"Somebody else is checking `{gift_code}` right now. Try again in a moment."
-        return self._build_status_embed(title="⏳ Already in Progress", description=description, color=EmbedColors.WARNING)
+            description = tr(
+                locale,
+                f"Somebody else is checking `{gift_code}` right now. Try again in a moment.",
+                f"Хтось інший саме перевіряє `{gift_code}`. Спробуйте ще раз за мить.",
+            )
+        return self._build_status_embed(
+            title=tr(locale, "⏳ Already in progress", "⏳ Уже виконується"),
+            description=description,
+            color=EmbedColors.WARNING,
+        )
 
     async def _gift_channel_id(self, guild_id: int) -> int | None:
         """The server's gift-code channel, or None when none is set (or it cannot be read)."""
@@ -475,14 +544,17 @@ class GiftMembersMixin:
         channel_id = getattr(settings, "gift_code_channel_id", None)
         return int(channel_id) if channel_id else None
 
-    async def _summary_place(self, guild_id: int) -> str:
+    async def _summary_place(self, guild_id: int, locale=None) -> str:
         """Where a member of this server sees the summary of a run, as a sentence."""
         channel_id = await self._gift_channel_id(guild_id)
         if channel_id:
-            return f"The summary is posted in <#{channel_id}>."
-        return (
+            return tr(locale, f"The summary is posted in <#{channel_id}>.", f"Підсумок буде в <#{channel_id}>.")
+        return tr(
+            locale,
             "This server has no gift-code channel, so no summary is posted here; a server manager can "
-            "pick one in `/settings`. Your own result is under **My accounts**."
+            "pick one in `/settings`. Your own result is under **My accounts**.",
+            "На цьому сервері немає каналу подарункових кодів, тож підсумку тут не буде; менеджер сервера "
+            "може вибрати канал у `/settings`. Ваш власний результат — у розділі **Мої акаунти**.",
         )
 
     async def _handle_enter_code(self, interaction: discord.Interaction, raw_code: str) -> None:
@@ -494,11 +566,12 @@ class GiftMembersMixin:
         """
         guild_id = interaction_guild_id(interaction)
         if guild_id is None:
-            await send_denied(interaction, "Use this in a server.")
+            await send_denied(interaction, tr(interaction, "Use this in a server.", "Скористайтеся цим на сервері."))
             return
         await interaction.response.defer(thinking=True, ephemeral=True)
 
         async def reply(title: str, description: str, color: discord.Color) -> None:
+            # Titles and descriptions come in the member's language (``tr(interaction, ...)``).
             await interaction.followup.send(
                 embed=self._build_status_embed(title=title, description=description, color=color), ephemeral=True
             )
@@ -506,13 +579,17 @@ class GiftMembersMixin:
         gift_code = (raw_code or "").strip()
         if not GIFT_CODE_PATTERN.fullmatch(gift_code):
             await reply(
-                "❌ That Does Not Look Like a Gift Code",
-                "Enter the code exactly as published: up to 64 characters, no spaces.",
+                tr(interaction, "❌ That does not look like a gift code", "❌ Це не схоже на подарунковий код"),
+                tr(
+                    interaction,
+                    "Enter the code exactly as published: up to 64 characters, no spaces.",
+                    "Введіть код точно так, як його опублікували: до 64 символів, без пробілів.",
+                ),
                 EmbedColors.ERROR,
             )
             return
         if self._closing:
-            await reply("⏳ Restarting", "The bot is restarting. Try again in a minute.", EmbedColors.WARNING)
+            await self._reply_restarting(interaction, reply)
             return
         try:
             is_manager = await self._access.can_manage(interaction)
@@ -520,16 +597,16 @@ class GiftMembersMixin:
             # the worker, it answers that itself (``check_new_code``, ``request_rerun``).
             running = self._jobs.get(gift_code) if self._remote_runs is None else None
             if running is not None:
-                await interaction.followup.send(embed=self._job_busy_embed(running), ephemeral=True)
+                await interaction.followup.send(embed=self._job_busy_embed(running, interaction), ephemeral=True)
                 return
             known = await self._gift_code_service.get_gift_code(gift_code)
             if known is not None:
                 await self._handle_known_code(interaction, known, guild_id, is_manager, reply)
                 return
             if not is_manager:
-                refusal = self._claim_submit_slot(interaction.user.id, guild_id)
+                refusal = self._claim_submit_slot(interaction.user.id, guild_id, interaction)
                 if refusal is not None:
-                    await reply("⏳ Slow Down", refusal, EmbedColors.WARNING)
+                    await reply(tr(interaction, "⏳ Slow down", "⏳ Не так швидко"), refusal, EmbedColors.WARNING)
                     return
 
             await self._tracking_service.track_user(
@@ -551,7 +628,19 @@ class GiftMembersMixin:
             await self._reply_to_check(interaction, reply, check, gift_code, guild_id)
         except Exception:
             logger.exception("Could not process the entered gift code '%s'", gift_code)
-            await reply("❌ Could Not Check the Code", "Something went wrong. Try again in a minute.", EmbedColors.ERROR)
+            await reply(
+                tr(interaction, "❌ Could not check the code", "❌ Не вдалося перевірити код"),
+                tr(interaction, "Something went wrong. Try again in a minute.", "Щось пішло не так. Спробуйте ще раз за хвилину."),
+                EmbedColors.ERROR,
+            )
+
+    @staticmethod
+    async def _reply_restarting(interaction: discord.Interaction, reply) -> None:
+        await reply(
+            tr(interaction, "⏳ Restarting", "⏳ Перезапуск"),
+            tr(interaction, "The bot is restarting. Try again in a minute.", "Бот перезапускається. Спробуйте ще раз за хвилину."),
+            EmbedColors.WARNING,
+        )
 
     async def _reply_to_check(
         self, interaction: discord.Interaction, reply, check: dict[str, Any], gift_code: str, guild_id: int
@@ -559,51 +648,91 @@ class GiftMembersMixin:
         """Tell the member what the check of their code found (``check_new_code``)."""
         safe_code = gift_code.replace("`", "")
         status = check.get("status")
+        # The gift-code server's own reason, as it gave it (English).
         message = discord.utils.escape_markdown(str(check.get("message") or "The code was rejected."))[:300]
+        not_checked = tr(interaction, "⚠️ Could not check the code", "⚠️ Не вдалося перевірити код")
+        accounts = ("account", "accounts"), ("акаунт", "акаунти", "акаунтів")
         if status == CHECK_BUSY:
-            await interaction.followup.send(embed=self._busy_embed(gift_code, auto=bool(check.get("auto"))), ephemeral=True)
+            await interaction.followup.send(
+                embed=self._busy_embed(gift_code, auto=bool(check.get("auto")), locale=interaction), ephemeral=True
+            )
         elif status == CHECK_RESTARTING:
-            await reply("⏳ Restarting", "The bot is restarting. Try again in a minute.", EmbedColors.WARNING)
+            await self._reply_restarting(interaction, reply)
         elif status == CHECK_NOBODY:
             await reply(
-                "ℹ️ Nobody to Redeem For",
-                "No account is on the gift-code list yet. Press **Add my ID** in `/gift` first.",
+                tr(interaction, "ℹ️ Nobody to redeem for", "ℹ️ Немає для кого активувати"),
+                tr(
+                    interaction,
+                    "No account is on the gift-code list yet. Press **Add my ID** in `/gift` first.",
+                    "У списку подарункових кодів ще немає жодного акаунта. Спершу натисніть **Додати свій ID** у `/gift`.",
+                ),
                 EmbedColors.INFO,
             )
         elif status == CHECK_REJECTED:
-            await reply("❌ The Code Does Not Work", f"`{safe_code}`: {message}", EmbedColors.ERROR)
+            await reply(
+                tr(interaction, "❌ The code does not work", "❌ Код не діє"), f"`{safe_code}`: {message}", EmbedColors.ERROR
+            )
         elif status == CHECK_UNREACHABLE:
             await reply(
-                "⚠️ Could Not Check the Code",
-                "The gift-code server is not answering right now. Try again in a few minutes.",
+                not_checked,
+                tr(
+                    interaction,
+                    "The gift-code server is not answering right now. Try again in a few minutes.",
+                    "Сервер подарункових кодів зараз не відповідає. Спробуйте за кілька хвилин.",
+                ),
                 EmbedColors.WARNING,
             )
         elif status == CHECK_UNCONFIRMED:
             await reply(
-                "⚠️ Could Not Check the Code",
-                f"The test accounts could not use `{safe_code}` ({message}), so the code is not confirmed "
-                "and was not queued. Check the spelling and try again.",
+                not_checked,
+                tr(
+                    interaction,
+                    f"The test accounts could not use `{safe_code}` ({message}), so the code is not confirmed "
+                    "and was not queued. Check the spelling and try again.",
+                    f"Тестові акаунти не змогли використати `{safe_code}` ({message}), тож код не підтверджено "
+                    "і в чергу не додано. Перевірте написання й спробуйте ще раз.",
+                ),
                 EmbedColors.WARNING,
             )
         elif status == CHECK_ACCEPTED:
-            own_note = " Your account already received it." if check.get("ownReceived") else ""
+            own_note = (
+                tr(interaction, " Your account already received it.", " Ваш акаунт уже його отримав.")
+                if check.get("ownReceived") else ""
+            )
             # A server is told about its own accounts only; the list as a whole is the operators'.
             if self._access.is_super_admin(interaction.user.id):
-                reach = f"for {int(check.get('targets') or 0)} account(s)"
+                targets = int(check.get("targets") or 0)
+                reach = tr(
+                    interaction,
+                    f"for {tr_count(interaction, targets, *accounts)}",
+                    f"для {plural_uk(targets, 'акаунта', 'акаунтів', 'акаунтів')}",
+                )
             else:
-                here = int(check.get("here") or 0)
-                reach = f"for everyone on the gift-code list, {here} account(s) of this server among them"
+                here = tr_count(interaction, int(check.get("here") or 0), *accounts)
+                reach = tr(
+                    interaction,
+                    f"for everyone on the gift-code list, {here} of this server among them",
+                    f"для всіх у списку подарункових кодів, серед них {here} цього сервера",
+                )
             await reply(
-                "✅ Code Accepted — Thank You!",
-                f"`{safe_code}` works.{own_note} It is now being redeemed {reach}. "
-                + await self._summary_place(guild_id),
+                tr(interaction, "✅ Code accepted — thank you!", "✅ Код прийнято — дякуємо!"),
+                tr(
+                    interaction,
+                    f"`{safe_code}` works.{own_note} It is now being redeemed {reach}. ",
+                    f"`{safe_code}` діє.{own_note} Зараз він активується {reach}. ",
+                )
+                + await self._summary_place(guild_id, interaction),
                 EmbedColors.SUCCESS,
             )
         else:
             # The worker did not answer in time: the check may still run, so say nothing of the code.
             await reply(
-                "⚠️ Could Not Check the Code",
-                "The code could not be checked right now. Try again in a few minutes.",
+                not_checked,
+                tr(
+                    interaction,
+                    "The code could not be checked right now. Try again in a few minutes.",
+                    "Зараз не вдалося перевірити код. Спробуйте за кілька хвилин.",
+                ),
                 EmbedColors.WARNING,
             )
 
@@ -694,19 +823,46 @@ class GiftMembersMixin:
         """A code the bot already has: members are told so, a manager runs it again."""
         gift_code = str(code_row.code)
         safe_code = gift_code.replace("`", "")
+        known_title = tr(interaction, "ℹ️ The bot already has this code", "ℹ️ Бот уже має цей код")
+        own_result = tr(
+            interaction,
+            "Your own result is under **My accounts** in `/gift`.",
+            "Ваш власний результат — у розділі **Мої акаунти** в `/gift`.",
+        )
         if getattr(code_row, "auto_redeem_status", None) == AUTO_REDEEM_PENDING:
             await reply(
-                "ℹ️ The Bot Already Has This Code",
-                f"`{safe_code}` is being redeemed for everyone on the list right now. "
-                "Your own result is under **My accounts** in `/gift`.",
+                known_title,
+                tr(
+                    interaction,
+                    f"`{safe_code}` is being redeemed for everyone on the list right now. ",
+                    f"`{safe_code}` саме зараз активується для всіх зі списку. ",
+                )
+                + own_result,
                 EmbedColors.INFO,
+            )
+            return
+        if not is_manager and getattr(code_row, "auto_redeem_status", None) == AUTO_REDEEM_REJECTED:
+            # The game refused it for everyone: "already redeemed" would suggest it worked.
+            await reply(
+                tr(interaction, "⛔ This code no longer works", "⛔ Цей код більше не діє"),
+                tr(
+                    interaction,
+                    f"The game refuses `{safe_code}` for every account: it has expired, run out or is not valid. ",
+                    f"Гра відмовляє в `{safe_code}` для всіх акаунтів: його термін минув, ліміт вичерпано або він недійсний. ",
+                )
+                + own_result,
+                EmbedColors.WARNING,
             )
             return
         if not is_manager:
             await reply(
-                "ℹ️ The Bot Already Has This Code",
-                f"`{safe_code}` is already redeemed for everyone on the list. "
-                "Your own result is under **My accounts** in `/gift`.",
+                known_title,
+                tr(
+                    interaction,
+                    f"`{safe_code}` is already redeemed for everyone on the list. ",
+                    f"`{safe_code}` уже активовано для всіх зі списку. ",
+                )
+                + own_result,
                 EmbedColors.INFO,
             )
             return
@@ -717,41 +873,72 @@ class GiftMembersMixin:
             rerun = await self._remote_runs.rerun(gift_code, guild_id, is_operator=is_operator)
         else:
             rerun = await self.rerun_known_code(code_row, guild_id, is_operator=is_operator)
-        whose = "on the gift-code list" if is_operator else "of this server"
+        whose = (
+            tr(interaction, "on the gift-code list", "у списку подарункових кодів") if is_operator
+            else tr(interaction, "of this server", "цього сервера")
+        )
+        minutes_words = ("minute", "minutes"), ("хвилину", "хвилини", "хвилин")
         if rerun.status in (RERUN_BUSY, RERUN_RUNNING):
-            await interaction.followup.send(embed=self._busy_embed(gift_code, auto=True), ephemeral=True)
+            await interaction.followup.send(embed=self._busy_embed(gift_code, auto=True, locale=interaction), ephemeral=True)
         elif rerun.status == RERUN_NOT_NEEDED and not rerun.total:
             await reply(
-                "ℹ️ No Accounts to Redeem For",
-                f"No enabled account {whose} is waiting for `{safe_code}`. Add Governor IDs with **Add my ID** in `/gift`.",
+                tr(interaction, "ℹ️ No accounts to redeem for", "ℹ️ Немає акаунтів для активації"),
+                tr(
+                    interaction,
+                    f"No account {whose} with codes on is waiting for `{safe_code}`. "
+                    "Add Governor IDs with **Add my ID** in `/gift`.",
+                    f"Жоден акаунт {whose} з увімкненими кодами не чекає на `{safe_code}`. "
+                    "Додайте ID правителя кнопкою **Додати свій ID** у `/gift`.",
+                ),
                 EmbedColors.INFO,
             )
         elif rerun.status == RERUN_NOT_NEEDED:
             await reply(
-                "✅ Everyone Already Has This Code",
-                f"All {rerun.total} enabled account(s) {whose} have `{safe_code}`.",
+                tr(interaction, "✅ Everyone already has this code", "✅ Цей код уже мають усі"),
+                tr(
+                    interaction,
+                    f"All {rerun.total} accounts {whose} with codes on have `{safe_code}`."
+                    if rerun.total != 1 else f"The one account {whose} with codes on has `{safe_code}`.",
+                    f"Усі акаунти {whose} з увімкненими кодами ({rerun.total}) мають `{safe_code}`.",
+                ),
                 EmbedColors.SUCCESS,
             )
         elif rerun.status == RERUN_TOO_SOON:
+            wait = tr_count(interaction, max(1, round(rerun.wait_seconds / 60)), *minutes_words)
             await reply(
-                "⏳ Ran Recently",
-                f"`{safe_code}` was run again less than an hour ago. "
-                f"Try again in about {max(1, round(rerun.wait_seconds / 60))} minute(s).",
+                tr(interaction, "⏳ Ran recently", "⏳ Нещодавно запускали"),
+                tr(
+                    interaction,
+                    f"`{safe_code}` was run again less than an hour ago. Try again in about {wait}.",
+                    f"`{safe_code}` запускали повторно менше години тому. Спробуйте ще раз приблизно за {wait}.",
+                ),
                 EmbedColors.WARNING,
             )
         elif rerun.status in (RERUN_UNAVAILABLE, RERUN_UNKNOWN):
             await reply(
-                "⚠️ Could Not Run the Code Again",
-                "The code could not be queued right now. Try again in a minute.",
+                tr(interaction, "⚠️ Could not run the code again", "⚠️ Не вдалося запустити код ще раз"),
+                tr(
+                    interaction,
+                    "The code could not be queued right now. Try again in a minute.",
+                    "Зараз не вдалося поставити код у чергу. Спробуйте ще раз за хвилину.",
+                ),
                 EmbedColors.WARNING,
             )
         else:
             logger.info("User %s reopened gift code '%s' from guild %s", interaction.user.id, gift_code, guild_id)
-            minutes = max(1, round(rerun.missing * MIN_REQUEST_INTERVAL_SECONDS / 60))
+            minutes = tr_count(
+                interaction, max(1, round(rerun.missing * MIN_REQUEST_INTERVAL_SECONDS / 60)), *minutes_words
+            )
             await reply(
-                "🎁 Running the Code Again",
-                f"`{safe_code}` is being redeemed for the {rerun.missing} of {rerun.total} enabled account(s) "
-                f"{whose} that do not have it yet — about {minutes} minute(s). " + await self._summary_place(guild_id),
+                tr(interaction, "🎁 Running the code again", "🎁 Код запущено ще раз"),
+                tr(
+                    interaction,
+                    f"`{safe_code}` is being redeemed for the {rerun.missing} of {rerun.total} accounts {whose} "
+                    f"with codes on that do not have it yet — about {minutes}. ",
+                    f"`{safe_code}` активується для {rerun.missing} з {rerun.total} акаунтів {whose} з увімкненими "
+                    f"кодами, які його ще не мають, — приблизно {minutes}. ",
+                )
+                + await self._summary_place(guild_id, interaction),
                 EmbedColors.SUCCESS,
             )
 
@@ -871,18 +1058,26 @@ class GiftMembersMixin:
 
     # --------------------------------------------------------------- rosters
 
-    def _build_player_lines(self, players: Sequence[Any]) -> list[str]:
+    def _build_player_lines(self, players: Sequence[Any], locale=None) -> list[str]:
         """Format bounded, labeled roster rows with who added each; missing data stays unavailable."""
         lines = []
+        unknown = tr(locale, "Unavailable", "Невідомо")
         for player in players:
-            status = "Enabled" if player.enabled else "Disabled"
-            name = discord.utils.escape_markdown(str(player.player_name or "Unnamed player")[:80])
-            kingdom = getattr(player, "kingdom", None) or "Unavailable"
+            status = tr(locale, "Codes on", "Коди увімк.") if player.enabled else tr(locale, "Codes off", "Коди вимк.")
+            name = discord.utils.escape_markdown(
+                str(player.player_name or tr(locale, "Unnamed player", "Гравець без імені"))[:80]
+            )
+            kingdom = getattr(player, "kingdom", None) or unknown
             castle = getattr(player, "castle_level", None)
-            castle = "Unavailable" if castle in (None, "") else castle
+            castle = unknown if castle in (None, "") else castle
             owner = getattr(player, "added_by_user_id", None)
-            owner_text = f" · added by <@{owner}>" if owner else ""
+            owner_text = tr(locale, f" · added by <@{owner}>", f" · додав <@{owner}>") if owner else ""
             lines.append(
-                f"**{name}** · `{player.player_id}` · {status}\nKingdom: {kingdom} · Castle: {castle}{owner_text}"
+                f"**{name}** · `{player.player_id}` · {status}\n"
+                + tr(
+                    locale,
+                    f"Kingdom: {kingdom} · Town Center: {castle}{owner_text}",
+                    f"Королівство: {kingdom} · Ратуша: {castle}{owner_text}",
+                )
             )
         return lines

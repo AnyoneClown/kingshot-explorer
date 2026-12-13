@@ -26,11 +26,25 @@ ACCOUNT_ERROR_HINTS = {
     "SPEND_REQUIREMENT_NOT_MET": "spending requirement not met",
     "VIP_REQUIREMENT_NOT_MET": "VIP requirement not met",
 }
+# The same reasons in Ukrainian, for what one member reads privately (``handlers.i18n``).
+ACCOUNT_ERROR_HINTS_UK = {
+    "KINGDOM_MISMATCH": "королівство не збігається",
+    "INVALID_PLAYER_ID": "ID правителя не знайдено",
+    "INVALID_USER_ID": "ID правителя не знайдено",
+    "CASTLE_LEVEL_TOO_LOW": "замалий рівень Ратуші",
+    "SPEND_REQUIREMENT_NOT_MET": "не виконано умову щодо покупок",
+    "VIP_REQUIREMENT_NOT_MET": "не виконано умову VIP",
+}
 AUTO_REDEEM_PENDING = "pending"
+AUTO_REDEEM_REJECTED = "rejected"  # the game refuses the code for everyone
 RERUN_NOTE = "Run again by a server manager for the accounts that did not have this code yet."
 REDEEM_HOW_TO = (
     f"To claim a code yourself, enter your Governor ID and the code at <{GIFT_CODE_SITE}>; "
     "rewards arrive in your in-game mail."
+)
+REDEEM_HOW_TO_UK = (
+    f"Щоб активувати код самостійно, введіть свій ID правителя й код на <{GIFT_CODE_SITE}>; "
+    "нагороди прийдуть на ігрову пошту."
 )
 
 

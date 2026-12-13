@@ -1,9 +1,14 @@
-// Every piece of components/ui.tsx on one page, with made-up data. Development only:
-// App.tsx adds the /kit route under `npm run dev` and the production build leaves this
-// file out. Nothing here talks to the API.
+// Every piece of components/ui.tsx on one page, with made-up data, and beside them the shared
+// look the pages are built from: the tones of a state, the notes in a box, the game status
+// and the event tiles. Side by side, a clash between them (two ambers for one meaning, two
+// edges for one note) shows here before it spreads. Development only: App.tsx adds the /kit
+// route under `npm run dev` and the production build leaves this file out. Nothing here talks
+// to the API.
 import { useState } from "react";
+import { useSearchParams } from "react-router";
 
-import { Empty, Failure, Tag } from "../components/bits";
+import type { GameData } from "../types";
+import { CopyId, Empty, Failure, Mention, Pager, Tag } from "../components/bits";
 import { type Column, Table } from "../components/Table";
 import {
   BulkBar,
@@ -20,7 +25,9 @@ import {
   TextField,
   useToast,
 } from "../components/ui";
+import { EventArt } from "../eventArt";
 import { plural } from "../format";
+import { GameStatus, GameUnavailable } from "../game";
 import { t } from "../i18n";
 
 const SERVERS: ServerChoice[] = [
@@ -49,6 +56,10 @@ const ROWS: Row[] = [
   { id: "2004", name: "Borealis", kingdom: "902", on: true },
 ];
 
+const codesTag = (row: Row) => (row.on ? <Tag tone="good">{t("Codes on", "Коди увімк.")}</Tag> : <Tag tone="quiet">{t("Codes off", "Коди вимк.")}</Tag>);
+
+// The name first (it stays on a phone and is the row's link), then what matters on a phone;
+// the kingdom is for a wide screen only and moves under the name on a phone.
 const COLUMNS: Column<Row>[] = [
   {
     key: "name",
@@ -57,12 +68,19 @@ const COLUMNS: Column<Row>[] = [
       <>
         <span className="primary">{row.name}</span>
         <span className="sub">ID {row.id}</span>
+        <span className="sub narrow-only">{t(`Kingdom ${row.kingdom}`, `Королівство ${row.kingdom}`)}</span>
       </>
     ),
   },
-  { key: "kingdom", header: t("Kingdom", "Королівство"), render: (row) => row.kingdom },
-  { key: "on", header: t("Codes", "Коди"), render: (row) => (row.on ? <Tag tone="good">{t("On", "Отримує")}</Tag> : <Tag tone="quiet">{t("Off", "Вимкнено")}</Tag>) },
+  { key: "on", header: t("Codes", "Коди"), render: codesTag },
+  { key: "kingdom", header: t("Kingdom", "Королівство"), narrow: "hide", sort: (row) => row.kingdom, render: (row) => row.kingdom },
 ];
+
+const HOUR = 3600 * 1000;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+const GAME_OLD: GameData<unknown> = { kingdom: 830, timeZone: "Europe/Kyiv", data: {}, fetchedAt: ago(5 * HOUR), refreshing: false, error: "busy" };
+const GAME_FRESH: GameData<unknown> = { ...GAME_OLD, fetchedAt: ago(0.2 * HOUR), error: null };
+const GAME_NONE: GameData<unknown> = { ...GAME_OLD, data: null, fetchedAt: null, error: "queue_down" };
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -78,12 +96,14 @@ export default function KitPage() {
   const [removing, setRemoving] = useState(false);
   const [asking, setAsking] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set(["2002"]));
+  const [params] = useSearchParams();
+  const [offset, setOffset] = useState(0);
 
   return (
     <main className="page">
       <div className="page-head">
         <div>
-          <h1>{t("Pieces for changing things", "Елементи для змін")}</h1>
+          <h1>{t("The site's pieces", "Елементи сайту")}</h1>
           <p>{t("Shown only in development. Nothing here saves anything.", "Видно лише під час розробки. Тут нічого не зберігається.")}</p>
         </div>
       </div>
@@ -120,16 +140,18 @@ export default function KitPage() {
 
       <div className="columns">
         <section className="section panel">
-          <h2>{t("Form controls", "Поля форми")}</h2>
-          <div className="form" style={{ marginTop: 14 }}>
+          <div className="section-head">
+            <h2>{t("Form controls", "Поля форми")}</h2>
+          </div>
+          <div className="form">
             <TextField
-              label={t("Player ID", "ID гравця")}
+              label={t("Governor ID", "ID правителя")}
               hint={t("The number under the name in the game's profile.", "Число під іменем у профілі гри.")}
               inputMode="numeric"
               value={name}
               onChange={(event) => setName(event.target.value)}
             />
-            <TextField label={t("Player ID", "ID гравця")} error={t("The game has no player with this ID.", "У грі немає гравця з таким ID.")} defaultValue="12ab" />
+            <TextField label={t("Governor ID", "ID правителя")} error={t("The game has no player with this ID.", "У грі немає гравця з таким ID.")} defaultValue="12ab" />
             <SelectField label={t("Kingdom", "Королівство")} value={kingdom} onChange={(event) => setKingdom(event.target.value)}>
               <option value="830">830</option>
               <option value="831">831</option>
@@ -171,23 +193,27 @@ export default function KitPage() {
             </Button>
           </div>
 
-          <div className="section-head" style={{ marginTop: 28 }}>
-            <h2>{t("Roles", "Ролі")}</h2>
-          </div>
-          <div className="toolbar">
-            <RoleBadge role="owner" />
-            <RoleBadge role="manager" />
-            <RoleBadge role="member" />
-          </div>
+          <section className="section">
+            <div className="section-head">
+              <h2>{t("Roles", "Ролі")}</h2>
+            </div>
+            <div className="toolbar">
+              <RoleBadge role="owner" />
+              <RoleBadge role="manager" />
+              <RoleBadge role="member" />
+            </div>
+          </section>
 
-          <div className="section-head" style={{ marginTop: 28 }}>
-            <h2>{t("Server switcher", "Перемикач серверів")}</h2>
-          </div>
-          <div className="toolbar">
-            <KitSwitcher />
-            <ServerSwitcher servers={SERVERS.slice(0, 1)} currentId="1" onPick={() => undefined} />
-            <ServerSwitcher servers={[]} currentId={null} onPick={() => undefined} />
-          </div>
+          <section className="section">
+            <div className="section-head">
+              <h2>{t("Server switcher", "Перемикач серверів")}</h2>
+            </div>
+            <div className="toolbar">
+              <KitSwitcher />
+              <ServerSwitcher servers={SERVERS.slice(0, 1)} currentId="1" onPick={() => undefined} />
+              <ServerSwitcher servers={[]} currentId={null} onPick={() => undefined} />
+            </div>
+          </section>
         </section>
       </div>
 
@@ -195,18 +221,106 @@ export default function KitPage() {
         <div className="section-head">
           <h2>{t("Rows that can be ticked", "Рядки, які можна вибрати")}</h2>
         </div>
-        <Table label={t("Players", "Гравці")} columns={COLUMNS} rows={ROWS} rowKey={(row) => row.id} picked={picked} onPick={setPicked} pickLabel={(row) => row.name} onOpen={(row) => toast.info(row.name)} />
+        <Table
+          label={t("Players", "Гравці")}
+          columns={COLUMNS}
+          rows={ROWS}
+          rowKey={(row) => row.id}
+          rowHref={(row) => `/kit?player=${row.id}`}
+          selectedKey={params.get("player") ?? undefined}
+          picked={picked}
+          onPick={setPicked}
+          pickLabel={(row) => row.name}
+        />
         <BulkBar
           count={picked.size}
           label={plural(picked.size, ["player selected", "players selected"], ["гравця вибрано", "гравців вибрано", "гравців вибрано"])}
           onClear={() => setPicked(new Set())}
         >
-          <Button small>{t("Switch codes off", "Вимкнути коди")}</Button>
+          <Button small onClick={() => toast.bad(t("Couldn't save. Try again in a minute.", "Не вдалося зберегти. Спробуйте ще раз за хвилину."))}>
+            {t("Switch codes off", "Вимкнути коди")}
+          </Button>
           <Button small variant="destructive" onClick={() => setRemoving(true)}>
             {t("Remove", "Вилучити")}
           </Button>
         </BulkBar>
+        <Pager total={120} offset={offset} limit={50} onChange={setOffset} />
       </section>
+
+      <section className="section">
+        <div className="section-head">
+          <h2>{t("Tones of a state", "Тони стану")}</h2>
+        </div>
+        <p className="count">
+          {t(
+            "Amber is the lantern: the one thing to do and the place you are. A state that needs care is the warning's triangle; a switch that is on is ice, as a ticked box.",
+            "Бурштин — це ліхтар: одна головна дія і місце, де ви є. Стан, що потребує уваги, — трикутник попередження; увімкнений перемикач — крижаний, як позначений прапорець.",
+          )}
+        </p>
+        <div className="toolbar">
+          <Button variant="primary">{t("Add accounts", "Додати акаунти")}</Button>
+          <Tag tone="good">{t("Codes on", "Коди увімк.")}</Tag>
+          <Tag tone="warn">{t("Redeeming", "Активується")}</Tag>
+          <Tag tone="bad">{t("Failed", "Невдало")}</Tag>
+          <Tag tone="quiet">{t("Codes off", "Коди вимк.")}</Tag>
+          <RoleBadge role="owner" />
+          <Mention name="R4" />
+          <Switch label={t("On", "Увімк.")} checked onChange={() => undefined} />
+          <Checkbox label={t("Ticked", "Позначено")} checked onChange={() => undefined} />
+        </div>
+        <p className="limits full">{t("612 of 500 accounts: the list is full, new ones are not added.", "612 з 500 акаунтів: список заповнено, нові не додаються.")}</p>
+        <p>
+          {t("Governor ID", "ID правителя")} <CopyId value="123456789" />
+        </p>
+      </section>
+
+      <div className="columns">
+        <section className="section">
+          <div className="section-head">
+            <h2>{t("Notes in a box", "Примітки в рамці")}</h2>
+          </div>
+          <div className="form">
+            <div className="notice" role="status">
+              <span>
+                <strong>{t("Codes are paused. ", "Коди призупинено. ")}</strong>
+                {t("The bot redeems no codes until a manager sets the gift-code channel.", "Бот не активує коди, доки менеджер не вкаже канал подарункових кодів.")}
+              </span>
+            </div>
+            <p className="form-notice">{t("You can add 3 more accounts on this server.", "На цьому сервері можна додати ще 3 акаунти.")}</p>
+            <p className="form-notice warn">{t("The bot redeems codes for accounts without a server last.", "Для акаунтів без сервера бот активує коди останніми.")}</p>
+            <div className="outcome-group">
+              <h3>{t("Already in the list (2)", "Уже в списку (2)")}</h3>
+            </div>
+            <div className="outcome-group good">
+              <h3>{t("Added (4)", "Додано (4)")}</h3>
+            </div>
+            <div className="outcome-group warn">
+              <h3>{t("Town Center below 10 (1)", "Ратуша нижче 10 (1)")}</h3>
+            </div>
+            <div className="outcome-group bad">
+              <h3>{t("No such player in the game (1)", "Такого гравця в грі немає (1)")}</h3>
+            </div>
+            <blockquote className="reminder-text">{t("Bear Trap opens in 10 minutes!", "Пастка на ведмедя відкриється за 10 хвилин!")}</blockquote>
+          </div>
+        </section>
+
+        <section className="section">
+          <div className="section-head">
+            <h2>{t("Game data", "Дані гри")}</h2>
+          </div>
+          <GameStatus data={GAME_FRESH} waitedTooLong={false} retry={() => undefined} />
+          <GameStatus data={GAME_OLD} waitedTooLong={false} retry={() => toast.info(t("Asked again", "Запитано ще раз"))} />
+          <GameStatus data={{ ...GAME_OLD, refreshing: true }} waitedTooLong={false} retry={() => undefined} />
+          <div className="toolbar">
+            {(["WAR", "ALLIANCE", "GROWTH", "SPECIAL"] as const).map((category) => (
+              <EventArt key={category} art="castle-battle" title={category} category={category} />
+            ))}
+            <EventArt art="no-such-art" title="Kingdom of Power" small />
+          </div>
+          <GameUnavailable data={GAME_NONE} retry={() => undefined} />
+          <p className="empty-line">{t("No events this week.", "Цього тижня подій немає.")}</p>
+        </section>
+      </div>
 
       <div className="columns">
         <section className="section panel">
@@ -249,7 +363,7 @@ export default function KitPage() {
         }
       >
         <div className="form">
-          <TextField label={t("Player ID", "ID гравця")} hint={t("The number under the name in the game's profile.", "Число під іменем у профілі гри.")} inputMode="numeric" data-autofocus="" />
+          <TextField label={t("Governor ID", "ID правителя")} hint={t("The number under the name in the game's profile.", "Число під іменем у профілі гри.")} inputMode="numeric" data-autofocus="" />
           <Checkbox label={t("Redeem new codes for this player", "Активувати нові коди для цього гравця")} checked={codes} onChange={setCodes} />
         </div>
       </Modal>

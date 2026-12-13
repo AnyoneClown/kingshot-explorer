@@ -51,10 +51,22 @@ function landing(): string {
   return `${window.location.pathname}${query ? `?${query}` : ""}`;
 }
 
-export function SignIn() {
+/**
+ * `expired`: the session ended while a page was open (it ran out, or the visitor signed out in
+ * another tab). The page then says so, instead of greeting them as a newcomer.
+ */
+export function SignIn({ expired = false }: { expired?: boolean }) {
   const code = new URLSearchParams(window.location.search).get("signin");
   // A code this page doesn't know (a newer API) still says that the sign-in did not finish.
-  const reason = code === null ? undefined : (REASONS[code] ?? t("The sign-in didn't finish. Start it again.", "Вхід не завершився. Почніть його ще раз."));
+  const reason =
+    code !== null
+      ? (REASONS[code] ?? t("The sign-in didn't finish. Start it again.", "Вхід не завершився. Почніть його ще раз."))
+      : expired
+        ? t(
+            "Your session has ended. Sign in again: you will come back to this page.",
+            "Сесія закінчилася. Увійдіть знову: ви повернетеся на цю сторінку.",
+          )
+        : undefined;
 
   return (
     <main className="signin sky">
@@ -75,8 +87,8 @@ export function SignIn() {
         </h1>
         <p>
           {t(
-            "Sign in with Discord, add your Governor ID, and the bot redeems every new gift code for your account as soon as it appears. You don't need to be in any Discord server. Server members also see their server's player list and every redemption with the game's answer.",
-            "Увійдіть через Discord, додайте свій ID правителя, і бот активуватиме для вашого акаунта кожен новий подарунковий код, щойно той з'явиться. Бути на якомусь Discord-сервері не обов'язково. Учасники серверів бачать ще й список гравців свого сервера та кожну активацію з відповіддю гри.",
+            "Sign in with Discord, add your Governor ID, and the bot redeems every new gift code for your account as soon as it appears. Usually you don't need to be in any Discord server: while the sign-up without a server is open, anyone can add an account. Server members also see their server's player list and every redemption with the game's answer.",
+            "Увійдіть через Discord, додайте свій ID правителя, і бот активуватиме для вашого акаунта кожен новий подарунковий код, щойно той з'явиться. Зазвичай бути на якомусь Discord-сервері не обов'язково: поки реєстрацію без сервера відкрито, акаунт може додати будь-хто. Учасники серверів бачать ще й список гравців свого сервера та кожну активацію з відповіддю гри.",
           )}
         </p>
         {reason && (
