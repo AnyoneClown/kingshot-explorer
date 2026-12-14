@@ -56,12 +56,11 @@ class UsageStatsService:
         pending, self._buffer = self._buffer, Counter()
 
         async def operation(session) -> None:
-            repo = CommandUsageRepository(session)
-            for (day, guild_id, name), uses in pending.items():
-                await repo.add(day, guild_id, name, uses)
+            # One statement adds every counter (an upsert): no read of the rows first.
+            await CommandUsageRepository(session).add(pending)
 
         try:
-            await run_db_operation(await self._get_db_manager(), operation, retry_on_integrity_error=True)
+            await run_db_operation(await self._get_db_manager(), operation)
         except asyncio.CancelledError:
             # Shutdown cancels the periodic flush; keep the counts for the final flush.
             self._buffer.update(pending)

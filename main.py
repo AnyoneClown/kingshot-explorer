@@ -636,8 +636,7 @@ class TranslatorBot:
                     logger.error(f"Failed to sync slash commands: {describe_error(e)}")
 
             # Servers that used the old Translator role keep their translation.
-            for guild in self.bot.guilds:
-                await self.translation_handler.adopt_translator_role(guild)
+            await self.translation_handler.adopt_translator_roles(self.bot.guilds)
 
             # Buttons of gift-code panels posted before this start work again.
             self.gift_code_handler.register_persistent_views()
@@ -718,6 +717,10 @@ class TranslatorBot:
 
         @self.bot.event
         async def on_guild_available(guild):
+            # At start every server comes up before on_ready, which starts the directory
+            # loop: its first pass (sync_all) saves them all, so they are not saved twice.
+            if not self._directory_loop.is_running():
+                return
             # After an outage on Discord's side the member list may have changed unseen.
             await self._directory(
                 "save server", self.discord_directory_service.sync_guild, guild

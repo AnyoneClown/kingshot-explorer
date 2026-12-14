@@ -33,7 +33,7 @@ import logging
 from typing import Any
 from collections.abc import Callable, Iterable
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import bindparam, delete, select, update
 
 from db.models import DiscordChannel, DiscordGuild, DiscordMember, DiscordRole, GuildConfiguration, User
 from services.picture_store import SERVERS, USERS, PictureStore, server_picture, user_picture
@@ -45,6 +45,16 @@ logger = logging.getLogger(__name__)
 NAME_LENGTH = 100
 # Users updated per statement batch during a full pass.
 AVATAR_BATCH = 500
+
+_USERS = User.__table__
+# One user's avatar, run once per user of a batch (an executemany). last_seen is set to
+# itself: it updates itself on any change, and an avatar is not activity.
+_SET_AVATAR = (
+    update(_USERS)
+    .where(_USERS.c.id == bindparam("user_key"))
+    .values(avatar_hash=bindparam("new_avatar_hash"), last_seen=_USERS.c.last_seen)
+)
+
 # After a failed write the server is saved again: after these waits (seconds), one try
 # each. When all of them fail too, the next full pass is what is left.
 RETRY_DELAYS = (15.0, 60.0, 300.0)
@@ -491,25 +501,26 @@ class DiscordDirectoryService:
 
     @staticmethod
     async def _set_avatars(session, changes: dict[int, str | None]) -> None:
-        for user_id, value in changes.items():
-            # last_seen updates itself on any change; an avatar is not activity.
+        """Every change in one executemany (the driver sends them together)."""
+        if changes:
             await session.execute(
-                update(User).where(User.id == user_id).values(avatar_hash=value, last_seen=User.last_seen)
+                _SET_AVATAR,
+                [{"user_key": user_id, "new_avatar_hash": value} for user_id, value in changes.items()],
             )
 
     async def save_avatar(self, user: Any) -> None:
         """A user changed their picture; stored only for users the bot already knows."""
-        changes = {int(user.id): avatar_hash(user)}
+        user_id = int(user.id)
+        value = avatar_hash(user)
 
-        async def operation(session):
-            await self._set_avatars(session, changes)
+        async def operation(session) -> int:
+            # A single execute, so the driver reports the row count (an executemany's it may not).
+            result = await session.execute(_SET_AVATAR, {"user_key": user_id, "new_avatar_hash": value})
+            return int(result.rowcount or 0)
 
-        await self._run(operation)
         # Only for a user the bot knows: one it does not has no row and gets no file.
-        async with self._db.session() as session:
-            known = (await session.execute(select(User.id).where(User.id == int(user.id)))).first()
-        if known is not None:
-            await self._mirror(USERS, {user.id: user_picture(user.id, changes[int(user.id)])}, complete=False)
+        if await self._run(operation):
+            await self._mirror(USERS, {user.id: user_picture(user.id, value)}, complete=False)
 
     async def sync_avatars(self, find_user) -> int:
         """Refresh the avatar of every known user the bot can see; return how many changed.

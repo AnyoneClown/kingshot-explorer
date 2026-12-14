@@ -1,11 +1,12 @@
 """The bot saves server and channel names, avatars and in-game photos for the web site."""
 
+import asyncio
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from db.models import DiscordChannel, DiscordGuild, GuildConfiguration, RegisteredPlayer, User
 from repositories.discord_repositories import RegisteredPlayerRepository
@@ -118,6 +119,81 @@ async def test_avatars_are_saved_for_known_users_without_touching_last_seen():
     assert [users[key].avatar_hash for key in (1, 2, 3)] == [HASH, None, HASH]
     assert {users[key].last_seen.replace(tzinfo=UTC) for key in users} == {LONG_AGO}
     assert sorted(users) == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_avatar_changes_are_one_executemany_and_one_update_per_changed_user():
+    db = database()
+    async with db.session() as session:
+        session.add_all([User(id=user_id, username=f"user{user_id}", joined_at=LONG_AGO, last_seen=LONG_AGO) for user_id in (1, 2, 3)])
+    sent = []
+    event.listen(
+        db.engine,
+        "before_cursor_execute",
+        lambda conn, cursor, statement, parameters, context, executemany: sent.append((statement.split()[0], executemany)),
+    )
+    seen = {user_id: SimpleNamespace(id=user_id, avatar=asset(HASH)) for user_id in (1, 2, 3)}
+    service = DiscordDirectoryService(db)
+
+    assert await service.sync_avatars(seen.get) == 3
+    # The read of the stored hashes, then every change in one executemany.
+    assert sent == [("SELECT", False), ("UPDATE", True)]
+
+    # A user changes their picture: the UPDATE's row count tells a known user, no second read.
+    sent.clear()
+    await service.save_avatar(SimpleNamespace(id=1, avatar=asset(OTHER_HASH)))
+    await service.save_avatar(SimpleNamespace(id=404, avatar=asset(OTHER_HASH)))
+    assert sent == [("UPDATE", False), ("UPDATE", False)]
+
+    users = {row.id: row for row in await rows(db, User)}
+    assert [users[user_id].avatar_hash for user_id in (1, 2, 3)] == [OTHER_HASH, HASH, HASH]
+    assert {users[user_id].last_seen.replace(tzinfo=UTC) for user_id in users} == {LONG_AGO}
+
+
+@pytest.mark.asyncio
+async def test_the_bot_saves_each_server_once_when_it_starts():
+    from config.bot_config import BotConfig
+    from main import TranslatorBot
+    from tests.redis_helpers import fake_redis
+
+    app = TranslatorBot(
+        BotConfig(
+            discord_token="test-token",
+            database_url="postgresql+asyncpg://user:pass@localhost/test",
+            nvidia_api_key="test-key",
+        ),
+        redis=fake_redis(),
+    )
+    saved = []
+
+    class Directory:
+        async def sync_guild(self, server):
+            saved.append(("server", server.id))
+
+        async def sync_all(self, servers, find_user):
+            saved.append(("all", [server.id for server in servers]))
+
+    app.discord_directory_service = Directory()
+    server = SimpleNamespace(id=10)
+    try:
+        # Servers come up before on_ready: the directory loop's first pass saves them all.
+        await app.bot.on_guild_available(server)
+        assert saved == []
+        app._directory_loop.start()  # What on_ready does.
+        for _ in range(50):
+            if saved:
+                break
+            await asyncio.sleep(0)
+        assert saved == [("all", [])]
+
+        # Once the loop runs, a server back from an outage on Discord's side is saved.
+        saved.clear()
+        await app.bot.on_guild_available(server)
+        assert saved == [("server", 10)]
+    finally:
+        app._directory_loop.cancel()
+        await app.bot.close()
+        await app.db_manager.close()
 
 
 def test_uploaded_photo_tells_none_from_not_looked():

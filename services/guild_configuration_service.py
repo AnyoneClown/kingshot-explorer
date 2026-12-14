@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, fields
@@ -11,6 +12,7 @@ from collections.abc import Awaitable, Callable
 from zoneinfo import ZoneInfo, available_timezones
 
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 
 from db.models import GuildConfiguration
 from db.session import DatabaseManager, get_db
@@ -130,6 +132,9 @@ class GuildConfigurationService:
         # Bumped by every update: a read that started before an update finished must
         # not put its (old) row back into the cache afterwards.
         self._generations: dict[int, int] = {}
+        # (guild, generation) -> the load running for it: callers that miss the cache at
+        # the same time (a message's translation and chat gates) share one database read.
+        self._loading: dict[tuple[int, int], asyncio.Future] = {}
         self._listeners: list[Callable[[int, set[str]], Awaitable[None]]] = []
 
     def add_listener(self, listener: Callable[[int, set[str]], Awaitable[None]]) -> None:
@@ -198,12 +203,32 @@ class GuildConfigurationService:
         async with db.session() as session:
             return await operation(session)
 
-    async def get_or_create_for_guild(self, guild_id: int) -> GuildSettings:
-        cached = self._cached(guild_id)
-        if cached is not None:
-            return cached
+    async def _read(self, operation):
+        """Run a read in the autocommit pool: one round trip, no BEGIN or COMMIT.
 
-        async def operation(session):
+        Tried once more when the connection turns out to be dead, like the web API's
+        reads. A manager without that pool (a test double) runs it as ``_run`` does.
+        """
+        db = await self._get_db_manager()
+        reader = getattr(db, "read_session", None)
+        if reader is None:
+            return await self._run(operation)
+        for last_try in (False, True):
+            try:
+                async with reader() as session:
+                    return await operation(session)
+            except DBAPIError as error:
+                if last_try or not error.connection_invalidated:
+                    raise
+
+    async def _load(self, guild_id: int) -> GuildSettings:
+        """Read a guild's row; write one only for a guild that has none yet."""
+
+        async def read(session):
+            model = await GuildConfigurationRepository(session).get(guild_id)
+            return None if model is None else GuildSettings.from_model(model)
+
+        async def create(session):
             model = await self.get_or_create_guild_configuration(
                 session,
                 guild_id,
@@ -211,12 +236,40 @@ class GuildConfigurationService:
             )
             return GuildSettings.from_model(model)
 
-        generation = self._generations.get(guild_id, 0)
-        # A concurrent first message in the same guild can race the insert.
-        settings = await self._run(operation, retry_on_integrity_error=True)
-        if self._generations.get(guild_id, 0) == generation:
-            self._remember(settings)
+        settings = await self._read(read)
+        if settings is None:
+            # A concurrent first message in the same guild can race the insert.
+            settings = await self._run(create, retry_on_integrity_error=True)
         return settings
+
+    async def get_or_create_for_guild(self, guild_id: int) -> GuildSettings:
+        cached = self._cached(guild_id)
+        if cached is not None:
+            return cached
+
+        generation = self._generations.get(guild_id, 0)
+        # Keyed by generation too: a caller that comes after an update must not be
+        # handed the row a load read before it.
+        key = (guild_id, generation)
+        running = self._loading.get(key)
+        if running is None:
+
+            async def load() -> GuildSettings:
+                settings = await self._load(guild_id)
+                if self._generations.get(guild_id, 0) == generation:
+                    self._remember(settings)
+                return settings
+
+            def finished(task: asyncio.Future) -> None:
+                self._loading.pop(key, None)
+                if not task.cancelled():
+                    # Its callers got the error; nobody else is waiting for it.
+                    task.exception()
+
+            running = self._loading[key] = asyncio.ensure_future(load())
+            running.add_done_callback(finished)
+        # One caller giving up (its message handler cancelled) does not stop the others' load.
+        return await asyncio.shield(running)
 
     async def get_settings(self, guild_id: int) -> GuildSettings:
         """Alias of ``get_or_create_for_guild`` for readability at call sites."""
@@ -280,14 +333,15 @@ class GuildConfigurationService:
         return await self.update_for_guild(guild_id, use_random_replies=use_random_replies)
 
     async def list_all(self) -> list[GuildSettings]:
-        """Return every stored guild configuration (uncached; for background jobs)."""
+        """Return every stored guild configuration, read fresh; the cache is refilled
+        from it (background jobs, and the bot's start)."""
 
         async def operation(session):
             result = await session.execute(select(GuildConfiguration))
             return [GuildSettings.from_model(model) for model in result.scalars().all()]
 
         generations = dict(self._generations)
-        settings = await self._run(operation)
+        settings = await self._read(operation)
         for item in settings:
             if self._generations.get(item.guild_id, 0) == generations.get(item.guild_id, 0):
                 self._remember(item)
