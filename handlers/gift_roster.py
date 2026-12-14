@@ -42,13 +42,16 @@ logger = logging.getLogger(__name__)
 
 
 class PlayerSearchModal(discord.ui.Modal, title="Find a player"):
-    query = discord.ui.TextInput(label="Player name or ID (empty shows everyone)", required=False, max_length=100)
-
     def __init__(self, view: "PlayerListPaginationView"):
         super().__init__(timeout=180, title=tr(view.locale, "Find a player", "Знайти гравця"))
         self.player_view = view
-        self.query.label = tr(view.locale, "Player name or ID (empty shows everyone)", "Ім'я або ID (порожньо — усі)")
-        self.query.default = view.query
+        self.query = discord.ui.TextInput(required=False, max_length=100, default=view.query)
+        self.add_item(
+            discord.ui.Label(
+                text=tr(view.locale, "Player name or ID (empty shows everyone)", "Ім'я або ID (порожньо — усі)"),
+                component=self.query,
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction):
         view = self.player_view

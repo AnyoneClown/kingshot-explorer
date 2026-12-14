@@ -87,24 +87,21 @@ def build_panel_embed(max_self_registered: int, locale=None) -> discord.Embed:
 
 
 class AddPlayerModal(discord.ui.Modal, title="Add my Governor ID"):
-    player_ids = discord.ui.TextInput(
-        label="Governor ID",
-        placeholder="For example 123456789 (also called player ID). Several: separate with commas.",
-        min_length=1,
-        max_length=600,
-    )
-
     def __init__(self, handler, after=None, locale=None):
         super().__init__(timeout=300, title=tr(locale, "Add my Governor ID", "Додати свій ID правителя"))
         self._handler = handler
         # Awaited after the IDs were handled, so the panel that opened the form can redraw.
         self._after = after
-        self.player_ids.label = tr(locale, "Governor ID", "ID правителя")
-        self.player_ids.placeholder = tr(
-            locale,
-            "For example 123456789 (also called player ID). Several: separate with commas.",
-            "Наприклад, 123456789 (його ще називають ID гравця). Кілька — через кому.",
+        self.player_ids = discord.ui.TextInput(
+            placeholder=tr(
+                locale,
+                "For example 123456789 (also called player ID). Several: separate with commas.",
+                "Наприклад, 123456789 (його ще називають ID гравця). Кілька — через кому.",
+            ),
+            min_length=1,
+            max_length=600,
         )
+        self.add_item(discord.ui.Label(text=tr(locale, "Governor ID", "ID правителя"), component=self.player_ids))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self._handler._handle_add_player_slash(interaction, str(self.player_ids.value))
@@ -116,22 +113,19 @@ class AddPlayerModal(discord.ui.Modal, title="Add my Governor ID"):
 
 
 class SubmitCodeModal(discord.ui.Modal, title="Submit a gift code"):
-    code = discord.ui.TextInput(
-        label="Gift code",
-        placeholder="Exactly as published, for example KINGSHOT2026",
-        min_length=1,
-        max_length=64,
-    )
-
     def __init__(self, handler, locale=None):
         super().__init__(timeout=300, title=tr(locale, "Submit a gift code", "Надіслати подарунковий код"))
         self._handler = handler
-        self.code.label = tr(locale, "Gift code", "Подарунковий код")
-        self.code.placeholder = tr(
-            locale,
-            "Exactly as published, for example KINGSHOT2026",
-            "Точно як опубліковано, наприклад KINGSHOT2026",
+        self.code = discord.ui.TextInput(
+            placeholder=tr(
+                locale,
+                "Exactly as published, for example KINGSHOT2026",
+                "Точно як опубліковано, наприклад KINGSHOT2026",
+            ),
+            min_length=1,
+            max_length=64,
         )
+        self.add_item(discord.ui.Label(text=tr(locale, "Gift code", "Подарунковий код"), component=self.code))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self._handler._handle_enter_code(interaction, str(self.code.value))

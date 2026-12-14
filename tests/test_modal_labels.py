@@ -1,0 +1,112 @@
+"""Every form the bot opens puts each text input under a ``discord.ui.Label``.
+
+discord.py 2.6 deprecates a text input's own label: the text above the field is now a
+component of its own (type 18) that holds the input. These tests pin what each form
+sends Discord, in English and Ukrainian, and that a submitted form is read back
+through discord.py's own code into the inputs the handlers read.
+"""
+
+from datetime import datetime, UTC
+from types import SimpleNamespace
+
+import discord
+import pytest
+
+from handlers.calendar_pings import BearTrapModal
+from handlers.event_handler import EventForm
+from handlers.gift_panel import AddPlayerModal, SubmitCodeModal
+from handlers.gift_roster import PlayerSearchModal
+from handlers.guild_config_handler import ServerKingdomModal, ServerTimezoneModal
+from tests.test_view_internals import PANELS
+
+EN, UK = discord.Locale.american_english, discord.Locale.ukrainian
+NOW = datetime(2026, 12, 10, 10, tzinfo=UTC)
+
+
+def _bear_trap_view(locale):
+    return SimpleNamespace(locale=locale, service=SimpleNamespace(now=lambda: NOW), bear_traps=[], time_zone="UTC")
+
+
+# Each form: how to open it, the inputs its on_submit reads, and its labels in English and Ukrainian.
+FORMS = {
+    "gift_panel.AddPlayerModal": (
+        lambda locale: AddPlayerModal(handler=None, locale=locale),
+        lambda form: [form.player_ids],
+        ["Governor ID"],
+        ["ID правителя"],
+    ),
+    "gift_panel.SubmitCodeModal": (
+        lambda locale: SubmitCodeModal(handler=None, locale=locale),
+        lambda form: [form.code],
+        ["Gift code"],
+        ["Подарунковий код"],
+    ),
+    "gift_roster.PlayerSearchModal": (
+        lambda locale: PlayerSearchModal(SimpleNamespace(locale=locale, query="")),
+        lambda form: [form.query],
+        ["Player name or ID (empty shows everyone)"],
+        ["Ім'я або ID (порожньо — усі)"],
+    ),
+    "guild_config_handler.ServerKingdomModal": (
+        lambda locale: ServerKingdomModal(SimpleNamespace(locale=locale)),
+        lambda form: [form.kingdom],
+        ["Kingdom number"],
+        ["Номер королівства"],
+    ),
+    "guild_config_handler.ServerTimezoneModal": (
+        lambda locale: ServerTimezoneModal(SimpleNamespace(locale=locale)),
+        lambda form: [form.time_zone],
+        ["Timezone"],
+        ["Часовий пояс"],
+    ),
+    "calendar_pings.BearTrapModal": (
+        lambda locale: BearTrapModal(_bear_trap_view(locale)),
+        lambda form: [form.inputs[1], form.inputs[2]],
+        ["Bear Trap 1: next opening (UTC, game time)", "Bear Trap 2: next opening (UTC, game time)"],
+        ["Bear Trap 1: наступне відкриття (UTC)", "Bear Trap 2: наступне відкриття (UTC)"],
+    ),
+    "event_handler.EventForm": (
+        lambda locale: EventForm(None, 7, 123, locale=locale),
+        lambda form: [form.when, form.message_input, form.repeat],
+        ["Date and time (UTC)", "Reminder message", "Repeat every N days (blank = once)"],
+        ["Дата й час (UTC)", "Текст нагадування", "Повторювати кожні N днів (порожньо — раз)"],
+    ),
+}
+
+CASES = [(name, locale) for name in sorted(FORMS) for locale in (EN, UK)]
+
+
+def test_every_form_in_the_handlers_is_checked_here():
+    assert {name for name, cls in PANELS.items() if issubclass(cls, discord.ui.Modal)} == set(FORMS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "locale"), CASES, ids=[f"{name}-{locale.value}" for name, locale in CASES])
+async def test_each_input_is_sent_under_a_label_in_the_readers_language(name, locale):
+    open_form, inputs, english, ukrainian = FORMS[name]
+    form = open_form(locale)
+
+    components = form.to_dict()["components"]
+    assert [component["type"] for component in components] == [discord.ComponentType.label.value] * len(components)
+    assert [component["label"] for component in components] == (ukrainian if locale is UK else english)
+    assert all(len(component["label"]) <= 45 for component in components)
+    # The input inside carries no label of its own, and it is the one on_submit reads.
+    assert [component["component"]["type"] for component in components] == [4] * len(components)
+    assert all(component["component"].get("label") is None for component in components)
+    assert [item.component for item in form.children] == inputs(form)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", sorted(FORMS))
+async def test_a_submitted_form_fills_the_inputs_the_handler_reads(name):
+    open_form, inputs, _, _ = FORMS[name]
+    form = open_form(EN)
+    # What Discord sends back on submit: each label with the value of the input it holds.
+    submitted = [
+        {"type": 18, "id": number, "component": {"type": 4, "custom_id": field.custom_id, "value": f"typed {number}"}}
+        for number, field in enumerate(inputs(form))
+    ]
+
+    form._refresh(SimpleNamespace(), submitted, {})
+
+    assert [field.value for field in inputs(form)] == [f"typed {number}" for number in range(len(submitted))]

@@ -202,11 +202,6 @@ class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
         for number in BEAR_TRAPS:
             trap = known.get(number)
             field = discord.ui.TextInput(
-                label=tr(
-                    view.locale,
-                    f"Bear Trap {number}: next opening (UTC, game time)",
-                    f"Bear Trap {number}: наступне відкриття (UTC)",
-                ),
                 placeholder=(
                     tr(
                         view.locale,
@@ -220,7 +215,16 @@ class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
                 max_length=20,
             )
             self.inputs[number] = field
-            self.add_item(field)
+            self.add_item(
+                discord.ui.Label(
+                    text=tr(
+                        view.locale,
+                        f"Bear Trap {number}: next opening (UTC, game time)",
+                        f"Bear Trap {number}: наступне відкриття (UTC)",
+                    ),
+                    component=field,
+                )
+            )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         view = self.view

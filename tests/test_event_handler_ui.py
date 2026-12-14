@@ -53,6 +53,12 @@ def labels(view):
     return [getattr(item, "label", None) or item.placeholder for item in view.children]
 
 
+def field_label(modal, field):
+    """The text above ``field``: the ``discord.ui.Label`` that holds it in ``modal``."""
+    (label,) = [item for item in modal.children if item.component is field]
+    return label.text
+
+
 def test_timezone_conversion_rejects_dst_gaps_overlaps_and_bad_zones():
     assert parse_event_time("2099-01-01", "18:30", "Europe/Kyiv") == datetime(2099, 1, 1, 16, 30, tzinfo=UTC)
     for date, time, zone, reason in [
@@ -84,9 +90,10 @@ async def test_creating_requires_preview_confirmation_and_rechecks_authorization
     modal = opened.response.send_modal.call_args.args[0]
     # When it is posted, the message, the repeat: no timezone and no "minutes before".
     assert modal.title == "Create reminder"
-    assert [item.label for item in modal.children] == [
+    assert [item.text for item in modal.children] == [
         "Date and time (UTC)", "Reminder message", "Repeat every N days (blank = once)",
     ]
+    assert [item.component for item in modal.children] == [modal.when, modal.message_input, modal.repeat]
     modal.when._value = "2099-01-01 18:30"
     modal.message_input._value = "Alliance prep"
     modal.repeat._value = "2"
@@ -143,7 +150,7 @@ async def test_reminder_times_are_entered_in_the_servers_timezone():
     opened = guild_interaction(7)
     await handler.open_reminder_form(opened)
     modal = opened.response.send_modal.call_args.args[0]
-    assert modal.when.label == "Date and time (Europe/Kyiv)" and len(modal.children) == 3
+    assert field_label(modal, modal.when) == "Date and time (Europe/Kyiv)" and len(modal.children) == 3
     modal.when._value = "2099-01-01 18:30"
     modal.message_input._value = "Bear Trap"
     modal.repeat._value = ""
@@ -164,7 +171,7 @@ async def test_reminder_times_are_entered_in_the_servers_timezone():
     await view.edit.callback(clicked)
     edit_form = clicked.response.send_modal.call_args.args[0]
     assert edit_form.title == "Edit reminder" and edit_form.when.default == "2099-01-01 18:30"
-    assert edit_form.when.label == "Date and time (Europe/Kyiv)"
+    assert field_label(edit_form, edit_form.when) == "Date and time (Europe/Kyiv)"
 
 
 @pytest.mark.asyncio
@@ -251,7 +258,7 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     opened = interaction(custom_id=f"event:edit:{events[0].id}")
     await view.edit.callback(opened)
     modal = opened.response.send_modal.call_args.args[0]
-    assert modal.when.label == "Date and time (UTC)" and modal.when.default == "2099-01-01 12:00"
+    assert field_label(modal, modal.when) == "Date and time (UTC)" and modal.when.default == "2099-01-01 12:00"
     assert len(modal.children) == 3
     modal.when._value = "2099-01-03 12:00"
     modal.message_input._value = "Edited"

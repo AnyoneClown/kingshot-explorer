@@ -160,7 +160,6 @@ class EventForm(discord.ui.Modal):
             event.event_time.astimezone(ZoneInfo(time_zone)).strftime("%Y-%m-%d %H:%M") if event else None
         )
         self.when = discord.ui.TextInput(
-            label=when_label(time_zone, locale),
             placeholder=tr(
                 locale, "YYYY-MM-DD HH:MM, for example 2026-12-24 18:30", "РРРР-ММ-ДД ГГ:ХХ, наприклад 2026-12-24 18:30"
             ),
@@ -168,19 +167,21 @@ class EventForm(discord.ui.Modal):
             max_length=16,
         )
         self.message_input = discord.ui.TextInput(
-            label=tr(locale, "Reminder message", "Текст нагадування"),
             style=discord.TextStyle.paragraph,
             default=message or None,
             max_length=4000 if event and len(message) > 1900 else 1900,
         )
         self.repeat = discord.ui.TextInput(
-            label=tr(locale, "Repeat every N days (blank = once)", "Повторювати кожні N днів (порожньо — раз)"),
             required=False,
             default=str(repeat_every_days) if repeat_every_days else None,
             max_length=3,
         )
-        for item in (self.when, self.message_input, self.repeat):
-            self.add_item(item)
+        for text, field in (
+            (when_label(time_zone, locale), self.when),
+            (tr(locale, "Reminder message", "Текст нагадування"), self.message_input),
+            (tr(locale, "Repeat every N days (blank = once)", "Повторювати кожні N днів (порожньо — раз)"), self.repeat),
+        ):
+            self.add_item(discord.ui.Label(text=text, component=field))
 
     async def on_submit(self, interaction: discord.Interaction):
         if not await self.handler._can_manage(interaction, self.author_id, self.channel_id):

@@ -127,25 +127,23 @@ def _service_message(locale, message: str) -> str:
 class ServerKingdomModal(discord.ui.Modal, title="Server kingdom"):
     """Asks which kingdom this server plays in (one per server)."""
 
-    kingdom = discord.ui.TextInput(
-        label="Kingdom number",
-        placeholder="The kingdom this server plays in, for example 795",
-        min_length=1,
-        max_length=5,
-    )
-
     def __init__(self, view: GuildConfigView, *, current: int | None = None, pending_channel_id: int | None = None):
         super().__init__(timeout=300, title=tr(view.locale, "Server kingdom", "Королівство сервера"))
         self._view = view
         self._pending_channel_id = pending_channel_id
-        self.kingdom.label = tr(view.locale, "Kingdom number", "Номер королівства")
-        self.kingdom.placeholder = tr(
-            view.locale,
-            "The kingdom this server plays in, for example 795",
-            "Королівство, у якому грає сервер, наприклад 795",
+        self.kingdom = discord.ui.TextInput(
+            placeholder=tr(
+                view.locale,
+                "The kingdom this server plays in, for example 795",
+                "Королівство, у якому грає сервер, наприклад 795",
+            ),
+            default=str(current) if current else None,
+            min_length=1,
+            max_length=5,
         )
-        if current:
-            self.kingdom.default = str(current)
+        self.add_item(
+            discord.ui.Label(text=tr(view.locale, "Kingdom number", "Номер королівства"), component=self.kingdom)
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self._view.apply_kingdom(interaction, str(self.kingdom.value), self._pending_channel_id)
@@ -157,23 +155,20 @@ class ServerKingdomModal(discord.ui.Modal, title="Server kingdom"):
 class ServerTimezoneModal(discord.ui.Modal, title="Server timezone"):
     """Asks for the timezone reminder times are entered in."""
 
-    time_zone = discord.ui.TextInput(
-        label="Timezone",
-        placeholder="For example Europe/Kyiv, America/New_York or UTC",
-        min_length=1,
-        max_length=64,
-    )
-
     def __init__(self, view: GuildConfigView, *, current: str | None = None):
         super().__init__(timeout=300, title=tr(view.locale, "Server timezone", "Часовий пояс сервера"))
         self._view = view
-        self.time_zone.label = tr(view.locale, "Timezone", "Часовий пояс")
-        self.time_zone.placeholder = tr(
-            view.locale,
-            "For example Europe/Kyiv, America/New_York or UTC",
-            "Наприклад Europe/Kyiv, America/New_York або UTC",
+        self.time_zone = discord.ui.TextInput(
+            placeholder=tr(
+                view.locale,
+                "For example Europe/Kyiv, America/New_York or UTC",
+                "Наприклад Europe/Kyiv, America/New_York або UTC",
+            ),
+            default=current or DEFAULT_TIME_ZONE,
+            min_length=1,
+            max_length=64,
         )
-        self.time_zone.default = current or DEFAULT_TIME_ZONE
+        self.add_item(discord.ui.Label(text=tr(view.locale, "Timezone", "Часовий пояс"), component=self.time_zone))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self._view.apply_time_zone(interaction, str(self.time_zone.value))
