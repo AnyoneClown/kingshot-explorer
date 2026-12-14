@@ -42,6 +42,8 @@ docs
 web/dist
 .github
 .codex
+# Agent settings and their worktrees (whole copies of the repository).
+.claude
 **/.pytest_cache
 **/.ruff_cache
 

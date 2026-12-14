@@ -726,7 +726,9 @@ class GiftRedemptionService:
         player_id: str, result: dict[str, Any], added_by_user_id: int
     ) -> list[dict[str, Any]]:
         player_profile = result.get("player_profile")
-        if not isinstance(player_profile, dict):
+        if not isinstance(player_profile, dict) or result.get("profile_from_database"):
+            # A profile read from the player's own row would only be written back as it
+            # was (or over a newer change made while the run went on).
             return []
 
         resolved_player_id = str(player_profile.get("playerId") or player_id)
@@ -876,12 +878,18 @@ class GiftRedemptionService:
                 retry_delay = min(
                     self.REDEEM_RATE_LIMIT_MAX_DELAY_SECONDS,
                     self.REDEEM_RATE_LIMIT_DELAY_SECONDS * attempt,
-                ) + random.uniform(1.0, 4.0)
+                )
+                jitter = (1.0, 4.0)
             else:
                 retry_delay = min(
                     self.REDEEM_RETRY_MAX_DELAY_SECONDS,
                     self.REDEEM_RETRY_DELAY_SECONDS * (2 ** (attempt - 1)),
-                ) + random.uniform(0, 0.5)
+                )
+                jitter = (0.0, 0.5)
+            # Jitter spreads the retries of players that failed together; a delay set to
+            # zero (tests) means retry at once.
+            if retry_delay > 0:
+                retry_delay += random.uniform(*jitter)
 
             # Expected while the API paces requests; a player still failing after the last
             # attempt is reported by the pass.
@@ -1008,6 +1016,7 @@ class GiftRedemptionService:
             "already_redeemed_by_api": result.get("already_redeemed_by_api", False),
             "status_category": categorize_result(result),
             "player_profile": player_profile,
+            "profile_from_database": player_profile == cached_profile,
             "attempts": result.get("attempts"),
             "retries": result.get("retries", 0),
             "redemption_attempted": True,

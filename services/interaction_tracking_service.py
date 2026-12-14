@@ -78,15 +78,51 @@ class InteractionTrackingService:
         display_name: str | None = None,
         session: Any | None = None,
     ):
+        await self.track_translations(
+            user_id=user_id,
+            original_text=original_text,
+            translations=[(target_language, translated_text)],
+            source_language=source_language,
+            translation_type=translation_type,
+            guild_id=guild_id,
+            channel_id=channel_id,
+            username=username,
+            discriminator=discriminator,
+            display_name=display_name,
+            session=session,
+        )
+
+    async def track_translations(
+        self,
+        *,
+        user_id: int,
+        original_text: str,
+        translations: list[tuple[str, str]],
+        source_language: str | None = None,
+        translation_type: str = "manual",
+        guild_id: int | None = None,
+        channel_id: int | None = None,
+        username: str | None = None,
+        discriminator: str | None = None,
+        display_name: str | None = None,
+        session: Any | None = None,
+    ):
+        """Record one message's translations, a log row per ``(target_language, text)``.
+
+        One transaction for the user and every row: an automatic translation into three
+        languages wrote the user three times, one transaction after another.
+        """
+        if not translations:
+            return
+
         async def operation(db_session):
             if username is not None:
                 await UserRepository(db_session).upsert(user_id, username, discriminator, display_name)
 
-            await TranslationLogRepository(db_session).create(
+            await TranslationLogRepository(db_session).create_many(
                 user_id=user_id,
                 original_text=original_text,
-                translated_text=translated_text,
-                target_language=target_language,
+                translations=translations,
                 source_language=source_language,
                 translation_type=translation_type,
                 guild_id=guild_id,

@@ -53,6 +53,9 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Copy the source code into the container.
 COPY . .
 COPY --from=site /site/dist ./web/dist
+# Compile the project's own code once, here: with PYTHONDONTWRITEBYTECODE every container
+# would compile it from source on each start (about 0.4 s of a start on the Pi).
+RUN python -m compileall -q -j 0 /app
 
 # Create the logs and pictures directories and set permissions before switching user (a new
 # named volume takes the owner of the directory it is mounted on).

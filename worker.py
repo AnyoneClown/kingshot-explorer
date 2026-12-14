@@ -32,7 +32,10 @@ from openai import AsyncOpenAI
 from config import BotConfig
 from config.logging_config import setup_logging
 from db import init_db
-from handlers import CalendarHandler, EventHandler, GiftCodeHandler, UpdateNewsHandler
+from handlers.calendar_handler import CalendarHandler
+from handlers.event_handler import EventHandler
+from handlers.gift_code_handler import GiftCodeHandler
+from handlers.update_news_handler import UpdateNewsHandler
 from handlers.gift_runs import WorkerGiftJobs
 from handlers.permissions import AccessPolicy
 from handlers.worker_status import (
@@ -42,17 +45,15 @@ from handlers.worker_status import (
     REMINDERS,
     WorkerHeartbeat,
 )
-from services import (
-    EventSchedulerService,
-    GiftCodeService,
-    GuildConfigurationService,
-    InteractionTrackingService,
-    KingshotCalendarService,
-    KingshotDataService,
-    PlayerInfoService,
-    PlayerRegistryService,
-    TranslationService,
-)
+from services.event_scheduler_service import EventSchedulerService
+from services.gift_code_service import GiftCodeService
+from services.guild_configuration_service import GuildConfigurationService
+from services.interaction_tracking_service import InteractionTrackingService
+from services.kingshot_calendar_service import KingshotCalendarService
+from services.kingshot_data_service import KingshotDataService
+from services.player_info_service import PlayerInfoService
+from services.player_registry_service import PlayerRegistryService
+from services.translation_service import TranslationService
 from services.calendar_ping_service import CalendarPingService
 from services.discord_rest import RestDiscord
 from services.kvk_tracker import PASS_SECONDS as KVK_PASS_SECONDS

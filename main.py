@@ -21,19 +21,17 @@ from openai import AsyncOpenAI
 from config import BotConfig
 from config.logging_config import describe_error, setup_logging
 from db import init_db
-from handlers import (
-    CalendarHandler,
-    EventHandler,
-    GiftCodeHandler,
-    GuildConfigHandler,
-    HelpHandler,
-    KVKHandler,
-    LeaderboardHandler,
-    PlayerInfoHandler,
-    StatusHandler,
-    TranslationHandler,
-    UpdateNewsHandler,
-)
+from handlers.calendar_handler import CalendarHandler
+from handlers.event_handler import EventHandler
+from handlers.gift_code_handler import GiftCodeHandler
+from handlers.guild_config_handler import GuildConfigHandler
+from handlers.help_handler import HelpHandler
+from handlers.kvk_handler import KVKHandler
+from handlers.leaderboard_handler import LeaderboardHandler
+from handlers.player_info_handler import PlayerInfoHandler
+from handlers.status_handler import StatusHandler
+from handlers.translation_handler import TranslationHandler
+from handlers.update_news_handler import UpdateNewsHandler
 from handlers.chat_actions import register_chat_actions
 from handlers.game_site_jobs import GameSiteJobs
 from handlers.i18n import BotTranslator, tr
@@ -43,23 +41,20 @@ from handlers.setup_prompts import bot_can_post
 from handlers.site_jobs import SiteJobs
 from handlers.ui import EmbedColors, site_view
 from handlers.worker_status import WorkerStatus
-from services import (
-    ChatbotService,
-    DatabaseHealthService,
-    EventSchedulerService,
-    GiftCodeService,
-    GuildConfigurationService,
-    InteractionTrackingService,
-    KingshotCalendarService,
-    KingshotDataService,
-    KingshotRAGService,
-    KVKService,
-    MightPulseAllianceDirectory,
-    MightPulseService,
-    PlayerInfoService,
-    PlayerRegistryService,
-    TranslationService,
-)
+from services.chatbot_service import ChatbotService
+from services.database_health_service import DatabaseHealthService
+from services.event_scheduler_service import EventSchedulerService
+from services.gift_code_service import GiftCodeService
+from services.guild_configuration_service import GuildConfigurationService
+from services.interaction_tracking_service import InteractionTrackingService
+from services.kingshot_calendar_service import KingshotCalendarService
+from services.kingshot_data_service import KingshotDataService
+from services.kingshot_rag_service import KingshotRAGService
+from services.kvk_service import KVKService
+from services.mightpulse_service import MightPulseAllianceDirectory, MightPulseService
+from services.player_info_service import PlayerInfoService
+from services.player_registry_service import PlayerRegistryService
+from services.translation_service import TranslationService
 from services.calendar_ping_service import CalendarPingService
 from services.chat_images import ChatImageLoader
 from services.chat_tools import build_chat_tool_registry

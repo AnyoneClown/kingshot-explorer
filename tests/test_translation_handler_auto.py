@@ -118,8 +118,10 @@ class FakeTracking:
     def __init__(self):
         self.calls = []
 
-    async def track_translation(self, **kwargs):
-        self.calls.append(kwargs)
+    async def track_translations(self, *, translations, **kwargs):
+        # One call per message; a call per language here, as the assertions read them.
+        for target_language, translated_text in translations:
+            self.calls.append({**kwargs, "target_language": target_language, "translated_text": translated_text})
 
 
 class FakeAccess:

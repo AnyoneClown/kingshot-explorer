@@ -127,6 +127,7 @@ Gift code support includes:
   there too. An account of another server is left exactly as it is: adding or importing
   it elsewhere neither renames it, nor refreshes it, nor switches it on.
 - Polling the upstream gift code source every minute (with back-off on network errors).
+  Only codes that are new or changed since the last poll are written to the database.
   Discovery runs independently of redemption, so a new code is recorded even while
   another code is being redeemed. Members can also send in a code with **Submit a code**
   on the panel: it is checked with up to three accounts (the member's own first) and, if

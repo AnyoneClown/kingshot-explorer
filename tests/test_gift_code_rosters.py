@@ -893,6 +893,37 @@ async def test_poll_resumes_pending_codes_completes_expired_ones_and_skips_busy_
     assert server_b.sent == []  # its only account failed
 
 
+@pytest.mark.asyncio
+async def test_each_poll_writes_only_the_codes_that_are_new_or_changed(db):
+    handler = make_handler(db)
+    service = handler._gift_code_service
+    stores = []
+    store = service.add_or_update_gift_code
+
+    async def counted(**kwargs):
+        stores.append(kwargs["code"])
+        return await store(**kwargs)
+
+    service.add_or_update_gift_code = counted
+    listed = [
+        {"id": 11, "code": "SPRING", "createdAt": "2026-12-01T10:00:00Z", "expiresAt": "2026-12-20T00:00:00Z"},
+        {"id": 12, "code": "SUMMER", "createdAt": "2026-12-02T10:00:00Z", "expiresAt": None},
+    ]
+
+    assert await handler._record_discovered_codes(listed) == ["SPRING", "SUMMER"]
+    assert await handler._record_discovered_codes(listed) == []
+    assert stores == ["SPRING", "SUMMER"]
+
+    # A new expiry is written; a code that left the list and came back is stored again.
+    moved = [{**listed[0], "expiresAt": "2026-12-25T00:00:00Z"}]
+    assert await handler._record_discovered_codes(moved) == []
+    assert await handler._record_discovered_codes(listed) == []
+    assert stores == ["SPRING", "SUMMER", "SPRING", "SPRING", "SUMMER"]
+    with Session(db.engine) as session:
+        spring = session.scalars(select(GiftCode).where(GiftCode.code == "SPRING")).one()
+    assert spring.expires_at.replace(tzinfo=UTC) == datetime(2026, 12, 20, tzinfo=UTC)
+
+
 def three_servers():
     """Gift channels of two servers with accounts and of one without any."""
     channels = {777: Channel(777, GUILD), 888: Channel(888, OTHER_GUILD), 999: Channel(999, NO_KINGDOM_GUILD)}

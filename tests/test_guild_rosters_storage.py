@@ -499,6 +499,34 @@ async def test_purge_old_translation_logs_deletes_in_batches(db, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_message_translated_into_three_languages_is_logged_in_one_transaction(db):
+    transactions = []
+    run = db.run_in_transaction
+
+    async def counted(operation, **kwargs):
+        transactions.append(operation)
+        return await run(operation, **kwargs)
+
+    db.run_in_transaction = counted
+    tracking = InteractionTrackingService(db)
+
+    await tracking.track_translations(
+        user_id=2, original_text="hola", translations=[("en", "hi"), ("uk", "привіт"), ("de", "hallo")],
+        source_language="Spanish", translation_type="auto", guild_id=7, channel_id=8, username="user2",
+    )
+
+    assert len(transactions) == 1
+    with Session(db.engine) as session:
+        rows = session.scalars(select(TranslationLog).order_by(TranslationLog.target_language)).all()
+    assert [(row.target_language, row.translated_text) for row in rows] == [
+        ("de", "hallo"), ("en", "hi"), ("uk", "привіт"),
+    ]
+    assert {(row.user_id, row.source_language, row.guild_id, row.channel_id) for row in rows} == {
+        (2, "Spanish", 7, 8)
+    }
+
+
+@pytest.mark.asyncio
 async def test_user_and_profile_upserts_use_integrity_retries():
     calls = []
 

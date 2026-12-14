@@ -254,9 +254,8 @@ async def test_bulk_redemption_prefetches_and_persists_in_batches():
     assert tracking.log_rows[0]["player_id"] == "222"
     assert tracking.log_rows[0]["gift_code"] == "CODE"
     assert tracking.log_rows[0]["guild_id"] == 456
-    assert len(tracking.metadata_rows) == 1
-    assert tracking.metadata_rows[0]["player_id"] == "222"
-    assert tracking.metadata_rows[0]["player_uid"] == "db-uid-222"
+    # The profile came from the player's own row: nothing to write back.
+    assert tracking.metadata_rows == []
 
 
 @pytest.mark.asyncio

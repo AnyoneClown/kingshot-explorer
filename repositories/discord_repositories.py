@@ -112,20 +112,51 @@ class TranslationLogRepository:
         guild_id: int | None = None,
         channel_id: int | None = None,
     ) -> TranslationLog:
-        log = TranslationLog(
+        (log,) = await self.create_many(
             user_id=user_id,
             original_text=original_text,
-            translated_text=translated_text,
-            target_language=target_language,
+            translations=[(target_language, translated_text)],
             source_language=source_language,
             translation_type=translation_type,
             guild_id=guild_id,
             channel_id=channel_id,
         )
-        self._session.add(log)
-        await self._session.flush()
-        logger.info("Logged translation for user %s: %s (%s)", user_id, target_language, translation_type)
         return log
+
+    async def create_many(
+        self,
+        *,
+        user_id: int,
+        original_text: str,
+        translations: list[tuple[str, str]],
+        source_language: str | None = None,
+        translation_type: str = "manual",
+        guild_id: int | None = None,
+        channel_id: int | None = None,
+    ) -> list[TranslationLog]:
+        """A row per ``(target_language, translated_text)``, written in one flush."""
+        logs = [
+            TranslationLog(
+                user_id=user_id,
+                original_text=original_text,
+                translated_text=translated_text,
+                target_language=target_language,
+                source_language=source_language,
+                translation_type=translation_type,
+                guild_id=guild_id,
+                channel_id=channel_id,
+            )
+            for target_language, translated_text in translations
+        ]
+        self._session.add_all(logs)
+        await self._session.flush()
+        logger.info(
+            "Logged translation for user %s: %s (%s)",
+            user_id,
+            ", ".join(target for target, _ in translations),
+            translation_type,
+        )
+        return logs
 
 
 class GuildConfigurationRepository:

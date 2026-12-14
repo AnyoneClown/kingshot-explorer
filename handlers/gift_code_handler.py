@@ -126,6 +126,9 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         # Codes the upstream list offered at the last successful poll, and when.
         self._active_codes: list[str] = []
         self._active_codes_at: float | None = None
+        # Each listed code as last stored, by its text: a poll writes only the codes that
+        # are new or changed since (it runs every minute; the list rarely changes).
+        self._stored_codes: dict[str, tuple[Any, Any, Any]] = {}
         # Codes to run once more when their current run ends: accounts were added
         # after that run had taken its list of accounts.
         self._reopen_after_run: set[str] = set()
@@ -387,14 +390,23 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             logger.exception("Error while processing pending gift codes")
 
     async def _record_discovered_codes(self, rows: Iterable[Any]) -> list[str]:
-        """Store codes from the upstream list; new ones start as pending auto-redemption."""
+        """Store codes from the upstream list; new ones start as pending auto-redemption.
+
+        A code stored by an earlier poll with the same ID and dates is not written again.
+        """
         new_codes: list[str] = []
+        listed: set[str] = set()
         for row in rows:
             if not isinstance(row, dict):
                 continue
             code_id = row.get("id")
             code_str = row.get("code")
             if not code_id or not code_str:
+                continue
+            code_key = str(code_str)
+            listed.add(code_key)
+            fingerprint = (code_id, row.get("createdAt"), row.get("expiresAt"))
+            if self._stored_codes.get(code_key) == fingerprint:
                 continue
             try:
                 created_at_api = row.get("createdAt")
@@ -417,8 +429,12 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             except Exception:
                 logger.exception("Could not store gift code %s", code_str)
                 continue
+            self._stored_codes[code_key] = fingerprint
             if is_new:
-                new_codes.append(str(code_str))
+                new_codes.append(code_key)
+        # Forget codes that left the list, so a code listed again is stored again.
+        for code_key in self._stored_codes.keys() - listed:
+            del self._stored_codes[code_key]
         return new_codes
 
     def _remember_active_codes(self, rows: Iterable[Any]) -> None:

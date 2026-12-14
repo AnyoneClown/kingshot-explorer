@@ -317,9 +317,10 @@ async def test_temporary_failures_in_a_row_end_an_auto_pass_mid_run():
     )
 
     attempted = {str(call) for call in gift.calls}
-    # The probe succeeds; the pass ends after TRANSIENT_ABORT_AFTER failures plus the
-    # player still in flight, and the rest stays for the next pass.
-    assert len(results) == 1 + service.TRANSIENT_ABORT_AFTER + 1
+    # The probe succeeds; the pass ends after TRANSIENT_ABORT_AFTER failures in a row,
+    # once the players still in flight then finish, and the rest stays for the next pass.
+    ended_at = 1 + service.TRANSIENT_ABORT_AFTER
+    assert ended_at <= len(results) <= ended_at + service.effective_concurrency - 1
     assert len(attempted) == len(results)
 
 

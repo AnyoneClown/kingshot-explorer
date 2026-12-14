@@ -631,17 +631,15 @@ class TranslationHandler:
             logger.error(f"Auto-translation reply failed: {e}", exc_info=True)
             return
 
-        for language, translated_text in translations:
-            await self._track_translation(
-                message.author,
-                original_text=content,
-                translated_text=translated_text,
-                target_language=language.code,
-                source_language=source_language,
-                translation_type="auto",
-                guild=message.guild,
-                channel=message.channel,
-            )
+        await self._track_translations(
+            message.author,
+            original_text=content,
+            translations=[(language.code, translated_text) for language, translated_text in translations],
+            source_language=source_language,
+            translation_type="auto",
+            guild=message.guild,
+            channel=message.channel,
+        )
 
     async def _track_translation(
         self,
@@ -655,14 +653,35 @@ class TranslationHandler:
         guild,
         channel,
     ) -> None:
+        await self._track_translations(
+            author,
+            original_text=original_text,
+            translations=[(target_language, translated_text)],
+            source_language=source_language,
+            translation_type=translation_type,
+            guild=guild,
+            channel=channel,
+        )
+
+    async def _track_translations(
+        self,
+        author,
+        *,
+        original_text: str,
+        translations: list[tuple[str, str]],
+        source_language: str | None,
+        translation_type: str,
+        guild,
+        channel,
+    ) -> None:
+        """Log a message's translations, given as ``(target_language, text)``, at once."""
         try:
-            await self._interaction_tracking_service.track_translation(
+            await self._interaction_tracking_service.track_translations(
                 user_id=author.id,
                 original_text=original_text,
-                translated_text=translated_text,
                 # The columns are VARCHAR(50); a chatty model-reported language name
                 # must not lose the whole row.
-                target_language=str(target_language)[:50],
+                translations=[(str(target)[:50], text) for target, text in translations],
                 source_language=str(source_language)[:50] if source_language else None,
                 translation_type=translation_type,
                 guild_id=guild.id if guild else None,

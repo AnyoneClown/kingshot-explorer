@@ -14,3 +14,7 @@ Read [local project instructions](.codex/AGENTS.md) for documentation rules and 
 | Run the bot | `uv run python main.py` |
 | Run the worker (gift codes, reminders, daily calendar, update news; needs `REDIS_URL` of this project's own Redis) | `uv run python worker.py` |
 | Run the web API ([docs/web.md](docs/web.md)) | `uv run uvicorn api.app:create_app --factory --port 8100` |
+| Lint (CI runs it) | `uv run ruff check .` |
+| Run the tests (in parallel, as CI does; drop `-n auto` for one file) | `uv run pytest -q -n auto` |
+
+Import a service or handler from its own module (`from services.kvk_service import KVKService`), never from the package: `services/__init__.py` and `handlers/__init__.py` import nothing, so the web API does not load the chat models' SDKs (`tests/test_import_weight.py`).

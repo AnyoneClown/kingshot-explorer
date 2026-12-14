@@ -954,6 +954,14 @@ Python, decides how fast a page answers. What keeps it short:
   the same address at once share one request. `reload()`, a change (`send`) and a finished
   job always ask anew.
 
+- **The process loads only what it uses.** `services/__init__.py` and `handlers/__init__.py`
+  import nothing, so `api.app` no longer loads the chat models' SDKs (anthropic, openai),
+  the chat bot and every other service with them: on the Pi the API starts in 2.3 s instead
+  of 4.8 s and holds about 99 MB instead of 150 MB before its first request, in a container
+  limited to 256 MB. `tests/test_import_weight.py` keeps it so. The image also carries the
+  project's code compiled (`compileall` in the `Dockerfile`), which saves each container
+  about 0.4 s of every start.
+
 In the bot, `KVKService` keeps a kingdom's KvK history from kingshot.net for 10 minutes
 (`MATCHES_CACHE_SECONDS`, successful answers only): `/kvk`, a comparison and the site's
 refresh of the same kingdom ask kingshot.net once.
@@ -2350,6 +2358,21 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 `/giftadmin roster` lists the accounts added in the server.
 
 ## Verification performed
+
+### Technical debt and speed (2026-12-14)
+
+Measured on the Pi with the deployed image, its code against the new (best of 2, a
+container of its own with no network): `import api.app` 4.8 → 2.3 s, 150 → 99 MB peak
+memory, 4,601 → 919 modules; with the code compiled into the image, `main` 4.4 → 3.9 s,
+`worker` 4.2 → 3.8 s, `api.app` 2.3 → 2.0 s. In the database: a gift-code poll writes only
+new or changed codes (it opened a transaction per listed code every minute); an automatic
+translation into several languages is logged in one transaction instead of one per
+language; a redemption no longer writes back a player profile it read from the player's
+own row (one transaction per player of a run). The test suite runs in parallel
+(`pytest -n auto`, pytest-xdist): 44 → 14 s on a 10-core Mac, and a retry test no longer
+sleeps through random jitter; the 1,180 warnings discord.py raises on Python 3.13 are
+filtered. Tests: `tests/test_import_weight.py`, the new cases in
+`test_gift_code_rosters.py` and `test_guild_rosters_storage.py`; the whole suite passes.
 
 ### The UI/UX overhaul (2026-12-13)
 
