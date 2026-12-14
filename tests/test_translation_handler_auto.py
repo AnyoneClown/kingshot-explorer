@@ -373,6 +373,39 @@ def test_servers_that_used_the_translator_role_keep_english_translation():
     asyncio.run(adopt(FakeGuildConfig(error=RuntimeError("db down")), guild(members=[object()])))
 
 
+def test_at_start_all_servers_settings_are_read_in_one_query_before_each_is_adopted():
+    class AllAtOnce(FakeGuildConfig):
+        def __init__(self, error=None):
+            super().__init__(translation_languages=None)
+            self.asked = []
+            self.list_error = error
+
+        async def list_all(self):
+            self.asked.append("all")
+            if self.list_error:
+                raise self.list_error
+            return [self.settings]
+
+        async def get_or_create_for_guild(self, guild_id):
+            self.asked.append(guild_id)
+            return SimpleNamespace(translation_languages=None)
+
+    servers = [SimpleNamespace(id=guild_id, roles=[], chunked=True) for guild_id in (1, 2)]
+    for config in (AllAtOnce(), AllAtOnce(error=RuntimeError("db down"))):
+        handler, _ = make_handler(guild_config=config)
+        asyncio.run(handler.adopt_translator_roles(servers))
+        # The one query fills the settings cache the servers are then read from; when it
+        # fails, each server is still read and carried over on its own.
+        assert config.asked == ["all", 1, 2]
+        assert [guild_id for guild_id, _ in config.updates] == [1, 2]
+
+    # No servers: nothing is read.
+    config = AllAtOnce()
+    handler, _ = make_handler(guild_config=config)
+    asyncio.run(handler.adopt_translator_roles([]))
+    assert config.asked == []
+
+
 def test_long_auto_translation_is_split_cleanly():
     long_text = "\n".join(f"Line {index}: the rally leader goes first." for index in range(120))
     translation = FakeTranslation({"language": "Spanish", "text": long_text})

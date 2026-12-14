@@ -277,6 +277,53 @@ async def test_cancelled_usage_flush_keeps_the_counts_for_the_final_flush():
     assert isinstance(row.usage_date, date)
 
 
+@pytest.mark.asyncio
+async def test_a_usage_flush_adds_every_counter_in_one_upsert_without_reading_them():
+    db = SqliteDb()
+    statements = []
+    event.listen(db.engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+    stats = UsageStatsService(db)
+    stats.record("redeem", 5)
+    assert await stats.flush() == 1
+
+    statements.clear()
+    for _ in range(3):
+        stats.record("redeem", 5)  # A stored counter: the uses are added.
+    stats.record("player", 5)
+    stats.record("help", None)
+    assert await stats.flush() == 5
+
+    assert len(statements) == 1
+    assert statements[0].startswith("INSERT INTO command_usage_daily") and "ON CONFLICT" in statements[0]
+    with Session(db.engine) as session:
+        stored = {(row.guild_id, row.command_name): row.uses for row in session.scalars(select(CommandUsageDaily))}
+    assert stored == {(5, "redeem"): 4, (5, "player"): 1, (0, "help"): 1}
+
+
+def test_usage_counters_use_postgresql_on_conflict_on_cockroachdb():
+    from sqlalchemy_cockroachdb.base import CockroachDBDialect
+
+    from repositories.discord_repositories import CommandUsageRepository
+
+    class RecordingSession:
+        def __init__(self):
+            self.statements = []
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=CockroachDBDialect())
+
+        async def execute(self, statement, params=None):
+            self.statements.append(statement)
+
+    session = RecordingSession()
+    asyncio.run(CommandUsageRepository(session).add({(date(2026, 12, 14), 5, "redeem"): 2}))
+
+    [statement] = session.statements
+    sql = " ".join(str(statement.compile(dialect=CockroachDBDialect())).split())
+    assert "ON CONFLICT (usage_date, guild_id, command_name) DO UPDATE SET uses = " in sql
+    assert "(command_usage_daily.uses + excluded.uses)" in sql
+
+
 # ----------------------------------------------------------------------- alembic
 
 

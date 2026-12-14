@@ -508,6 +508,24 @@ class TranslationHandler:
 
     # ------------------------------------------------------------------ auto translation
 
+    async def adopt_translator_roles(self, guilds) -> None:
+        """``adopt_translator_role`` for every server the bot is in, when it starts.
+
+        The settings of all servers are read in one query first, which fills the
+        settings cache, instead of one query per server.
+        """
+        service = self._guild_configuration_service
+        guilds = list(guilds or ())
+        if service is None or not guilds:
+            return
+        try:
+            await service.list_all()
+        except Exception:
+            # Each server below then reads its own settings.
+            logger.warning("Could not read the settings of all servers at once", exc_info=True)
+        for guild in guilds:
+            await self.adopt_translator_role(guild)
+
     async def adopt_translator_role(self, guild) -> None:
         """Carry a server over from the old ``Translator`` role, once.
 

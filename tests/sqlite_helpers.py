@@ -30,8 +30,11 @@ class AsyncSessionAdapter:
     def __init__(self, session: Session):
         self._session = session
 
-    async def execute(self, statement):
-        return self._session.execute(statement)
+    async def execute(self, statement, params=None):
+        return self._session.execute(statement, params)
+
+    def get_bind(self, *args, **kwargs):
+        return self._session.get_bind(*args, **kwargs)
 
     def add(self, instance):
         self._session.add(instance)

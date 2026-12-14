@@ -172,7 +172,7 @@ and the API serves them from there at the site's own address.
 | Server name, icon hash, member count, whether the bot is still there | `discord_guilds` | The bot (`services/discord_directory_service.py`): a full pass when it is ready and every 6 hours, plus `on_guild_join`/`remove`/`update` |
 | Channels (no threads): name, kind, category, position, and whether the bot may post there (`bot_can_post`: it sees the channel, may send and embed links) | `discord_channels` | The same pass, plus `on_guild_channel_create`/`update`/`delete`; `bot_can_post` again whenever the bot's own roles or a role's permissions change |
 | Roles (not `@everyone`): name, position, colour, mentionable, managed by an integration | `discord_roles` | The same pass, plus `on_guild_role_create`/`update`/`delete` |
-| Who is in each server (bots left out), whether they manage the bot there (`is_manager`) and whether they have Discord's **Manage Server** or **Administrator** themselves (`manages_server`: only they may change the manager role) | `discord_members` | The same pass, plus `on_member_join`, `on_raw_member_remove`, `on_member_update` (roles changed), a role's permissions changed or a role deleted, the server's owner changed, `on_guild_available`, and at once when a manager picks another manager role in `/settings` |
+| Who is in each server (bots left out), whether they manage the bot there (`is_manager`) and whether they have Discord's **Manage Server** or **Administrator** themselves (`manages_server`: only they may change the manager role) | `discord_members` | The same pass, plus `on_member_join`, `on_raw_member_remove`, `on_member_update` (roles changed), a role's permissions changed or a role deleted, the server's owner changed, `on_guild_available` once the bot is running (a server back after an outage on Discord's side; at start the full pass saves every server, so it is not saved twice), and at once when a manager picks another manager role in `/settings` |
 | A user's avatar hash | `users.avatar_hash` | The same pass for users in `users` the bot can see, plus `on_user_update` |
 | A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at`, `avatar_wanted_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every minute up to 20 players opened on the site (see "Fresh photos on demand"), and every 30 minutes 40 players never checked or checked over 7 days ago; one request each, 1.5 s apart, stopping at the first 429/5xx |
 
@@ -957,6 +957,37 @@ Python, decides how fast a page answers. What keeps it short:
 In the bot, `KVKService` keeps a kingdom's KvK history from kingshot.net for 10 minutes
 (`MATCHES_CACHE_SECONDS`, successful answers only): `/kvk`, a comparison and the site's
 refresh of the same kingdom ask kingshot.net once.
+
+The bot pays the same 40 ms for every round trip, and a transaction is at least three
+(`BEGIN`, the statement, `COMMIT`). What it saves since 2026-12-14:
+
+- **Server settings on a cache miss.** Every chat message reads its server's settings
+  (`GuildConfigurationService`, kept 5 minutes), twice at once: the translation gate and
+  the chat gate. A miss used to run two read-or-create transactions side by side, six round
+  trips on two connections. Now callers that miss together share one load
+  (`_loading`, keyed by server and settings generation, so a caller that comes after a
+  change never gets a load that began before it), and the load is one `SELECT` in the
+  autocommit read pool (`DatabaseManager.read_session`, tried once more on a dead
+  connection). Only a server with no row yet gets a write transaction to create it.
+  `list_all` reads in the same pool. The bot's read pool opens its first connection at
+  start (the settings read below) and keep-warm holds it open, so a message does not pay
+  the second a new connection costs; two servers missing at the very same moment can still
+  open a second one, once.
+- **Start.** discord.py makes every server available (`on_guild_available`) before
+  `on_ready`, whose directory loop begins with a full pass (`sync_all`): each server was
+  saved twice. `on_guild_available` now saves only once the loop is running. The carry-over
+  from the old Translator role (`adopt_translator_roles`) reads all servers' settings in
+  one query first, which fills the cache, instead of one transaction per server.
+- **Command usage counters.** A flush (every 5 minutes) was a `SELECT` and then an
+  `INSERT` or `UPDATE` per (day, server, command). It is now one
+  `INSERT … ON CONFLICT (usage_date, guild_id, command_name) DO UPDATE SET uses = uses +
+  excluded.uses` per 500 counters (`CommandUsageRepository.add`, PostgreSQL's `insert`,
+  which CockroachDB's dialect compiles; SQLite's in the tests).
+- **Avatars.** The full pass writes a batch of changed avatars as one executemany, which
+  asyncpg sends in one go, instead of one `UPDATE` per user. `on_user_update` is one
+  `UPDATE` whose row count says whether the user is known (and gets a picture file), not a
+  second session to look the user up. An executemany's row count is not reported by
+  asyncpg, so only the single update relies on it.
 
 ## Sign-in and roles
 
@@ -2411,6 +2442,22 @@ second reader) was implemented in nine parts, merged and reviewed against the fi
   card on the Overview, turns the sign-up off (saved, with who and when), and the stranger
   then sees no **Add** button and why; the owner's filter "Public sign-up" lists the
   account. Not run: an addition by the real bot (no bot against that database).
+
+### Fewer database round trips in the bot (2026-12-14)
+
+Found by reading the code against an audit list; not timed against production, so the
+savings above are counted in round trips, not measured. Each change has a test that fails
+without it: `tests/test_guild_configuration_service.py` (two callers that miss share one
+read and write nothing; a server without a row gets one create; a caller after a settings
+change gets its own load; a cancelled caller does not stop the shared load; `list_all`
+fills the cache), `tests/test_translation_handler_auto.py` (start reads all settings once,
+and still carries every server over when that read fails),
+`tests/test_audit_gift_data_layer.py` (a flush is one `INSERT … ON CONFLICT` statement that
+adds to a stored counter; the statement compiled for CockroachDB),
+`tests/test_discord_directory_and_photos.py` (the avatar pass is one read and one
+executemany, `on_user_update` one `UPDATE`; a server that comes up before `on_ready` is
+saved by the full pass only, one that comes back later is saved). Ruff and the whole suite
+pass.
 
 ### Counting only what is shown (2026-12-12)
 

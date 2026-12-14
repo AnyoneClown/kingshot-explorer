@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, UTC
 from typing import Any
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 
 from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import (
@@ -38,6 +40,12 @@ AUTO_REDEEM_REJECTED = "rejected"
 def _chunks(values: Sequence[Any], size: int = _IN_CLAUSE_CHUNK) -> Iterator[Sequence[Any]]:
     for start in range(0, len(values), size):
         yield values[start : start + size]
+
+
+def _dialect_insert(session):
+    """The ``insert`` with ``on_conflict_do_update`` for the session's database: PostgreSQL's
+    (CockroachDB uses it too) in production, SQLite's in the tests."""
+    return sqlite_insert if session.get_bind().dialect.name == "sqlite" else postgresql_insert
 
 
 def _unique(values: Iterable[Any]) -> list[Any]:
@@ -1031,21 +1039,26 @@ class CommandUsageRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def add(self, usage_date: date, guild_id: int, command_name: str, uses: int) -> None:
-        result = await self._session.execute(
-            select(CommandUsageDaily)
-            .where(CommandUsageDaily.usage_date == usage_date)
-            .where(CommandUsageDaily.guild_id == guild_id)
-            .where(CommandUsageDaily.command_name == command_name)
-        )
-        row = result.scalar_one_or_none()
-        if row is None:
-            self._session.add(
-                CommandUsageDaily(usage_date=usage_date, guild_id=guild_id, command_name=command_name, uses=uses)
+    async def add(self, counts: Mapping[tuple[date, int, str], int]) -> None:
+        """Add uses to the ``(usage_date, guild_id, command_name)`` counters.
+
+        One ``INSERT … ON CONFLICT DO UPDATE`` per ``_IN_CLAUSE_CHUNK`` counters: a counter
+        that is stored gets the uses added, a new one is created. The keys are distinct
+        (a mapping's are): one statement cannot change the same row twice.
+        """
+        table = CommandUsageDaily.__table__
+        insert = _dialect_insert(self._session)
+        rows = [
+            {"usage_date": day, "guild_id": guild_id, "command_name": name, "uses": uses}
+            for (day, guild_id, name), uses in counts.items()
+        ]
+        for batch in _chunks(rows):
+            statement = insert(table).values(list(batch))
+            statement = statement.on_conflict_do_update(
+                index_elements=[table.c.usage_date, table.c.guild_id, table.c.command_name],
+                set_={"uses": table.c.uses + statement.excluded.uses},
             )
-        else:
-            row.uses = int(row.uses or 0) + uses
-        await self._session.flush()
+            await self._session.execute(statement)
 
     async def totals_since(self, since: date, *, guild_id: int | None = None) -> list[tuple[str, int]]:
         """``(command_name, uses)`` since ``since`` (inclusive), most used first."""
