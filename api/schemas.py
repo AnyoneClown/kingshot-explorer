@@ -565,6 +565,14 @@ class ServerSetup(ApiModel):
     calendar_channel: bool
 
 
+class Dashboard(ApiModel):
+    """What the home dashboard shows: numbers and the game's codes, nothing about a person."""
+
+    totals: Totals
+    commands: list[CommandUse]
+    recent_codes: list[CodeRow]
+
+
 class ServerOverview(ApiModel):
     server: ServerRef
     limits: Limits

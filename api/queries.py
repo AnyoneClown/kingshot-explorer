@@ -32,6 +32,7 @@ from api.schemas import (
     CodeDetail,
     CodeRow,
     CommandUse,
+    Dashboard,
     DayCount,
     DayUses,
     ErrorBreakdown,
@@ -1183,11 +1184,8 @@ def _code_counts(now: datetime) -> list:
     ]
 
 
-async def get_overview(session, view: View) -> Overview:
-    """Everything at a glance: for owners."""
-    now = _now()
-    first_day = now.date() - timedelta(days=29)
-    counts = [
+def _total_counts(now: datetime) -> list:
+    return [
         _count(RegisteredPlayer).label("players"),
         _count(RegisteredPlayer, RegisteredPlayer.enabled.is_(True)).label("players_enabled"),
         *_code_counts(now),
@@ -1202,19 +1200,30 @@ async def get_overview(session, view: View) -> Overview:
         ).label("reminders_failing"),
         _count(TranslationLog).label("translations"),
     ]
+
+
+def _command_uses(first_day: date, number: int):
+    """The commands used most since ``first_day``."""
     uses = func.sum(CommandUsageDaily.uses).label("uses")
+    return (
+        select(CommandUsageDaily.command_name.label("command"), uses)
+        .where(CommandUsageDaily.usage_date >= first_day)
+        .group_by(CommandUsageDaily.command_name)
+        .order_by(uses.desc())
+        .limit(number)
+    )
+
+
+async def get_overview(session, view: View) -> Overview:
+    """Everything at a glance: for owners."""
+    now = _now()
+    first_day = now.date() - timedelta(days=29)
     totals, by_day, recent_codes, commands, failing_reminders, recent_users = await together(
         session,
-        _execute(select(*counts)),
+        _execute(select(*_total_counts(now))),
         lambda own: _redemptions_by_day(own, view, first_day),
         _execute(_recent_codes(view, 6)),
-        _execute(
-            select(CommandUsageDaily.command_name.label("command"), uses)
-            .where(CommandUsageDaily.usage_date >= first_day)
-            .group_by(CommandUsageDaily.command_name)
-            .order_by(uses.desc())
-            .limit(10)
-        ),
+        _execute(_command_uses(first_day, 10)),
         _execute(
             _reminder_select()
             .where(ScheduledReminder.is_active.is_(True), ScheduledReminder.last_error.is_not(None))
@@ -1235,6 +1244,24 @@ async def get_overview(session, view: View) -> Overview:
         recent_codes=recent_codes,
         failing_reminders=failing_reminders,
         recent_users=recent_users,
+    )
+
+
+async def get_dashboard(session, view: View) -> Dashboard:
+    """The overview's numbers alone: no user, server or reminder row is read."""
+    now = _now()
+    first_day = now.date() - timedelta(days=29)
+    totals, by_day, recent_codes, commands = await together(
+        session,
+        _execute(select(*_total_counts(now))),
+        lambda own: _redemptions_by_day(own, view, first_day),
+        _execute(_recent_codes(view, 5)),
+        _execute(_command_uses(first_day, 5)),
+    )
+    return Dashboard(
+        totals=Totals(**dict(totals.one()._mapping), **_redemption_totals(by_day)),
+        commands=_rows(CommandUse, commands),
+        recent_codes=_rows(CodeRow, recent_codes),
     )
 
 

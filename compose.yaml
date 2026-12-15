@@ -170,6 +170,11 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:8100:8100"
+    # ``dashboard``: where the Pi's Homepage reads GET /api/dashboard. A network of its own, so
+    # Homepage does not reach this project's Redis, which has no password.
+    networks:
+      - default
+      - dashboard
     healthcheck:
       test:
         - CMD
@@ -200,6 +205,10 @@ services:
           memory: 256M
           cpus: "0.50"
     logging: *default-logging
+
+networks:
+  dashboard:
+    name: kingshot-dashboard
 
 volumes:
   bot-logs:

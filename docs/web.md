@@ -1043,7 +1043,8 @@ database did not answer the check).
 
 ## Security
 
-- Without a valid session every `/api` address that exists answers 401. An owner's address
+- Without a valid session every `/api` address that exists answers 401 (`/api/dashboard`
+  takes a token instead, see "The home dashboard"). An owner's address
   answers 403 to anyone else. A server's address answers 404 to anyone who is not in that server.
   Only `/healthz` (says `ok`), the sign-in addresses and the built page (which holds no
   data) are open.
@@ -1109,6 +1110,23 @@ database did not answer the check).
 - Reads go through `DatabaseManager.read_session`: a separate pool in autocommit, so a
   read is one round trip to the database, tried once more if its connection was dead.
 
+### The home dashboard
+
+The Pi's Homepage (its own compose project, not in this repository) shows the bot's totals.
+It reads `GET /api/dashboard` with `Authorization: Bearer <WEB_DASHBOARD_TOKEN>`; the answer
+is `{totals: Totals, commands: CommandUse[], recentCodes: CodeRow[]}`, the same numbers as
+the owners' overview (the five codes found last, the five commands used most in 30 days).
+
+- **No person is in it.** No user, player, server or reminder row, so what a home network
+  may see without signing in stays numbers and the game's public codes. Keep it so: the
+  dashboard itself has no sign-in.
+- **Not from the internet.** A request with Cloudflare's headers is refused even with the
+  right token, and every refusal is the ordinary `401 {"error": "Sign in first"}`.
+- **A network of its own** (`kingshot-dashboard` in `compose.yaml`) joins the two containers.
+  The port stays on `127.0.0.1`, and Homepage does not reach the project's Redis. Homepage
+  needs this network to exist, so start `web` before it on a new machine.
+- **Kept for 5 minutes** (`DASHBOARD_SECONDS`): one set of reads for every open tab.
+
 ### Settings
 
 | Variable | Meaning |
@@ -1122,6 +1140,7 @@ database did not answer the check).
 | `MAX_SELF_REGISTERED_PLAYERS`, `MAX_PLAYERS_PER_SERVER` | Optional (3 and 500, the bot's defaults): the gift-code list's limits. The bot enforces them when an account is added; the site shows them and checks the owner's move against the second. Give the site the bot's values when the bot's are not the defaults |
 | `PUBLIC_SIGNUP_MAX_ACCOUNTS`, `PUBLIC_SIGNUP_MIN_ACCOUNT_DAYS`, `PUBLIC_SIGNUP_MIN_CASTLE_LEVEL` | Optional (3, 30, 10): the public sign-up's rules ("Public sign-up"). The bot reads them too; give both the same values |
 | `WEB_SESSION_DAYS` | Optional, 30 by default |
+| `WEB_DASHBOARD_TOKEN` | Optional, a secret of at least 32 characters: what the home dashboard sends to read `GET /api/dashboard`. Unset or shorter: the address answers 401 to everyone |
 | `WEB_DEV_USER_ID` | Development only, see below |
 | `PICTURES_DIR` | Optional: the picture folder, `pictures` by default (`/app/pictures` in the container, the `pictures` volume) |
 | `REDIS_URL` | This project's Redis, where the jobs are queued. `compose.yaml` sets it for the container (`redis://redis:6379/0`); without it every address that queues a job answers `503` with `code: "queue_unavailable"`, and the rest of the site works |

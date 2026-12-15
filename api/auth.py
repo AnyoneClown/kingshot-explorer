@@ -26,6 +26,9 @@ import jwt
 
 logger = logging.getLogger(__name__)
 
+# A shorter WEB_DASHBOARD_TOKEN is not used: it opens an address that has no sign-in.
+MIN_DASHBOARD_TOKEN = 32
+
 AUTHORIZE_URL = "https://discord.com/oauth2/authorize"
 TOKEN_URL = "https://discord.com/api/oauth2/token"
 REVOKE_URL = "https://discord.com/api/oauth2/token/revoke"
@@ -76,11 +79,17 @@ class AuthSettings:
     # Local development only: requests made on this machine are signed in as this Discord id
     # while Discord sign-in is not configured.
     dev_user_id: int | None = None
+    # What the home dashboard sends to read the totals (GET /api/dashboard); empty: nobody can.
+    dashboard_token: str = ""
 
     @classmethod
     def from_env(cls, env: dict[str, str]) -> AuthSettings:
         dev_user = env.get("WEB_DEV_USER_ID", "").strip()
         days = env.get("WEB_SESSION_DAYS", "").strip()
+        dashboard_token = env.get("WEB_DASHBOARD_TOKEN", "").strip()
+        if dashboard_token and len(dashboard_token) < MIN_DASHBOARD_TOKEN:
+            logger.warning("WEB_DASHBOARD_TOKEN is shorter than %d characters: ignored.", MIN_DASHBOARD_TOKEN)
+            dashboard_token = ""
         return cls(
             client_id=env.get("WEB_DISCORD_CLIENT_ID", "").strip(),
             client_secret=env.get("WEB_DISCORD_CLIENT_SECRET", "").strip(),
@@ -90,6 +99,7 @@ class AuthSettings:
             banned_ids=_ids(env.get("BANNED_PLAYERS", "")),
             session_days=int(days) if days.isdigit() and int(days) > 0 else 30,
             dev_user_id=int(dev_user) if dev_user.isdigit() else None,
+            dashboard_token=dashboard_token,
         )
 
     @property

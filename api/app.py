@@ -6,6 +6,7 @@ Run it with ``uvicorn api.app:create_app --factory --port 8100``.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import mimetypes
 import os
@@ -41,6 +42,7 @@ from api.schemas import (
     BulkResult,
     CodeDetail,
     CodeRow,
+    Dashboard,
     EventChoiceRow,
     GameData,
     GuildDetail,
@@ -156,6 +158,8 @@ PICTURE_PATH = re.compile(r"^/api/(players/[^/]+/photo|users/[^/]+/avatar|server
 # How long a server's kingdom and time zone are kept in memory (api/cache.py). A change made
 # on the site forgets them at once; one made with /settings in Discord shows within this.
 GAME_FACTS_SECONDS = 30.0
+# How long the home dashboard's numbers are kept: it asks every few minutes from every open tab.
+DASHBOARD_SECONDS = 300.0
 # The longest a fresh copy of game data is kept in memory; never past the moment it goes stale.
 SNAPSHOT_SECONDS = 60.0
 # Connections of the site's read pool kept open: a page's reads run at once (api/queries.py),
@@ -206,11 +210,15 @@ def _visitor(request: Request) -> str:
     return f"address:{address}"
 
 
+def _through_cloudflare(request: Request) -> bool:
+    """True for a request from the internet: Cloudflare's tunnel adds these headers to each one."""
+    return "cf-connecting-ip" in request.headers or "cf-ray" in request.headers
+
+
 def _made_on_this_machine(request: Request) -> bool:
     """True for a request typed into a browser on this machine, never for one from the internet."""
-    through_cloudflare = "cf-connecting-ip" in request.headers or "cf-ray" in request.headers
     client = request.client.host if request.client else ""
-    return not through_cloudflare and client in LOCAL_ADDRESSES and request.url.hostname in LOCAL_NAMES
+    return not _through_cloudflare(request) and client in LOCAL_ADDRESSES and request.url.hostname in LOCAL_NAMES
 
 
 def _from_this_site(request: Request) -> bool:
@@ -234,6 +242,23 @@ def owner_only(request: Request) -> SiteUser:
     if not user.is_owner:
         raise HTTPException(status_code=403, detail="Owners only")
     return user
+
+
+def dashboard_only(request: Request) -> None:
+    """The home dashboard (Homepage on the same machine): it sends a token, not a session.
+
+    The token does not work from the internet. Every refusal is the one a visitor without a
+    session gets anywhere, so the address does not tell that it takes a token.
+    """
+    token = request.app.state.auth.settings.dashboard_token
+    scheme, _, given = request.headers.get("authorization", "").partition(" ")
+    if (
+        not token
+        or _through_cloudflare(request)
+        or scheme.lower() != "bearer"
+        or not hmac.compare_digest(given.strip().encode(), token.encode())
+    ):
+        raise HTTPException(status_code=401, detail="Sign in first")
 
 
 async def in_server(guild_id: str, request: Request) -> ServerAccess:
@@ -1383,6 +1408,23 @@ async def cancel_reminder(reminder_id: str, request: Request):
     return _found(await actions.cancel_reminder(request.app.state.db, owner_only(request), _id(reminder_id)))
 
 
+# --- for the home dashboard: totals only ------------------------------------------------
+
+
+dashboard_router = APIRouter(prefix="/api", dependencies=[Depends(dashboard_only)])
+
+
+@dashboard_router.get("/dashboard", response_model=Dashboard)
+async def dashboard(request: Request):
+    # Nobody's own view: the totals cover every server, and the answer names no person.
+    view = View(0, OWNER)
+    return await request.app.state.kept.get(
+        "dashboard",
+        lambda: _read(request, lambda session: queries.get_dashboard(session, view)),
+        lambda _: DASHBOARD_SECONDS,
+    )
+
+
 fallback = APIRouter(prefix="/api")
 
 
@@ -1639,6 +1681,7 @@ def create_app(
     app.include_router(server_router)
     app.include_router(manager_router)
     app.include_router(owner_router)
+    app.include_router(dashboard_router)
     app.include_router(fallback)
 
     # --- the built site: open to anyone, it holds no data ------------------------------
