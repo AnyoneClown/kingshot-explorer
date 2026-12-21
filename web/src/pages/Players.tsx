@@ -2,13 +2,13 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { BulkResult, GuildRow, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
-import { ApiError, access, get, notify, send, useApi, useDebounced } from "../api";
-import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When, stuckAbove } from "../components/bits";
+import { ApiError, access, get, notify, send, useAddressText, useApi } from "../api";
+import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When, pastTheEnd, stuckAbove } from "../components/bits";
 import { RedemptionHistory, ResultTag } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
 import { BulkBar, Button, Checkbox, Modal, SelectField, Spinner, Switch, useToast } from "../components/ui";
-import { date, num, plural } from "../format";
+import { date, num, plural, townCenter } from "../format";
 import { t } from "../i18n";
 import { serverLabel, useMe, useRoleCheck, useScope } from "../me";
 import { usePageTitle } from "../pageTitle";
@@ -54,7 +54,7 @@ const TOWN_CENTER: Column<PlayerRow> = {
   key: "castle",
   header: t("Town Center", "Ратуша"),
   narrow: "hide",
-  render: (player) => player.castleLevel ?? <span className="dim">{t("unknown", "невідомо")}</span>,
+  render: (player) => (player.castleLevel ? townCenter(player.castleLevel) : <span className="dim">{t("unknown", "невідомо")}</span>),
 };
 
 /** Whether codes are on. `paused`: the bot owners have paused the public sign-up's codes, so its accounts get none whatever their switch says. */
@@ -160,8 +160,6 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   }, [mode, seesAdders, paused]);
 
   const [params, setParams] = useSearchParams();
-  const [text, setText] = useState(params.get("q") ?? "");
-  const term = useDebounced(text.trim());
 
   const kingdom = params.get("kingdom") ?? "";
   const state = params.get("state") ?? "";
@@ -192,6 +190,8 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
     setParams(next, { replace: name !== "offset" });
   };
 
+  const [text, setText] = useAddressText(params.get("q") ?? "", (term) => change("q", term));
+
   const turnPage = (value: number) => change("offset", value ? String(value) : "");
   // The pager is under the table: the next page starts from its top, not from the pager.
   // This runs after the page has moved, as the router puts back the place the last entry
@@ -212,12 +212,6 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
     setParams(next, { replace: true });
   };
 
-  useEffect(() => {
-    if (term !== (params.get("q") ?? "")) change("q", term);
-    // Only the settled search text drives this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [term]);
-
   const query = new URLSearchParams({ limit: String(PAGE), offset: String(offset), sort });
   if (params.get("q")) query.set("q", params.get("q")!);
   if (kingdom) query.set("kingdom", kingdom);
@@ -225,6 +219,16 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   if (onlyMine) query.set("mine", "true");
   if (ofServer) query.set("server", ofServer);
   const { data, error, loading, reload } = useApi<PlayerList>(`${api}?${query}`);
+  // The last accounts of the last page were removed: show the page that is last now.
+  const lastPage = loading ? null : pastTheEnd(data, offset, PAGE);
+  useEffect(() => {
+    if (lastPage === null) return;
+    const next = new URLSearchParams(params);
+    if (lastPage) next.set("offset", String(lastPage));
+    else next.delete("offset");
+    setParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastPage]);
   // The limits and how much of them is used, where accounts are added.
   const overview = useApi<ServerOverview>(mode === "server" ? `${scope.api}/overview` : null);
   useRoleCheck(overview.data?.server.role);
@@ -277,7 +281,11 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
       result.refused.length > 0 &&
         t(
           `${accounts(result.refused.length)} added by someone else stayed as before.`,
-          `${accounts(result.refused.length)}, які додав хтось інший, лишилися без змін.`,
+          plural(
+            result.refused.length,
+            ["", ""],
+            ["акаунт, який додав хтось інший, лишився без змін.", "акаунти, які додав хтось інший, лишилися без змін.", "акаунтів, які додав хтось інший, лишилися без змін."],
+          ),
         ),
       result.notFound.length > 0 &&
         t(`${accounts(result.notFound.length)} no longer on this list.`, `${accounts(result.notFound.length)} уже немає в цьому списку.`),
@@ -502,7 +510,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
         </div>
         {error && !data ? (
           <Failure message={error} retry={reload} />
-        ) : !data ? (
+        ) : !data || lastPage !== null ? (
           <Loading lines={10} />
         ) : data.rows.length === 0 ? (
           onlyMine && !params.get("q") && !kingdom && !state ? (
@@ -817,7 +825,7 @@ function MoveAccounts({ open, ids, players, onClose, onMoved }: MoveProps) {
           setError(
             t(
               `That server's list has room for ${accounts(room)} more added by members. Nothing was moved: select fewer, or raise the server's limit.`,
-              `У списку цього сервера є місце ще на ${accounts(room)}, доданих учасниками. Нічого не перенесено: виберіть менше або збільште ліміт сервера.`,
+              `У списку цього сервера є місце ще на ${plural(room, ["", ""], ["акаунт, доданий учасником", "акаунти, додані учасниками", "акаунтів, доданих учасниками"])}. Нічого не перенесено: виберіть менше або збільште ліміт сервера.`,
             ),
           );
         } else if (problem instanceof ApiError && problem.status === 404) {
@@ -1011,7 +1019,7 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
             <dt>{t("Kingdom", "Королівство")}</dt>
             <dd>{player.kingdom ?? t("unknown", "невідоме")}</dd>
             <dt>{t("Town Center", "Ратуша")}</dt>
-            <dd>{player.castleLevel ?? t("unknown", "невідомо")}</dd>
+            <dd>{player.castleLevel ? townCenter(player.castleLevel) : t("unknown", "невідомо")}</dd>
             {mode !== "server" && (
               <>
                 <dt>{t("Server", "Сервер")}</dt>

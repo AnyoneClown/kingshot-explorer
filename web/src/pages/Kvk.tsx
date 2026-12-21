@@ -1,7 +1,7 @@
 // KvK (Kingdom vs Kingdom) for the server's kingdom: the latest match first (who won, and the
 // preparation day by day), then its record over every KvK, then a side-by-side comparison with
 // another kingdom, as /kvk shows them in Discord. Read-only, for every member.
-import { type FormEvent, type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import type { KvkBoardEntry, KvkComparison, KvkDetails, KvkMatch, KvkPrepDay, KvkRecord } from "../types";
@@ -682,6 +682,8 @@ function Compare({
 }) {
   const scope = useScope();
   const [typed, setTyped] = useState(opponent ?? "");
+  // Back, or a link of the menu, changes the opponent in the address: the box follows.
+  useEffect(() => setTyped(opponent ?? ""), [opponent]);
   const valid = /^\d{1,5}$/.test(typed) && Number(typed) >= 1 && Number(typed) !== kingdom;
   const comparison = useGameData<KvkComparison>(opponent ? `${scope.api}/kvk/${encodeURIComponent(opponent)}` : null);
   const data = comparison.data;

@@ -183,11 +183,22 @@ function Content({ calendar, zone }: { calendar: KingdomCalendar; zone: string }
   );
 }
 
+// The phases by the names the game's data gives them; one it adds later is shown as it is named there.
+const PHASES: Record<string, string> = {
+  preparation: t("Preparation", "Підготовка"),
+  battle: t("Battle", "Битва"),
+  "pre-transfer": t("Pre-transfer", "Перед переселенням"),
+  invitational: t("By invitation", "За запрошенням"),
+  open: t("Open transfer", "Вільне переселення"),
+  countdown: t("Not started yet", "Ще не почалося"),
+};
+
 /** The KvK or the transfer: which one, and when its next step comes, in a sentence. */
 function Milestone({ status, zone }: { status: CalendarStatus; zone: string }) {
   const kvk = status.kind === "kvk";
   const name = kvk ? t("KvK", "KvK") : t("Transfer", "Переселення");
   const counting = status.phase === "countdown";
+  const phase = PHASES[status.phase] ?? status.phaseName;
   const when = status.target
     ? counting
       ? t(`starts ${relative(status.target)}`, `почнеться ${relative(status.target)}`)
@@ -201,9 +212,9 @@ function Milestone({ status, zone }: { status: CalendarStatus; zone: string }) {
       <div>
         <p className="cal-milestone-name">
           {status.number ? `${name} #${status.number}` : name}
-          {!counting && status.phaseName && <Tag tone="good">{status.phaseName}</Tag>}
+          {!counting && phase && <Tag tone="good">{phase}</Tag>}
         </p>
-        {when ? <p className="cal-milestone-when">{when}</p> : <p className="cal-milestone-when">{status.phaseName}</p>}
+        {when ? <p className="cal-milestone-when">{when}</p> : <p className="cal-milestone-when">{phase}</p>}
         {status.target && (
           <p className="cal-muted">
             <time dateTime={status.target}>

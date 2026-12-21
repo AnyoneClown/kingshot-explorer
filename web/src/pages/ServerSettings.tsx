@@ -161,7 +161,7 @@ type Outcome =
 export function ServerSettingsPage() {
   const scope = useScope();
   const address = `${scope.api}/settings`;
-  const { data, error, reload } = useApi<ServerSettings>(address);
+  const { data, error, loading, reload } = useApi<ServerSettings>(address);
 
   const [saved, setSaved] = useState<SettingsValues>();
   const [form, setForm] = useState<Form>();
@@ -172,12 +172,13 @@ export function ServerSettingsPage() {
   // after the bot did not say whether it saved).
   const adopt = useRef(true);
   useEffect(() => {
-    if (!data || !adopt.current) return;
+    // Not an old answer shown meanwhile: the form would go back to it.
+    if (!data || loading || error || !adopt.current) return;
     adopt.current = false;
     setSaved(data.settings);
     setForm(toForm(data.settings));
     setProblems({});
-  }, [data]);
+  }, [data, loading, error]);
 
   const max = data?.maxLanguages ?? 3;
   const mark = (list: SettingsProblem[]) => setProblems(Object.fromEntries(list.map((problem) => [problem.field, problemText(problem, max)])));
@@ -235,7 +236,7 @@ export function ServerSettingsPage() {
     Boolean(run.refusal);
   useBottomBarSpace(saveBar, saveBarStuck);
 
-  if (error && !data) {
+  if (error && (!data || adopt.current)) {
     return (
       <main className="page">
         <Failure message={error} retry={reload} />

@@ -1,0 +1,173 @@
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { expect, test } from "vitest";
+
+import { asked, channel, later, me, overview, pause, player, players, refuse, site } from "./site";
+
+const channels = [channel("10", "old-channel"), channel("11", "new-channel")];
+const choice = (slot: string, title: string) => ({ slot, title, category: "WAR", nextStart: null });
+const settings = (kingdom: number) => ({
+  settings: { kingdom, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: [], timeZone: "UTC", managerRoleId: null, aiReplies: false },
+  canChangeManagerRole: true, channels, roles: [], languages: [], maxLanguages: 3, timeZones: ["UTC"],
+});
+const pings = (more: object) => ({
+  kingdom: 830, timeZone: "UTC", enabled: true, events: ["ev-a"], channelId: "10", leadMinutes: 10, roleId: null, choices: [choice("ev-a", "Event A"), choice("ev-b", "Event B")],
+  leadChoices: [5, 10, 30], channels, roles: [], upcoming: [], refreshing: false, bearTraps: [], ...more,
+});
+const select = (label: string) => screen.getByLabelText(label) as HTMLSelectElement;
+
+test("a form opened again shows what is saved now, not the answer kept from before", async () => {
+  let kingdom = 830;
+  let saved: object = {};
+  const { container, go } = site("/s/1/settings", async (path, method) => {
+    await new Promise((done) => setTimeout(done, 20));
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/settings")) return settings(kingdom);
+    if (path.endsWith("/calendar-pings") && method === "GET") return pings(saved);
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+  });
+  const field = () => container.querySelector<HTMLInputElement>('input[inputmode="numeric"]');
+  await waitFor(() => expect(field()?.value).toBe("830"));
+  await go("/s/1/reminders");
+  await waitFor(() => expect(select("Channel").value).toBe("10"));
+  await go("/s/1");
+
+  // Another manager changes both in Discord.
+  kingdom = 831;
+  saved = { channelId: "11", leadMinutes: 30, events: ["ev-a", "ev-b"] };
+  later(60_000);
+  await go("/s/1/settings");
+  await waitFor(() => expect(field()?.value).toBe("831"));
+  await go("/s/1/reminders");
+  await waitFor(() => expect(select("Channel").value).toBe("11"));
+  fireEvent.change(select("When"), { target: { value: "5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save pings" }));
+  await waitFor(() => expect(asked.find((request) => request.method === "PUT")?.body).toMatchObject({ channelId: "11", leadMinutes: 5, events: ["ev-a", "ev-b"] }));
+});
+
+test("a deleted role or channel is named as such and must be replaced before saving", async () => {
+  site("/s/1/reminders", (path) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/calendar-pings")) return pings({ roleId: "555", channelId: "99" });
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+  });
+  await waitFor(() => expect(select("Mention").selectedOptions[0]?.textContent).toBe("A role that was deleted"));
+  expect(select("Channel").selectedOptions[0]?.textContent).toBe("A channel that was deleted");
+  fireEvent.change(select("When"), { target: { value: "5" } });
+  const save = screen.getByRole("button", { name: "Save pings" }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.change(select("Mention"), { target: { value: "" } });
+  fireEvent.change(select("Channel"), { target: { value: "11" } });
+  expect(save.disabled).toBe(false);
+});
+
+test("a list stays on screen when its reload fails for a moment, and says it may be old", async () => {
+  let answer: unknown;
+  const { container, rows } = site("/s/1/players", (path) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.includes("/players/bulk")) {
+      answer = refuse(503);
+      return { changed: ["1001"], refused: [], notFound: [] };
+    }
+    if (path.includes("/players")) return answer ?? players(path, 2);
+  });
+  await screen.findByText("Player2");
+  fireEvent.click(container.querySelectorAll('tbody input[type="checkbox"]')[0]);
+  fireEvent.click(await screen.findByRole("button", { name: "Switch codes off" }));
+  await screen.findByText(/Not refreshed: what you see may be old/);
+  expect(rows()).toBe(2);
+});
+
+test("the search box and the address stay together, and a page's picks stay on it", async () => {
+  const { container, rows, router } = site("/players?q=Player51", (path) => {
+    if (path === "/me") return me("owner");
+    if (path.startsWith("/me/players")) return { ...players(path, 0), rows: [player(900)], total: 1 };
+    if (path.startsWith("/players")) return players(path, 51);
+  });
+  await waitFor(() => expect(rows()).toBe(1));
+  const box = () => screen.getByLabelText("Search players") as HTMLInputElement;
+  await act(() => router.navigate("/players"));
+  await waitFor(() => expect(rows()).toBe(50));
+  await pause(400);
+  expect([box().value, router.state.location.search]).toEqual(["", ""]);
+  fireEvent.change(box(), { target: { value: "player50" } });
+  await waitFor(() => expect(router.state.location.search).toBe("?q=player50"));
+
+  fireEvent.click(container.querySelector('tbody input[type="checkbox"]')!);
+  await act(() => router.navigate("/me/players"));
+  await waitFor(() => expect(rows()).toBe(1));
+  await pause(400);
+  expect([box().value, container.querySelectorAll("tbody input:checked").length]).toEqual(["", 0]);
+});
+
+test("removing the last page's only row opens the page that is last now", async () => {
+  let total = 51;
+  const { container, rows, router } = site("/s/1/players?offset=50", (path) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.includes("/players/bulk")) {
+      total = 50;
+      return { changed: ["1051"], refused: [], notFound: [] };
+    }
+    if (path.includes("/players")) return players(path, total);
+  });
+  await waitFor(() => expect(rows()).toBe(1));
+  fireEvent.click(container.querySelector('tbody input[type="checkbox"]')!);
+  fireEvent.click(screen.getByRole("button", { name: "Switch codes off" }));
+  await waitFor(() => expect(rows()).toBe(50));
+  expect(router.state.location.search).toBe("");
+});
+
+test("Enter in the search opens a result for what is typed; Ctrl+K works on a Ukrainian layout", async () => {
+  const { container, router } = site("/s/1", async (path) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.includes("/search")) {
+      await new Promise((done) => setTimeout(done, 100));
+      const andrew = path.endsWith("q=an");
+      return { users: [], codes: [], guilds: [], players: [andrew ? player(1, { name: "Andrew" }) : player(2, { name: "Anton" })] };
+    }
+  });
+  await screen.findAllByRole("button", { name: "Search" });
+  fireEvent.keyDown(document.body, { key: "л", code: "KeyK", ctrlKey: true });
+  const box = screen.getByRole("combobox", { name: "What to find" });
+  fireEvent.change(box, { target: { value: "an" } });
+  await screen.findByText("Andrew");
+  fireEvent.change(box, { target: { value: "anton" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() => expect(router.state.location.pathname).toBe("/s/1/players/1002"));
+  expect(container.querySelector(".palette")).toBeNull();
+});
+
+test("Try again on a game page asks the bot for another minute", async () => {
+  let answer: object = { kingdom: 830, timeZone: "UTC", data: null, fetchedAt: null, refreshing: false, error: "unavailable", boards: null };
+  site("/s/1/kvk", (path) => (path === "/me" ? me() : path.endsWith("/overview") ? overview() : path.endsWith("/kvk") ? answer : undefined));
+  const again = await screen.findByRole("button", { name: "Try again" });
+  later(61_000);
+  answer = { ...answer, refreshing: true, error: null };
+  fireEvent.click(again);
+  await screen.findByText(/The bot is fetching it from the game/);
+  expect(screen.queryByText(/hasn't answered/)).toBeNull();
+});
+
+test("a page that fails leaves the menu and offers a reload", async () => {
+  const quiet = console.error;
+  console.error = () => undefined;
+  try {
+    const { go } = site("/s/1", (path) => {
+      if (path === "/me") return me();
+      if (path.endsWith("/overview")) return overview();
+      if (path.includes("/redemptions")) return { total: 1, codes: [], errorCodes: null, rows: null };
+      if (path.includes("/players")) return players(path, 1);
+    });
+    await screen.findAllByRole("button", { name: "Search" });
+    await go("/s/1/redemptions");
+    await screen.findByText("This page could not be shown");
+    fireEvent.click(screen.getAllByRole("link", { name: "Players" })[0]);
+    await screen.findByText("Player1");
+  } finally {
+    console.error = quiet;
+  }
+});

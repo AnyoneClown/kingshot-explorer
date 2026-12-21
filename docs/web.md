@@ -685,6 +685,17 @@ Added on 2026-12-13 with the UI/UX overhaul.
   failed for want of a connection tries once more by itself when the connection is back. A
   session that ends while the page is open (signed out in another tab, or run out) brings
   the sign-in page with "Your session has ended…", not a row of failed requests.
+- **A list stays when its reload fails.** A read that fails for a moment (no connection, 429,
+  5xx) keeps the answer already on screen and a toast says that it may be old, at most once
+  a minute (`outdated` in `web/src/api.ts`); a refusal (403, 404) still replaces it. Forms
+  take only an answer that has just come: an old one kept in memory would put another
+  manager's changes back on Save.
+- **A page that breaks** shows "This page could not be shown" with a reload button and the
+  menu stays (`PageBoundary` in `web/src/components/Broken.tsx`). After a deploy the files of
+  the version on screen are gone: opening a page not loaded yet then reloads the site once.
+- **A search box follows its address** (`useAddressText`): Back or a link of the menu
+  changes the box too. A page past the end of a list (its last rows were removed) moves to
+  the last page there is.
 - **The sign-in page** promises "no server needed" only while the public sign-up is open.
   A visitor who is in no server sees a "My accounts" link when the sign-up is open or they
   already have accounts.
@@ -752,7 +763,8 @@ What the pages do since that day, briefly:
   shows the typed time on the visitor's clock too and refuses a past time at once. A line
   above the list leads to the event pings.
 - **Event pings.** Save is enabled only for a change and reads "Turn the pings on" while
-  they are off; **Turn off** asks first, and the picks stay in the form. Bear Trap times are
+  they are off; **Turn off** asks first, and the picks stay in the form. A channel or role
+  deleted in Discord is shown as deleted and must be replaced before saving. Bear Trap times are
   checked while typing (`HH:MM`, or `YYYY-MM-DD HH:MM` within 60 days, game time UTC) and
   shown on the server's clock; a time the API refuses is shown under its own trap (the
   `422 invalid_bear_trap` names it in `trap`, and in `reason` whether it can't be read,
@@ -951,7 +963,8 @@ Python, decides how fast a page answers. What keeps it short:
   `codeSplitting` group): it changes only on an upgrade, so browsers and Cloudflare keep it
   across deploys. A server's overview (and the owners' one) comes with the site; every other
   page is a file of its own, fetched when opened, and fetched ahead in idle time once the
-  visitor is signed in (managers' pages only for someone who manages a server). The first
+  visitor is signed in (managers' pages only for someone who manages a server, owners' pages
+  only for an owner). The first
   visit downloads about 50 KB of the site's own code instead of 470 KB.
 - **On the page.** `useApi` (`web/src/api.ts`) shows an answer younger than 15 seconds
   without asking again (moving between pages and back), and parts of a page that ask for
@@ -1220,6 +1233,7 @@ way on, without an icon.
 | The bot's two languages | `uv run pytest tests/test_i18n.py tests/test_help_ui.py` |
 | Worker, lease and Redis jobs | `uv run pytest tests/test_worker.py tests/test_site_jobs.py tests/test_drop_site_jobs_migration.py` |
 | Type-check and build the site | `npm run build --prefix web` |
+| The site's pages over a made-up API (`web/tests`, Vitest and jsdom; CI runs them) | `npm test --prefix web` |
 | Build the image (bot + site) | `docker compose build web` |
 
 ## Deploy

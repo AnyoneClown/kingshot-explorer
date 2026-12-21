@@ -42,11 +42,17 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
   ["minute", 60],
 ];
 
-/** "2 дні тому", "через 3 години". */
+/** Midnight of a moment's day on the visitor's clock, as a count of days. */
+const dayNumber = (moment: Date): number => Date.UTC(moment.getFullYear(), moment.getMonth(), moment.getDate()) / 86_400_000;
+
+/** "2 дні тому", "через 3 години". Days are counted by the calendar: "tomorrow" is the next date, not 24 hours. */
 export function relative(iso: string): string {
-  const seconds = (new Date(iso).getTime() - Date.now()) / 1000;
+  const moment = new Date(iso);
+  const seconds = (moment.getTime() - Date.now()) / 1000;
   for (const [unit, size] of UNITS) {
-    if (Math.abs(seconds) >= size) return relativeFormat.format(Math.round(seconds / size), unit);
+    if (Math.abs(seconds) < size) continue;
+    const count = unit === "day" ? dayNumber(moment) - dayNumber(new Date()) : Math.round(seconds / size);
+    return relativeFormat.format(count, unit);
   }
   return t("just now", "щойно");
 }
@@ -223,7 +229,10 @@ export const compact = (value: number): string => compactFormat.format(value);
 export const change = (value: number): string => (value > 0 ? `+${compact(value)}` : value < 0 ? `−${compact(-value)}` : compact(0));
 
 /** A Town Center level as the game names it: 28, 30-2, TG3, TG3-4 (services/leaderboard_service.py). */
-export function townCenter(level: number): string {
+export function townCenter(stored: number | string): string {
+  // An account keeps it as text: a number past 30, or already a name.
+  const level = Number(stored);
+  if (!Number.isInteger(level)) return String(stored);
   if (level <= 30) return String(level);
   const truegold = Math.floor((level - 30) / 5);
   const step = (level - 30) % 5;

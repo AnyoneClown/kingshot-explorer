@@ -7,6 +7,7 @@ import { type Location, ScrollRestoration, createBrowserRouter } from "react-rou
 import { RouterProvider } from "react-router/dom";
 
 import { App } from "./App";
+import { Broken } from "./components/Broken";
 import { ToastProvider } from "./components/ui";
 import { LANG } from "./i18n";
 import { sectionOf } from "./me";
@@ -73,7 +74,7 @@ function Root() {
   );
 }
 
-const router = createBrowserRouter([{ path: "*", element: <Root /> }]);
+const router = createBrowserRouter([{ path: "*", element: <Root />, errorElement: <Broken /> }]);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -73,6 +73,27 @@ export const access = {
   },
 };
 
+// --- an answer that could not be asked for again --------------------------------------------
+// A list stays on screen when its reload fails for a moment (the database, the connection).
+// The app listens here and says that what is shown may be old.
+
+const outdatedListeners = new Set<(reason: string) => void>();
+let outdatedSaid = -Infinity;
+const SAY_AGAIN_MS = 60_000;
+
+export const outdated = {
+  subscribe(listener: (reason: string) => void): () => void {
+    outdatedListeners.add(listener);
+    return () => outdatedListeners.delete(listener);
+  },
+  say(reason: string): void {
+    // A page that asks every few seconds says it once, not every time.
+    if (Date.now() - outdatedSaid < SAY_AGAIN_MS) return;
+    outdatedSaid = Date.now();
+    for (const listener of outdatedListeners) listener(reason);
+  },
+};
+
 /** A refusal by the server. Pages decide by `status` (and `code`), never by the sentence. */
 export class ApiError extends Error {
   constructor(
@@ -254,10 +275,13 @@ export async function signOut(): Promise<void> {
   }
 }
 
+/** The server or the connection is out for a moment; a refusal (403, 404) is about the thing itself. */
+const passing = (error: unknown): boolean => !(error instanceof ApiError) || error.status === 0 || error.status === 429 || error.status >= 500;
+
 /**
  * Loads `/api{path}`; a null path loads nothing. An answer younger than `FRESH_MS` is shown
- * without asking again; an older one is shown while the new one is on its way. `reload()`
- * always asks.
+ * without asking again; an older one is shown while the new one is on its way, and stays
+ * (with `error` set) when the new one can't be had for a moment. `reload()` always asks.
  */
 export function useApi<T>(path: string | null): ApiState<T> {
   const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; path: string | null }>(() => ({
@@ -267,7 +291,8 @@ export function useApi<T>(path: string | null): ApiState<T> {
   }));
   const [attempt, setAttempt] = useState(0);
   const forced = useRef(false);
-  const previous = useRef<T | undefined>(undefined);
+  // The last answer shown, and of which address: while another one loads it is still on screen.
+  const shown = useRef<{ path: string; data: T } | undefined>(undefined);
 
   useEffect(() => {
     if (!path) {
@@ -276,7 +301,7 @@ export function useApi<T>(path: string | null): ApiState<T> {
     }
     const kept = cache.get(path);
     if (kept && !forced.current && Date.now() - kept.at < FRESH_MS) {
-      previous.current = kept.data as T;
+      shown.current = { path, data: kept.data as T };
       setState({ data: kept.data as T, loading: false, path });
       return;
     }
@@ -285,16 +310,20 @@ export function useApi<T>(path: string | null): ApiState<T> {
       inFlight.delete(path); // a reload asks anew, not for an answer already on its way
     }
     let current = true;
-    setState({ data: (kept?.data as T | undefined) ?? previous.current, loading: true, path });
+    if (kept) shown.current = { path, data: kept.data as T };
+    setState({ data: shown.current?.data, loading: true, path });
     load<T>(path)
       .then((data) => {
         if (!current) return;
-        previous.current = data;
+        shown.current = { path, data };
         setState({ data, loading: false, path });
       })
       .catch((error: unknown) => {
         if (!current) return;
-        setState({ error: error instanceof Error ? error.message : String(error), loading: false, path });
+        const message = error instanceof Error ? error.message : String(error);
+        const old = passing(error) && shown.current?.path === path ? shown.current.data : undefined;
+        if (old !== undefined) outdated.say(message);
+        setState({ data: old, error: message, loading: false, path });
       });
     return () => {
       current = false;
@@ -305,6 +334,8 @@ export function useApi<T>(path: string | null): ApiState<T> {
     forced.current = true;
     setAttempt((value) => value + 1);
   }, []);
+  // The address changed in this very render: what is held is still about the one before.
+  if (state.path !== path) return { data: path ? state.data : undefined, error: undefined, loading: Boolean(path), reload };
   return { data: state.data, error: state.error, loading: state.loading, reload };
 }
 
@@ -316,6 +347,31 @@ export function useDebounced<T>(value: T, delay = 250): T {
     return () => clearTimeout(timer);
   }, [value, delay]);
   return settled;
+}
+
+/**
+ * The text of a search box whose settled value is kept in the address (`inAddress`): what is
+ * typed goes there a little later through `write`, and an address changed elsewhere (Back, a
+ * link of the menu) comes back into the box.
+ */
+export function useAddressText(inAddress: string, write: (value: string) => void): [string, (value: string) => void] {
+  const [text, setText] = useState(inAddress);
+  const settled = useDebounced(text.trim());
+  // What the box and the address agreed on last.
+  const agreed = useRef(inAddress);
+  useEffect(() => {
+    if (inAddress === agreed.current) return;
+    agreed.current = inAddress;
+    setText(inAddress);
+  }, [inAddress]);
+  useEffect(() => {
+    if (settled === agreed.current) return;
+    agreed.current = settled;
+    write(settled);
+    // Only the settled text drives this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settled]);
+  return [text, setText];
 }
 
 // --- work the bot does for the site ---------------------------------------------------------

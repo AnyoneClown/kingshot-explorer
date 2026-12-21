@@ -132,7 +132,7 @@ function refusedTrap(refusal: unknown): { trap: number; text: string } | null {
 export function EventPings({ onChanged, onReady }: { onChanged: () => void; onReady?: () => void }) {
   const scope = useScope();
   const toast = useToast();
-  const { data, error, reload } = useApi<CalendarPings>(`${scope.api}/calendar-pings`);
+  const { data, error, loading, reload } = useApi<CalendarPings>(`${scope.api}/calendar-pings`);
 
   // The calendar copy is being fetched: the events fill in when it is there.
   const tries = useRef(0);
@@ -154,12 +154,13 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
   // save, so the form shows the pings as the bot saved them (a trap's "19:30" becomes its date).
   const adopt = useRef(true);
   useEffect(() => {
-    if (!data || !adopt.current) return;
+    // Not an old answer shown meanwhile: saving would put its values back.
+    if (!data || loading || error || !adopt.current) return;
     adopt.current = false;
     const loaded = toForm(data);
     setForm(loaded);
     setBaseline(loaded);
-  }, [data]);
+  }, [data, loading, error]);
 
   const readyNow = useRef(onReady);
   readyNow.current = onReady;
@@ -207,6 +208,10 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
     if (run.refusal !== undefined) run.reset();
   };
 
+  const gone = {
+    channel: Boolean(form?.channelId && data && !data.channels.some((channel) => channel.id === form.channelId)),
+    role: Boolean(form?.roleId && data && !data.roles.some((role) => role.id === form.roleId)),
+  };
   const roles = (data?.roles ?? []).filter((role) => !role.managed && role.id !== scope.server?.id && role.name !== "@everyone");
   const toggle = (slot: string, on: boolean) => change((current) => ({ ...current, events: on ? [...current.events, slot] : current.events.filter((entry) => entry !== slot) }));
   const bearSlot = (trap: number) => `bear-trap-${trap}`;
@@ -256,9 +261,11 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
 
   // Why Save can't be pressed now, said under it.
   const incomplete = form !== null && (!form.channelId || form.events.length === 0);
+  const deleted = gone.channel || gone.role;
   const unchanged = Boolean(data?.enabled) && !dirty;
   let whyNot: string | null = null;
   if (incomplete) whyNot = t("Pick a channel and at least one event to save the pings.", "Оберіть канал і хоча б одну подію, щоб зберегти сповіщення.");
+  else if (deleted) whyNot = t("Pick a channel and a role that are still in the server.", "Оберіть канал і роль, які ще є на сервері.");
   else if (trapProblems.length > 0) whyNot = t("Correct the Bear Trap time first.", "Спершу виправте час Bear Trap.");
 
   const chosenChannel = data?.channels.find((channel) => channel.id === (data.channelId ?? ""));
@@ -277,7 +284,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
         </div>
         {data?.enabled && <Tag tone="good">{t("on", "увімкнено")}</Tag>}
       </div>
-      {error && !data ? (
+      {error && (!data || adopt.current) ? (
         <Failure message={error} retry={reload} />
       ) : !data || !form ? (
         <Loading lines={4} />
@@ -363,6 +370,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
               <SelectField
                 label={t("Channel", "Канал")}
                 value={form.channelId}
+                error={gone.channel ? t("This channel is not in the server any more. Pick another one.", "Цього каналу вже немає на сервері. Оберіть інший.") : undefined}
                 onChange={(event) => change((current) => ({ ...current, channelId: event.target.value }))}
                 warning={
                   data.channels.find((channel) => channel.id === form.channelId)?.botCanPost === false
@@ -372,6 +380,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
               >
                 <option value="">{t("Pick a channel", "Оберіть канал")}</option>
                 <ChannelOptions channels={data.channels} />
+                {gone.channel && <option value={form.channelId}>{t("A channel that was deleted", "Канал, який видалили")}</option>}
               </SelectField>
               <SelectField label={t("When", "Коли")} value={String(form.lead)} onChange={(event) => change((current) => ({ ...current, lead: Number(event.target.value) }))}>
                 {data.leadChoices.map((minutes) => (
@@ -384,9 +393,11 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                 label={t("Mention", "Кого згадати")}
                 hint={t("Without a role: @everyone, when you may mention everyone there.", "Без ролі: @everyone, якщо ви можете згадувати всіх у цьому каналі.")}
                 value={form.roleId}
+                error={gone.role ? t("This role is not in the server any more. Pick another one, or @everyone.", "Цієї ролі вже немає на сервері. Оберіть іншу або @everyone.") : undefined}
                 onChange={(event) => change((current) => ({ ...current, roleId: event.target.value }))}
               >
                 <option value="">@everyone</option>
+                {gone.role && <option value={form.roleId}>{t("A role that was deleted", "Роль, яку видалили")}</option>}
                 {roles.map((role) => (
                   <option key={role.id} value={role.id}>
                     @{role.name}
@@ -403,7 +414,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
           </p>
           {state}
           <div className="manage-actions">
-            <Button variant="primary" busy={working} disabled={incomplete || trapProblems.length > 0 || unchanged} onClick={() => save(form.events)}>
+            <Button variant="primary" busy={working} disabled={incomplete || deleted || trapProblems.length > 0 || unchanged} onClick={() => save(form.events)}>
               {data.enabled ? t("Save pings", "Зберегти сповіщення") : t("Turn the pings on", "Увімкнути сповіщення")}
             </Button>
             {data.enabled && (

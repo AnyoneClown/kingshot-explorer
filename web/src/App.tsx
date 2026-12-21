@@ -2,9 +2,10 @@ import { type ComponentType, Fragment, type ReactNode, Suspense, lazy, useEffect
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 
 import type { Me } from "./types";
-import { access, session, signOut, useApi } from "./api";
+import { access, outdated, session, signOut, useApi } from "./api";
 import { t } from "./i18n";
 import { Empty, Failure, Loading } from "./components/bits";
+import { PageBoundary, openPage } from "./components/Broken";
 import { useToast } from "./components/ui";
 import { JobsProvider } from "./jobs";
 import { Shell } from "./components/Shell";
@@ -20,11 +21,12 @@ import { ServerOverviewPage } from "./pages/ServerOverview";
 // page is a file of its own, loaded when it is opened (and fetched ahead in idle time once
 // the site is up, see `fetchPagesAhead`): the first visit downloads less, and a change to
 // one page leaves the browser's copies of the others valid.
-const pageLoaders: (() => Promise<unknown>)[] = [];
+type Audience = "everyone" | "managers" | "owners";
+const pageLoaders: { load: () => Promise<unknown>; audience: Audience }[] = [];
 
-function lazyPage<Props>(load: () => Promise<{ [name: string]: unknown }>, name: string) {
-  pageLoaders.push(load);
-  return lazy(() => load().then((module) => ({ default: module[name] as ComponentType<Props> })));
+function lazyPage<Props>(load: () => Promise<{ [name: string]: unknown }>, name: string, audience: Audience = "everyone") {
+  pageLoaders.push({ load, audience });
+  return lazy(() => openPage(load).then((module) => ({ default: module[name] as ComponentType<Props> })));
 }
 
 const PlayersPage = lazyPage<{ mine?: boolean }>(() => import("./pages/Players"), "PlayersPage");
@@ -34,20 +36,19 @@ const CalendarPage = lazyPage(() => import("./pages/Calendar"), "CalendarPage");
 const KvkPage = lazyPage(() => import("./pages/Kvk"), "KvkPage");
 const LeaderboardPage = lazyPage(() => import("./pages/Leaderboard"), "LeaderboardPage");
 // The owners' pages over every server (their overview shares its parts with a server's).
-const UsersPage = lazyPage(() => import("./pages/Users"), "UsersPage");
-const ServersPage = lazyPage(() => import("./pages/Servers"), "ServersPage");
-const RemindersPage = lazyPage(() => import("./pages/Reminders"), "RemindersPage");
-const TranslationsPage = lazyPage(() => import("./pages/Translations"), "TranslationsPage");
-// The managers' pages: a member's browser never fetches them ahead.
-const ServerRemindersPage = lazy(() => import("./pages/ServerReminders").then((module) => ({ default: module.ServerRemindersPage })));
-const ServerSettingsPage = lazy(() => import("./pages/ServerSettings").then((module) => ({ default: module.ServerSettingsPage })));
-const LegalPage = lazy(() => import("./pages/Legal").then((module) => ({ default: module.LegalPage })));
+const UsersPage = lazyPage(() => import("./pages/Users"), "UsersPage", "owners");
+const ServersPage = lazyPage(() => import("./pages/Servers"), "ServersPage", "owners");
+const RemindersPage = lazyPage(() => import("./pages/Reminders"), "RemindersPage", "owners");
+const TranslationsPage = lazyPage(() => import("./pages/Translations"), "TranslationsPage", "owners");
+const ServerRemindersPage = lazyPage(() => import("./pages/ServerReminders"), "ServerRemindersPage", "managers");
+const ServerSettingsPage = lazyPage(() => import("./pages/ServerSettings"), "ServerSettingsPage", "managers");
+const LegalPage = lazy(() => openPage(() => import("./pages/Legal")).then((module) => ({ default: module.LegalPage })));
 
-/** Fetches the files of the pages a visitor is likely to open next, when the browser is idle. */
-function fetchPagesAhead(manages: boolean): void {
-  const loaders = manages
-    ? [...pageLoaders, () => import("./pages/ServerReminders"), () => import("./pages/ServerSettings")]
-    : pageLoaders;
+/** Fetches the files of the pages a visitor may open next, when the browser is idle. */
+function fetchPagesAhead(manages: boolean, owns: boolean): void {
+  const loaders = pageLoaders
+    .filter(({ audience }) => audience === "everyone" || owns || (audience === "managers" && manages))
+    .map(({ load }) => load);
   const later = (work: () => void) =>
     "requestIdleCallback" in window ? window.requestIdleCallback(work, { timeout: 4000 }) : setTimeout(work, 1500);
   later(() => {
@@ -82,16 +83,21 @@ function Site() {
   const reloadMe = me.reload;
   useEffect(() => access.subscribe(reloadMe), [reloadMe]);
 
+  // An old answer stays on screen when a new one can't be had: say so.
+  const toast = useToast();
+  useEffect(() => outdated.subscribe((reason) => toast.bad(t(`Not refreshed: what you see may be old. ${reason}`, `Не оновлено: дані на екрані можуть бути застарілі. ${reason}`))), [toast]);
+
   const scope = useMemo(() => (me.data ? scopeFor(me.data, pathname) : null), [me.data, pathname]);
   useEffect(() => {
     if (scope) rememberScope(scope);
   }, [scope]);
 
   const manages = Boolean(me.data && (me.data.isOwner || me.data.servers.some((server) => server.role !== "member")));
+  const owns = Boolean(me.data?.isOwner);
   const signedIn = Boolean(me.data);
   useEffect(() => {
-    if (signedIn) fetchPagesAhead(manages);
-  }, [signedIn, manages]);
+    if (signedIn) fetchPagesAhead(manages, owns);
+  }, [signedIn, manages, owns]);
 
   if (signedOut) return <SignIn expired={session.expired()} />;
   if (!me.data || !scope) {
@@ -112,12 +118,13 @@ function Site() {
         <Shell>
           {/* Another server, or another role in it: the pages start again with what is allowed now. */}
           <Fragment key={`${scope.kind}:${scope.server?.id ?? ""}:${scope.role ?? ""}`}>
+            <PageBoundary at={pathname}>
             <Suspense fallback={pageLoading}>
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/s/:serverId/*" element={scope.missing ? <NotInServer /> : <ServerPages />} />
-              <Route path="/me/players/:id?" element={<PlayersPage mine />} />
-              <Route path="/players/:id?" element={global(<PlayersPage />)} />
+              <Route path="/me/players/:id?" element={<PlayersPage key="mine" mine />} />
+              <Route path="/players/:id?" element={global(<PlayersPage key="all" />)} />
               <Route path="/codes/:id?" element={global(<CodesPage />)} />
               <Route path="/redemptions" element={global(<RedemptionsPage />)} />
               <Route path="/users/:id?" element={ownerOnly(<UsersPage />)} />
@@ -128,6 +135,7 @@ function Site() {
               <Route path="*" element={<NoSuchPage />} />
             </Routes>
             </Suspense>
+            </PageBoundary>
           </Fragment>
           <LegalLinks />
         </Shell>

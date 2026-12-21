@@ -2,7 +2,7 @@
 // The site never asks the game: the API serves the copy the bot saved and, when it is missing
 // or old, asks the bot for a new one (`refreshing`). The page then asks again every few
 // seconds, for a minute at most, and shows what it has meanwhile.
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router";
 
 import type { GameData } from "./types";
@@ -22,6 +22,10 @@ export function useGameData<Data>(path: string | null): ApiState<GameData<Data>>
   const since = useRef<{ path: string | null; at: number }>({ path, at: Date.now() });
   if (since.current.path !== path) since.current = { path, at: Date.now() };
   const refreshing = Boolean(state.data?.refreshing);
+  // The minute is counted from when the bot was asked, not from when the page was opened.
+  const asked = useRef(refreshing);
+  if (refreshing && !asked.current) since.current = { path, at: Date.now() };
+  asked.current = refreshing;
   const waitedTooLong = refreshing && Date.now() - since.current.at > GIVE_UP_MS;
   const { reload, loading } = state;
 
@@ -31,7 +35,13 @@ export function useGameData<Data>(path: string | null): ApiState<GameData<Data>>
     return () => window.clearTimeout(timer);
   }, [refreshing, loading, waitedTooLong, reload, state.data]);
 
-  return { ...state, waitedTooLong };
+  // "Try again" waits another minute.
+  const retry = useCallback(() => {
+    since.current = { path, at: Date.now() };
+    reload();
+  }, [path, reload]);
+
+  return { ...state, reload: retry, waitedTooLong };
 }
 
 /** Why the last try for a new copy came to nothing, in a sentence; null when it did not fail. */

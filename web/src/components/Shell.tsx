@@ -114,7 +114,8 @@ export function Shell({ children }: { children: ReactNode }) {
     if (!canSearch) return;
     const onKey = (event: KeyboardEvent) => {
       const typing = event.target instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
-      if ((event.key === "k" && (event.metaKey || event.ctrlKey)) || (event.key === "/" && !typing)) {
+      // By the key's place too: on a Ukrainian layout K types "л".
+      if (((event.key.toLowerCase() === "k" || event.code === "KeyK") && (event.metaKey || event.ctrlKey)) || (event.key === "/" && !typing)) {
         event.preventDefault();
         setSearching(true);
       }
@@ -385,6 +386,16 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
     navigate(hit.to);
     onClose();
   };
+  // While the answer for what is typed is on its way the list is still of the text before it.
+  // Enter waits for the answer then, and opens its first result.
+  const fresh = !results.loading && text.trim() === term;
+  const [entered, setEntered] = useState(false);
+  useEffect(() => {
+    if (!entered || !fresh) return;
+    setEntered(false);
+    if (hits[0]) open(hits[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entered, fresh, hits]);
   const listed = term.length >= 2 && !results.error && hits.length > 0;
 
   return (
@@ -412,7 +423,10 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
             aria-activedescendant={listed && hits[index] ? `${listId}-${index}` : undefined}
             placeholder={admin ? t("Player name, ID, @user or code", "Ім'я гравця, ID, @користувач або код") : t("Player name, ID or code", "Ім'я гравця, ID або код")}
             aria-label={t("What to find", "Що шукати")}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value);
+              setEntered(false);
+            }}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
@@ -420,9 +434,10 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
                 setIndex((value) => Math.max(value - 1, 0));
-              } else if (event.key === "Enter" && hits[index]) {
+              } else if (event.key === "Enter") {
                 event.preventDefault();
-                open(hits[index]);
+                if (!fresh) setEntered(true);
+                else if (hits[index]) open(hits[index]);
               }
             }}
           />
@@ -449,7 +464,7 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
           </p>
         ) : (
           // Focus stays in the box; the arrows move the highlight, which the box announces.
-          <div className="palette-results" role="listbox" id={listId} aria-label={t("Results", "Результати")}>
+          <div className={fresh ? "palette-results" : "palette-results stale"} role="listbox" id={listId} aria-label={t("Results", "Результати")}>
             {groups.map((group, at) => (
               <div key={group.name} role="group" aria-labelledby={`${listId}-group-${at}`}>
                 <div className="palette-group" id={`${listId}-group-${at}`} role="presentation">

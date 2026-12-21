@@ -38,7 +38,8 @@ export function UsersPage() {
   const [filter, setFilter] = useState("");
 
   const rows = useMemo(() => {
-    const term = filter.trim().toLowerCase();
+    // Typed as Discord writes a name: @anna.
+    const term = filter.trim().replace(/^@/, "").toLowerCase();
     if (!data || !term) return data ?? [];
     return data.filter(
       (user) =>

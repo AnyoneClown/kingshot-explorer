@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router";
 
 import type { CodeRow, RedemptionList, RedemptionRow } from "../types";
-import { useApi, useDebounced } from "../api";
-import { Empty, Failure, Loading, Pager, stuckAbove } from "../components/bits";
+import { useAddressText, useApi } from "../api";
+import { Empty, Failure, Loading, Pager, pastTheEnd, stuckAbove } from "../components/bits";
 import { ResultTag } from "../components/domain";
 import { type Column, Table } from "../components/Table";
 import { Button } from "../components/ui";
@@ -73,10 +73,6 @@ const RESULTS: Record<string, string> = {
 export function RedemptionsPage() {
   const scope = useScope();
   const [params, setParams] = useSearchParams();
-  const [code, setCode] = useState(params.get("code") ?? "");
-  const [player, setPlayer] = useState(params.get("player") ?? "");
-  const settledCode = useDebounced(code.trim());
-  const settledPlayer = useDebounced(player.trim());
   // The codes the bot knows, to pick from while typing: the list the Codes page loads too.
   const known = useApi<CodeRow[]>(`${scope.api}/codes`);
 
@@ -100,14 +96,8 @@ export function RedemptionsPage() {
     setParams(next, { replace: !("offset" in changes) });
   };
 
-  useEffect(() => {
-    if (settledCode !== codeFilter) change({ code: settledCode });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settledCode]);
-  useEffect(() => {
-    if (settledPlayer !== playerFilter) change({ player: settledPlayer });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settledPlayer]);
+  const [code, setCode] = useAddressText(codeFilter, (value) => change({ code: value }));
+  const [player, setPlayer] = useAddressText(playerFilter, (value) => change({ player: value }));
 
   const query = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
   if (codeFilter) query.set("code", codeFilter);
@@ -116,6 +106,16 @@ export function RedemptionsPage() {
   if (errorCode) query.set("error", errorCode);
   if (mine) query.set("mine", "true");
   const { data, error, loading, reload } = useApi<RedemptionList>(`${scope.api}/redemptions?${query}`);
+  // The log got shorter than this page (a filter opened from a link): show the last one.
+  const lastPage = loading ? null : pastTheEnd(data, offset, PAGE);
+  useEffect(() => {
+    if (lastPage === null) return;
+    const next = new URLSearchParams(params);
+    if (lastPage) next.set("offset", String(lastPage));
+    else next.delete("offset");
+    setParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastPage]);
   const filtered = Boolean(codeFilter || playerFilter || result || errorCode || mine);
   // One code matched: the code column says the same on every row, so a phone does without it.
   const oneCode = Boolean(codeFilter) && data?.codes.length === 1;
@@ -248,7 +248,7 @@ export function RedemptionsPage() {
       )}
       {error && !data ? (
         <Failure message={error} retry={reload} />
-      ) : !data ? (
+      ) : !data || lastPage !== null ? (
         <Loading lines={10} />
       ) : data.rows.length === 0 ? (
         <Empty

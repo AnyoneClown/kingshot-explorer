@@ -192,6 +192,12 @@ export function Empty({ title, children, actions }: { title: string; children?: 
   );
 }
 
+/** The last page's offset when `offset` is past the end of a list that is not empty (its last rows were removed), else null. */
+export function pastTheEnd(list: { rows: unknown[]; total: number } | undefined, offset: number, limit: number): number | null {
+  if (!list || list.rows.length > 0 || list.total === 0 || offset === 0) return null;
+  return Math.floor((list.total - 1) / limit) * limit;
+}
+
 /** The deepest offset the API serves (`MAX_OFFSET` in api/app.py): past it every page is the same one. */
 const DEEPEST_OFFSET = 10_000;
 

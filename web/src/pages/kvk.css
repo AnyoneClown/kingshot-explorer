@@ -570,6 +570,14 @@
   margin-top: 2px;
 }
 
+/* A long category goes on to a second line: on a phone the numbers must stay in view. */
+.kvk-page .kvk-tape tbody th {
+  height: auto;
+  min-height: 44px;
+  padding-block: 8px;
+  white-space: normal;
+}
+
 .kvk-page .kvk-tape {
   width: auto;
   min-width: min(100%, 440px);
