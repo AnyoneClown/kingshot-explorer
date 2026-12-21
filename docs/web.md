@@ -2043,7 +2043,7 @@ RerunResult {
         | "running" | "busy"   // the code is being redeemed already
         | "unavailable",  // the bot is shutting down, or could not reopen the code
   missing: number, total: number,    // enabled accounts of the server without the code, and all of them (an owner: of every server)
-  minutes: number | null,            // about how long the run takes, when queued
+  minutes: number | null,            // about how long the run takes, when queued (the worker's estimate, proxies counted)
   nextRerunAt: string | null,        // with too_soon
   summaryChannelId: string | null    // the server's gift-code channel; null: none is set, no summary is posted
 }

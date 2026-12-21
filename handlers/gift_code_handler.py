@@ -39,7 +39,6 @@ from services.gift_redemption_service import (
     is_retryable_result,
 )
 from services.interaction_tracking_service import InteractionTrackingService
-from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from services.kingshot_data_service import KingshotDataService
 from services.mightpulse_service import (
     MightPulseAllianceDirectory,
@@ -753,7 +752,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 logger.info("Auto-redemption '%s': %s/%s players processed (%s)", gift_code, processed, total, phase)
             if not live:
                 return
-            remaining_seconds = (total - processed) * MIN_REQUEST_INTERVAL_SECONDS
+            remaining_seconds = self._redemption.estimate_seconds(total - processed)
             if remaining_seconds < self.LIVE_ANNOUNCE_MIN_REMAINING_SECONDS or not has_success(results):
                 return
             now = time.monotonic()

@@ -31,7 +31,6 @@ from handlers import gift_alliances as alliances
 from handlers.gift_members import RERUN_QUEUED, RERUN_TOO_SOON, RERUN_UNKNOWN
 from handlers.setup_prompts import bot_can_post
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
-from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from services.player_enrollment_service import Enrollment, add_players_by_id
 from services.public_signup import PublicSignupRules
 from services.reminder_rules import (
@@ -665,16 +664,13 @@ class SiteJobs:
         next_rerun_at = None
         if rerun.status == RERUN_TOO_SOON:
             next_rerun_at = (datetime.now(UTC) + timedelta(seconds=rerun.wait_seconds)).isoformat()
-        minutes = None
-        if rerun.status == RERUN_QUEUED:
-            minutes = max(1, round(rerun.missing * MIN_REQUEST_INTERVAL_SECONDS / 60))
         settings = await self._settings.get_or_create_for_guild(job.guild_id)
         return {
             "status": rerun.status,
             # Enabled accounts of this server (an owner: of every server) without the code, and all of them.
             "missing": rerun.missing,
             "total": rerun.total,
-            "minutes": minutes,
+            "minutes": rerun.minutes if rerun.status == RERUN_QUEUED else None,
             "nextRerunAt": next_rerun_at,
             "summaryChannelId": _text(getattr(settings, "gift_code_channel_id", None)),
         }

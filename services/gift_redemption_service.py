@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 
+from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from services.player_info_service import uploaded_photo
 
 logger = logging.getLogger(__name__)
@@ -499,6 +500,11 @@ class GiftRedemptionService:
     # takes a Jeab lookup when no kingdom is stored (not proxied) and a database
     # connection to save its result (the pool has 15, shared with everything else).
     MAX_REDEEM_CONCURRENCY = 8
+    # How long a player keeps its place among those in flight: the request, its retries and
+    # waits, and saving the result. Four full runs of ~1,360 players through 10 proxies
+    # (the Pi's log, 18-20 December 2026) took 5 to 12 minutes, 1.8 to 4.1 s per place; the
+    # value is near the slowest, so that a run seldom ends later than people were told.
+    PLAYER_SLOT_SECONDS = 4.0
     # Automatic passes end after this many temporary failures in a row.
     TRANSIENT_ABORT_AFTER = 6
 
@@ -510,6 +516,19 @@ class GiftRedemptionService:
             max(self.REDEEM_CONCURRENCY, pool_size),
             max(self.REDEEM_CONCURRENCY, self.MAX_REDEEM_CONCURRENCY),
         )
+
+    def estimate_seconds(self, players: int) -> float:
+        """About how long a run of ``players`` takes with the clients in the pool now.
+
+        Without proxies the API's request limit sets the pace. With them every client has
+        that limit to itself, and the number of players in flight sets it.
+        """
+        pool_size = max(1, getattr(self._gift_code_service, "pool_size", 1))
+        per_player = max(
+            MIN_REQUEST_INTERVAL_SECONDS / pool_size,
+            self.PLAYER_SLOT_SECONDS / self.effective_concurrency,
+        )
+        return max(0, players) * per_player
 
     def __init__(
         self,

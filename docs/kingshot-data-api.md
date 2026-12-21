@@ -120,6 +120,13 @@ because the provider replaces proxies; when a download fails, the current proxie
   `MAX_REDEEM_CONCURRENCY` (8): a player without a stored kingdom also costs a Jeab
   lookup, which does not go through the proxies, and every result a database connection
   (15 in the pool).
+- How long a run takes is estimated in one place, `GiftRedemptionService.estimate_seconds`:
+  the live announcement's finish time (until 20 players were tried, then the run's own
+  speed), the minutes a manager is told after running a code again, and whether a run is
+  long enough for a live announcement. Without proxies the request limit sets the pace
+  (2.1 s a player); with them it is the players in flight, each holding its place for
+  about `PLAYER_SLOT_SECONDS` (4 s). For a re-run the worker sends its estimate with the
+  answer (`CodeRerun.run_seconds`), because only the worker downloads the proxy list.
 - A proxied request that gets a non-API HTTP answer (a 403 page of a firewall that blocks
   the proxy's address, a 407 of the proxy) or a transport error is `PROXY_ERROR`, which is
   retried, so the next attempt goes through another client. A 429 is the API's own rate

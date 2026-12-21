@@ -315,6 +315,19 @@ async def test_long_runs_announce_the_code_while_redeeming_and_then_edit_the_sum
     assert len(handler._gift_code_service.calls) == 5
 
 
+def test_the_finish_time_follows_the_runs_own_speed_once_it_is_known(db, monkeypatch):  # noqa: F811
+    handler = make_handler(db)
+    monkeypatch.setattr("handlers.gift_members.time.time", lambda: 10_000.0)
+    done = [{"redemption_attempted": True}] * 100
+
+    # 100 players in 50 s through the proxies: the other 1,000 take 500 s, not 35 minutes.
+    assert handler._estimate_finish(1100, done, 9_950.0) == 10_500
+    # Too few players to measure by: the usual speed of the clients in the pool.
+    usual = handler._redemption.estimate_seconds(1095)
+    assert handler._estimate_finish(1100, done[:5], 9_999.0) == int(10_000 + usual)
+    assert handler._estimate_finish(100, done, 9_950.0) is None
+
+
 @pytest.mark.asyncio
 async def test_a_restart_edits_the_stored_announcement_instead_of_posting_again(db):  # noqa: F811
     partial = SimpleNamespace(edit=AsyncMock())

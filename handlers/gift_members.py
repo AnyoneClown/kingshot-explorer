@@ -28,7 +28,6 @@ from services.gift_redemption_service import (
     is_retryable_result,
 )
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
-from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from handlers.gift_common import (
     ACCOUNT_ERROR_HINTS,
     ACCOUNT_ERROR_HINTS_UK,
@@ -73,6 +72,14 @@ class CodeRerun:
     total: int = 0
     # With RERUN_TOO_SOON: how long until a manager may run this code again.
     wait_seconds: float = 0.0
+    # With RERUN_QUEUED: about how long the run takes. Worked out where the run is (the
+    # worker): only that process knows how many proxies share the requests.
+    run_seconds: float = 0.0
+
+    @property
+    def minutes(self) -> int:
+        """``run_seconds`` in whole minutes, as the person who asked is told."""
+        return max(1, round(self.run_seconds / 60))
 
 
 class MyAccountsView(OwnedView):
@@ -926,9 +933,7 @@ class GiftMembersMixin:
             )
         else:
             logger.info("User %s reopened gift code '%s' from guild %s", interaction.user.id, gift_code, guild_id)
-            minutes = tr_count(
-                interaction, max(1, round(rerun.missing * MIN_REQUEST_INTERVAL_SECONDS / 60)), *minutes_words
-            )
+            minutes = tr_count(interaction, rerun.minutes, *minutes_words)
             await reply(
                 tr(interaction, "🎁 Running the code again", "🎁 Код запущено ще раз"),
                 tr(
@@ -981,7 +986,12 @@ class GiftMembersMixin:
             # This server gets a fresh summary instead of an edit of the original one.
             (await self._load_announcements(gift_code)).pop(channel_id, None)
         self._ensure_pending_worker()
-        return CodeRerun(RERUN_QUEUED, missing=len(missing), total=len(targets))
+        return CodeRerun(
+            RERUN_QUEUED,
+            missing=len(missing),
+            total=len(targets),
+            run_seconds=self._redemption.estimate_seconds(len(missing)),
+        )
 
     async def _manager_rerun_wait(self, key: str, gift_code: str, guild_id: int) -> float:
         """Seconds until this server's managers may run the code again (0: now).
@@ -1044,17 +1054,19 @@ class GiftMembersMixin:
             logger.info("Gift code '%s' reopened for guild %s from the web site", gift_code, guild_id)
         return rerun
 
-    @staticmethod
-    def _estimate_finish(total: int, results: list[dict], started_at: float | None) -> int | None:
-        """Unix time the run should finish, from observed speed and the 2 s request pacing."""
+    # Players a run must have tried before its own speed says when it ends.
+    MEASURED_SPEED_MIN_PLAYERS = 20
+
+    def _estimate_finish(self, total: int, results: list[dict], started_at: float | None) -> int | None:
+        """Unix time the run should finish: by its own speed so far, or the usual one at its start."""
         remaining = total - len(results)
         if remaining <= 0 or started_at is None:
             return None
         attempted = sum(1 for result in results if result.get("redemption_attempted"))
-        elapsed = max(0.0, time.time() - started_at)
-        per_player = elapsed / attempted if attempted >= 3 else 0.0
-        per_player = max(per_player, MIN_REQUEST_INTERVAL_SECONDS)
-        return int(time.time() + remaining * per_player)
+        now = time.time()
+        if attempted >= self.MEASURED_SPEED_MIN_PLAYERS:
+            return int(now + remaining * max(0.0, now - started_at) / attempted)
+        return int(now + self._redemption.estimate_seconds(remaining))
 
     # --------------------------------------------------------------- rosters
 

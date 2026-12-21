@@ -170,6 +170,9 @@ class GiftCodeService(IGiftCodeService):
     @property
     def pool_size(self) -> int:
         """API clients currently in the rotation (each has its own rate limiter)."""
+        if not self._clients:
+            # Built on the first request: one client per proxy, plus the direct one.
+            return len(self._proxy_urls) + 1
         now = time.monotonic()
         usable = sum(1 for client in self._clients if not self._is_benched(client, now))
         return usable or 1

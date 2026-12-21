@@ -109,7 +109,8 @@ class RemoteGiftRuns:
         )
         if job is None or job.status != DONE or not job.result:
             return CodeRerun(RERUN_UNAVAILABLE)
-        fields = {name: job.result[name] for name in ("status", "missing", "total", "wait_seconds") if name in job.result}
+        names = ("status", "missing", "total", "wait_seconds", "run_seconds")
+        fields = {name: job.result[name] for name in names if name in job.result}
         return CodeRerun(**fields)
 
     async def check_code(

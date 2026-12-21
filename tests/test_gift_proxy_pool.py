@@ -150,6 +150,25 @@ def test_batch_size_follows_the_pool_up_to_the_cap():
     assert concurrency(200) == GiftRedemptionService.MAX_REDEEM_CONCURRENCY
 
 
+def test_a_run_is_estimated_by_the_clients_that_share_it():
+    def minutes(pool_size, players=1362):
+        service = GiftRedemptionService(SimpleNamespace(pool_size=pool_size), None)
+        return round(service.estimate_seconds(players) / 60)
+
+    # The direct client alone: 30 requests a minute.
+    assert minutes(1) == 48
+    # Ten proxies: the players in flight set the pace, and more proxies change nothing.
+    assert minutes(11) == 11
+    assert minutes(200) == 11
+    assert minutes(11, players=0) == 0
+
+
+def test_the_pool_counts_its_proxies_before_the_first_request():
+    # The clients are built on the first request; an estimate may be asked for earlier.
+    assert GiftCodeService().pool_size == 1
+    assert GiftCodeService(proxy_urls=["http://a:1@1.1.1.1:80", "http://b:2@2.2.2.2:80"]).pool_size == 3
+
+
 @pytest.mark.asyncio
 async def test_rate_limit_log_names_the_proxy_without_credentials(caplog):
     limited = {

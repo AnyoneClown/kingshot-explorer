@@ -164,7 +164,9 @@ Gift code support includes:
 - Members' own accounts go first: a run redeems self-registered accounts (owners with
   at most `MAX_SELF_REGISTERED_PLAYERS` accounts on the list), then the accounts added
   in bulk, and the public sign-up's accounts last. The gift-code server allows about 30
-  requests a minute, so 1,000 accounts take roughly 40 minutes.
+  requests a minute from one address: 1,000 accounts take roughly 40 minutes without
+  proxies and about 4 to 9 minutes with ten (see
+  [Gift-code proxies](docs/kingshot-data-api.md#gift-code-proxies)).
 - Auto-redeeming new codes for every enabled account on the list. Removing an account
   takes it off the list for every server.
 - Resumable runs. New codes are stored as `pending`; each player's result is saved as
