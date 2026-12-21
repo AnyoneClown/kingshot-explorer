@@ -55,9 +55,11 @@ Normalization (`services/kingshot_calendar_service.py`):
 - Errors: `KingdomNotTrackedError` (400/404 or a number outside 1–99999) and
   `CalendarUnavailableError` (timeout, network error, other status, unreadable body).
 
-Known limitation: in week 4 of the cycle the "next week" request asks for week 1. If the site
-answers with the week 1 that already passed, the Next week tab is empty ("no dates for this
-week yet") until Monday. The views select events by time, so stale weeks never show as current.
+Known limitation: the API only knows the running cycle. In week 4 the "next week" request asks
+for week 1 and gets the one that already passed (checked on 2026-12-21, in week 3: `week=1`
+was 7–13 December), so the Next week tab is empty ("no dates for this week yet") until Monday
+00:00 UTC, and a ping due before then for an event that starts right at Monday 00:00 is not
+sent. The views select events by time, so stale weeks never show as current.
 
 ## `/calendar`
 
