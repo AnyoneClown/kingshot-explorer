@@ -11,8 +11,13 @@ from discord.ext import commands
 from services import player_card_renderer as card_renderer
 from services import scout_card_renderer
 from services.card_drawing import as_number, compact_number
-from services.leaderboard_service import town_center_label
-from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError, uploaded_photo
+from services.leaderboard_service import town_center_label, town_center_name
+from services.player_info_service import (
+    IPlayerInfoService,
+    PlayerInfoUnavailableError,
+    is_null_profile,
+    uploaded_photo,
+)
 from services.interaction_tracking_service import InteractionTrackingService
 from services.kingshot_data_service import KingshotDataService
 from handlers.i18n import tr
@@ -276,7 +281,8 @@ class PlayerInfoHandler:
             listed = await self._interaction_tracking_service.track_player_lookup(
                 player_id=resolved_player_id,
                 player_uid=self._extract_player_uid(player_data, ks_data),
-                player_name=card.player_name,
+                # Not the "Player 123" shown for a player whose name is not known.
+                player_name=player_data.get("name"),
                 kingdom=resolved_kingdom,
                 castle_level=resolved_castle_level,
                 avatar_url=photo,
@@ -292,7 +298,7 @@ class PlayerInfoHandler:
             if resolved_player_id != str(player_id):
                 await self._interaction_tracking_service.sync_player_metadata(
                     player_id=str(player_id),
-                    player_name=card.player_name,
+                    player_name=player_data.get("name"),
                     kingdom=resolved_kingdom,
                     castle_level=resolved_castle_level,
                 )
@@ -385,7 +391,11 @@ class PlayerInfoHandler:
                         f"❌ Could not scout kingdom {kingdom_number}",
                         f"❌ Не вдалося розвідати королівство {kingdom_number}",
                     ),
-                    description=board_result.get("error_message", "KingShot Data API request failed."),
+                    description=tr(
+                        interaction,
+                        "The game's data service did not answer.",
+                        "Сервіс даних гри не відповів.",
+                    ),
                     color=EmbedColors.ERROR,
                 )
                 embed.set_footer(
@@ -662,7 +672,7 @@ class PlayerInfoHandler:
             data = result.get("data")
             if not isinstance(data, dict) or data.get("error"):
                 return None
-            if not self._is_null_profile(data):
+            if not is_null_profile(data):
                 return data
             # The gateway's intermittent null-filled answer (only the uid is set). Showing
             # it would print "Unavailable" everywhere, so retry and otherwise report no
@@ -671,10 +681,6 @@ class PlayerInfoHandler:
                 await asyncio.sleep(self.EMPTY_PROFILE_RETRY_SECONDS)
         logger.warning("KingShot Data returned an empty profile for player %s", uid or player_id)
         return None
-
-    @staticmethod
-    def _is_null_profile(profile: dict[str, Any]) -> bool:
-        return all(profile.get(key) in (None, "") for key in ("name", "fid", "power", "kid"))
 
     async def _get_mystic_trial(
         self,
@@ -738,7 +744,7 @@ class PlayerInfoHandler:
         )
         embed.add_field(
             name="Town Center",
-            value=str(player_data.get("levelRenderedDetailed") or (player_data.get("level") if player_data.get("level") is not None else "Unavailable")),
+            value=str(player_data.get("levelRenderedDetailed") or town_center_name(player_data.get("level")) or "Unavailable"),
             inline=True,
         )
         embed.add_field(name="Governor ID", value=f"`{player_data.get('playerId') or player_id}`", inline=True)

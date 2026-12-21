@@ -29,6 +29,9 @@ MAX_KINGDOM_NUMBER = 99999
 PAGE_SIZE = ranking_card_renderer.MAX_LEADERBOARD_ROWS
 # Public browse panels stay usable for a typical channel discussion.
 BROWSE_PANEL_TIMEOUT_SECONDS = 900
+# A private copy can be edited only for 15 minutes after its last press: its buttons are
+# turned off just before that.
+PRIVATE_COPY_TIMEOUT_SECONDS = 840
 SCOPE_KINGDOM = "kingdom"
 SCOPE_GLOBAL = "global"
 
@@ -59,8 +62,9 @@ class LeaderboardView(OwnedView):
         global_scope: bool,
         guild_id: int | None = None,
         server_kingdom: int | None = None,
+        timeout: float = BROWSE_PANEL_TIMEOUT_SECONDS,
     ):
-        super().__init__(author_id, timeout=BROWSE_PANEL_TIMEOUT_SECONDS)
+        super().__init__(author_id, timeout=timeout)
         self.handler = handler
         self.board = board
         # The server the panel was opened in and its kingdom: the site shows that server's
@@ -208,6 +212,7 @@ class LeaderboardView(OwnedView):
             global_scope=self.global_scope,
             guild_id=self.guild_id,
             server_kingdom=self.server_kingdom,
+            timeout=PRIVATE_COPY_TIMEOUT_SECONDS,
         )
         # The board is loaded already: the copy starts from what the channel sees.
         copy.snapshot, copy.page, copy.card = self.snapshot, self.page, self.card
@@ -242,7 +247,10 @@ class LeaderboardView(OwnedView):
                 await self.load()
             else:
                 await self.draw()
-            await interaction.edit_original_response(embed=self.build_embed(), attachments=self.files(), view=self)
+            # Kept for ``on_timeout``: this press gives the message 15 more minutes of edits.
+            self.message = await interaction.edit_original_response(
+                embed=self.build_embed(), attachments=self.files(), view=self
+            )
         finally:
             self._loading = False
 

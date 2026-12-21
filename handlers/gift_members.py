@@ -28,6 +28,7 @@ from services.gift_redemption_service import (
     is_retryable_result,
 )
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
+from services.leaderboard_service import town_center_name
 from services.public_signup import is_public_account
 from handlers.gift_common import (
     ACCOUNT_ERROR_HINTS,
@@ -164,7 +165,7 @@ class MyAccountsView(OwnedView):
         self.selected_id = select.values[0]
         self.refresh()
         await interaction.response.defer()
-        await interaction.edit_original_response(embed=await self.build_embed(), view=self)
+        self.message = await interaction.edit_original_response(embed=await self.build_embed(), view=self)
 
     @discord.ui.button(label="Add my ID", style=discord.ButtonStyle.success, row=1)
     async def add_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1124,7 +1125,7 @@ class GiftMembersMixin:
             )
             kingdom = getattr(player, "kingdom", None) or unknown
             castle = getattr(player, "castle_level", None)
-            castle = unknown if castle in (None, "") else castle
+            castle = town_center_name(castle) or unknown
             owner = getattr(player, "added_by_user_id", None)
             owner_text = tr(locale, f" · added by <@{owner}>", f" · додав <@{owner}>") if owner else ""
             lines.append(

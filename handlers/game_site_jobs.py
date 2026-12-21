@@ -13,6 +13,7 @@ The checks of who asks are those of the other jobs (``handlers/site_jobs.SiteJob
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -29,6 +30,7 @@ from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, Job, JobFailed
 logger = logging.getLogger(__name__)
 
 UNAVAILABLE = "unavailable"
+FETCH_SECONDS = 50  # the job itself may take 60
 
 
 def _bear_traps(value: Any) -> list[BearTrap] | None:
@@ -99,7 +101,9 @@ class GameSiteJobs:
             # Another visitor's job saved it a moment ago.
             return {"key": key, "ok": current.error is None}
         try:
-            payload = await self._fetch(request)
+            # Ends before the job does, so the page gets "unavailable" and not a job that ran out of time.
+            async with asyncio.timeout(FETCH_SECONDS):
+                payload = await self._fetch(request)
         except Exception:
             logger.warning("Could not fetch %s for the web site", key, exc_info=True)
             payload, error = None, UNAVAILABLE

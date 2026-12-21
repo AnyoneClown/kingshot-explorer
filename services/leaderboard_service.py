@@ -107,6 +107,12 @@ def town_center_label(level: int) -> str:
     return f"{base}-{step}" if step else base
 
 
+def town_center_name(level: Any) -> str | None:
+    """``town_center_label`` of a stored level (``"55"``, ``"TG3"``, None): what is no number stays as it is."""
+    text = str(level).strip() if level is not None else ""
+    return town_center_label(int(text)) if text.isascii() and text.isdigit() else text or None
+
+
 def guessed_alliance_kingdom(aid: int) -> int | None:
     """The kingdom an alliance was founded in, read from its id.
 
@@ -161,6 +167,9 @@ class LeaderboardService:
     CACHE_SIZE = 64
     ALLIANCE_NAME_CACHE_SIZE = 2048
     ALLIANCE_LOOKUP_CONCURRENCY = 6
+    # A ranking that has not come after this long is reported as unavailable (the API's
+    # client alone would try three times for 30 s each).
+    BOARD_SECONDS = 35.0
     # A page of alliances is shown after this long, named or not.
     ALLIANCE_LOOKUP_SECONDS = 12.0
 
@@ -169,6 +178,8 @@ class LeaderboardService:
         self._clock = clock
         self._boards: dict[tuple[int, int | None], tuple[float, BoardSnapshot]] = {}
         self._alliance_names: dict[int, tuple[str, str]] = {}
+        # Boards on their way: whoever asks for the same one meanwhile gets the same answer.
+        self._fetching: dict[tuple[int, int | None], asyncio.Task[BoardSnapshot]] = {}
 
     async def get_board(self, board: Board, kingdom: int | None) -> BoardSnapshot:
         """The board of ``kingdom``, or of all kingdoms when it is None."""
@@ -176,6 +187,16 @@ class LeaderboardService:
         cached = self._boards.get(key)
         if cached is not None and self._clock() - cached[0] < self.CACHE_SECONDS:
             return cached[1]
+        fetching = self._fetching.get(key)
+        if fetching is None:
+            fetching = self._fetching[key] = asyncio.create_task(self._fetch_and_keep(key, board, kingdom))
+            fetching.add_done_callback(lambda _: self._fetching.pop(key, None))
+        # Someone who gives up waiting does not take the answer from the others.
+        return await asyncio.shield(fetching)
+
+    async def _fetch_and_keep(
+        self, key: tuple[int, int | None], board: Board, kingdom: int | None
+    ) -> BoardSnapshot:
         snapshot = await self._fetch(board, kingdom)
         if not snapshot.error:
             self._boards.pop(key, None)
@@ -189,10 +210,11 @@ class LeaderboardService:
         # Resolving an alliance board would look its alliance ids up as players.
         resolve = not board.alliance
         try:
-            if kingdom is None:
-                result = await self._data.get_global_board(board.type, limit=BOARD_LIMIT, resolve=resolve)
-            else:
-                result = await self._data.get_kingdom_board(board.type, kingdom, limit=BOARD_LIMIT, resolve=resolve)
+            async with asyncio.timeout(self.BOARD_SECONDS):
+                if kingdom is None:
+                    result = await self._data.get_global_board(board.type, limit=BOARD_LIMIT, resolve=resolve)
+                else:
+                    result = await self._data.get_kingdom_board(board.type, kingdom, limit=BOARD_LIMIT, resolve=resolve)
         except Exception:
             logger.warning("Could not fetch board %s for %s", board.type, snapshot.scope, exc_info=True)
             snapshot.error = "The ranking could not be loaded. Try again in a moment."
@@ -256,9 +278,14 @@ class LeaderboardService:
         pending = [entry for entry in entries if not entry.lookup_done and entry.id is not None]
         if not pending:
             return
+        clock = asyncio.get_running_loop().time
+        until = clock() + self.ALLIANCE_LOOKUP_SECONDS
         if not self._apply_known(pending):
             # Reading the player boards remembers the alliances of their players.
-            await asyncio.gather(*(self.get_board(board, snapshot.kingdom) for board in _ALLIANCE_SEED_BOARDS))
+            seeds = [asyncio.create_task(self.get_board(board, snapshot.kingdom)) for board in _ALLIANCE_SEED_BOARDS]
+            _, late = await asyncio.wait(seeds, timeout=self.ALLIANCE_LOOKUP_SECONDS / 2)
+            for task in late:
+                task.cancel()
         pending = [entry for entry in pending if not self._apply_known([entry])]
         if not pending:
             return
@@ -275,17 +302,27 @@ class LeaderboardService:
                 self._remember_alliance(entry.id, _text(identity.get("abbr")), _text(identity.get("name")))
 
         tasks = [asyncio.create_task(look_up(entry)) for entry in pending]
-        _, unfinished = await asyncio.wait(tasks, timeout=self.ALLIANCE_LOOKUP_SECONDS)
-        for task in unfinished:
-            task.cancel()
+        try:
+            _, unfinished = await asyncio.wait(tasks, timeout=max(0.0, until - clock()))
+        finally:
+            for task in tasks:
+                task.cancel()  # does nothing to one that is done
+        failed = 0
         for task, entry in zip(tasks, pending):
+            # Not marked done when it was not answered: the next time this page is opened it
+            # is tried again. An alliance the game does not know is done.
             if task in unfinished:
-                # Not marked done: the next time this page is opened it is tried again.
                 continue
             if task.exception() is not None:
-                logger.warning("Could not name alliance %s", entry.id, exc_info=task.exception())
+                failed += 1
+                continue
             self._apply_known([entry])
             entry.lookup_done = True
+        if failed or unfinished:
+            logger.warning(
+                "Alliances of %s left without a name: %s lookups failed, %s took too long",
+                snapshot.title, failed, len(unfinished),
+            )
 
     def _apply_known(self, entries: Sequence[BoardEntry]) -> bool:
         """Name the entries whose alliance is remembered; True when all of them are."""

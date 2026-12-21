@@ -136,3 +136,18 @@ async def test_a_comparison_and_kvk_at_the_same_moment_share_one_request():
 
     assert all(result["success"] for result in results)
     assert service._request_matches.await_count == 1
+
+
+def test_a_match_without_a_result_yet_does_not_end_a_streak():
+    results = [{"result": result} for result in ("unknown", "win", "win", "loss")]
+
+    assert KVKService._current_streak(results) == "W2"
+    assert KVKService._current_streak([{"result": "unknown"}]) == "N/A"
+
+
+def test_a_kingdom_without_a_decided_match_has_no_win_rate_to_lose_by():
+    undecided = {"winRate": 0, "wins": 0, "losses": 0}
+    lost = {"winRate": 0, "wins": 0, "losses": 2}
+
+    assert KVKService._rate(undecided, "winRate", "wins", "losses") is None
+    assert KVKService._rate(lost, "winRate", "wins", "losses") == 0

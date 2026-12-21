@@ -245,8 +245,8 @@ pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
   a player with the Data API (the 5-minute queue and the 30-minute batch), and in every
   30-minute run, which makes the folder match `registered_players.avatar_url`, so a photo
   saved by an import appears within half an hour. Downloads go one at a time,
-  0.2 s apart; a picture that does not download (404, not an image, over 2 MB) is tried
-  again a day later.
+  0.2 s apart; an address without a usable picture (404, not an image, over 2 MB) is tried
+  again a day later, one whose server did not answer after 10 minutes.
 - **A new version replaces the old file**; a user back to Discord's default avatar, a
   server without an icon, a player without a photo or a row that is gone loses its folder.
   A file is written under a temporary name and renamed, so the site never serves half of
@@ -519,7 +519,7 @@ game:
   meanwhile and asks again every 3 seconds, for a minute at most. While a job for the same
   copy is open, no second one is queued, so many visitors cost one request to the game.
 - A failed fetch is saved too (`error`: `unavailable`, `not_tracked`, `empty`) and keeps the
-  last good copy. For 60 seconds after a failure the API serves that answer without asking
+  last good copy. A fetch that takes longer than 50 seconds is such a failure. For 60 seconds after a failure the API serves that answer without asking
   the bot again, so a source that is down is not hammered.
 - The bot's job checks the visitor again (still a member of the server) and that the
   kingdom is the server's own (`other_kingdom`); a ranking of all kingdoms and a comparison
@@ -2729,7 +2729,7 @@ settings.
   sign-in, roles read per request and the 30-second cache; who gets which picture.
 - `tests/test_site_jobs.py` (17): the life of a job; a refusal, a crash and an unknown
   kind; pickup and run timeouts, also seen from the site's side with no bot running; a
-  bot shutting down; the limits per visitor and overall; at most three running; purge; and
+  bot shutting down; the limits per visitor and overall; at most five running; purge; and
   the two job kinds against a stand-in bot, including someone who left the server, a
   banned account and that the result matches `AddPlayersResult`.
 - `tests/test_server_membership.py` (9): `is_server_manager` and `may_manage_account`;

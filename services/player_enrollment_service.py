@@ -8,13 +8,14 @@ One implementation for the places a person does it: **Add my ID** in Discord
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
 from typing import Any
 from collections.abc import Iterable
 
-from services.player_info_service import PlayerLookupUnavailable, uploaded_photo
+from services.player_info_service import EmptyPlayerProfile, PlayerLookupUnavailable, uploaded_photo
 from services.player_registry_service import RegistrationOutcome
 from services.public_signup import PublicSignupRules
 from config.logging_config import describe_error
@@ -23,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 # Governor IDs taken from one request; the rest are reported as ignored.
 MAX_IDS_PER_REQUEST = 50
+# Profiles asked for at the same time while a list of IDs is looked up.
+LOOKUPS_AT_ONCE = 4
 
 
 @dataclass
@@ -146,24 +149,37 @@ async def add_players_by_id(
         to_lookup, over_server_limit = to_lookup[:server_room], to_lookup[server_room:]
 
     profiles: list[dict[str, Any]] = []
-    for index, player_id in enumerate(to_lookup):
-        if fill_room and len(profiles) >= capacity:
+    index, down = 0, False
+    while index < len(to_lookup):
+        room = capacity - len(profiles) if fill_room else LOOKUPS_AT_ONCE
+        if room <= 0:
             over_limit = to_lookup[index:]
             break
-        try:
-            player_info = await player_info_service.get_player_info(player_id)
-        except PlayerLookupUnavailable as error:
-            logger.warning("Player lookup unavailable while adding %s: %s", player_id, describe_error(error))
-            result.unchecked = to_lookup[index:]
+        if down:
+            result.unchecked += to_lookup[index:]
             break
-        if player_info is None:
-            result.not_found.append(player_id)
-            continue
-        profile = profile_from_lookup(player_id, player_info)
-        if public is not None and not is_manager and not public.castle_level_ok(profile.get("castle_level")):
-            result.castle_too_low.append(player_id)
-            continue
-        profiles.append(profile)
+        group = to_lookup[index:index + min(room, LOOKUPS_AT_ONCE)]
+        index += len(group)
+        answers = await asyncio.gather(
+            *(player_info_service.get_player_info(player_id) for player_id in group), return_exceptions=True
+        )
+        for player_id, answer in zip(group, answers, strict=True):
+            if isinstance(answer, PlayerLookupUnavailable):
+                logger.warning("Player lookup unavailable while adding %s: %s", player_id, describe_error(answer))
+                result.unchecked.append(player_id)
+                # One player's empty profile is no reason to leave the rest of the list.
+                down = down or not isinstance(answer, EmptyPlayerProfile)
+                continue
+            if isinstance(answer, BaseException):
+                raise answer
+            if answer is None:
+                result.not_found.append(player_id)
+                continue
+            profile = profile_from_lookup(player_id, answer)
+            if public is not None and not is_manager and not public.castle_level_ok(profile.get("castle_level")):
+                result.castle_too_low.append(player_id)
+                continue
+            profiles.append(profile)
 
     outcome = RegistrationOutcome()
     if profiles:

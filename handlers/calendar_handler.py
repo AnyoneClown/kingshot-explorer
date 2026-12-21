@@ -580,7 +580,8 @@ class CalendarView(OwnedView):
             await interaction.followup.send(calendar_error_message(error, self.kingdom, interaction), ephemeral=True)
             return
         embeds, files = await self.build_message(calendar)
-        await interaction.edit_original_response(embeds=embeds, attachments=files, view=self)
+        # Each press gives a private panel 15 more minutes of edits: ``on_timeout`` needs the newest.
+        self.message = await interaction.edit_original_response(embeds=embeds, attachments=files, view=self)
 
     async def _open_tab(self, interaction: discord.Interaction, tab: str) -> None:
         self.tab = tab

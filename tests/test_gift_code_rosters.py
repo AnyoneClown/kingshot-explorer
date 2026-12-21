@@ -323,13 +323,16 @@ async def test_lookup_outage_is_reported_as_retry_later_not_as_not_found(db):
     handler = make_handler(db, info=info)
     action = interaction(MANAGER, manage=True)
 
-    await handler._handle_add_player_slash(action, "201,202,203")
+    await handler._handle_add_player_slash(action, "201,202,203,204,205,206")
 
     embed = action.followup.sent[0]["embed"]
-    assert info.calls == ["201", "202"]
+    # Four are asked for at a time; the rest of the list is not tried once the service is down.
+    assert info.calls == ["201", "202", "203", "204"]
     assert not any(f.name.startswith("Not found") for f in embed.fields)
-    unchecked = field(embed, "Not checked (2)").value
-    assert "unavailable right now" in unchecked and "`203`" in unchecked
+    unchecked = field(embed, "Not checked (3)").value
+    assert "unavailable right now" in unchecked
+    assert all(f"`{player_id}`" in unchecked for player_id in ("202", "205", "206"))
+    assert await enabled_ids(handler) == ["201", "203", "204"]
 
 
 @pytest.mark.asyncio

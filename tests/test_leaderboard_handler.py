@@ -222,3 +222,26 @@ def test_rows_without_a_name_show_what_is_known():
     assert entry_name(alliances, BoardEntry(1, 83900004, 1.0, "1")) == "Alliance 83900004"
     assert entry_name(alliances, BoardEntry(1, 83900004, 1.0, "1", tag="KOR")) == "Alliance"
     assert entry_name(alliances, BoardEntry(1, 83900004, 1.0, "1", name="Serendipity", tag="KOR")) == "Serendipity"
+
+
+@pytest.mark.asyncio
+async def test_a_private_copy_turns_its_buttons_off_through_its_last_press():
+    view = LeaderboardView(handler(), 1, board=BOARDS_BY_TYPE[3], kingdom=830, global_scope=False)
+    await view.load()
+    stranger = interaction()
+    stranger.user.id = 2
+    first = SimpleNamespace(edit=AsyncMock())
+    stranger.original_response = AsyncMock(return_value=first)
+    await view.interaction_check(stranger)
+    copy = stranger.response.send_message.call_args.kwargs["view"]
+    # Discord takes edits of a private message for 15 minutes after the press they answer.
+    assert copy.timeout < 15 * 60
+
+    press = interaction()
+    latest = SimpleNamespace(edit=AsyncMock())
+    press.edit_original_response = AsyncMock(return_value=latest)
+    await copy.next_button.callback(press)
+    await copy.on_timeout()
+
+    latest.edit.assert_awaited_once()
+    first.edit.assert_not_awaited()

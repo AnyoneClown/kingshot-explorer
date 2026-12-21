@@ -48,7 +48,8 @@ DISCORD_HASH = re.compile(r"^(a_)?[0-9a-f]{32}$")
 SAFE_NAME = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
 
 PAUSE_SECONDS = 0.2  # between downloads of one pass
-RETRY_AFTER_SECONDS = 24 * 3600  # a picture that would not download is tried again a day later
+RETRY_AFTER_SECONDS = 24 * 3600  # an address without a usable picture is tried again a day later
+UNREACHABLE_RETRY_SECONDS = 10 * 60  # one whose server did not answer, sooner
 
 
 def default_root() -> Path:
@@ -122,12 +123,22 @@ class PictureStore:
     # --- writing -------------------------------------------------------------------------
 
     async def _download(self, client: httpx.AsyncClient, url: str) -> tuple[bytes, str] | None:
-        response = await client.get(url)
-        media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-        if response.status_code != 200 or media_type not in EXTENSIONS or len(response.content) > MAX_BYTES:
-            logger.info("No picture at %s: %s %s", urlsplit(url).hostname, response.status_code, media_type)
-            return None
-        return response.content, EXTENSIONS[media_type]
+        """The picture; None when the address has none. Raises ``httpx.HTTPError`` when the
+        server is unreachable or busy, which says nothing about the picture."""
+        async with client.stream("GET", url) as response:
+            if response.status_code == 429 or response.status_code >= 500:
+                response.raise_for_status()
+            media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+            if response.status_code != 200 or media_type not in EXTENSIONS:
+                logger.info("No picture at %s: %s %s", urlsplit(url).hostname, response.status_code, media_type)
+                return None
+            content = bytearray()
+            async for part in response.aiter_bytes():
+                content += part
+                if len(content) > MAX_BYTES:
+                    logger.info("The picture at %s is over %s bytes", urlsplit(url).hostname, MAX_BYTES)
+                    return None
+        return bytes(content), EXTENSIONS[media_type]
 
     def _write(self, kind: str, owner: str, version: str, content: bytes, extension: str) -> None:
         folder = self._folder(kind, owner)
@@ -186,20 +197,20 @@ class PictureStore:
             return 0
 
         saved = 0
-        now = time.monotonic()
         async with httpx.AsyncClient(
             timeout=10, follow_redirects=False, transport=self._transport, headers={"User-Agent": "kingshot-bot"}
         ) as client:
             for index, (owner, version, url) in enumerate(missing):
                 if index and self._pause:
                     await asyncio.sleep(self._pause)
+                retry_after = RETRY_AFTER_SECONDS
                 try:
                     picture = await self._download(client, url)
                 except httpx.HTTPError as error:
                     logger.warning("Picture download from %s failed: %s", urlsplit(url).hostname, type(error).__name__)
-                    picture = None
+                    picture, retry_after = None, UNREACHABLE_RETRY_SECONDS
                 if picture is None:
-                    self._failed[(kind, owner, version)] = now
+                    self._failed[(kind, owner, version)] = time.monotonic() + retry_after
                     continue
                 try:
                     self._write(kind, owner, version, *picture)
@@ -212,8 +223,8 @@ class PictureStore:
         return saved
 
     def _recently_failed(self, kind: str, owner: str, version: str) -> bool:
-        failed_at = self._failed.get((kind, owner, version))
-        return failed_at is not None and time.monotonic() - failed_at < RETRY_AFTER_SECONDS
+        retry_at = self._failed.get((kind, owner, version))
+        return retry_at is not None and time.monotonic() < retry_at
 
     async def save(self, kind: str, owner: str | int, picture: tuple[str, str] | None) -> int:
         """One owner's picture, after a change: download it, or remove it when None."""

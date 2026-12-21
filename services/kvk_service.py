@@ -1,5 +1,6 @@
-import logging
 import asyncio
+import itertools
+import logging
 import time
 from abc import ABC, abstractmethod
 from typing import Any
@@ -138,10 +139,18 @@ class KVKService(IKVKService):
             )
 
         advantages = {
-            "winRate": self._compare_high_value(data_a.get("winRate"), data_b.get("winRate"), kingdom_a, kingdom_b),
+            "winRate": self._compare_high_value(
+                self._rate(data_a, "winRate", "wins", "losses"),
+                self._rate(data_b, "winRate", "wins", "losses"),
+                kingdom_a,
+                kingdom_b,
+            ),
             "wins": self._compare_high_value(data_a.get("wins"), data_b.get("wins"), kingdom_a, kingdom_b),
             "prepWinRate": self._compare_high_value(
-                data_a.get("prepWinRate"), data_b.get("prepWinRate"), kingdom_a, kingdom_b
+                self._rate(data_a, "prepWinRate", "prepWins", "prepLosses"),
+                self._rate(data_b, "prepWinRate", "prepWins", "prepLosses"),
+                kingdom_a,
+                kingdom_b,
             ),
             "prepWins": self._compare_high_value(data_a.get("prepWins"), data_b.get("prepWins"), kingdom_a, kingdom_b),
             "castleCaptures": self._compare_high_value(
@@ -395,15 +404,12 @@ class KVKService(IKVKService):
         if not matches:
             return "N/A"
 
-        latest_result = matches[0].get("result")
-        if latest_result not in {"win", "loss"}:
+        # The newest matches may have no castle winner yet: they do not end a streak.
+        decided = list(itertools.dropwhile(lambda match: match.get("result") not in {"win", "loss"}, matches))
+        if not decided:
             return "N/A"
-
-        count = 0
-        for match in matches:
-            if match.get("result") != latest_result:
-                break
-            count += 1
+        latest_result = decided[0]["result"]
+        count = sum(1 for _ in itertools.takewhile(lambda match: match.get("result") == latest_result, decided))
 
         prefix = "W" if latest_result == "win" else "L"
         return f"{prefix}{count}"
@@ -420,6 +426,11 @@ class KVKService(IKVKService):
             return int(value)
         except (TypeError, ValueError):
             return None
+
+    @staticmethod
+    def _rate(data: dict[str, Any], rate: str, wins: str, losses: str) -> Any:
+        """A win rate to compare; None without a decided match, where 0% says nothing."""
+        return data.get(rate) if (data.get(wins) or 0) + (data.get(losses) or 0) else None
 
     @staticmethod
     def _compare_high_value(value_a: Any, value_b: Any, kingdom_a: int, kingdom_b: int) -> int | None:

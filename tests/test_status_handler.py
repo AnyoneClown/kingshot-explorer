@@ -253,3 +253,18 @@ async def test_status_shows_which_ai_provider_answers_and_what_it_used():
 
     paused = field_values(await render_status(handler))["AI models"]
     assert paused.splitlines()[0] == "**Claude** · paused for 30m (credit balance or spend limit reached)"
+
+
+@pytest.mark.asyncio
+async def test_a_data_api_that_hangs_does_not_hold_the_status(monkeypatch):
+    monkeypatch.setattr("handlers.status_handler.DATA_API_SECONDS", 0.01)
+
+    class Hanging:
+        async def get_health(self):
+            await asyncio.sleep(60)
+
+    handler = StatusHandler(
+        FakeBot(), make_config(), object(), kingshot_data_service=Hanging(), started_at=datetime.now(UTC)
+    )
+
+    assert await asyncio.wait_for(handler._check_data_api(), 1) == (False, "Unavailable")

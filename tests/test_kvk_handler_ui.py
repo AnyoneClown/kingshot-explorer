@@ -2,8 +2,12 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from handlers.kvk_handler import KVKCompareView, KVKHandler
 from handlers.ui import EmbedColors
+from services.card_drawing import compact_number
+from services.kvk_tracker import KvkRecord
 from datetime import UTC
 
 
@@ -453,3 +457,24 @@ def test_history_shows_the_running_kvk_and_prep_points_from_the_data_api():
         assert history[0]["prepPoints"] == 3_000_000_000
 
     asyncio.run(check())
+
+
+def test_a_preparation_day_without_a_leader_is_neither_won_nor_lost():
+    record = KvkRecord(kingdom=830, season=24, opponent=831, prep={"points": 5, "opponentPoints": 4, "days": [
+        {"day": 1, "points": 2, "opponentPoints": 1, "leader": 830},
+        {"day": 2, "points": 1, "opponentPoints": 2, "leader": 831},
+        {"day": 3, "points": 0, "opponentPoints": 0, "leader": None},
+    ]})
+
+    _, text = KVKHandler(object(), object())._details_field(830, record)
+
+    assert "Days won: 1 of 2" in text
+    assert "Day 1: 2 : 1 ✅" in text and "Day 2: 1 : 2 ❌" in text and text.endswith("Day 3: 0 : 0")
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [(999, "999"), (999_994, "999.99K"), (999_999, "1M"), (999_999_999, "1B"), (12_400_000_000, "12.4B"), (-1500, "-1.5K")],
+)
+def test_large_numbers_never_read_1000k(value, text):
+    assert compact_number(value) == text and KVKHandler._compact_number(value) == text

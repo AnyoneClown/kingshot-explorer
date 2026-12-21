@@ -538,7 +538,7 @@ class GuildConfigView(OwnedView):
     # Not named ``_refresh``: that is discord.py's own View method, called with the
     # message's components when a message carrying the view is edited.
     async def _show(self, interaction: discord.Interaction) -> None:
-        await interaction.edit_original_response(embed=await self.build_embed(), view=self)
+        self.message = await interaction.edit_original_response(embed=await self.build_embed(), view=self)
 
     async def redraw(self) -> None:
         """Show the settings again after one was changed outside this panel's own controls."""
@@ -870,7 +870,7 @@ class UpdateNewsView(OwnedView):
     async def _save(self, interaction: discord.Interaction, **changes) -> None:
         await interaction.response.defer()
         await self._parent._guild_config_service.update_for_guild(self._parent._guild_id, **changes)
-        await interaction.edit_original_response(embed=await self.build_embed(), view=self)
+        self.message = await interaction.edit_original_response(embed=await self.build_embed(), view=self)
         await self._parent.redraw()
 
     @discord.ui.select(

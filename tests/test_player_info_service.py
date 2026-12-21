@@ -5,7 +5,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from handlers.player_info_handler import PlayerInfoHandler
-from services.player_info_service import PlayerInfoService, PlayerInfoUnavailableError, PlayerLookupUnavailable
+from services.player_enrollment_service import add_players_by_id
+from services.player_info_service import (
+    EmptyPlayerProfile,
+    PlayerInfoService,
+    PlayerInfoUnavailableError,
+    PlayerLookupUnavailable,
+)
+from services.player_registry_service import RegistrationOutcome
 
 
 class FakeDataService:
@@ -298,3 +305,67 @@ async def test_stats_reports_gateway_failure_without_calling_player_not_found():
     send.assert_not_awaited()
     assert interaction.edit_original_response.await_args.kwargs["embed"].title == "❌ Player lookup unavailable"
     tracking.track_player_lookup.assert_not_awaited()
+
+
+EMPTY = {"uid": 30669644, "fid": None, "name": None, "kid": None, "stove_lv": None, "power": None, "avatar_url": None}
+FULL = {"uid": 30669644, "fid": 121704562, "name": "Amoeba", "kid": 830, "stove_lv": 55, "power": 5}
+
+
+def profile_service(by_uid):
+    data = SimpleNamespace(
+        get_player_by_fid=AsyncMock(return_value={"success": True, "status_code": 200, "data": EMPTY}),
+        get_player=AsyncMock(side_effect=[{"success": True, "status_code": 200, "data": answer} for answer in by_uid]),
+    )
+    service = PlayerInfoService(data)
+    service.EMPTY_PROFILE_RETRY_SECONDS = 0
+    return service, data
+
+
+def test_an_empty_profile_is_asked_for_again_by_its_uid():
+    service, data = profile_service([EMPTY, FULL])
+
+    player = asyncio.run(service.get_player_info("121704562"))
+
+    assert (player["name"], player["kingdom"], player["level"]) == ("Amoeba", 830, 55)
+    assert [call.args for call in data.get_player.await_args_list] == [(30669644,), (30669644,)]
+
+
+def test_a_profile_that_stays_empty_is_not_taken_for_a_player_without_a_name():
+    service, _ = profile_service([EMPTY, EMPTY])
+
+    with pytest.raises(EmptyPlayerProfile):
+        asyncio.run(service.get_player_info("121704562"))
+
+
+def test_a_player_without_a_name_gets_no_made_up_one():
+    data = FakeDataService({"success": True, "status_code": 200, "data": {**FULL, "name": ""}})
+
+    assert asyncio.run(PlayerInfoService(data).get_player_info("121704562"))["name"] is None
+
+
+@pytest.mark.asyncio
+async def test_one_empty_profile_does_not_leave_the_rest_of_a_list_unchecked():
+    asked = []
+
+    async def lookup(player_id):
+        asked.append(player_id)
+        if player_id == "2":
+            raise EmptyPlayerProfile("empty")
+        return {"playerId": player_id, "name": f"Gov {player_id}", "kingdom": 830, "level": 30}
+
+    registry = SimpleNamespace(
+        get_entries=AsyncMock(return_value={}),
+        count_owned=AsyncMock(return_value=0),
+        server_room=AsyncMock(return_value=None),
+        register_players=AsyncMock(side_effect=lambda profiles, **_: RegistrationOutcome(
+            added=[profile["player_id"] for profile in profiles]
+        )),
+    )
+
+    result = await add_players_by_id(
+        "1 2 3 4 5 6", registry=registry, player_info_service=SimpleNamespace(get_player_info=lookup),
+        user_id=1, guild_id=2, is_manager=True, max_self_registered=0,
+    )
+
+    assert asked == ["1", "2", "3", "4", "5", "6"]
+    assert result.added == ["1", "3", "4", "5", "6"] and result.unchecked == ["2"]

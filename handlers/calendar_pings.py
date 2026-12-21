@@ -412,7 +412,7 @@ class CalendarPingView(OwnedView):
         self._sync()
         embed = await self.build_embed()
         if interaction.response.is_done():
-            await interaction.edit_original_response(embed=embed, view=self)
+            self.message = await interaction.edit_original_response(embed=embed, view=self)
         else:
             await interaction.response.edit_message(embed=embed, view=self)
 

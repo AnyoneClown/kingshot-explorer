@@ -11,6 +11,8 @@ from handlers.i18n import tr
 from handlers.ui import EmbedColors, build_status_embed, status_value
 from services.database_health_service import DatabaseHealthService
 
+DATA_API_SECONDS = 5
+
 logger = logging.getLogger(__name__)
 
 
@@ -280,7 +282,10 @@ class StatusHandler:
             return None
 
         try:
-            result = await self._kingshot_data_service.get_health()
+            result = await asyncio.wait_for(self._kingshot_data_service.get_health(), DATA_API_SECONDS)
+        except TimeoutError:
+            logger.warning("KingShot Data API health check took longer than %s s", DATA_API_SECONDS)
+            return False, "Unavailable"
         except Exception:
             logger.exception("KingShot Data API health check failed")
             return False, "Unavailable"

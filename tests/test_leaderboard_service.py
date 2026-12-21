@@ -4,12 +4,14 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from services.kingshot_data_service import DataUnavailable
 from services.leaderboard_service import (
     BOARDS,
     BOARDS_BY_TYPE,
     LeaderboardService,
     guessed_alliance_kingdom,
     town_center_label,
+    town_center_name,
 )
 
 
@@ -225,3 +227,64 @@ async def test_player_boards_need_no_alliance_naming():
 
     data.get_kingdom_board.assert_awaited_once()
     data.get_alliance_identity.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"), [("55", "TG5"), (28, "28"), ("TG3", "TG3"), ("30-2", "30-2"), (None, None), ("", None)]
+)
+def test_a_stored_town_center_level_is_shown_as_the_game_names_it(stored, shown):
+    assert town_center_name(stored) == shown
+
+
+@pytest.mark.asyncio
+async def test_people_who_open_the_same_board_at_once_share_one_request():
+    async def board(*_, **__):
+        await asyncio.sleep(0.01)
+        return ok([player(1, 5, 10, "Top")])
+
+    data = data_service(get_kingdom_board=AsyncMock(side_effect=board))
+    service = LeaderboardService(data)
+
+    first = asyncio.create_task(service.get_board(BOARDS_BY_TYPE[3], 830))
+    others = [asyncio.create_task(service.get_board(BOARDS_BY_TYPE[3], 830)) for _ in range(3)]
+    await asyncio.sleep(0)
+    first.cancel()  # one of them gives up: the others still get the answer
+
+    assert [snapshot.entries[0].name for snapshot in await asyncio.gather(*others)] == ["Top"] * 3
+    assert data.get_kingdom_board.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_board_that_does_not_come_is_reported_and_not_kept():
+    async def hang(*_, **__):
+        await asyncio.sleep(60)
+
+    data = data_service(get_kingdom_board=AsyncMock(side_effect=hang))
+    service = LeaderboardService(data)
+    service.BOARD_SECONDS = 0.01
+
+    snapshot = await service.get_board(BOARDS_BY_TYPE[3], 830)
+    assert "could not be loaded" in snapshot.error
+    data.get_kingdom_board = AsyncMock(return_value=ok([player(1, 5, 10, "Top")]))
+    assert (await service.get_board(BOARDS_BY_TYPE[3], 830)).entries
+
+
+@pytest.mark.asyncio
+async def test_an_alliance_whose_lookup_failed_is_looked_up_again_and_slow_seeds_are_not_waited_for():
+    async def board(board_type, kid, limit, resolve):
+        if board_type != 1:
+            await asyncio.sleep(60)
+        return ok([{"rank": 1, "uid": 83900004, "score": 10}])
+
+    data = data_service(
+        get_kingdom_board=AsyncMock(side_effect=board),
+        get_alliance_identity=AsyncMock(side_effect=[DataUnavailable("503"), {"abbr": "FKN", "name": "Fakin"}]),
+    )
+    service = LeaderboardService(data)
+    service.ALLIANCE_LOOKUP_SECONDS = 0.1
+    snapshot = await service.get_board(BOARDS_BY_TYPE[1], 830)
+
+    await asyncio.wait_for(service.name_alliances(snapshot, snapshot.entries), 1)
+    assert not snapshot.entries[0].lookup_done
+    await asyncio.wait_for(service.name_alliances(snapshot, snapshot.entries), 1)
+    assert snapshot.entries[0].name == "Fakin"

@@ -83,7 +83,7 @@ def test_build_stats_embed_matches_stats_style_for_scout_data():
     assert fields["Governor ID"] == "`121704562`"
     assert player_data["playerUid"] == "30669644"
     assert fields["Kingdom"] == "830"
-    assert fields["Town Center"] == "55"
+    assert fields["Town Center"] == "TG5"
     assert fields["Power"] == "572,264,916"
     assert fields["VIP level"] == "Hidden"
     assert fields["Alliance"] == "`[FKA]` FateKillsAll (`83900009`)"
@@ -495,7 +495,7 @@ def test_scout_reports_board_problems():
         typed = _scout_interaction()
         await handler._handle_scout_slash(typed, 830)
         failed = typed.edit_original_response.call_args.kwargs["embed"]
-        assert failed.title == "❌ Could not scout kingdom 830" and failed.description == "gateway down"
+        assert failed.title == "❌ Could not scout kingdom 830" and failed.description == "The game's data service did not answer."
         typed.followup.send.assert_not_awaited()
 
         private = _scout_interaction(guild_id=10)

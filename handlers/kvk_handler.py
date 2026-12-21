@@ -8,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from services import kvk_card_renderer, ranking_card_renderer
+from services.card_drawing import as_number, compact_number
 from services.kvk_service import IKVKService
 from services.kvk_tracker import KvkRecord, add_prep_points, fill_result
 from services.ranking_card_renderer import RankedRow, VersusSection
@@ -787,14 +788,7 @@ class KVKHandler:
 
     @staticmethod
     def _compact_number(value: Any) -> str:
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return "?"
-        for divisor, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-            if abs(number) >= divisor:
-                return f"{number / divisor:.2f}".rstrip("0").rstrip(".") + suffix
-        return f"{int(number):,}"
+        return "?" if as_number(value) is None else compact_number(value)
 
     @staticmethod
     def _fit_embed(embed: discord.Embed) -> discord.Embed:
@@ -957,14 +951,17 @@ class KVKHandler:
             standing = "level" if points == theirs else (f"ahead by {gap}" if points > theirs else f"behind by {gap}")
             lines.append(f"Preparation: **{self._compact_number(points)}** vs {self._compact_number(theirs)} · {standing}")
             days = [day for day in prep.get("days") or [] if day.get("points") is not None]
-            if days:
-                won = sum(1 for day in days if day.get("leader") == kingdom)
-                lines.append(f"Days won: {won} of {len(days)}")
+            # A day still running, or level, has no leader: it is neither won nor lost.
+            decided = [day for day in days if day.get("leader") is not None]
+            if decided:
+                won = sum(1 for day in decided if day["leader"] == kingdom)
+                lines.append(f"Days won: {won} of {len(decided)}")
             for day in days:
-                mark = "✅" if day.get("leader") == kingdom else "❌"
+                leader = day.get("leader")
+                mark = "" if leader is None else " ✅" if leader == kingdom else " ❌"
                 lines.append(
                     f"Day {day.get('day')}: {self._compact_number(day.get('points'))} : "
-                    f"{self._compact_number(day.get('opponentPoints'))} {mark}"
+                    f"{self._compact_number(day.get('opponentPoints'))}{mark}"
                 )
         top = self._top_of_last_day(kingdom, record)
         if top:

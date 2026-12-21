@@ -485,7 +485,7 @@ class SiteJobRunner:
     # The time-outs are checked at most this often by a runner (the site checks them too).
     EXPIRE_EVERY_SECONDS = 15.0
 
-    def __init__(self, queue: SiteJobQueue, *, consumer: str = BOT, max_running: int = 3):
+    def __init__(self, queue: SiteJobQueue, *, consumer: str = BOT, max_running: int = 5):
         self._queue = queue
         self._consumer = consumer
         self._max_running = max_running

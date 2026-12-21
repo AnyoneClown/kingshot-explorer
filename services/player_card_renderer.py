@@ -30,6 +30,7 @@ Id -> file mapping (verified against the files in ``images/`` and the examples i
 from __future__ import annotations
 
 import functools
+import io
 import logging
 import struct
 import zlib
@@ -37,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from collections.abc import Iterable, Sequence
+
+from PIL import Image as PillowImage
 
 from services.card_theme import THEME
 from services.text_utils import positive_int
@@ -540,7 +543,7 @@ def _load_resized(path: str, width: int, height: int, fit: bool) -> Image | None
         return None
     try:
         image = read_png(file_path)
-    except (OSError, ValueError, zlib.error, struct.error):
+    except (OSError, ValueError, SyntaxError):  # Pillow's for a broken file
         logger.warning("Player card image unreadable: %s", file_path, exc_info=True)
         return None
     return resize_fit(image, width, height) if fit else resize_nearest(image, width, height)
@@ -554,49 +557,11 @@ def read_png(path: Path) -> Image:
 
 
 def decode_png(data: bytes, *, name: str = "image") -> Image:
-    """Decode a non-interlaced 8-bit RGBA PNG (the only format in ``images/``)."""
+    """A PNG as RGBA pixels."""
     if data[:8] != _PNG_SIGNATURE:
         raise ValueError(f"{name} is not a PNG")
-
-    pos = 8
-    width = height = None
-    idat = bytearray()
-    while pos < len(data):
-        length = struct.unpack(">I", data[pos : pos + 4])[0]
-        chunk_type = data[pos + 4 : pos + 8]
-        chunk_data = data[pos + 8 : pos + 8 + length]
-        pos += 12 + length
-
-        if chunk_type == b"IHDR":
-            width, height, bit_depth, color_type, compression, filter_method, interlace = struct.unpack(
-                ">IIBBBBB",
-                chunk_data,
-            )
-            if (bit_depth, color_type, compression, filter_method, interlace) != (8, 6, 0, 0, 0):
-                raise ValueError(f"{name} must be non-interlaced 8-bit RGBA PNG")
-        elif chunk_type == b"IDAT":
-            idat.extend(chunk_data)
-        elif chunk_type == b"IEND":
-            break
-
-    if width is None or height is None:
-        raise ValueError(f"{name} is missing IHDR")
-
-    raw = zlib.decompress(bytes(idat))
-    stride = width * 4
-    pixels = bytearray()
-    previous = bytearray(stride)
-    source = 0
-    for _ in range(height):
-        filter_type = raw[source]
-        source += 1
-        row = bytearray(raw[source : source + stride])
-        source += stride
-        _unfilter_png_row(row, previous, filter_type, 4)
-        pixels.extend(row)
-        previous = row
-
-    return Image(width, height, bytes(pixels))
+    with PillowImage.open(io.BytesIO(data), formats=("PNG",)) as picture:
+        return Image(picture.width, picture.height, picture.convert("RGBA").tobytes())
 
 
 def encode_png(image: Image) -> bytes:
@@ -622,44 +587,6 @@ def write_rgba_png(width: int, height: int, pixels: bytes) -> bytes:
         + chunk(b"IDAT", zlib.compress(bytes(raw)))
         + chunk(b"IEND", b"")
     )
-
-
-def _unfilter_png_row(row: bytearray, previous: bytearray, filter_type: int, bytes_per_pixel: int) -> None:
-    if filter_type == 0:
-        return
-    if filter_type == 1:
-        for index in range(bytes_per_pixel, len(row)):
-            row[index] = (row[index] + row[index - bytes_per_pixel]) & 0xFF
-        return
-    if filter_type == 2:
-        for index in range(len(row)):
-            row[index] = (row[index] + previous[index]) & 0xFF
-        return
-    if filter_type == 3:
-        for index in range(len(row)):
-            left = row[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
-            row[index] = (row[index] + ((left + previous[index]) // 2)) & 0xFF
-        return
-    if filter_type == 4:
-        for index in range(len(row)):
-            left = row[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
-            up = previous[index]
-            up_left = previous[index - bytes_per_pixel] if index >= bytes_per_pixel else 0
-            row[index] = (row[index] + _paeth_predictor(left, up, up_left)) & 0xFF
-        return
-    raise ValueError(f"Unsupported PNG filter type {filter_type}")
-
-
-def _paeth_predictor(left: int, up: int, up_left: int) -> int:
-    estimate = left + up - up_left
-    distance_left = abs(estimate - left)
-    distance_up = abs(estimate - up)
-    distance_up_left = abs(estimate - up_left)
-    if distance_left <= distance_up and distance_left <= distance_up_left:
-        return left
-    if distance_up <= distance_up_left:
-        return up
-    return up_left
 
 
 # -------------------------------------------------------------- pixel helpers

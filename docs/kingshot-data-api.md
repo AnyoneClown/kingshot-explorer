@@ -57,6 +57,10 @@ Important response behavior:
 
 - Unknown `fid` returns HTTP 200 with `{"error":"fid not found"}`.
 - Unknown `uid` can return a profile object with null fields.
+- A valid ID sometimes gets the same answer for a moment: only `uid` is set. The bot asks
+  again (three times in all, by UID) and otherwise treats the player as unavailable. It never
+  stores anything from such an answer, so a name or photo on record stays; the photo job asks
+  again an hour later.
 - Privacy settings can hide fields such as VIP, gear, or profile details.
 - Power may appear as top-level `power`, or in `stats["8"]` for sparse responses.
 
@@ -377,7 +381,8 @@ against the live API on 2026-11-11:
 - Alliance names for a board page come from two places. Resolved player boards carry each
   player's alliance (`aid`, `abbr`, `name`), so the Personal Power and Kill Count boards of
   the same scope name the strongest alliances with two requests. The rest are looked up
-  one by one, six at a time and for at most 12 s per page; found names are remembered for
+  one by one, six at a time; all of it takes at most 12 s per page. An alliance whose lookup
+  failed is tried again the next time the page is opened; found names are remembered for
   the life of the process.
 - A global alliance board has no kingdom to look alliances up in. Alliance ids follow
   `(kingdom + 9) * 100000 + n` for kingdoms 240, 271, 555 and 830, so the kingdom is
@@ -387,6 +392,8 @@ against the live API on 2026-11-11:
   Truegold levels: every fifth level is a `TG` level (35 = TG1, 70 = TG8) and the four
   between are its steps (`TG7-3`).
 - Boards are cached for 120 s per board and scope. Paging does not call the API again.
+  People who open the same board at once share one request; a board that has not come in 35 s
+  is reported as unavailable.
 
 Verification: all 18 offered boards were fetched for kingdom 830 and globally, and the
 cards for Personal Power, Alliance Power, Alliance Kills, Town Center Level and Radiant
@@ -526,7 +533,7 @@ When the worker calls (one pass every 15 minutes; "live" means the call logs a c
 | Call | When |
 |---|---|
 | Ledger, the newest season | Every pass while the kingdom's KvK runs, otherwise every 6 hours |
-| Ledger, each older season | Once per worker start, for seasons not on record yet |
+| Ledger, each older season | Once per worker start, for seasons not on record yet; one that could not be read is asked for with the next reading |
 | A new pairing (`/kvk`, live off-season) | Only while kingshot.net's calendar says KvK is in preparation or battle (hourly), or starts within 4 days (every 6 hours). Every 24 hours when the calendar cannot be read. Never otherwise. |
 | Preparation points (`/kvk/prep?refresh=true`, live) | During preparation, when the ledger's points are 2 hours old or more, at most every 2 hours |
 | The running day's top (`/kvk/leaderboard`, live) | During preparation, every 2 hours, kept as not final |
@@ -535,12 +542,12 @@ When the worker calls (one pass every 15 minutes; "live" means the call logs a c
 
 What is kept:
 - A report that the API observed earlier than the one on record only fills empty fields. A missing value (the winner, the points) never clears one on record.
-- Boards keep the top 50. Each side's first 10 players are named through `/v1/players/{uid}`, with names cached in memory.
+- Boards keep the top 50. Each side's first 10 players are named through `/v1/players/{uid}`, with names cached in memory. A finished day saved without names (the profiles were unavailable) gets them later, at most every 6 hours for 7 days after the event; the day itself is not read again.
 
 Who reads it:
 - `/kvk` in Discord: under the history, a field for the running, next or last KvK (up to 21 days after it ended). It shows the sides, the battle time (Discord's own timestamp), preparation by day and the kingdom's first players on the last day with a board. History lines also get both sides' points.
 - The site's KvK page, the same, from the `kvk:<kingdom>` copy ([web.md](web.md#game-data-on-the-site)).
-- For a kingdom no server has set, the bot reads the ledger once (no login) and keeps the answer 10 minutes in memory.
+- For a kingdom no server has set, or whose newest kept KvK ended more than 14 days ago, the bot reads the ledger (no login) and keeps the answer 10 minutes in memory, a failure 1 minute. `/kvk` and the site wait for it 5 seconds at most and are shown without it otherwise.
 
 Verification (2026-12-10):
 - Mocked tests cover parsing both shapes of the points, keeping older reports from overwriting, each timing rule above, matching to kingshot.net and the `/kvk` field (`tests/test_kvk_tracker.py`, `tests/test_kvk_handler_ui.py`, `tests/test_kvk_seasons_migration.py`).

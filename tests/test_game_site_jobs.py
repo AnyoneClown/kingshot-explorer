@@ -1,6 +1,7 @@
 """The bot's side of the site's game pages and event pings: what a member may have fetched,
 and a manager's pings checked against Discord as in /calendar."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, UTC
 
@@ -190,3 +191,18 @@ async def test_a_manager_sets_pings_from_the_site_as_in_discord(world):
     assert off.result["events"] == [] and off.result["channelId"] == str(QUIET)
     with Session(world.db.engine) as session:
         assert [row for row in session.scalars(select(ScheduledReminder)) if row.is_active] == []
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_that_hangs_is_saved_as_unavailable_before_the_job_runs_out(world, monkeypatch):
+    monkeypatch.setattr("handlers.game_site_jobs.FETCH_SECONDS", 0.01)
+
+    async def hang(*_):
+        await asyncio.sleep(60)
+
+    world.boards.get_board = hang
+
+    job = await world.ask(GAME_REFRESH, MEMBER, {"what": "leaderboard", "board": 3, "kingdom": KINGDOM})
+
+    assert job.status == DONE and job.result["ok"] is False
+    assert snapshot(world, f"leaderboard:3:{KINGDOM}") == (None, "unavailable")

@@ -67,6 +67,15 @@ NAMED_PER_SIDE = 10
 NAME_LOOKUPS_AT_ONCE = 4
 # ``KvkDetails`` keeps the ledger answer for a kingdom nobody tracks this long.
 LEDGER_CACHE_SECONDS = 10 * 60
+# After a failed request the ledger is left alone this long, then asked again.
+LEDGER_FAILED_SECONDS = 60
+LEDGER_CACHE_SIZE = 256
+# ``/kvk`` and the site do not wait longer for these details: they are an extra, and an
+# answer that comes later is kept for the next time.
+LEDGER_WAIT_SECONDS = 5.0
+# A kingdom whose newest kept KvK ended longer ago may have played another one since,
+# while no server followed it.
+KEPT_IS_OLD = timedelta(days=14)
 
 
 def _utc_now() -> datetime:
@@ -497,6 +506,7 @@ class KvkTracker:
             return
         # Once per worker start: the older seasons the ledger still has.
         stored = {record.season for record in await self.store.seasons(kingdom)}
+        complete = True
         for season in data.get("seasons") or []:
             season = _int(season)
             if season is None or season in stored or season == _int(data.get("season")):
@@ -504,7 +514,10 @@ class KvkTracker:
             older = await self._data.get_kvk_matchups(season=season, kid=kingdom)
             if older.get("success"):
                 await self._save_matchups(kingdom, older.get("data") or {})
-        self._backfilled.add(kingdom)
+            elif older.get("status_code") != 404:
+                complete = False  # the next reading of the ledger asks for it again
+        if complete:
+            self._backfilled.add(kingdom)
 
     async def _save_matchups(self, kingdom: int, data: dict[str, Any]) -> None:
         for raw in data.get("matchups") or []:
@@ -564,7 +577,11 @@ class KvkTracker:
         if not ends or latest.ends_at is None or now > latest.ends_at + FINAL_BOARD_UNTIL:
             return
         for day, end in enumerate(ends, start=1):
-            if end is None or now < end or (latest.boards.get(str(day)) or {}).get("final"):
+            if end is None or now < end:
+                continue
+            kept = latest.boards.get(str(day)) or {}
+            if kept.get("final"):
+                await self._name_kept_board(latest, day, kept)
                 continue
             key = ("final-board", latest.kingdom, latest.season, day)
             if self._due(key, FINAL_BOARD_RETRY):
@@ -583,16 +600,21 @@ class KvkTracker:
         board = {"capturedAt": _iso(self._clock()), "final": final, "entries": entries}
         await self.store.save_board(latest.kingdom, latest.season, day, board)
 
+    async def _name_kept_board(self, latest: KvkRecord, day: int, board: dict[str, Any]) -> None:
+        """A finished day's top saved while players' profiles could not be read gets its names later."""
+        entries = [dict(entry) for entry in board.get("entries") or [] if isinstance(entry, dict)]
+        unnamed = [entry for entry in _first_of_each_side(entries) if not entry.get("name") and entry.get("uid")]
+        key = ("board-names", latest.kingdom, latest.season, day)
+        if not unnamed or not self._due(key, FINAL_BOARD_RETRY):
+            return
+        self._mark(key)
+        await self._name(entries)
+        if any(entry.get("name") for entry in unnamed):
+            await self.store.save_board(latest.kingdom, latest.season, day, {**board, "entries": entries})
+
     async def _name(self, entries: list[dict[str, Any]]) -> None:
         """Names and alliance tags for the first players of each side (one lookup each)."""
-        wanted: list[dict[str, Any]] = []
-        per_side: dict[int | None, int] = {}
-        for entry in entries:
-            side = entry.get("kingdom")
-            if per_side.get(side, 0) >= NAMED_PER_SIDE:
-                continue
-            per_side[side] = per_side.get(side, 0) + 1
-            wanted.append(entry)
+        wanted = [entry for entry in _first_of_each_side(entries) if not entry.get("name")]
         gate = asyncio.Semaphore(NAME_LOOKUPS_AT_ONCE)
 
         async def lookup(entry: dict[str, Any]) -> None:
@@ -601,8 +623,8 @@ class KvkTracker:
                 async with gate:
                     answer = await self._data.get_player(uid)
                 profile = answer.get("data") if answer.get("success") else None
-                if not isinstance(profile, dict):
-                    return
+                if not isinstance(profile, dict) or not profile.get("name"):
+                    return  # an empty answer is not remembered: the next pass asks again
                 alliance = profile.get("alliance") if isinstance(profile.get("alliance"), dict) else {}
                 self._names[uid] = {"name": profile.get("name"), "tag": alliance.get("abbr")}
             entry.update({key: value for key, value in self._names[uid].items() if value})
@@ -621,6 +643,18 @@ class KvkTracker:
             await self._save_live_matchup(latest.kingdom, refresh=True)
 
 
+def _first_of_each_side(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The players of a day's top who are shown by name."""
+    first: list[dict[str, Any]] = []
+    per_side: dict[int | None, int] = {}
+    for entry in entries:
+        side = entry.get("kingdom")
+        if per_side.get(side, 0) < NAMED_PER_SIDE:
+            per_side[side] = per_side.get(side, 0) + 1
+            first.append(entry)
+    return first
+
+
 # ------------------------------------------------------------------ reading it back
 
 
@@ -631,28 +665,51 @@ class KvkDetails:
         self.store = KvkSeasonStore(db_manager) if db_manager is not None else None
         self._data = data_service
         self._clock = clock or _utc_now
+        # kingdom -> (until when it is kept, seasons)
         self._ledger: dict[int, tuple[datetime, list[KvkRecord]]] = {}
+        self._reading: dict[int, asyncio.Task[list[KvkRecord]]] = {}
 
     async def seasons(self, kingdom: int) -> list[KvkRecord]:
         """The kingdom's seasons, the newest first; never raises."""
+        kept: list[KvkRecord] = []
         try:
             if self.store is not None:
                 kept = await self.store.seasons(kingdom)
-                if kept:
+                if kept and not self._is_old(kept[0]):
                     return kept
-            return await self._from_ledger(kingdom)
+            known = {record.season for record in kept}
+            ledger = await self._from_ledger(kingdom)
+            newer = [record for record in ledger if record.season not in known]
+            return sorted([*kept, *newer], key=lambda record: record.season, reverse=True)
         except Exception:
             logger.warning("Could not read the KvK details of kingdom %s", kingdom, exc_info=True)
-            return []
+            return kept
+
+    def _is_old(self, newest: KvkRecord) -> bool:
+        return newest.ends_at is None or self._clock() - newest.ends_at > KEPT_IS_OLD
 
     async def _from_ledger(self, kingdom: int) -> list[KvkRecord]:
         if self._data is None:
             return []
-        now = self._clock()
         cached = self._ledger.get(kingdom)
-        if cached is not None and (now - cached[0]).total_seconds() < LEDGER_CACHE_SECONDS:
+        if cached is not None and self._clock() < cached[0]:
             return cached[1]
-        answer = await self._data.get_kvk_matchups(kid=kingdom)
+        reading = self._reading.get(kingdom)
+        if reading is None:
+            reading = self._reading[kingdom] = asyncio.create_task(self._read_ledger(kingdom))
+            reading.add_done_callback(lambda _: self._reading.pop(kingdom, None))
+        done, _ = await asyncio.wait([reading], timeout=LEDGER_WAIT_SECONDS)
+        if not done:
+            logger.info("The KvK ledger of kingdom %s is slow: shown without it", kingdom)
+            return []
+        return reading.result()
+
+    async def _read_ledger(self, kingdom: int) -> list[KvkRecord]:
+        try:
+            answer = await self._data.get_kvk_matchups(kid=kingdom)
+        except Exception:
+            logger.warning("Could not read the KvK ledger of kingdom %s", kingdom, exc_info=True)
+            answer = {"success": False}
         records: list[KvkRecord] = []
         if answer.get("success"):
             for raw in (answer.get("data") or {}).get("matchups") or []:
@@ -660,7 +717,11 @@ class KvkDetails:
                 if matchup is not None:
                     records.append(KvkRecord.from_matchup(matchup))
         records.sort(key=lambda record: record.season, reverse=True)
-        self._ledger[kingdom] = (now, records)
+        keep = LEDGER_CACHE_SECONDS if answer.get("success") else LEDGER_FAILED_SECONDS
+        self._ledger.pop(kingdom, None)
+        while len(self._ledger) >= LEDGER_CACHE_SIZE:
+            self._ledger.pop(next(iter(self._ledger)))
+        self._ledger[kingdom] = (self._clock() + timedelta(seconds=keep), records)
         return records
 
 

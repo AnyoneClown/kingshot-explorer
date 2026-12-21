@@ -3,6 +3,7 @@
 The API is a fake that records every call; the database is SQLite."""
 
 import json
+import asyncio
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
@@ -350,3 +351,95 @@ def test_the_page_gets_the_stage_times_points_and_boards():
 def test_a_matchup_without_stage_times_has_no_phase():
     record = KvkRecord.from_matchup(Matchup(kingdom=KINGDOM, season=SEASON))
     assert record.phase(at("2026-12-01T00:00")) == "unknown" and record.day_ends() == []
+
+
+@pytest.mark.asyncio
+async def test_a_finished_days_top_saved_without_names_gets_them_later():
+    db = make_db()
+    await set_kingdom(db, 1, KINGDOM)
+    api = preparation_api()
+    named = api.answers["player"]
+    api.answers["player"] = lambda uid: {"uid": uid, "name": None}  # the gateway's empty answer
+    clock = Clock(at("2026-12-01T05:00"))
+    tracker = KvkTracker(db, api, Calendar(None), clock=clock)
+    await tracker.run_once()
+    [kept] = await tracker.store.seasons(KINGDOM)
+    assert kept.boards["1"]["final"] and "name" not in kept.boards["1"]["entries"][0]
+
+    api.answers["player"] = named
+    clock.now += timedelta(hours=7)
+    boards_before = len([call for call in api.names("board") if call[2]["rtype"] == 1])
+    await tracker.run_once()
+    await tracker.run_once()
+
+    [kept] = await tracker.store.seasons(KINGDOM)
+    assert kept.boards["1"]["final"] and kept.boards["1"]["entries"][0]["name"] == "P101"
+    # The day itself is not read again: the game may no longer serve it.
+    assert len([call for call in api.names("board") if call[2]["rtype"] == 1]) == boards_before
+
+
+@pytest.mark.asyncio
+async def test_older_seasons_that_could_not_be_read_are_asked_for_again():
+    db = make_db()
+    await set_kingdom(db, 1, KINGDOM)
+    down = [True]
+
+    def matchups(season=None, **_):
+        if season == 21 and down[0]:
+            return None
+        return {"season": SEASON, "seasons": [21, SEASON], "matchups": [dict(ledger_matchup(), season=season or SEASON)]}
+
+    api = FakeApi(matchups=matchups)
+    clock = Clock(at("2026-12-20T00:00"))
+    tracker = KvkTracker(db, api, Calendar(CalendarStatus(
+        kind="kvk", phase="countdown", phase_name="", target=clock.now + timedelta(days=10)
+    )), clock=clock)
+
+    await tracker.run_once()
+    assert [record.season for record in await tracker.store.seasons(KINGDOM)] == [24]
+    down[0] = False
+    clock.now += timedelta(hours=7)
+    await tracker.run_once()
+    assert [record.season for record in await tracker.store.seasons(KINGDOM)] == [24, 21]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ledger_is_forgotten_soon_and_a_slow_one_is_not_waited_for(monkeypatch):
+    answers = FakeApi(matchups=None)
+    clock = Clock(at("2026-12-09T00:00"))
+    details = KvkDetails(make_db(), answers, clock=clock)
+    assert await details.seasons(KINGDOM) == [] and await details.seasons(KINGDOM) == []
+    assert len(answers.calls) == 1
+
+    answers.answers["matchups"] = {"season": SEASON, "seasons": [SEASON], "matchups": [ledger_matchup()]}
+    clock.now += timedelta(seconds=61)
+    assert [record.season for record in await details.seasons(KINGDOM)] == [SEASON]
+
+    monkeypatch.setattr("services.kvk_tracker.LEDGER_WAIT_SECONDS", 0.01)
+    go, calls = asyncio.Event(), []
+
+    class SlowApi:
+        async def get_kvk_matchups(self, **kwargs):
+            calls.append(kwargs)
+            await go.wait()
+            return {"success": True, "data": answers.answers["matchups"]}
+
+    slow = KvkDetails(make_db(), SlowApi(), clock=clock)
+    assert await asyncio.gather(slow.seasons(KINGDOM), slow.seasons(KINGDOM)) == [[], []]
+    go.set()
+    await asyncio.sleep(0.01)
+    # One request for all who asked, and its late answer serves the next.
+    assert [record.season for record in await slow.seasons(KINGDOM)] == [SEASON] and len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_kingdom_no_longer_followed_still_shows_its_new_kvk():
+    db = make_db()
+    api = FakeApi(matchups={"season": 25, "seasons": [24, 25], "matchups": [dict(ledger_matchup(), season=25)]})
+    clock = Clock(at("2026-12-10T00:00"))
+    details = KvkDetails(db, api, clock=clock)
+    await details.store.save_matchup(parse_matchup(KINGDOM, ledger_matchup()))
+
+    assert [record.season for record in await details.seasons(KINGDOM)] == [24] and api.calls == []
+    clock.now += timedelta(days=30)
+    assert [record.season for record in await details.seasons(KINGDOM)] == [25, 24]

@@ -270,7 +270,7 @@ async def test_the_photo_job_checks_unchecked_players_and_stops_when_the_service
     api = FakeDataApi(
         {
             "uid:u1": {"success": True, "status_code": 200, "data": {"avatar_url": PHOTO}},
-            "fid:2": {"success": True, "status_code": 200, "data": {"avatar_url": None}},
+            "fid:2": {"success": True, "status_code": 200, "data": {"name": "Bo", "avatar_url": None}},
             "fid:3": {"success": True, "status_code": 200, "data": {"error": "fid not found"}},
             "fid:4": {"success": False, "status_code": 503},
         }
@@ -447,3 +447,64 @@ async def test_a_photo_from_player_is_saved_at_once(tmp_path):
     assert len(files(tmp_path)) == 1
     await service.save_photo("5", "")  # no photo any more
     assert files(tmp_path) == []
+
+
+@pytest.mark.asyncio
+async def test_an_empty_profile_does_not_take_a_players_photo_away(tmp_path):
+    db = SqliteDb()
+    async with db.session() as session:
+        session.add(User(id=1, username="anna"))
+        session.add(RegisteredPlayer(player_id="1", player_uid="u1", added_by_user_id=1, avatar_url=PHOTO))
+    pictures = store(tmp_path, FakeCdn())
+    await pictures.save(PLAYERS, "1", player_picture(PHOTO))
+    empty = {"uid": 7, "fid": None, "name": None, "kid": None, "power": None, "avatar_url": None, "image": None}
+    api = FakeDataApi({"uid:u1": {"success": True, "status_code": 200, "data": empty}})
+
+    assert await PlayerAvatarService(db, api, pictures, pause_seconds=0).refresh_batch() == 1
+
+    [player] = await rows(db, RegisteredPlayer)
+    assert player.avatar_url == PHOTO and files(tmp_path) == [f"players/1/{photo_version(PHOTO)}.png"]
+    # Asked about again in an hour, not in a week.
+    due = player.avatar_checked_at.replace(tzinfo=UTC) + timedelta(days=7) - datetime.now(UTC)
+    assert timedelta(minutes=50) < due <= timedelta(hours=1)
+
+
+@pytest.mark.asyncio
+async def test_pictures_are_asked_for_again_soon_after_the_server_was_unreachable(tmp_path, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("services.picture_store.time.monotonic", lambda: clock[0])
+    answers = ["down", "busy", "up"]
+
+    def cdn(request):
+        answer = answers.pop(0)
+        if answer == "down":
+            raise httpx.ConnectError("no network", request=request)
+        return httpx.Response(503 if answer == "busy" else 200, content=PNG, headers={"content-type": "image/png"})
+
+    pictures = store(tmp_path, cdn)
+    wanted = {"1": player_picture(PHOTO)}
+
+    assert await pictures.mirror(PLAYERS, wanted, complete=True) == 0
+    assert await pictures.mirror(PLAYERS, wanted, complete=True) == 0
+    assert answers == ["busy", "up"]  # not at once
+    clock[0] += 601
+    assert await pictures.mirror(PLAYERS, wanted, complete=True) == 0
+    clock[0] += 601
+    assert await pictures.mirror(PLAYERS, wanted, complete=True) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_huge_picture_is_not_read_to_its_end(tmp_path):
+    read = []
+
+    async def endless():
+        for index in range(100):
+            read.append(index)
+            yield b"x" * 1024 * 1024
+
+    pictures = store(
+        tmp_path, lambda _: httpx.Response(200, content=endless(), headers={"content-type": "image/png"})
+    )
+
+    assert await pictures.mirror(PLAYERS, {"1": player_picture(PHOTO)}, complete=True) == 0
+    assert len(read) == 3 and files(tmp_path) == []

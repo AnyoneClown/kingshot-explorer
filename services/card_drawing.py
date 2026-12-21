@@ -481,7 +481,8 @@ def compact_number(value) -> str:
     except (TypeError, ValueError):
         return "–"
     for divisor, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if abs(number) >= divisor:
+        # From 999,995 on, thousands with two decimals would read "1000K": that is 1M.
+        if abs(number) >= divisor * 0.999995:
             return f"{number / divisor:.2f}".rstrip("0").rstrip(".") + suffix
     return f"{int(number):,}"
 

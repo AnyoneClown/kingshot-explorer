@@ -22,7 +22,7 @@ from sqlalchemy import or_, select, update
 
 from db.models import RegisteredPlayer
 from services.picture_store import PLAYERS, PictureStore, player_picture
-from services.player_info_service import uploaded_photo
+from services.player_info_service import is_null_profile, uploaded_photo
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 BATCH = 40
 WANTED_BATCH = 20
 STALE_AFTER = timedelta(days=7)
+# When a player whose profile came back empty is asked about again.
+EMPTY_PROFILE_RETRY = timedelta(hours=1)
 PAUSE_SECONDS = 1.5
 
 
@@ -124,9 +126,10 @@ class PlayerAvatarService:
             )
             return [(row.id, row.player_id, row.player_uid) for row in rows]
 
-    async def _store(self, row_id: int, photo: str | None) -> None:
+    async def _store(self, row_id: int, photo: str | None, *, again_in: timedelta = STALE_AFTER) -> None:
         values = {
-            "avatar_checked_at": datetime.now(UTC),
+            # When it is next due counts from here (``_due``).
+            "avatar_checked_at": datetime.now(UTC) - STALE_AFTER + again_in,
             "avatar_wanted_at": None,
             # A photo is not a change of the player's profile on the site.
             "updated_at": RegisteredPlayer.updated_at,
@@ -167,10 +170,15 @@ class PlayerAvatarService:
                 break
             data = result.get("data") if isinstance(result, dict) else None
             if isinstance(result, dict) and result.get("success") and isinstance(data, dict):
-                # A profile with an error ("not found") is checked, with nothing to store.
-                photo = None if data.get("error") else uploaded_photo(data)
-                await self._store(row_id, photo)
-                await self.save_photo(player_id, photo)
+                if data.get("error"):
+                    await self._store(row_id, None)  # "not found": checked, with nothing to store
+                elif is_null_profile(data):
+                    # The gateway's empty answer to a valid ID: the photo stays, and is asked for again.
+                    await self._store(row_id, None, again_in=EMPTY_PROFILE_RETRY)
+                else:
+                    photo = uploaded_photo(data)
+                    await self._store(row_id, photo)
+                    await self.save_photo(player_id, photo)
             elif _outage(result):
                 logger.warning("Photo check stopped: the KingShot Data API answered %s", result.get("status_code"))
                 break

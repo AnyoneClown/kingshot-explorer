@@ -16,6 +16,10 @@ from config.logging_config import describe_error
 logger = logging.getLogger(__name__)
 
 
+class DataUnavailable(Exception):
+    """The API did not answer, which says nothing about what was asked."""
+
+
 @dataclass
 class _RankedAllianceBatch:
     """One reusable leaderboard snapshot and its in-flight metadata resolutions."""
@@ -334,10 +338,16 @@ class KingshotDataService:
         self,
         candidate: dict[str, int],
         kid: int | str,
+        *,
+        strict: bool = False,
     ) -> dict[str, Any] | None:
+        """``strict``: raise ``DataUnavailable`` when the API failed, so it is not taken for
+        an alliance without a name."""
         aid = candidate["aid"]
         alliance_result = await self.get_alliance(aid, kid)
         if not alliance_result.get("success"):
+            if strict and alliance_result.get("status_code") != 404:
+                raise DataUnavailable(alliance_result.get("error_message") or "request failed")
             return None
 
         payload = alliance_result.get("data")
@@ -372,9 +382,11 @@ class KingshotDataService:
             if len(representative_uids) == 3:
                 break
 
+        failed = False
         for member_uid in representative_uids:
             player_result = await self.get_player(member_uid)
             if not player_result.get("success"):
+                failed = failed or player_result.get("status_code") != 404
                 continue
 
             player = player_result.get("data")
@@ -385,10 +397,13 @@ class KingshotDataService:
             tag = self._alliance_tag(alliance.get("abbr"))
             if tag is not None:
                 return self._ranked_alliance(candidate, tag, alliance.get("name"), member_count)
+        if strict and failed:
+            raise DataUnavailable("no member's profile could be read")
         return self._ranked_alliance(candidate, None, fallback_name, member_count)
 
     async def get_alliance_identity(self, aid: int | str, kid: int | str) -> dict[str, Any] | None:
-        """Tag, name and member count of one alliance; None when they cannot be found.
+        """Tag, name and member count of one alliance; None when it has none to find.
+        Raises ``DataUnavailable`` when the API did not answer.
 
         The alliance endpoint often returns the roster without tag and name, which are
         then read from a member's profile (the leader first).
@@ -396,7 +411,7 @@ class KingshotDataService:
         normalized_aid = positive_int(aid)
         if normalized_aid is None:
             return None
-        resolved = await self._resolve_ranked_alliance({"aid": normalized_aid}, kid)
+        resolved = await self._resolve_ranked_alliance({"aid": normalized_aid}, kid, strict=True)
         if resolved is None or not (resolved.get("abbr") or resolved.get("name")):
             return None
         return {key: resolved.get(key) for key in ("aid", "abbr", "name", "member_count")}
