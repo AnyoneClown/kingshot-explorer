@@ -427,6 +427,8 @@ function Rerun({ code, onChanged }: { code: string; onChanged: () => void }) {
             <dd>
               {data.status === "rejected"
                 ? t("not possible: the game no longer accepts this code", "неможливий: гра більше не приймає цей код")
+                : data.expired
+                ? t("not possible: the code has expired", "неможливий: термін дії коду минув")
                 : data.nextRerunAt
                   ? t(`possible from ${moment(data.nextRerunAt)}`, `можливий з ${moment(data.nextRerunAt)}`)
                   : redeeming
@@ -500,6 +502,19 @@ function RerunOutcome({ result, log, channel, soon }: { result: RerunResult; log
       <div className="outcome-group warn" role="status">
         <strong>{t("Too soon", "Зарано")}</strong>
         <p>{soon(result.nextRerunAt)}</p>
+      </div>
+    );
+  }
+  if (result.status === "expired") {
+    return (
+      <div className="outcome-group warn" role="status">
+        <strong>{t("The code has expired", "Термін дії коду минув")}</strong>
+        <p>
+          {t(
+            `It can no longer be redeemed: ${num(result.missing)} of ${accounts(result.total)} switched on did not get it.`,
+            `Його більше не можна активувати: ${num(result.missing)} з ${num(result.total)} увімкнених акаунтів його не отримали.`,
+          )}
+        </p>
       </div>
     );
   }

@@ -947,7 +947,7 @@ class GiftCodeRedemptionRepository:
         """Rows that settle ``gift_code`` for a player: successes and final failures.
 
         Returned oldest first as rows with ``player_id``, ``success``, ``error_code``,
-        ``response_message`` and ``user_id``.
+        ``response_message``, ``user_id`` and ``created_at``.
         """
         codes = sorted(set(final_error_codes))
         result = await self._session.execute(
@@ -957,6 +957,7 @@ class GiftCodeRedemptionRepository:
                 GiftCodeRedemption.error_code,
                 GiftCodeRedemption.response_message,
                 GiftCodeRedemption.user_id,
+                GiftCodeRedemption.created_at,
             )
             .where(GiftCodeRedemption.gift_code == gift_code)
             .where(or_(GiftCodeRedemption.success.is_(True), GiftCodeRedemption.error_code.in_(codes)))

@@ -112,6 +112,7 @@ async def test_direct_client_http_error_is_not_counted_as_proxy_failure():
     for _ in range(PROXY_MAX_CONSECUTIVE_FAILURES + 1):
         result = await service.redeem_gift_code_remote(1, "CODE", kingdom_id=1)
     assert result["error_code"] == "403"
+    assert is_retryable_result(result)  # a blocked address says nothing about the code
     assert service._benched_until == {}
 
 

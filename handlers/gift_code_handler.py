@@ -70,6 +70,9 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
     # A pass that settled nobody or could not reach everyone waits the longest.
     AUTO_RETRY_DELAYS_AFTER_TRANSIENT_SECONDS = (2 * 60, 5 * 60, 10 * 60, 15 * 60)
     MAX_AUTO_TRANSIENT_PASSES = 6
+    # A few accounts may fail "temporarily" on every pass while the server answers others:
+    # when passes that reached every account settle nobody for this long, the code is done.
+    MAX_AUTO_STUCK_SECONDS = 24 * 3600.0
     # A code without an expiry date is abandoned after this long if the gift-code
     # server never lets a pass through.
     MAX_AUTO_PENDING_HOURS = 72
@@ -120,6 +123,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._tracked_bot_user_id: int | None = None
         self._auto_retry_after: dict[str, float] = {}
         self._auto_transient_passes: dict[str, int] = {}
+        # Since when (monotonic) passes reach everyone left and settle nobody, by code key.
+        self._auto_stuck_since: dict[str, float] = {}
         # Codes the upstream list offered at the last successful poll, and when.
         self._active_codes: list[str] = []
         self._active_codes_at: float | None = None
@@ -131,15 +136,22 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._reopen_after_run: set[str] = set()
         # A manager's "run it again": the servers that get a fresh summary, by code key.
         self._rerun_guilds: dict[str, set[int]] = {}
-        # ... and its first pass also retries the accounts of those servers whose earlier
-        # failure looked final (None among them: an operator asked, so every account).
+        # ... which also retries the accounts of those servers whose earlier failure looked
+        # final (None among them: an operator asked, so every account).
         self._retry_failed: dict[str, set[int | None]] = {}
+        # What a re-run has asked the game about in its passes so far: these are not asked
+        # again by its next pass, and only these can be paused when it ends.
+        self._rerun_attempted: dict[str, set[str]] = {}
+        # Codes whose automatic run is going, posting its summaries included.
+        self._running_codes: set[str] = set()
         # When each server's manager last ran a finished code again (monotonic seconds,
         # by job key and server).
         self._last_manager_rerun: dict[tuple[str, int], float] = {}
         # Summaries already posted for a code that is still retrying, by channel ID, so
         # later passes edit them instead of posting a second summary.
         self._auto_announcements: dict[str, dict[int, Any]] = {}
+        # Summaries a re-run left at "retrying", by code key and server (None: the global one).
+        self._open_summaries: set[tuple[str, int | None]] = set()
         # Codes whose stored announcement messages were already loaded from the database.
         self._announcements_loaded: set[str] = set()
         # Runs pending codes, so the one-minute discovery loop never waits for a run.
@@ -194,13 +206,21 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         then they are cancelled. Runs stay ``pending`` and resume after the restart.
         """
         self._closing = True
+        deadline = time.monotonic() + self.SHUTDOWN_GRACE_SECONDS
         await self._jobs.shutdown(grace_seconds=self.SHUTDOWN_GRACE_SECONDS)
+        # The run itself has ended; it may still be posting its summaries. Cut off in the
+        # middle of one, it would post that one again after the restart.
+        runners = {self._pending_worker}
         if self._polling_loop is not None and self._polling_loop.is_running():
-            self._polling_loop.cancel()
-        worker = self._pending_worker
-        if worker is not None and not worker.done():
-            worker.cancel()
-            await asyncio.wait({worker}, timeout=2.0)
+            self._polling_loop.stop()
+            runners.add(self._polling_loop.get_task())
+        runners = {task for task in runners if task is not None and not task.done()}
+        if runners and self._running_codes:
+            await asyncio.wait(runners, timeout=max(1.0, deadline - time.monotonic()))
+        for task in runners:
+            task.cancel()
+        if runners:
+            await asyncio.wait(runners, timeout=2.0)
         for _, task in list(self._alliance_prewarm_tasks.values()):
             task.cancel()
 
@@ -463,15 +483,17 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         queued = 0
         try:
             for code in await self._active_gift_codes():
+                key = CodeJobGuard.key(code)
+                if key in self._running_codes:
+                    # The run took its list of accounts before these were added.
+                    self._reopen_after_run.add(key)
+                    queued += 1
+                    continue
                 code_row = await self._gift_code_service.get_gift_code(code)
                 if code_row is None:
                     # Not recorded yet: the next poll starts it as a new code.
                     continue
-                if self._jobs.get(code) is not None:
-                    # The running job took its list of accounts before these were added.
-                    self._reopen_after_run.add(CodeJobGuard.key(code))
-                    queued += 1
-                elif getattr(code_row, "auto_redeem_status", None) == AUTO_REDEEM_PENDING:
+                if getattr(code_row, "auto_redeem_status", None) == AUTO_REDEEM_PENDING:
                     # Waiting for its turn: it reads the list when it starts.
                     queued += 1
                 elif await self._reopen_code(code_row):
@@ -546,8 +568,10 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             self._announcements_loaded.discard(key)
             self._auto_retry_after.pop(key, None)
             self._auto_transient_passes.pop(key, None)
+            self._auto_stuck_since.pop(key, None)
             self._rerun_guilds.pop(key, None)
             self._retry_failed.pop(key, None)
+            self._rerun_attempted.pop(key, None)
             self._reopen_after_run.discard(key)
 
     async def _ensure_bot_user(self) -> int:
@@ -585,8 +609,11 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         # announcing the code as new.
         rerun = getattr(code_row, "auto_redeem_completed_at", None) is not None
         retry_servers = self._retry_failed.pop(job.key, None) or set()
+        attempted = self._rerun_attempted.setdefault(job.key, set())
+        completed = False
         # This run reads the list of accounts now, so it covers everyone added so far.
         self._reopen_after_run.discard(job.key)
+        self._running_codes.add(job.key)
         try:
             actor_user_id = await self._ensure_bot_user()
             targets = await self._player_registry_service.get_auto_redeem_targets(
@@ -597,6 +624,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             if not targets:
                 logger.info("No enabled players to auto-redeem '%s' for; marking it completed", code)
                 await self._gift_code_service.mark_gift_code_completed(code_row.id)
+                completed = True
                 return True
             if job.stop_requested:
                 return False
@@ -611,11 +639,12 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                     channel_id=None,
                     progress=self._auto_progress(code, targets, expires_at, job, live=not rerun),
                     stop_event=job.stop_event,
-                    use_recorded_outcomes=None not in retry_servers,
+                    use_recorded_outcomes=None not in retry_servers or bool(attempted),
                     retry_failed_for={
                         str(player.player_id)
                         for player in targets
-                        if getattr(player, "added_in_guild_id", None) in retry_servers
+                        if (None in retry_servers or getattr(player, "added_in_guild_id", None) in retry_servers)
+                        and str(player.player_id) not in attempted
                     },
                     stop_on_transient_probe=True,
                 ),
@@ -642,6 +671,11 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 return False
 
             results = task.result()
+            attempted.update(
+                str(result.get("player_id"))
+                for result in results
+                if result.get("redemption_attempted") and not is_retryable_result(result)
+            )
             transient = [result for result in results if is_retryable_result(result)]
             globally_rejected = any(is_global_code_rejection(result) for result in results)
             # A pass that ended early (the gift-code server was down or rate limiting)
@@ -660,7 +694,13 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 # A code with an expiry date is ended by its expiry (see
                 # _process_pending_codes); only codes without one need a time limit.
                 keep_pending = expires_at is not None or not self._auto_pending_too_old(code_row)
+                if unreached:
+                    self._auto_stuck_since.pop(job.key, None)
+                else:
+                    stuck_since = self._auto_stuck_since.setdefault(job.key, time.monotonic())
+                    keep_pending = keep_pending and time.monotonic() - stuck_since < self.MAX_AUTO_STUCK_SECONDS
             else:
+                self._auto_stuck_since.pop(job.key, None)
                 keep_pending = bool(transient) and passes < self.MAX_AUTO_TRANSIENT_PASSES
             keep_pending = keep_pending and not globally_rejected
             if keep_pending:
@@ -685,11 +725,11 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 return False
             if outage_pass and not globally_rejected:
                 logger.error(
-                    "Giving up on gift code '%s': %s players were never reached after %s hours of "
-                    "temporary failures",
+                    "Giving up on gift code '%s' after hours of temporary failures: %s players never reached, "
+                    "%s failed every time",
                     code,
                     unreached,
-                    self.MAX_AUTO_PENDING_HOURS,
+                    len(transient),
                 )
             counts = count_statuses(results)
             logger.info(
@@ -710,15 +750,26 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             finally:
                 self._rerun_guilds.pop(job.key, None)
             await self._gift_code_service.mark_gift_code_completed(code_row.id)
+            completed = True
             self._auto_retry_after.pop(job.key, None)
             self._auto_transient_passes.pop(job.key, None)
-            await self._disable_broken_accounts(code, targets)
+            self._auto_stuck_since.pop(job.key, None)
+            # A re-run asked the game only about some accounts: the stored failures of the
+            # others say nothing new, and pausing by them would undo a "Switch codes on".
+            checked = [player for player in targets if str(player.player_id) in attempted] if rerun else targets
+            await self._disable_broken_accounts(code, checked)
             if job.key in self._reopen_after_run:
                 # Accounts were added while this run was going: the next pass is theirs.
                 self._reopen_after_run.discard(job.key)
                 await self._reopen_code(code_row)
             return True
         finally:
+            self._running_codes.discard(job.key)
+            if completed:
+                self._rerun_attempted.pop(job.key, None)
+            elif retry_servers:
+                # The code stays pending: its next pass still owes these servers a retry.
+                self._retry_failed.setdefault(job.key, set()).update(retry_servers)
             if not attached:
                 self._jobs.release(job)
 

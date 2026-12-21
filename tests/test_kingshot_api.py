@@ -96,6 +96,11 @@ class _FakeSession:
         (_FakeResponse(429), {"err_code": 429, "retry_after": 60.0}),
         (_FakeResponse(429, headers={"Retry-After": "17"}), {"err_code": 429, "retry_after": 17.0}),
         (_FakeResponse(503), {"err_code": 503, "msg": "HTTP Error 503"}),
+        # An error page can be JSON too: it is no answer about the player or the code.
+        (_FakeResponse(503, {"message": "Service Unavailable"}), {"err_code": 503, "http_error": True}),
+        (_FakeResponse(500, {"code": 1, "msg": "", "err_code": 0}), {"err_code": 500, "http_error": True}),
+        (_FakeResponse(403, {"error": "forbidden"}), {"err_code": 403, "http_error": True}),
+        (_FakeResponse(400, {"code": 1, "msg": "PARAMS ERROR", "err_code": 40001}), {"err_code": 40001}),
         (_FakeResponse(200, {"code": 0, "msg": "SUCCESS"}), {"code": 0}),
     ],
 )

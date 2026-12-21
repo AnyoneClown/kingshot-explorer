@@ -2017,7 +2017,8 @@ RerunState {
                                  // refused it for everyone, so the page offers no run
   lastRerunAt: string | null,    // the last run a manager of THIS server asked for (in Discord or here)
   nextRerunAt: string | null,    // when a manager of this server may ask again; null: now. Always null for an owner
-  canRerun: boolean              // nextRerunAt is null and the code is neither being redeemed nor rejected
+  expired: boolean               // its expiry date has passed
+  canRerun: boolean              // nextRerunAt is null and the code is not being redeemed, rejected or expired
 }
 ```
 

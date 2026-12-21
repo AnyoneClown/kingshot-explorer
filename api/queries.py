@@ -1628,7 +1628,7 @@ async def get_rerun_state(session, code: str, guild_id: int, *, is_owner: bool) 
     time it wrote down for this server. Another server's runs are not part of the answer."""
     found, last = await together(
         session,
-        _execute(select(GiftCode.code, GiftCode.auto_redeem_status).where(GiftCode.code == code)),
+        _execute(select(GiftCode.code, GiftCode.auto_redeem_status, GiftCode.expires_at).where(GiftCode.code == code)),
         _execute(select(GiftCodeRerun.rerun_at).where(GiftCodeRerun.gift_code == code, GiftCodeRerun.guild_id == guild_id)),
     )
     row, last = found.first(), last.scalar_one_or_none()
@@ -1641,11 +1641,16 @@ async def get_rerun_state(session, code: str, guild_id: int, *, is_owner: bool) 
         allowed_at = last + timedelta(seconds=MANAGER_RERUN_INTERVAL_SECONDS)
         next_at = allowed_at if allowed_at > _now() else None
     status = row.auto_redeem_status
+    expires_at = row.expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    expired = expires_at is not None and expires_at <= _now()
     return RerunState(
         code=row.code,
         status=status,
+        expired=expired,
         last_rerun_at=last,
         next_rerun_at=next_at,
-        # A code the game refused for everyone would only be refused again.
-        can_rerun=next_at is None and status not in (AUTO_REDEEM_PENDING, AUTO_REDEEM_REJECTED),
+        # A code the game refused for everyone, or whose date has passed, would only be refused again.
+        can_rerun=next_at is None and not expired and status not in (AUTO_REDEEM_PENDING, AUTO_REDEEM_REJECTED),
     )

@@ -22,6 +22,7 @@ from handlers.ui import EmbedColors, site_button, site_view
 from services import gift_card_renderer
 from services.card_drawing import AMBER, BLUE, GOOD, MUTED
 from services.gift_redemption_service import (
+    STATUS_SKIPPED,
     CodeJobGuard,
     format_status_counts,
     has_success,
@@ -88,9 +89,27 @@ class GiftAnnouncementsMixin:
         return value
 
     @staticmethod
-    def _auto_card_style(results: list[dict[str, Any]], *, final: bool) -> tuple[str, Any]:
+    def _code_rejection(
+        results: Sequence[dict[str, Any]], rejection: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        """The answer that says the code stopped working for everyone, when it cost these accounts something.
+
+        ``rejection`` is that answer in the whole run: it comes for one account, often another
+        server's, and every account after it is skipped. A server whose accounts all had
+        their turn before that is told nothing of it.
+        """
+        own = next((result for result in results if is_global_code_rejection(result)), None)
+        if own is None and rejection is not None:
+            skipped = any(result.get("status_category") == STATUS_SKIPPED for result in results)
+            return rejection if skipped else None
+        return own
+
+    @classmethod
+    def _auto_card_style(
+        cls, results: list[dict[str, Any]], *, final: bool, rejection: dict[str, Any] | None = None
+    ) -> tuple[str, Any]:
         """Title and accent color of the result card, matching the embed's headline."""
-        if any(is_global_code_rejection(result) for result in results):
+        if cls._code_rejection(results, rejection) is not None:
             return "Gift code partly redeemed", AMBER
         if not final:
             retrying = sum(1 for result in results if is_retryable_result(result))
@@ -107,12 +126,13 @@ class GiftAnnouncementsMixin:
         *,
         final: bool,
         expires_at: Any = None,
+        rejection: dict[str, Any] | None = None,
     ) -> bytes | None:
         """The result card as PNG bytes, or None when it cannot be drawn (the text summary stays)."""
         if not results:
             return None
         try:
-            title, accent = self._auto_card_style(results, final=final)
+            title, accent = self._auto_card_style(results, final=final, rejection=rejection)
             stats = gift_card_renderer.build_redemption_stats(gift_code, results, kingdoms)
             return await asyncio.to_thread(
                 gift_card_renderer.render_redemption_card,
@@ -135,8 +155,9 @@ class GiftAnnouncementsMixin:
         final: bool = True,
         expires_at: Any = None,
         note: str | None = None,
+        rejection: dict[str, Any] | None = None,
     ) -> discord.Embed:
-        global_code_error = next((result for result in results if is_global_code_rejection(result)), None)
+        global_code_error = self._code_rejection(results, rejection)
         retrying = 0 if final else sum(1 for result in results if is_retryable_result(result))
         if global_code_error is None and retrying:
             title = "🎁 New gift code redeemed!"
@@ -339,21 +360,40 @@ class GiftAnnouncementsMixin:
                 self._auto_announcements.pop(key, None)
                 self._announcements_loaded.discard(key)
 
+    def _summary_changed(
+        self, gift_code: str, guild_id: int | None, results: Sequence[dict[str, Any]], *, final: bool
+    ) -> bool:
+        """Whether a re-run's pass has something new for this server (None: the global summary).
+
+        A re-run asks the game about a few accounts and reads the rest from the log.
+        Drawing and uploading every server's picture again for one account added in one of
+        them took most of such a run. A summary left at "retrying" by an earlier pass is
+        always updated.
+        """
+        key = (CodeJobGuard.key(gift_code), guild_id)
+        changed = any(result.get("redemption_attempted") for result in results) or key in self._open_summaries
+        if final:
+            self._open_summaries.discard(key)
+        elif changed:
+            self._open_summaries.add(key)
+        return changed
+
     async def _load_announcements(self, gift_code: str) -> dict[int, Any]:
         """Messages already posted for this code by channel ID (memory, then the database)."""
         key = CodeJobGuard.key(gift_code)
         posted = self._auto_announcements.setdefault(key, {})
         if key in self._announcements_loaded:
             return posted
-        self._announcements_loaded.add(key)
         loader = getattr(self._gift_code_service, "get_announcements", None)
         if not callable(loader):
             return posted
         try:
-            stored = await loader(gift_code)
+            stored = await self._read_announcements(loader, gift_code)
         except Exception:
+            # Read again next time: without the stored messages a summary is posted twice.
             logger.warning("Could not load stored announcements for '%s'", gift_code, exc_info=True)
             return posted
+        self._announcements_loaded.add(key)
         for channel_id, message_id in stored.items():
             if channel_id in posted:
                 continue
@@ -362,6 +402,16 @@ class GiftAnnouncementsMixin:
             if callable(get_partial_message):
                 posted[channel_id] = get_partial_message(message_id)
         return posted
+
+    # The wait before the second and last try to read them.
+    ANNOUNCEMENTS_RETRY_SECONDS = 2.0
+
+    async def _read_announcements(self, loader: Any, gift_code: str) -> dict[int, int]:
+        try:
+            return await loader(gift_code)
+        except Exception:
+            await asyncio.sleep(self.ANNOUNCEMENTS_RETRY_SECONDS)
+            return await loader(gift_code)
 
     async def _post_or_update_announcement(
         self,
@@ -404,7 +454,11 @@ class GiftAnnouncementsMixin:
             try:
                 await previous.edit(embed=embed, attachments=attachments(), view=view)
                 return "updated"
-            except discord.HTTPException:
+            except discord.HTTPException as error:
+                if error.status == 429 or error.status >= 500:
+                    # Discord's own trouble: the message is still there, and a second one
+                    # beside it would stay for good.
+                    raise
                 # The first summary was deleted (or cannot be edited any more): post the
                 # update as a new message rather than losing it.
                 posted.pop(channel_id, None)
@@ -443,6 +497,8 @@ class GiftAnnouncementsMixin:
         existing = await self._load_announcements(gift_code)
         announce_new = has_success(results) and not rerun
         if not announce_new and not existing:
+            return
+        if rerun and not self._summary_changed(gift_code, None, results, final=final):
             return
 
         embed = self._build_auto_redemption_embed(
@@ -496,6 +552,7 @@ class GiftAnnouncementsMixin:
             )
             servers = self._servers_of(entries.values())
             kingdoms = kingdoms or self._kingdoms_of(entries.values())
+        rejection = self._code_rejection(results)
         for settings in settings_list:
             subset = self._of_server(results, servers, settings.guild_id)
             fresh = settings.guild_id in fresh_guilds
@@ -505,14 +562,22 @@ class GiftAnnouncementsMixin:
                 and (rerun or not has_success(subset))
             ):
                 continue
+            if (
+                rerun
+                and not self._summary_changed(gift_code, settings.guild_id, subset, final=final)
+                and not fresh
+            ):
+                continue
             channel = self._guild_gift_channel(settings)
             if channel is None:
                 continue
             embed = self._build_auto_redemption_embed(
                 gift_code, len(subset), subset, scope=self.SERVER_SCOPE, final=final, expires_at=expires_at,
-                note=note or (RERUN_NOTE if fresh else None),
+                note=note or (RERUN_NOTE if fresh else None), rejection=rejection,
             )
-            card = await self._render_auto_card(gift_code, subset, kingdoms, final=final, expires_at=expires_at)
+            card = await self._render_auto_card(
+                gift_code, subset, kingdoms, final=final, expires_at=expires_at, rejection=rejection
+            )
             try:
                 action = await self._post_or_update_announcement(
                     gift_code, settings.gift_code_channel_id, channel, embed, card,

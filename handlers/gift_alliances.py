@@ -941,7 +941,7 @@ class GiftAlliancesMixin:
                 enable_existing=True,
             )
         name = alliance_name(payload) or roster.alliance_name or alliance_label or f"Alliance {aid}"
-        catching_up = bool(outcome.added) and await self._catch_up_new_accounts() > 0
+        catching_up = bool(outcome.added or outcome.reenabled) and await self._catch_up_new_accounts() > 0
         return AllianceImport(IMPORT_DONE, name=name, roster=roster, outcome=outcome, catching_up=catching_up)
 
     async def _handle_add_alliance_slash(

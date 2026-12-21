@@ -141,16 +141,19 @@ Gift code support includes:
   manual job.
 - Active codes for accounts added later. When an account is added, imported or switched
   back on, the codes the source still lists are queued again. Such a re-run skips every
-  account with a stored result, so it costs one request per new account and code. It is
-  quiet: it updates the summaries that exist and posts nothing new, and when the code
-  has stopped working meanwhile it leaves them alone. An account added while a code is
-  running gets one more pass when that run ends.
+  account with a stored result, so it costs one request per new account and code; an
+  account changed since its failure (switched back on, its ID or kingdom corrected) is
+  tried again. It is quiet: it updates the summaries of the servers whose accounts it
+  tried and posts nothing new, and when the code has stopped working meanwhile it leaves
+  them alone. An account added while a code is running gets one more pass when that run
+  ends.
 - Running a code again. When a manager enters a code the bot already finished
   (`/giftadmin redeem`, or **Submit a code**), it is redeemed for the enabled accounts
   that do not have it. The manager is told how many of the server's accounts that is,
   the server's accounts whose earlier failure looked final are tried again, and the
   server gets a fresh summary in its gift-code channel (a bot owner's re-run does
-  this for every account). One re-run per code per hour for each server. Members
+  this for every account). One re-run per code per hour for each server; a code whose
+  expiry date has passed is not run again. Members
   who enter a known code are told the bot already has it.
 - The summary posted after an automatic run carries a result card (picture): share of
   accounts that have the reward, counts of received / already had it / rejected / invalid
@@ -181,7 +184,8 @@ Gift code support includes:
   then 15 minutes (up to 6 passes, or until the code expires); a pass that settled
   nobody waits 15 minutes. A pass that could not reach everyone does not
   count toward those 6: the code stays pending until it expires, or for 72 hours when
-  it has no expiry date. Entering a code is refused while the bot is shutting down.
+  it has no expiry date. When passes reach every account left and settle nobody for 24
+  hours, the code is finished without them. Entering a code is refused while the bot is shutting down.
 - Accounts that keep failing are paused. After a completed run, an account whose
   Governor ID or kingdom was rejected on at least 3 of the last 5 codes (including the
   current one) and that none of them reached is disabled. The gift-code channel of

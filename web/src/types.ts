@@ -519,6 +519,7 @@ export interface AllianceImportResult {
 export interface RerunState {
   code: string;
   status: string; // "pending": the code is being redeemed right now; "rejected": the game refused it for everyone
+  expired: boolean; // its expiry date has passed
   lastRerunAt: string | null;
   nextRerunAt: string | null; // when a manager may ask again; null: now
   canRerun: boolean;
@@ -532,7 +533,7 @@ export interface ReminderCancelled {
 }
 
 export interface RerunResult {
-  status: "queued" | "not_needed" | "too_soon" | "running" | "busy" | "unavailable";
+  status: "queued" | "not_needed" | "too_soon" | "expired" | "running" | "busy" | "unavailable";
   missing: number;
   total: number;
   minutes: number | null;

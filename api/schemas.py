@@ -940,6 +940,8 @@ class RerunState(ApiModel):
     # ``pending``: the code is being redeemed right now; ``rejected``: the game refused it
     # for everyone, so it is not run again.
     status: str
+    # Its expiry date has passed: the game would only refuse it, so it is not run again.
+    expired: bool
     # When a manager of this server last ran it again. Another server's runs are not here.
     last_rerun_at: Timestamp | None
     # Null: now. A server has one run an hour per code; owners never wait.
@@ -952,8 +954,9 @@ class RerunResult(ApiModel):
 
     # queued: the code is running again. not_needed: every enabled account has it.
     # too_soon: see ``nextRerunAt``. running / busy: the code is being redeemed already.
-    # unavailable: the bot is shutting down or could not reopen the code.
-    status: Literal["queued", "not_needed", "too_soon", "unavailable", "running", "busy"]
+    # expired: the code's date has passed. unavailable: the bot is shutting down or could
+    # not reopen the code.
+    status: Literal["queued", "not_needed", "too_soon", "expired", "unavailable", "running", "busy"]
     # Enabled accounts of the server (an owner: of every server) without the code, and all of them.
     missing: int
     total: int

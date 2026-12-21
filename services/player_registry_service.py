@@ -49,6 +49,7 @@ class RosterEntry:
     enabled: bool = True
     added_by_user_id: int | None = None
     added_in_guild_id: int | None = None
+    public_signup: bool = False
 
     @classmethod
     def from_profile(cls, player) -> RosterEntry:
@@ -61,6 +62,7 @@ class RosterEntry:
             enabled=bool(player.enabled),
             added_by_user_id=player.added_by_user_id,
             added_in_guild_id=getattr(player, "added_in_guild_id", None),
+            public_signup=bool(getattr(player, "public_signup", False)),
         )
 
 

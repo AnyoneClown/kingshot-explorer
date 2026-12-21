@@ -27,6 +27,7 @@ import asyncio
 import logging
 import random
 import time
+from datetime import UTC, datetime
 from dataclasses import dataclass, field
 from typing import Any
 from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -98,6 +99,8 @@ _RETRYABLE_ERROR_CODES = frozenset(
         "PROXY_ERROR",
         "UNEXPECTED_ERROR",
         "UNKNOWN_ERROR",
+        # "NOT LOGIN": the next attempt opens a session of its own.
+        "SESSION_REJECTED",
         "TIMEOUT_RETRY",
         "RATE_LIMITED",
         # The player lookup service was unreachable: says nothing about the account.
@@ -120,8 +123,9 @@ _RETRYABLE_PHRASES = (
     "temporar",
     "network",
     "not login",
-    "http error 429",
-    "http error 5",
+    # Not an answer of the gift-code API, whatever the status: a gateway's, or a firewall's
+    # that blocks this address.
+    "http error",
     "max retries",
 )
 
@@ -180,6 +184,18 @@ def categorize_result(result: dict) -> str:
     if result.get("error_code") in INVALID_ID_ERROR_CODES:
         return STATUS_INVALID_ID
     return STATUS_API_REJECTED
+
+
+def _changed_since_failure(player: Any, row: Any) -> bool:
+    """Whether the account's own row was written after ``row``, its stored failure."""
+    changed_at, failed_at = getattr(player, "updated_at", None), getattr(row, "created_at", None)
+    if not isinstance(changed_at, datetime) or not isinstance(failed_at, datetime):
+        return False
+    if changed_at.tzinfo is None:
+        changed_at = changed_at.replace(tzinfo=UTC)
+    if failed_at.tzinfo is None:
+        failed_at = failed_at.replace(tzinfo=UTC)
+    return changed_at > failed_at
 
 
 def is_global_code_rejection(result: dict) -> bool:
@@ -1077,8 +1093,10 @@ class GiftRedemptionService:
         ``use_recorded_outcomes`` (automatic runs) skips players whose outcome for this
         code is already stored, including final failures. The players in
         ``retry_failed_for`` (the accounts of a server whose manager ran the code again)
-        are skipped only when they already have the code; without
-        ``use_recorded_outcomes`` (an operator's re-run) that goes for everyone.
+        are skipped only when they already have the code, and so is an account whose row
+        changed after it failed (its codes were switched on again, its kingdom or ID
+        corrected); without ``use_recorded_outcomes`` (an operator's re-run) that goes
+        for everyone.
         """
         seen_ids: set[str] = set()
         unique_players: list[Any] = []
@@ -1089,6 +1107,11 @@ class GiftRedemptionService:
         if use_recorded_outcomes:
             recorded = await self.load_recorded_outcomes(gift_code)
             retry = {str(player_id) for player_id in retry_failed_for}
+            retry.update(
+                str(player.player_id)
+                for player in unique_players
+                if _changed_since_failure(player, recorded.get(str(player.player_id)))
+            )
             if retry:
                 recorded = {
                     player_id: row

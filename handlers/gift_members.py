@@ -28,6 +28,7 @@ from services.gift_redemption_service import (
     is_retryable_result,
 )
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
+from services.public_signup import is_public_account
 from handlers.gift_common import (
     ACCOUNT_ERROR_HINTS,
     ACCOUNT_ERROR_HINTS_UK,
@@ -51,6 +52,8 @@ RERUN_QUEUED, RERUN_NOT_NEEDED, RERUN_TOO_SOON, RERUN_UNAVAILABLE = "queued", "n
 # For a request that names the code (the web site): the bot does not have it, it is
 # being redeemed for everyone right now, or somebody is checking it this moment.
 RERUN_UNKNOWN, RERUN_RUNNING, RERUN_BUSY = "unknown", "running", "busy"
+# The code's expiry date has passed: a run would only be refused by the game.
+RERUN_EXPIRED = "expired"
 
 # What became of the check of a code the bot does not have (``check_new_code``): a job
 # runs for that code, the runs are stopping, no account to test it with, the code does
@@ -394,15 +397,19 @@ class GiftMembersMixin:
             color=EmbedColors.INFO,
         )
         no_result = tr(locale, "— no result yet", "— результату ще немає")
+        public_paused = await self._public_codes_paused(shown)
         for entry in shown:
             active = bool(entry.enabled)
             details = [f"`{entry.player_id}`"]
             if entry.kingdom:
                 kingdom = discord.utils.escape_markdown(str(entry.kingdom))[:20]
                 details.append(tr(locale, f"Kingdom {kingdom}", f"Королівство {kingdom}"))
-            details.append(
-                tr(locale, "✅ codes on", "✅ коди увімк.") if active else tr(locale, "⏸️ codes off", "⏸️ коди вимк.")
-            )
+            if active and public_paused and is_public_account(entry):
+                details.append(tr(locale, "⏸️ codes paused by the bot owners", "⏸️ коди призупинили власники бота"))
+            else:
+                details.append(
+                    tr(locale, "✅ codes on", "✅ коди увімк.") if active else tr(locale, "⏸️ codes off", "⏸️ коди вимк.")
+                )
             lines = [" · ".join(details)]
             lines.extend(
                 f"`{code[:40]}` {outcomes.get((code, str(entry.player_id)), (0, no_result))[1]}"
@@ -432,6 +439,13 @@ class GiftMembersMixin:
             )
         embed.set_footer(text=footer)
         return embed
+
+    async def _public_codes_paused(self, entries: Sequence[Any]) -> bool:
+        """Whether the owners have paused the public sign-up's codes, for a list that has such accounts."""
+        read = getattr(self._player_registry_service, "get_public_signup_state", None)
+        if not callable(read) or not any(is_public_account(entry) for entry in entries):
+            return False
+        return not (await read()).redeem
 
     async def _toggle_own_account(self, interaction: discord.Interaction, view: MyAccountsView) -> None:
         """Pause or resume the account chosen in "My accounts"."""
@@ -728,7 +742,7 @@ class GiftMembersMixin:
                     f"`{safe_code}` works.{own_note} It is now being redeemed {reach}. ",
                     f"`{safe_code}` діє.{own_note} Зараз він активується {reach}. ",
                 )
-                + await self._summary_place(guild_id, interaction),
+                + (await self._summary_place(guild_id, interaction) if check.get("waitingHere", True) else ""),
                 EmbedColors.SUCCESS,
             )
         else:
@@ -822,6 +836,12 @@ class GiftMembersMixin:
             "ownReceived": str(probe_player.player_id) in owned_ids and result.get("status_category") == STATUS_SUCCESS,
             "targets": len(targets),
             "here": sum(1 for player in targets if getattr(player, "added_in_guild_id", None) == guild_id),
+            # Whether the run has anyone left to ask about here: without one it posts no summary.
+            "waitingHere": any(
+                getattr(player, "added_in_guild_id", None) == guild_id
+                and str(player.player_id) != str(probe_player.player_id)
+                for player in targets
+            ),
         }
 
     async def _handle_known_code(
@@ -921,6 +941,18 @@ class GiftMembersMixin:
                 ),
                 EmbedColors.WARNING,
             )
+        elif rerun.status == RERUN_EXPIRED:
+            await reply(
+                tr(interaction, "⌛ The code has expired", "⌛ Термін дії коду минув"),
+                tr(
+                    interaction,
+                    f"`{safe_code}` can no longer be redeemed: {rerun.missing} of {rerun.total} accounts {whose} "
+                    "with codes on did not get it.",
+                    f"`{safe_code}` більше не можна активувати: {rerun.missing} з {rerun.total} акаунтів {whose} "
+                    "з увімкненими кодами його не отримали.",
+                ),
+                EmbedColors.WARNING,
+            )
         elif rerun.status in (RERUN_UNAVAILABLE, RERUN_UNKNOWN):
             await reply(
                 tr(interaction, "⚠️ Could not run the code again", "⚠️ Не вдалося запустити код ще раз"),
@@ -964,6 +996,8 @@ class GiftMembersMixin:
         missing = [player for player in targets if str(player.player_id) not in redeemed]
         if not missing:
             return CodeRerun(RERUN_NOT_NEEDED, total=len(targets))
+        if self._has_expired(code_row):
+            return CodeRerun(RERUN_EXPIRED, missing=len(missing), total=len(targets))
         key = CodeJobGuard.key(gift_code)
         if not is_operator:
             wait = await self._manager_rerun_wait(key, gift_code, guild_id)
@@ -992,6 +1026,15 @@ class GiftMembersMixin:
             total=len(targets),
             run_seconds=self._redemption.estimate_seconds(len(missing)),
         )
+
+    @staticmethod
+    def _has_expired(code_row: Any) -> bool:
+        expires_at = getattr(code_row, "expires_at", None)
+        if not isinstance(expires_at, datetime):
+            return False
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        return expires_at <= datetime.now(UTC)
 
     async def _manager_rerun_wait(self, key: str, gift_code: str, guild_id: int) -> float:
         """Seconds until this server's managers may run the code again (0: now).

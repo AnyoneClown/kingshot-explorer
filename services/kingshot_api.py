@@ -130,19 +130,26 @@ class KingshotAPIClient:
                         "retry_after": rate_limit_seconds(response.headers.get("Retry-After")),
                     }
 
+                # Not an answer of the gift-code API: a gateway, a firewall in front of
+                # it, or the proxy itself. It may be JSON too ({"message": "Server
+                # Error"}), so the status decides, and the fields the API always sends.
+                http_error = {
+                    "code": 1,
+                    "msg": f"HTTP Error {response.status}",
+                    "err_code": response.status,
+                    "http_error": True,
+                }
+                if response.status >= 500:
+                    return http_error
                 try:
                     # E.g. {'code': 1, 'msg': 'role not exist.', 'data': [], 'err_code': 40004}
-                    return await response.json()
+                    answer = await response.json()
+                    if response.status != 200 and not (isinstance(answer, dict) and "msg" in answer):
+                        return http_error
+                    return answer
                 except Exception as e:
                     if response.status != 200:
-                        # Not an answer of the gift-code API: a gateway, a firewall in
-                        # front of it, or the proxy itself.
-                        return {
-                            "code": 1,
-                            "msg": f"HTTP Error {response.status}",
-                            "err_code": response.status,
-                            "http_error": True,
-                        }
+                        return http_error
                     text = await response.text()
                     raise ValueError(
                         f"Failed to parse JSON response: {text[:200]}"
