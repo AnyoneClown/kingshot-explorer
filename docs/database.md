@@ -79,9 +79,17 @@ INSERT INTO "kingshot-db".public.gift_code_redemptions
   SELECT * FROM "kingshot-restored".public.gift_code_redemptions ON CONFLICT DO NOTHING;
 ```
 
-Drop `kingshot-restored` afterwards and delete the copy
-(`cockroach userfile delete 'before-change/*' --url …`): both count towards the cluster's
-storage. `BACKUP` and `RESTORE` need rights the bot's SQL user may not have; use the
+Drop `kingshot-restored` afterwards and delete the copy: both count towards the cluster's
+storage. In a pattern `*` does not cross a `/`, so a copy takes a pattern for each
+depth of its folders; `cockroach userfile list` shows whether anything is left:
+
+```bash
+for depth in '*/*/*/*/*' '*/*/*/*' '*/*/*'; do
+  cockroach userfile delete "before-change/$depth" --url "$ADMIN_URL"
+done
+```
+
+`BACKUP` and `RESTORE` need rights the bot's SQL user may not have; use the
 cluster's admin user.
 
 ## Checking a copy
