@@ -46,7 +46,8 @@ WEEK_DAYS = 7
 class ReminderRow:
     """One reminder as the card shows it. ``when`` is its trigger time."""
 
-    reminder_id: int | None
+    # Its place in the list, counted from 1 (a row's id in the database has 19 digits).
+    number: int | None
     when: datetime
     message: str
     repeat_every_days: int | None = None
@@ -115,8 +116,8 @@ def _hero(card: Card, top: float, row: ReminderRow, now: datetime) -> None:
     title_font = get_font(13, 600)
     card.text(PADDING, top + 25, ellipsize(row.title, title_font, px(room)), title_font, TEXT)
     cursor = PADDING
-    if row.reminder_id is not None:
-        cursor += card.badge(cursor, top + 45, f"#{row.reminder_id}", MUTED) + 5
+    if row.number is not None:
+        cursor += card.badge(cursor, top + 45, f"#{row.number}", MUTED) + 5
     cursor += card.badge(cursor, top + 45, row.repeat_label, BLUE if row.repeat_every_days else MUTED) + 5
     if row.has_problem:
         cursor += card.badge(cursor, top + 45, "PROBLEM", RED) + 5
@@ -174,7 +175,7 @@ def _list_row(card: Card, top: float, row: ReminderRow, now: datetime, *, chosen
         card.draw.rectangle((0, px(top), px(CARD_WIDTH), px(top + ROW_HEIGHT)), fill=mix(AMBER, BACKGROUND, 0.1))
         card.draw.rectangle((0, px(top), px(2.5), px(top + ROW_HEIGHT)), fill=AMBER)
     small, regular = get_font(9, 500), get_font(10, 500)
-    identifier = f"#{row.reminder_id}" if row.reminder_id is not None else "–"
+    identifier = f"#{row.number}" if row.number is not None else "–"
     card.text(PADDING, middle, identifier, small, MUTED, anchor="lm")
     card.text(PADDING + 34, middle, moment_label(row.when, now), regular, TEXT, anchor="lm")
     card.text(PADDING + 128, middle, countdown(row.when, now), small, AMBER if chosen else MUTED, anchor="lm")

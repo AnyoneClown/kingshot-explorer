@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from db.models import ScheduledReminder
+from db.models import DiscordGuild, ScheduledReminder
 from services.event_scheduler_service import EventSchedulerService
 
 
@@ -53,6 +53,7 @@ def make_service():
         if persisted:
             engine = create_engine("sqlite://")
             ScheduledReminder.__table__.create(engine)
+            DiscordGuild.__table__.create(engine)
             engines.append(engine)
             db = FakeDb(engine)
         return EventSchedulerService(db_manager=db, now_provider=clock.now), clock, db

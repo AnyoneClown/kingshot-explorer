@@ -223,6 +223,10 @@ def merge_events(*groups: Iterable[CalendarEvent]) -> tuple[CalendarEvent, ...]:
 class _CacheEntry:
     stored_at: float
     calendar: KingdomCalendar
+    # What the site last sent for the week after the calendar's current one.
+    next_week: int | None = None
+    next_events: tuple[CalendarEvent, ...] = ()
+    next_stored_at: float = 0.0
 
 
 class KingshotCalendarService:
@@ -234,6 +238,7 @@ class KingshotCalendarService:
         *,
         cache_ttl_seconds: float = 600.0,
         stale_ttl_seconds: float = 6 * 3600.0,
+        retry_seconds: float = 60.0,
         timeout_seconds: float = 10.0,
         max_cached_kingdoms: int = 256,
         max_concurrent_requests: int = 3,
@@ -244,6 +249,10 @@ class KingshotCalendarService:
         self._events_url = f"{api_base_url.rstrip('/')}/events"
         self._cache_ttl_seconds = cache_ttl_seconds
         self._stale_ttl_seconds = stale_ttl_seconds
+        # A failed load (or next week's part of one) is not asked for again this soon: each
+        # attempt can take the whole timeout, and every server of the kingdom would wait it.
+        self._retry_seconds = retry_seconds
+        self._failed: dict[int, tuple[float, CalendarError]] = {}
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         self._max_cached_kingdoms = max_cached_kingdoms
         self._cache: dict[int, _CacheEntry] = {}
@@ -275,8 +284,13 @@ class KingshotCalendarService:
         if not self.is_valid_kingdom(kingdom):
             raise KingdomNotTrackedError(kingdom)
         entry = self._cache.get(kingdom)
-        if entry is not None and time.monotonic() - entry.stored_at <= self._cache_ttl_seconds:
-            return entry.calendar
+        if entry is not None:
+            whole = entry.calendar.includes_next_week
+            if time.monotonic() - entry.stored_at <= (self._cache_ttl_seconds if whole else self._retry_seconds):
+                return entry.calendar
+        failed = self._failed.get(kingdom)
+        if failed is not None and time.monotonic() - failed[0] <= self._retry_seconds:
+            return self._stale(kingdom, failed[1])
         # Requests for the same kingdom share one load (a daily post for many servers,
         # or several members opening the calendar at once).
         task = self._loading.get(kingdom)
@@ -286,21 +300,35 @@ class KingshotCalendarService:
             task.add_done_callback(lambda done, key=kingdom: self._finish_loading(key, done))
         try:
             return await asyncio.shield(task)
-        except CalendarUnavailableError:
-            # The calendar changes slowly: a few hours old is better than nothing.
-            entry = self._cache.get(kingdom)
-            if entry is not None and time.monotonic() - entry.stored_at <= self._stale_ttl_seconds:
-                logger.warning("Serving a cached calendar for kingdom %s: kingshot.net is unavailable", kingdom)
-                return entry.calendar
-            raise
+        except CalendarUnavailableError as error:
+            return self._stale(kingdom, error)
+
+    def _stale(self, kingdom: int, error: CalendarError) -> KingdomCalendar:
+        """The last calendar when a new one cannot be had: it changes slowly, so a few hours
+        old is better than nothing. Raises ``error`` when there is none."""
+        entry = self._cache.get(kingdom)
+        if (
+            isinstance(error, CalendarUnavailableError)
+            and entry is not None
+            and time.monotonic() - entry.stored_at <= self._stale_ttl_seconds
+        ):
+            logger.warning("Serving a cached calendar for kingdom %s: kingshot.net is unavailable", kingdom)
+            return entry.calendar
+        raise error
 
     def _finish_loading(self, kingdom: int, task: asyncio.Task) -> None:
         if self._loading.get(kingdom) is task:
             self._loading.pop(kingdom, None)
-        if not task.cancelled():
-            # Every waiter gets the exception from its own await; mark it retrieved so
-            # a load nobody waited for does not log "exception was never retrieved".
-            task.exception()
+        if task.cancelled():
+            return
+        # Every waiter gets the exception from its own await; reading it here marks it
+        # retrieved, so a load nobody waited for does not log "exception was never retrieved".
+        error = task.exception()
+        self._failed.pop(kingdom, None)
+        if isinstance(error, CalendarError):
+            while len(self._failed) >= self._max_cached_kingdoms:
+                self._failed.pop(next(iter(self._failed)))
+            self._failed[kingdom] = (time.monotonic(), error)
 
     async def _load(self, kingdom: int) -> KingdomCalendar:
         payload = await self._fetch(kingdom)
@@ -313,15 +341,26 @@ class KingshotCalendarService:
             current_week = 1
         events = self._events(calendar)
 
+        next_week = current_week % WEEKS_IN_CYCLE + 1
         next_events: tuple[CalendarEvent, ...] = ()
+        next_stored_at = time.monotonic()
         includes_next_week = True
         try:
-            next_payload = await self._fetch(kingdom, week=current_week % WEEKS_IN_CYCLE + 1)
+            next_payload = await self._fetch(kingdom, week=next_week)
             next_events = self._events(next_payload.get("calendar"))
         except CalendarError:
-            # This week alone is still useful; the views say what is missing.
-            includes_next_week = False
             logger.warning("Could not load next week's calendar for kingdom %s", kingdom, exc_info=True)
+            known = self._cache.get(kingdom)
+            if (
+                known is not None
+                and known.next_week == next_week
+                and time.monotonic() - known.next_stored_at <= self._stale_ttl_seconds
+            ):
+                # The same week, read a little earlier.
+                next_events, next_stored_at = known.next_events, known.next_stored_at
+            else:
+                # This week alone is still useful; the views say what is missing.
+                includes_next_week = False
 
         result = KingdomCalendar(
             kingdom=kingdom,
@@ -332,7 +371,10 @@ class KingshotCalendarService:
             transfer=parse_status(payload.get("transfer"), "transfer", timestamp),
             includes_next_week=includes_next_week,
         )
-        self._remember(result)
+        entry = _CacheEntry(time.monotonic(), result)
+        if includes_next_week:
+            entry.next_week, entry.next_events, entry.next_stored_at = next_week, next_events, next_stored_at
+        self._remember(entry)
         return result
 
     @staticmethod
@@ -342,11 +384,11 @@ class KingshotCalendarService:
             return ()
         return tuple(event for event in (parse_event(row) for row in rows) if event is not None)
 
-    def _remember(self, calendar: KingdomCalendar) -> None:
-        self._cache.pop(calendar.kingdom, None)
+    def _remember(self, entry: _CacheEntry) -> None:
+        self._cache.pop(entry.calendar.kingdom, None)
         while len(self._cache) >= self._max_cached_kingdoms:
             self._cache.pop(next(iter(self._cache)))
-        self._cache[calendar.kingdom] = _CacheEntry(time.monotonic(), calendar)
+        self._cache[entry.calendar.kingdom] = entry
 
     async def _fetch(self, kingdom: int, week: int | None = None) -> dict:
         params = {"kingdom": str(kingdom)}

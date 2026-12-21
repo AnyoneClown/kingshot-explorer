@@ -563,7 +563,8 @@ docker compose up -d translator-bot-local worker
   mark per reminder, and the list; redrawn when another reminder is selected) above the
   selected reminder's details: its pings, last delivery and last problem. Server managers
   get **Edit reminder**, **Cancel reminder** (with confirmation) and **Create reminder**;
-  a channel without reminders still offers **Create reminder**. In a server the panel also
+  a channel without reminders still offers **Create reminder**. A ping before a calendar
+  event can be cancelled here, not edited: its settings are under Event pings. In a server the panel also
   has **🔔 Event pings**, the same panel as under `/calendar`. Anyone else who presses a
   control gets a private copy of the panel at the same reminder.
 - The reminder form asks for the date and time the reminder is posted, the message and
@@ -580,8 +581,11 @@ docker compose up -d translator-bot-local worker
 
 Reminder delivery: the scheduler runs every minute and survives errors (a failing
 channel or a database hiccup no longer stops all reminders). A reminder is consumed only
-after its send is attempted; temporary Discord errors are retried for up to 30 minutes,
-missing channels or permissions are recorded and skipped. After downtime, one-time
+after its send is attempted; temporary Discord errors are retried for up to 30 minutes
+(an answer that was lost on the way does not ping twice: every attempt carries the same
+nonce), missing channels or permissions are recorded and skipped. A pass runs right after
+each full minute. Reminders of a server the bot was removed from wait until it is added
+again. After downtime, one-time
 reminders more than 30 minutes overdue are marked missed instead of firing late, and
 recurring ones skip to their next occurrence. Reminders with stored roles ping those
 roles (the roles must be mentionable or the bot needs "Mention all roles"); others

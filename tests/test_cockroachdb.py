@@ -22,13 +22,15 @@ from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, delete, inspect, select, text
 from sqlalchemy.engine import make_url
 
-from db.models import Base
+from db.models import Base, ScheduledReminder
 from db.session import DatabaseManager
+from services.calendar_ping_service import CalendarPingService
 from services.gift_code_service import GiftCodeService
 from services.guild_configuration_service import GuildConfigurationService
+from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
 
 SERVER = os.environ.get("TEST_COCKROACHDB_URL")
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,27 +112,71 @@ def test_the_last_migration_can_be_undone_and_applied_again(database):
     _alembic(database, "upgrade", "head")
 
 
-def test_transactions_that_touch_one_row_at_once_are_all_applied(run):
-    """CockroachDB makes one of two such transactions start over; SQLite never does."""
+def test_transactions_are_read_committed_unless_they_ask_for_more(run):
+    async def level(session):
+        return (await session.execute(text("SHOW transaction_isolation"))).scalar()
+
+    async def work(db):
+        async with db.session() as session:
+            plain = await level(session)
+        return plain, [
+            await db.run_in_transaction(level, isolation_level=wanted) for wanted in (None, "SERIALIZABLE", None)
+        ]
+
+    assert run(work) == ("read committed", ["read committed", "serializable", "read committed"])
+
+
+@pytest.mark.parametrize(("lock", "isolation"), [(" FOR UPDATE", None), ("", "SERIALIZABLE")])
+def test_transactions_that_touch_one_row_at_once_are_all_applied(run, lock, isolation):
+    """The two ways the services count or change a row they have read; SQLite shows neither."""
 
     async def work(db):
         settings = GuildConfigurationService(db_manager=db)
         await settings.get_or_create_for_guild(1)
+        await settings.update_for_guild(1, kingdom_id=100)
 
         async def bump(session):
-            row = await session.execute(text("SELECT kingdom_id FROM guild_configurations WHERE guild_id = 1"))
-            number = row.scalar() or 0
+            row = await session.execute(text(f"SELECT kingdom_id FROM guild_configurations WHERE guild_id = 1{lock}"))
+            number = row.scalar()
             await asyncio.sleep(0.05)
             await session.execute(
                 text("UPDATE guild_configurations SET kingdom_id = :number WHERE guild_id = 1"), {"number": number + 1}
             )
 
-        await asyncio.gather(*(db.run_in_transaction(bump) for _ in range(4)))
+        await asyncio.gather(*(db.run_in_transaction(bump, isolation_level=isolation) for _ in range(4)))
         async with db.read_session_maker() as session:
             row = await session.execute(text("SELECT kingdom_id FROM guild_configurations WHERE guild_id = 1"))
             return row.scalar()
 
-    assert run(work) == 4
+    assert run(work) == 104
+
+
+def test_the_bot_and_the_worker_write_a_calendar_ping_once(run):
+    """A manager saves event pings while the worker's pass writes them."""
+    now = datetime.now(UTC)
+    starts = now + timedelta(hours=3)
+    event = CalendarEvent("castle-battle", "Castle Battle", "WAR", starts, starts + timedelta(hours=1))
+
+    class Calendar:
+        async def get_calendar(self, kingdom):
+            return KingdomCalendar(kingdom=kingdom, fetched_at=now, current_week=1, events=(event,))
+
+    async def work(db):
+        await GuildConfigurationService(db_manager=db).update_for_guild(7, kingdom_id=830)
+        bot, worker = CalendarPingService(db, Calendar()), CalendarPingService(db, Calendar())
+        counts = []
+        for lead in (5, 10, 15, 30) * 3:
+            async with db.session() as session:
+                await session.execute(delete(ScheduledReminder).where(ScheduledReminder.guild_id == 7))
+            await asyncio.gather(
+                bot.save(7, channel_id=1, lead_minutes=lead, role_id=None, targets=["everyone"],
+                         events=["castle-battle"], user_id=1),
+                worker.sync_guild(7), worker.sync_guild(7),
+            )
+            counts.append(len(await bot.upcoming(7)))
+        return counts
+
+    assert run(work) == [1] * 12
 
 
 def test_a_code_goes_from_pending_to_done(run):

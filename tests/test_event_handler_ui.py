@@ -7,7 +7,7 @@ import pytest
 
 from handlers.event_handler import EventHandler, EventListView, format_targets, when_label
 from handlers.permissions import AccessPolicy
-from services.event_scheduler_service import EventSchedulerService
+from services.event_scheduler_service import EventSchedulerService, ScheduledEvent
 from services.reminder_rules import NO_PING, parse_event_time
 
 
@@ -241,7 +241,7 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     assert len(view.select_event.options) == 4
     view.select_event._values = [str(events[25].id)]
     await view.select_event.callback(interaction())
-    assert view.index == 25 and view.embed().title == f"Reminder #{events[25].id}"
+    assert view.index == 25 and view.embed().title == "Reminder #26"
     # Someone else's press opens their own private copy at the same reminder, not a refusal.
     stranger = interaction(8)
     assert not await view.interaction_check(stranger)
@@ -249,7 +249,7 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     stranger.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
     copy = stranger.followup.send.call_args.kwargs
     assert copy["ephemeral"] is True and copy["view"].author_id == 8 and copy["view"].index == 25
-    assert copy["embed"].title == f"Reminder #{events[25].id}"
+    assert copy["embed"].title == "Reminder #26"
     # Not a manager: the copy has only the menu.
     assert labels(copy["view"]) == ["Choose a reminder"]
 
@@ -285,7 +285,7 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     assert len(await service.get_events_for_channel(123)) == 25  # Nothing happens before confirming.
     prompt_kwargs = opened.response.send_message.call_args.kwargs
     assert prompt_kwargs["ephemeral"]
-    assert prompt_kwargs["embed"].title.startswith(f"Cancel #{cancelled_id} '")
+    assert prompt_kwargs["embed"].title.startswith("Cancel “xxx")
     prompt = prompt_kwargs["view"]
     assert [item.label for item in prompt.children] == ["Cancel reminder", "Keep"]
     assert not await prompt.interaction_check(interaction(8))
@@ -370,8 +370,9 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
 
     time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     service.get_events_for_channel = AsyncMock(return_value=[
-        SimpleNamespace(
-            id=12, event_time=time, role_names=["Officers"], message="Bear Trap", repeat_every_days=None,
+        ScheduledEvent(
+            # What CockroachDB numbers rows with: no one reads it, so no one is shown it.
+            id=1030584221846011905, event_time=time, role_names=["Officers"], message="Bear Trap",
             last_sent_at=time - timedelta(days=1), last_error="Missing permission to send messages in this channel.",
         ),
     ])
@@ -381,7 +382,8 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
     assert sent["ephemeral"] is False and sent["view"].timeout == 900
     # Members can browse but get no buttons to manage reminders.
     assert labels(sent["view"]) == ["Choose a reminder"]
-    assert sent["embed"].title == "Reminder #12"
+    assert sent["embed"].title == "Reminder #1"
+    assert sent["view"].select_event.options[0].label == "#1 · Bear Trap"
     fields = {field.name: field.value for field in sent["embed"].fields}
     assert fields["Pings"] == "@Officers" and "Missing permission" in fields["Last problem"]
     # The dashboard card of the channel's reminders is attached to the list.
@@ -389,7 +391,7 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
     assert [file.filename for file in sent["files"]] == ["reminders.png"]
     assert sent["files"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
     (row,) = sent["view"].card_rows()
-    assert (row.reminder_id, row.title, row.targets, row.has_problem) == (12, "Bear Trap", "@Officers", True)
+    assert (row.number, row.title, row.targets, row.has_problem) == (1, "Bear Trap", "@Officers", True)
     member.delete_original_response.assert_awaited_once()
 
     manager = guild_interaction(manage_guild=True)
@@ -432,7 +434,7 @@ async def test_a_channel_without_reminders_still_offers_create_and_fills_in_afte
     # The panel that was empty now shows the new reminder with all its controls.
     (event,) = await service.get_events_for_channel(123)
     redrawn = panel.message.edit.call_args.kwargs
-    assert redrawn["embed"].title == f"Reminder #{event.id}" and redrawn["view"] is panel
+    assert redrawn["embed"].title == "Reminder #1" and redrawn["view"] is panel
     assert labels(panel) == ["Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder"]
 
     # Cancelling the last one brings the empty state back, Create included.
@@ -461,7 +463,7 @@ async def test_saving_from_the_panel_selects_the_saved_reminder_and_survives_a_f
     await handler._show_preview(submitted, "2099-06-01", "09:00", "Second", None, panel=panel)
     await submitted.response.send_message.call_args.kwargs["view"].save.callback(interaction())
     assert [event.message for event in panel.events] == ["First", "Second"] and panel.index == 1
-    assert panel.message.edit.call_args.kwargs["embed"].title == f"Reminder #{panel.events[1].id}"
+    assert panel.message.edit.call_args.kwargs["embed"].title == "Reminder #2"
 
     # A reload that fails leaves the panel as it was instead of raising into the save.
     handler._scheduler_service = SimpleNamespace(get_events_for_channel=AsyncMock(side_effect=RuntimeError("db")))
@@ -473,7 +475,7 @@ async def test_saving_from_the_panel_selects_the_saved_reminder_and_survives_a_f
 async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(monkeypatch):
     time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     events = [
-        SimpleNamespace(
+        ScheduledEvent(
             id=index, event_time=time + timedelta(days=index), role_names=[], message=f"Reminder {index}",
             repeat_every_days=7 if index == 2 else None, last_sent_at=None, last_error=None,
         )

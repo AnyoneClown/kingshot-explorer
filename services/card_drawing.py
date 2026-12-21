@@ -469,7 +469,8 @@ class Card:
 
     def png(self) -> bytes:
         buffer = io.BytesIO()
-        self.image.save(buffer, format="PNG", optimize=True)
+        # Not ``optimize=True``: it takes four times as long as the drawing for 5% fewer bytes.
+        self.image.save(buffer, format="PNG", compress_level=6)
         return buffer.getvalue()
 
 

@@ -249,27 +249,38 @@ How (`services/calendar_ping_service.py`):
 - **The pings are ordinary reminders.** `CalendarPingService.sync` is registered as a
   *feeder* of `EventSchedulerService` (`add_feeder`) in the worker (`worker.py`), which runs
   the reminder scheduler; the bot only saves a server's choice. The scheduler calls it at the start of
-  each `claim_due_events`, before it picks what is due. It writes a one-time row in
+  each `claim_due_events`, before it picks what is due, and waits for it 3 seconds
+  (`FEED_WAIT_SECONDS`): when kingshot.net hangs, the due reminders go out and the feeder goes
+  on in the background. It writes a one-time row in
   `scheduled_reminders` for each start within the next 24 hours; the existing loop posts it,
   with the same delivery, retry, `@everyone` and channel rules as any reminder. There is no
   second loop. A server is re-synced when its setting, kingdom or timezone changed, and
-  otherwise every 5 minutes; the feeder has 30 seconds and its failure never stops the
-  scheduler.
+  otherwise every 5 minutes; one whose pings are off, or that the bot was removed from, is
+  not. The feeder has 30 seconds and its failure never stops the scheduler.
+- **kingshot.net down.** A failed load is remembered for a minute (`retry_seconds`), so the
+  servers of a kingdom do not each wait out the timeout. Bear Trap pings are written all the
+  same. When only next week cannot be loaded, the calendar keeps next week as it was read up
+  to 6 hours ago; without that, waiting pings for starts the calendar does not show stay as
+  they are (`_write(complete=False)`), since it may only be their week that is missing.
+- **One writer at a time.** `_write` locks the server's `calendar_ping_settings` row and stops
+  when the choice was changed since it was read, so the bot (a manager presses **Save** or
+  **Turn off**) and the worker's pass cannot write one ping twice or bring a removed one back.
 - **Never twice, also across restarts.** Each row records the occurrences it covers in
   `scheduled_reminders.calendar_events` (`"<slot>@<start, UTC>"`). A row that was sent,
   cancelled, or is due now is never rewritten or written again, so a restart, a re-sync or a
   changed calendar cannot post an occurrence again. Rows still waiting follow the calendar
   (a moved start moves the ping, an event no longer chosen loses its ping).
 - **Never late.** `scheduled_reminders.expires_at` is the event's start: a ping the bot could
-  not post before that (the bot was down) is marked missed instead of posted. Starts that
-  are already past are never written.
+  not post before that (the bot was down) is marked missed instead of posted; up to that
+  moment it is posted however late it is. Starts that are already past are never written.
 - **Who may ping whom.** Saving checks, as for `/reminders`, that the manager may post in
   the channel and that the bot can; the role (or `@everyone` when no role is picked) is
   kept only when the manager may mention it there, otherwise the pings go without a mention
   and the panel says so. The role is stored by name and refreshed on every sync, so a
   renamed role keeps working.
 - A manager can cancel one ping in `/reminders` or on the site; it stays cancelled. Editing a
-  single ping on the site is refused (`409 calendar_ping`): change the setting instead.
+  single ping is refused in both (on the site with `409 calendar_ping`): change the setting
+  instead. A repeat interval that an older bot let someone set on a ping is ignored.
 - **Turn off** keeps the channel, lead and role for next time and deletes the pings still
   waiting. Sent and cancelled pings are deleted after 30 days.
 - Each reminder also stores what its post shows in `scheduled_reminders.calendar_details`
@@ -278,9 +289,8 @@ How (`services/calendar_ping_service.py`):
 - Migration `20261209130000` adds the table and the two columns; `20261210130000` adds
   `calendar_ping_settings.bear_traps_json` and `scheduled_reminders.calendar_details`.
 
-Limits: a calendar ping edited in Discord's `/reminders` form is overwritten by the next sync
-(on the site the edit is refused); two roles with the same name are ambiguous; events that
-kingshot.net does not publish cannot be picked.
+Limits: two roles with the same name are ambiguous; events that kingshot.net does not publish
+cannot be picked; the menu holds 25 events (the chosen ones are always among them).
 
 ## Chat tool
 
@@ -294,6 +304,9 @@ given in the question.
 - `tests/test_kingshot_calendar_service.py`, `tests/test_calendar_card_renderer.py`,
   `tests/test_calendar_handler.py`, and the calendar cases in
   `tests/test_guild_config_handler.py` and `tests/test_chat_tools.py`.
+- `tests/test_reminder_edges.py`: kingshot.net down or hanging, a lost answer from Discord, an
+  old `/reminders` panel, a server the bot left. `tests/test_cockroachdb.py`: the bot and the
+  worker writing one ping at once.
 - The cards were rendered from live data and checked by eye at full size and scaled to
   400 × 300. They have not been checked inside a real Discord client.
 - Checked against the live API for kingdom 795 on 2026-11-11: the Today view listed the same

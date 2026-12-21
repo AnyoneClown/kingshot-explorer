@@ -65,6 +65,7 @@ from services.reminder_rules import (
     bot_permission_problems,
     find_role,
 )
+from services.left_guilds import bot_has_left
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
@@ -191,12 +192,6 @@ def parse_bear_trap_time(text: str, now: datetime) -> datetime | None:
     return start
 
 
-def bear_trap_label(trap: BearTrap) -> str:
-    """``every 2 days at 19:30 UTC``: the way the panel and the site name a trap's time."""
-    days = BEAR_TRAP_EVERY.days
-    return f"every {days} days at {trap.start.astimezone(UTC):%H:%M} UTC"
-
-
 # ------------------------------------------------------------------ what a server chose
 
 
@@ -276,6 +271,8 @@ class EventChoice:
     category: str
     next_start: datetime | None = None
     estimated: bool = False
+    # On the calendar and started already.
+    running: bool = False
 
 
 def event_choices(
@@ -301,7 +298,9 @@ def event_choices(
         upcoming = event.start if event.start > now else None
         known = found.get(slot)
         if known is None or (known.next_start is None and upcoming is not None):
-            found[slot] = EventChoice(slot, event.display_title, event.category, upcoming, event.estimated)
+            found[slot] = EventChoice(
+                slot, event.display_title, event.category, upcoming, event.estimated, event.is_active(now)
+            )
     choices = sorted(
         found.values(),
         key=lambda choice: (_CATEGORY_ORDER.get(choice.category, len(CATEGORIES)), choice.title.casefold()),
@@ -311,7 +310,12 @@ def event_choices(
         if slot not in found and SLOT_PATTERN.fullmatch(slot) and bear_trap_of(slot) is None:
             choices.append(EventChoice(slot, title_of_slot(slot), "SPECIAL"))
     choices = traps + choices
-    return choices[:MAX_EVENTS] if len(choices) > MAX_EVENTS else choices
+    if len(choices) > MAX_EVENTS:
+        # The menu has no room for all: what is chosen stays, or the next save would drop it.
+        kept = set(keep)
+        first = sorted(choices, key=lambda choice: choice.slot not in kept)[:MAX_EVENTS]
+        choices = [choice for choice in choices if choice in first]
+    return choices
 
 
 @dataclass(frozen=True)
@@ -497,6 +501,17 @@ def parse_details(text: str | None) -> PingDetails | None:
     return PingDetails(str(value.get("tz") or "UTC"), tuple(items))
 
 
+def stored_occurrences(details: str | None) -> list[Occurrence]:
+    """The events a waiting ping was written for (``ping_details``)."""
+    stored = parse_details(details)
+    if stored is None:
+        return []
+    return [
+        Occurrence(item.slot, item.title, item.start, item.day_precision, item.estimated, item.category, item.end)
+        for item in stored.items
+    ]
+
+
 def plan_pings(
     occurrences: Iterable[Occurrence], lead: timedelta, now: datetime, time_zone: str
 ) -> list[PlannedPing]:
@@ -655,12 +670,14 @@ class CalendarPingService:
         self._clock = clock or (lambda: datetime.now(UTC))
         # guild id -> (when its reminders were last written, what they were written from)
         self._synced: dict[int, tuple[datetime, tuple]] = {}
+        # The same for a write without the whole calendar: not repeated on every pass.
+        self._partly: dict[int, tuple[datetime, tuple]] = {}
 
     def now(self) -> datetime:
         return self._clock()
 
     async def get(self, guild_id: int) -> PingSettings | None:
-        async with self._db.session() as session:
+        async with self._db.read_session() as session:
             row = (
                 await session.execute(select(CalendarPingSetting).where(CalendarPingSetting.guild_id == guild_id))
             ).scalar_one_or_none()
@@ -707,7 +724,8 @@ class CalendarPingService:
 
         await run_db_operation(self._db, operation)
         logger.info("Calendar pings of guild %s: %s events in channel %s", guild_id, len(events), channel_id)
-        await self.sync_guild(guild_id, force=True)
+        self._partly.pop(guild_id, None)
+        await self.sync_guild(guild_id)
         saved = await self.get(guild_id)
         assert saved is not None
         return saved
@@ -728,7 +746,7 @@ class CalendarPingService:
 
     async def calendar_for(self, guild_id: int) -> tuple[int | None, KingdomCalendar | None]:
         """The server's kingdom and its calendar (None when it cannot be loaded)."""
-        async with self._db.session() as session:
+        async with self._db.read_session() as session:
             kingdom = (
                 await session.execute(
                     select(GuildConfiguration.kingdom_id).where(GuildConfiguration.guild_id == guild_id)
@@ -744,7 +762,7 @@ class CalendarPingService:
     async def upcoming(self, guild_id: int, limit: int = 5) -> list[ScheduledReminder]:
         """The server's next calendar reminders, as the scheduler will post them."""
         now = self.now()
-        async with self._db.session() as session:
+        async with self._db.read_session() as session:
             rows = await session.execute(
                 select(ScheduledReminder)
                 .where(
@@ -768,20 +786,27 @@ class CalendarPingService:
         choice, kingdom or timezone changed (from Discord or the site: read from the table).
         """
         now = now or self.now()
-        async with self._db.session() as session:
+        async with self._db.read_session() as session:
             rows = await session.execute(
                 select(
                     CalendarPingSetting.guild_id,
                     CalendarPingSetting.updated_at,
+                    CalendarPingSetting.events_json,
                     GuildConfiguration.kingdom_id,
                     GuildConfiguration.time_zone,
-                ).outerjoin(GuildConfiguration, GuildConfiguration.guild_id == CalendarPingSetting.guild_id)
+                )
+                .outerjoin(GuildConfiguration, GuildConfiguration.guild_id == CalendarPingSetting.guild_id)
+                .where(~bot_has_left(CalendarPingSetting.guild_id))
             )
-            states = {int(row.guild_id): (_utc(row.updated_at), row.kingdom_id, row.time_zone) for row in rows}
+            states = {
+                int(row.guild_id): ((_utc(row.updated_at), row.kingdom_id, row.time_zone), bool(_json_list(row.events_json)))
+                for row in rows
+            }
         synced = 0
-        for guild_id, state in states.items():
+        for guild_id, (state, enabled) in states.items():
             last = self._synced.get(guild_id)
-            if last is not None and last[1] == state and now - last[0] < self._sync_every:
+            # Turned off and cleared: nothing changes until a manager saves again.
+            if last is not None and last[1] == state and (not enabled or now - last[0] < self._sync_every):
                 continue
             try:
                 if await self.sync_guild(guild_id, now=now):
@@ -790,39 +815,55 @@ class CalendarPingService:
                 logger.exception("Could not write the calendar pings of guild %s", guild_id)
         return synced
 
-    async def sync_guild(self, guild_id: int, *, now: datetime | None = None, force: bool = False) -> bool:
-        """Make the server's calendar reminders match its choice. False when the calendar
-        could not be read (its reminders are left as they are and tried again next pass)."""
+    async def sync_guild(self, guild_id: int, *, now: datetime | None = None) -> bool:
+        """Make the server's calendar reminders match its choice.
+
+        False when that has to be done again on the next pass: the calendar could not be read
+        in full (the Bear Traps' pings are written, and those written from it earlier stay),
+        or the choice changed meanwhile."""
         now = now or self.now()
-        async with self._db.session() as session:
-            row = (
-                await session.execute(select(CalendarPingSetting).where(CalendarPingSetting.guild_id == guild_id))
-            ).scalar_one_or_none()
-            config = (
-                await session.execute(select(GuildConfiguration).where(GuildConfiguration.guild_id == guild_id))
-            ).scalar_one_or_none()
+        async with self._db.read_session() as session:
+            found = (
+                await session.execute(
+                    select(CalendarPingSetting, GuildConfiguration.kingdom_id, GuildConfiguration.time_zone)
+                    .outerjoin(GuildConfiguration, GuildConfiguration.guild_id == CalendarPingSetting.guild_id)
+                    .where(CalendarPingSetting.guild_id == guild_id)
+                )
+            ).one_or_none()
+        row, kingdom, zone_name = found if found is not None else (None, None, None)
         settings = PingSettings.from_model(row) if row is not None else None
-        kingdom = getattr(config, "kingdom_id", None)
-        time_zone = canonical_time_zone(getattr(config, "time_zone", None)) or DEFAULT_TIME_ZONE
-        state = (settings.updated_at if settings else None, kingdom, getattr(config, "time_zone", None))
+        time_zone = canonical_time_zone(zone_name) or DEFAULT_TIME_ZONE
+        state = (settings.updated_at if settings else None, kingdom, zone_name)
 
         occurrences: list[Occurrence] = []
+        complete = True
         if settings is not None and settings.enabled:
             calendar = None
             # The Bear Traps need no calendar; the other events need the kingdom's.
             if kingdom is not None and any(bear_trap_of(slot) is None for slot in settings.events):
                 try:
                     calendar = await self._calendar.get_calendar(int(kingdom))
+                    complete = calendar.includes_next_week
                 except CalendarError as error:
                     logger.info("Calendar pings of guild %s wait for the calendar: %s", guild_id, error)
-                    return False
+                    complete = False
             # Filtered inside the transaction, against what was sent already.
             occurrences = upcoming_occurrences(
                 calendar, settings.events, now, settings.lead, self._horizon, settings.bear_traps
             )
-        await run_db_operation(
-            self._db, lambda session: self._write(session, guild_id, settings, occurrences, time_zone, now)
+        if not complete:
+            last = self._partly.get(guild_id)
+            if last is not None and last[1] == state and now - last[0] < self._sync_every:
+                return False
+        written = await run_db_operation(
+            self._db, lambda session: self._write(session, guild_id, settings, occurrences, time_zone, now, complete)
         )
+        if not written:
+            return False
+        if not complete:
+            self._partly[guild_id] = (now, state)
+            return False
+        self._partly.pop(guild_id, None)
         self._synced[guild_id] = (now, state)
         return True
 
@@ -834,7 +875,22 @@ class CalendarPingService:
         occurrences: list[Occurrence],
         time_zone: str,
         now: datetime,
-    ) -> None:
+        complete: bool,
+    ) -> bool:
+        """Write the reminders in the caller's transaction. Without a ``complete`` calendar the
+        waiting ones it does not show are kept: it may only be their week that is missing.
+        False (and nothing written) when the choice is no longer ``settings``."""
+        # Locked, so that the bot (a manager pressed Save or Turn off) and the worker's pass,
+        # which may have waited for the calendar since it read the choice, take turns.
+        chosen_at = (
+            await session.execute(
+                select(CalendarPingSetting.updated_at)
+                .where(CalendarPingSetting.guild_id == guild_id)
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if _utc(chosen_at) != (settings.updated_at if settings is not None else None):
+            return False
         calendar_rows = ScheduledReminder.calendar_events.is_not(None)
         rows = list(
             (
@@ -859,6 +915,16 @@ class CalendarPingService:
             else:
                 waiting.append(row)
 
+        if not complete and settings is not None:
+            known = {occurrence.key for occurrence in occurrences}
+            occurrences = occurrences + [
+                occurrence
+                for row in waiting
+                for occurrence in stored_occurrences(row.calendar_details)
+                if occurrence.key not in known
+                and occurrence.slot in settings.events
+                and bear_trap_of(occurrence.slot) is None
+            ]
         wanted = [occurrence for occurrence in occurrences if occurrence.key not in settled]
         planned = plan_pings(wanted, settings.lead, now, time_zone) if settings is not None else []
         role_names = await self._targets_with_names(session, guild_id, settings.targets) if settings else []
@@ -880,13 +946,13 @@ class CalendarPingService:
                 "calendar_events": json.dumps(ping.keys),
                 "calendar_details": ping.details,
                 "expires_at": ping.start,
+                "repeat_every_days": None,
             }
             row = by_start.pop(ping.start, None)
             if row is None:
                 session.add(
                     ScheduledReminder(
                         guild_id=guild_id,
-                        repeat_every_days=None,
                         is_active=True,
                         created_by_user_id=settings.created_by_user_id,
                         **values,
@@ -911,6 +977,7 @@ class CalendarPingService:
             )
         )
         await session.flush()
+        return True
 
     @staticmethod
     async def _targets_with_names(session, guild_id: int, targets: Sequence[str]) -> list[str]:

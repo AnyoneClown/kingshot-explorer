@@ -261,8 +261,13 @@ class Worker:
         for task in self._tasks:
             task.cancel()
         await self.runner.stop()
-        await self.event_handler.shutdown_scheduler()
-        self.calendar_handler.stop_daily_task()
+        # Together: each may wait for a message on its way, and `docker stop` gives 40 s in all.
+        await asyncio.gather(
+            self.event_handler.shutdown_scheduler(),
+            self.calendar_handler.shutdown(),
+            self.update_news_handler.stop(),
+        )
+        await self.event_scheduler_service.close()
         # Registered on the client by the handlers: the gift-code runs, their API clients.
         await self.discord.run_cleanup()
         if self._holding:

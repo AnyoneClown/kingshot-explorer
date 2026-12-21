@@ -22,6 +22,7 @@ from datetime import date, datetime, time, timedelta, UTC
 from io import BytesIO
 from collections.abc import Iterable
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -31,7 +32,7 @@ from handlers.i18n import tr
 from handlers.kingdom_default import which_kingdom_embed
 from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
 from handlers.setup_prompts import bot_can_attach
-from handlers.ui import EmbedColors, OwnedView, send_ui_error, site_button
+from handlers.ui import EmbedColors, OwnedView, send_nonce, send_ui_error, site_button
 from services import calendar_card_renderer as card_renderer
 from services.kingshot_calendar_service import (
     CATEGORIES,
@@ -631,6 +632,7 @@ class CalendarHandler:
         self._now_provider = now_provider or (lambda: datetime.now(UTC))
         self._persistent_views_registered = False
         self._post_lock = asyncio.Lock()
+        self._stopping = False
         # Day of the last post per server, kept in memory too: if saving it fails the
         # next pass must not post the same summary again.
         self._posted_on: dict[int, date] = {}
@@ -843,13 +845,23 @@ class CalendarHandler:
                     continue
                 if getattr(settings, "calendar_last_posted_on", None) == today or self._posted_on.get(guild_id) == today:
                     continue
-                if await self._post_digest(guild_id, channel_id, kingdom, now) is None:
-                    posted += 1
+                if self._stopping:
+                    break
+                try:
+                    # The same number for every attempt of the day: when Discord posted it but
+                    # the answer was lost, the next attempt does not post it again.
+                    nonce = send_nonce("calendar", guild_id, today, channel_id, kingdom)
+                    if await self._post_digest(guild_id, channel_id, kingdom, now, nonce) is None:
+                        posted += 1
+                except Exception:
+                    logger.exception("The daily calendar for guild %s failed; the others go on", guild_id)
         return posted
 
-    async def _post_digest(self, guild_id: int, channel_id: int, kingdom: int, now: datetime) -> str | None:
+    async def _post_digest(
+        self, guild_id: int, channel_id: int, kingdom: int, now: datetime, nonce: int | None = None
+    ) -> str | None:
         """Send the summary and record the day. Returns the problem, or None on success."""
-        problem = await self._send_digest(guild_id, channel_id, kingdom, now)
+        problem = await self._send_digest(guild_id, channel_id, kingdom, now, nonce)
         if problem is not None:
             if self._post_failures.get(guild_id) != problem:
                 logger.warning("Daily calendar for guild %s was not posted: %s", guild_id, problem)
@@ -863,7 +875,9 @@ class CalendarHandler:
             logger.warning("Could not record the calendar post for guild %s", guild_id, exc_info=True)
         return None
 
-    async def _send_digest(self, guild_id: int, channel_id: int, kingdom: int, now: datetime) -> str | None:
+    async def _send_digest(
+        self, guild_id: int, channel_id: int, kingdom: int, now: datetime, nonce: int | None = None
+    ) -> str | None:
         try:
             calendar = await self.service.get_calendar(kingdom)
         except KingdomNotTrackedError:
@@ -884,6 +898,7 @@ class CalendarHandler:
                 files=files,
                 view=build_digest_view(kingdom, guild_id),
                 allowed_mentions=discord.AllowedMentions.none(),
+                nonce=nonce,
             )
         except discord.NotFound:
             return "the calendar channel no longer exists."
@@ -891,6 +906,8 @@ class CalendarHandler:
             return f"I need View Channel, Send Messages and Embed Links in <#{channel_id}>."
         except discord.HTTPException as error:
             return f"Discord rejected the message ({error.status})."
+        except (TimeoutError, aiohttp.ClientError, OSError):
+            return "Discord could not be reached; I will retry shortly."
         return None
 
     def _run_in_background(self, coroutine) -> None:
@@ -917,6 +934,17 @@ class CalendarHandler:
     def stop_daily_task(self) -> None:
         if self._daily_loop.is_running():
             self._daily_loop.cancel()
+
+    async def shutdown(self, timeout: float = 10.0) -> None:
+        """Stop the daily posts, letting the one being sent be recorded: cut off between the
+        two, it would be posted again after the restart."""
+        self._stopping = True
+        try:
+            async with asyncio.timeout(timeout), self._post_lock:
+                pass
+        except TimeoutError:
+            logger.warning("A daily calendar was still being posted at shutdown")
+        self.stop_daily_task()
 
     def is_daily_post_running(self) -> bool:
         return self._daily_loop.is_running()

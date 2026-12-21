@@ -12,6 +12,7 @@ from sqlalchemy import and_, select, update
 
 from db.models import ScheduledReminder
 from db.session import DatabaseManager
+from services.left_guilds import bot_has_left
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,8 @@ T = TypeVar("T")
 DEFAULT_GRACE_PERIOD = timedelta(minutes=30)
 MAX_ERROR_LENGTH = 500
 FEED_TIMEOUT_SECONDS = 30
+# A pass waits this long for the feeders, then posts what is due while they go on.
+FEED_WAIT_SECONDS = 3.0
 EXPIRED_REASON = "Missed: its event had already started when it could be posted."
 
 # Something that writes reminders before a pass picks the due ones (the calendar pings):
@@ -151,10 +154,11 @@ class EventSchedulerService(IEventSchedulerService):
         self._scheduled_events: dict[int, list[ScheduledEvent]] = {}
         self._event_ids = count(1)
         self._feeders: list[Feeder] = []
+        self._feeding: asyncio.Task | None = None
         logger.info("EventSchedulerService initialized")
 
     def add_feeder(self, feeder: Feeder) -> None:
-        """Run ``feeder`` at the start of every ``claim_due_events``.
+        """Run ``feeder`` with every ``claim_due_events``.
 
         A feeder writes reminders of its own into the same table (the calendar pings do),
         so whoever runs the scheduler delivers them with every other reminder: one loop,
@@ -163,14 +167,45 @@ class EventSchedulerService(IEventSchedulerService):
         self._feeders.append(feeder)
 
     async def _feed(self, now: datetime) -> None:
+        """Run the feeders, for ``FEED_WAIT_SECONDS`` at most ahead of the due reminders: a
+        source that does not answer must not make them late. A run that takes longer goes on
+        in the background, and no second one starts beside it."""
+        if not self._feeders or (self._feeding is not None and not self._feeding.done()):
+            return
+        self._feeding = asyncio.create_task(self._run_feeders(now))
+        await asyncio.wait({self._feeding}, timeout=FEED_WAIT_SECONDS)
+
+    async def close(self) -> None:
+        """Stop a feeders' run that is still going (before the database closes)."""
+        if self._feeding is not None and not self._feeding.done():
+            self._feeding.cancel()
+            await asyncio.wait({self._feeding})
+
+    async def _run_feeders(self, now: datetime) -> None:
         for feeder in list(self._feeders):
             try:
-                # A slow source must not hold back the reminders that are due.
                 await asyncio.wait_for(feeder(now), timeout=FEED_TIMEOUT_SECONDS)
             except TimeoutError:
                 logger.warning("A reminder feeder took longer than %ss; skipped this pass", FEED_TIMEOUT_SECONDS)
             except Exception:
                 logger.exception("A reminder feeder failed; the reminders already saved are still delivered")
+
+    async def _any_due(self, now: datetime) -> bool:
+        """Whether a pass has anything to claim: one read, where the claim is a transaction."""
+        read_session = getattr(self._db_manager, "read_session", None)
+        if read_session is None:
+            return True
+        async with read_session() as session:
+            found = await session.execute(
+                select(ScheduledReminder.id)
+                .where(
+                    ScheduledReminder.is_active.is_(True),
+                    ScheduledReminder.reminder_time <= now,
+                    ~bot_has_left(ScheduledReminder.guild_id),
+                )
+                .limit(1)
+            )
+            return found.first() is not None
 
     async def _transaction(self, operation: Callable[[object], Awaitable[T]]) -> T:
         """Run ``operation`` in a retried transaction when the manager supports it."""
@@ -280,6 +315,8 @@ class EventSchedulerService(IEventSchedulerService):
         now = self._now()
         if self._db_manager:
             await self._feed(now)
+            if not await self._any_due(now):
+                return DueReminders()
 
             async def claim(session) -> DueReminders:
                 result = await session.execute(
@@ -288,6 +325,8 @@ class EventSchedulerService(IEventSchedulerService):
                         and_(
                             ScheduledReminder.is_active.is_(True),
                             ScheduledReminder.reminder_time <= now,
+                            # They wait for the bot to be added again.
+                            ~bot_has_left(ScheduledReminder.guild_id),
                         )
                     )
                     .order_by(ScheduledReminder.reminder_time)
@@ -299,14 +338,15 @@ class EventSchedulerService(IEventSchedulerService):
                 for reminder in result.scalars().all():
                     event = self._event_from_model(reminder)
                     occurrence = self._latest_occurrence(event, now)
-                    if event.expires_at is not None and now >= event.expires_at and not event.is_recurring:
+                    if event.expires_at is not None and now >= event.expires_at:
                         # Its event started already (the bot was away): a late ping helps nobody.
                         changes = {"is_active": False, "last_error": EXPIRED_REASON}
                         for name, value in changes.items():
                             setattr(reminder, name, value)
                         missed.append(self._apply_changes(event, changes))
                         continue
-                    if now - occurrence > grace:
+                    # Until its event starts, a calendar ping is late but still of use.
+                    if event.expires_at is None and now - occurrence > grace:
                         changes = self._missed_changes(event, occurrence, now, grace)
                         for name, value in changes.items():
                             setattr(reminder, name, value)
@@ -555,6 +595,7 @@ class EventSchedulerService(IEventSchedulerService):
         except (TypeError, json.JSONDecodeError):
             role_names = ["everyone"]
 
+        from_calendar = getattr(reminder, "calendar_events", None) is not None
         last_sent_at = getattr(reminder, "last_sent_at", None)
         expires_at = getattr(reminder, "expires_at", None)
         return ScheduledEvent(
@@ -562,14 +603,15 @@ class EventSchedulerService(IEventSchedulerService):
             event_time=self._ensure_utc(reminder.reminder_time),
             role_names=[str(role_name) for role_name in role_names],
             message=reminder.message,
-            repeat_every_days=reminder.repeat_every_days,
+            # The ping before one start: a repeat set on it once would ping for good.
+            repeat_every_days=None if from_calendar else reminder.repeat_every_days,
             channel_id=reminder.channel_id,
             guild_id=getattr(reminder, "guild_id", None),
             created_by_user_id=getattr(reminder, "created_by_user_id", None),
             last_sent_at=self._ensure_utc(last_sent_at) if last_sent_at else None,
             last_error=getattr(reminder, "last_error", None),
             expires_at=self._ensure_utc(expires_at) if expires_at else None,
-            from_calendar=getattr(reminder, "calendar_events", None) is not None,
+            from_calendar=from_calendar,
             calendar_details=getattr(reminder, "calendar_details", None),
         )
 

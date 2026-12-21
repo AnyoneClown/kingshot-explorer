@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import aiohttp
 import discord
 import pytest
 
@@ -145,6 +146,8 @@ class FakeChannel:
         self.name = name
         self.sent = []
         self.files = []
+        self.nonces = []
+        self.error = discord.HTTPException(SimpleNamespace(status=500, reason="boom"), "boom")
         self._fail = fail
         if closed:
             # A real channel the bot may not write in.
@@ -153,10 +156,13 @@ class FakeChannel:
                 view_channel=True, send_messages=False, embed_links=True
             )
 
-    async def send(self, *, embeds, allowed_mentions, files=None):
+    async def send(self, *, embeds, allowed_mentions, nonce, files=None):
         assert allowed_mentions.everyone is False and allowed_mentions.users is False
+        # The same message sent again after a lost answer must be the one Discord knows.
+        assert nonce not in self.nonces
+        self.nonces.append(nonce)
         if self._fail and len(self.sent) >= self._fail - 1:
-            raise discord.HTTPException(SimpleNamespace(status=500, reason="boom"), "boom")
+            raise self.error
         self.sent.append(embeds)
         self.files.append([file.filename for file in files or ()])
 
@@ -400,6 +406,42 @@ def test_notes_that_could_not_be_posted_are_given_back_for_the_next_start():
     service = FakeSettingsService()
     assert post(FakeGuild(system_channel=general), service) == 0
     assert marker(service) is None
+
+
+@pytest.mark.parametrize(
+    "error", [aiohttp.ServerDisconnectedError(), TimeoutError(), ConnectionResetError(104, "reset by peer")]
+)
+def test_a_broken_connection_gives_the_notes_back_too(error):
+    general = FakeChannel(10, fail=2)
+    general.error = error
+    service = FakeSettingsService(update_news_last_id="note-2")
+    assert post(FakeGuild(system_channel=general), service) == 1
+    assert marker(service) == "note-3"
+
+
+@pytest.mark.parametrize("stopped_while", ["translating", "posting"])
+def test_a_worker_stopped_in_the_middle_leaves_the_notes_for_the_next_start(stopped_while):
+    async def check():
+        waiting = asyncio.Event()
+
+        async def hang(*args, **kwargs):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        general = FakeChannel(10)
+        service = FakeSettingsService(update_news_last_id="note-4", translation_languages="uk")
+        handler = UpdateNewsHandler(SimpleNamespace(guilds=[FakeGuild(system_channel=general)]), service, notes=NOTES)
+        if stopped_while == "translating":
+            handler._messages = hang
+        else:
+            general.send = hang
+        handler.start()
+        await waiting.wait()
+        await handler.stop()
+        assert handler._task.cancelled()
+        assert marker(service) == "note-4"
+
+    asyncio.run(check())
 
 
 def test_a_note_another_instance_already_claimed_is_not_posted_again():

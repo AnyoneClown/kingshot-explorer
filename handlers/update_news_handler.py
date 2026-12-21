@@ -15,11 +15,13 @@ import re
 from pathlib import Path
 from collections.abc import Sequence
 
+import aiohttp
 import discord
 
+from config.logging_config import describe_error
 from handlers.i18n import tr
 from handlers.setup_prompts import bot_can_post
-from handlers.ui import EmbedColors
+from handlers.ui import EmbedColors, send_nonce
 from services.translation_languages import ENGLISH, Language, languages_from_setting
 from services.update_news import (
     UPDATE_NEWS_PICTURES,
@@ -152,6 +154,12 @@ class UpdateNewsHandler:
         if self._task is None:
             self._task = asyncio.create_task(self.post_pending())
 
+    async def stop(self, timeout: float = 5.0) -> None:
+        """Stop posting; the server it was at gives back the notes it did not get."""
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+            await asyncio.wait({self._task}, timeout=timeout)
+
     async def mark_seen(self, guild_id: int) -> None:
         """A server that just added the bot starts from today: it is not told the past."""
         newest = latest_id(self.notes)
@@ -194,13 +202,16 @@ class UpdateNewsHandler:
             # The marker stays: the notes are posted after a start that finds a channel.
             logger.info("No channel for update news in guild %s", guild.id)
             return 0
+        languages = languages_from_setting(getattr(settings, "translation_languages", None)) or (ENGLISH,)
+        # Translated before the claim: it takes a while, and a bot stopped meanwhile would
+        # leave the notes marked as posted.
+        written = [(note, await self._messages(note, languages)) for note in pending]
         # Claimed before posting: a second instance of the bot must not post it too.
         if not await self._guild_config_service.claim_update_news(guild.id, seen, newest):
             return 0
-        languages = languages_from_setting(getattr(settings, "translation_languages", None)) or (ENGLISH,)
         sent = 0
         try:
-            for note in pending:
+            for note, messages in written:
                 pictures = [
                     path
                     for path in (
@@ -209,14 +220,18 @@ class UpdateNewsHandler:
                     )
                     if path is not None
                 ]
-                for embeds, files in with_pictures(await self._messages(note, languages), pictures):
+                for part, (embeds, files) in enumerate(with_pictures(messages, pictures)):
                     extra = {"files": [discord.File(path, filename=path.name) for path in files]} if files else {}
-                    await channel.send(embeds=embeds, allowed_mentions=NO_MENTIONS, **extra)
+                    nonce = send_nonce("news", guild.id, note.id, part)
+                    await channel.send(embeds=embeds, allowed_mentions=NO_MENTIONS, nonce=nonce, **extra)
                 sent += 1
-        except discord.HTTPException:
-            logger.warning("Could not post update news in guild %s", guild.id, exc_info=True)
-            # Give back what was not posted, for the next start.
+        except BaseException as error:
+            # Give back what was not posted, for the next start: also when the connection
+            # broke, or the worker is being stopped (a cancelled task may still finish this).
             await self._guild_config_service.claim_update_news(guild.id, newest, pending[sent - 1].id if sent else seen)
+            if not isinstance(error, (discord.HTTPException, aiohttp.ClientError, OSError, TimeoutError)):
+                raise
+            logger.warning("Could not post update news in guild %s: %s", guild.id, describe_error(error))
         return sent
 
     async def _messages(self, note: UpdateNote, languages: Sequence[Language]) -> list[list[discord.Embed]]:

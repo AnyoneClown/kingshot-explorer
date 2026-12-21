@@ -11,7 +11,16 @@ from discord.ext import commands, tasks
 from handlers.confirm_view import ConfirmView
 from handlers.i18n import locale_of, plural, plural_uk, tr, tr_count
 from handlers.permissions import AccessPolicy
-from handlers.ui import EmbedColors, OwnedView, build_status_embed, card_files, edit_panel_message, render_card
+from handlers.reminder_texts import rule_text
+from handlers.ui import (
+    EmbedColors,
+    OwnedView,
+    build_status_embed,
+    card_files,
+    edit_panel_message,
+    render_card,
+    send_nonce,
+)
 from services import reminder_card_renderer
 from services.reminder_card_renderer import ReminderRow
 from services.event_scheduler_service import (
@@ -108,6 +117,10 @@ class SchedulerHealth:
         return "\n".join(lines)
 
 
+def seconds_to_next_minute(now: datetime) -> float:
+    return 60.2 - now.second - now.microsecond / 1_000_000
+
+
 def when_label(time_zone: str, locale=None) -> str:
     """Label of the form's date/time field; it names the timezone (Discord allows 45 characters)."""
     label = tr(locale, f"Date and time ({time_zone})", f"Дата й час ({time_zone})")
@@ -200,9 +213,17 @@ class EventForm(discord.ui.Modal):
                 ),
             )
             return
+        event = self.event
+        if event is not None:
+            # The reminder as it is now: it may have been posted, or changed on the site,
+            # since the panel was drawn.
+            event = await self.handler.current_reminder(self.channel_id, event)
+            if event is None or event.from_calendar:
+                await self.handler._send_error(interaction, self.handler._no_longer_active(interaction))
+                return
         # An untouched time keeps the stored instant: a local time inside a
         # clock-change hour could not be entered again.
-        keep_time = self.event.event_time if self.event and when == self.when_default else None
+        keep_time = event.event_time if event is not None and when == self.when_default else None
         await self.handler._show_preview(
             interaction,
             date,
@@ -210,7 +231,7 @@ class EventForm(discord.ui.Modal):
             self.message_input.value,
             repeat,
             self.time_zone,
-            event=self.event,
+            event=event,
             panel=self.panel,
             keep_time=keep_time,
         )
@@ -276,8 +297,8 @@ class EventPreview(OwnedView):
         if problem or targets != list(self.event.role_names):
             await self.handler._send_error(
                 interaction,
-                problem
-                or tr(
+                rule_text(interaction, problem) if problem
+                else tr(
                     interaction,
                     "Your permissions in this channel changed. Open the reminder form again.",
                     "Ваші дозволи в цьому каналі змінилися. Відкрийте форму нагадування знову.",
@@ -473,6 +494,8 @@ class EventListView(OwnedView):
         if not self.events:
             return
         event_id = self.events[self.index].id
+        # A ping before a calendar event is set in **Event pings**; here it can be cancelled.
+        self.edit.disabled = self.events[self.index].from_calendar
         self.edit.custom_id = f"event:edit:{event_id}"
         self.cancel.custom_id = f"event:cancel:{event_id}"
         paged = len(self.events) > self.MENU_SIZE
@@ -490,7 +513,7 @@ class EventListView(OwnedView):
             )
         options.extend(
             discord.SelectOption(
-                label=f"#{event.id} · {_short_label(event.message, 80)}"[:100],
+                label=f"#{index + 1} · {_short_label(event.message, 80)}"[:100],
                 value=str(event.id),
                 default=index == self.index,
             )
@@ -511,14 +534,14 @@ class EventListView(OwnedView):
         """Every reminder of the channel as a row of the dashboard card."""
         return [
             ReminderRow(
-                reminder_id=event.id,
+                number=number,
                 when=event.event_time,
                 message=event.message,
                 repeat_every_days=event.repeat_every_days,
                 targets=format_targets(event.role_names),
                 has_problem=bool(event.last_error),
             )
-            for event in self.events
+            for number, event in enumerate(self.events, 1)
         ]
 
     async def build_message(self) -> tuple[discord.Embed, list[discord.File]]:
@@ -567,7 +590,7 @@ class EventListView(OwnedView):
             ("активне нагадування", "активні нагадування", "активних нагадувань"),
         )
         embed = build_status_embed(
-            title=tr(locale, f"Reminder #{event.id}", f"Нагадування #{event.id}"),
+            title=tr(locale, f"Reminder #{self.index + 1}", f"Нагадування #{self.index + 1}"),
             description=tr(locale, f"{active} in this channel.", f"У цьому каналі {active}."),
         )
         embed.add_field(
@@ -688,8 +711,22 @@ class EventListView(OwnedView):
             return
         event_id = int(interaction.data["custom_id"].rsplit(":", 1)[1])
         event = next((event for event in self.events if event.id == event_id), None)
+        if event is not None:
+            event = await self.handler.current_reminder(self.channel_id, event)
         if event is None:
             await self.handler._send_error(interaction, self.handler._no_longer_active(interaction))
+            return
+        if event.from_calendar:
+            await self.handler._send_error(
+                interaction,
+                tr(
+                    interaction,
+                    "This ping comes from the server's event pings. Change its time, channel or role under "
+                    "**Event pings**; here it can only be cancelled.",
+                    "Це сповіщення створене налаштуванням «Сповіщення про події». Час, канал чи роль змінюйте там; "
+                    "тут його можна лише скасувати.",
+                ),
+            )
             return
         if len(event.message) > 4000:
             await self.handler._send_error(
@@ -724,7 +761,7 @@ class EventListView(OwnedView):
             return
 
         async def confirm(confirm_interaction: discord.Interaction):
-            await self._confirm_cancel(confirm_interaction, event_id)
+            await self._confirm_cancel(confirm_interaction, event_id, label)
 
         label = discord.utils.escape_markdown(_short_label(event.message))
         prompt = ConfirmView(
@@ -734,12 +771,12 @@ class EventListView(OwnedView):
             keep_label=tr(interaction, "Keep", "Залишити"),
             kept_title=tr(interaction, "Reminder kept", "Нагадування залишено"),
             kept_description=tr(
-                interaction, f"Reminder #{event_id} is still scheduled.", f"Нагадування #{event_id} і далі заплановане."
+                interaction, f"“{label}” is still scheduled.", f"«{label}» і далі заплановане."
             ),
         )
         await interaction.response.send_message(
             embed=build_status_embed(
-                title=tr(interaction, f"Cancel #{event_id} '{label}'?", f"Скасувати #{event_id} «{label}»?")[:256],
+                title=tr(interaction, f"Cancel “{label}”?", f"Скасувати «{label}»?")[:256],
                 description=tr(
                     interaction,
                     "The reminder stops immediately. This cannot be undone.",
@@ -756,7 +793,7 @@ class EventListView(OwnedView):
         except discord.HTTPException:
             logger.debug("Could not load the cancel confirmation message", exc_info=True)
 
-    async def _confirm_cancel(self, interaction: discord.Interaction, event_id: int):
+    async def _confirm_cancel(self, interaction: discord.Interaction, event_id: int, label: str):
         if not await self.handler._can_manage(interaction, self.author_id, self.channel_id):
             return
         await interaction.response.defer()
@@ -791,14 +828,14 @@ class EventListView(OwnedView):
         await interaction.edit_original_response(
             embed=build_status_embed(
                 title=tr(interaction, "Reminder cancelled", "Нагадування скасовано"),
-                description=tr(interaction, f"Reminder #{event_id} was cancelled.", f"Нагадування #{event_id} скасовано."),
+                description=tr(interaction, f"“{label}” was cancelled.", f"«{label}» скасовано."),
                 color=EmbedColors.SUCCESS,
             ),
             view=None,
         )
-        await self._refresh_after_cancel(event_id)
+        await self._refresh_after_cancel(event_id, label)
 
-    async def _refresh_after_cancel(self, event_id: int):
+    async def _refresh_after_cancel(self, event_id: int, label: str):
         """Update the list after a cancellation; a failed reload drops the reminder locally."""
         try:
             self.events = await self.handler._scheduler_service.get_events_for_channel(self.channel_id)
@@ -806,7 +843,7 @@ class EventListView(OwnedView):
             logger.warning("Could not refresh reminders after cancelling %s", event_id, exc_info=True)
             self.events = [event for event in self.events if event.id != event_id]
         await self._redraw(
-            f"Reminder #{event_id} cancelled. {plural(len(self.events), 'active reminder')} left."
+            f"“{label}” cancelled. {plural(len(self.events), 'active reminder')} left."
             if self.events
             else None
         )
@@ -851,6 +888,16 @@ class EventHandler:
         self._failed_count = 0
         self._sent_count = 0
         self._missed_count = 0
+
+    async def current_reminder(self, channel_id: int, event: ScheduledEvent) -> ScheduledEvent | None:
+        """``event`` as it is stored now, or None when it is no longer active; as it was
+        when it cannot be read (saving checks it again)."""
+        try:
+            active = await self._scheduler_service.get_events_for_channel(channel_id)
+        except Exception:
+            logger.warning("Could not read reminder %s again", event.id, exc_info=True)
+            return event
+        return next((found for found in active if found.id == event.id), None)
 
     async def _send_error(
         self,
@@ -971,7 +1018,7 @@ class EventHandler:
                 locale=interaction,
             )
         except ValueError as error:
-            await self._send_error(interaction, str(error))
+            await self._send_error(interaction, rule_text(interaction, str(error)))
             return
         view = EventPreview(
             self, interaction.user.id, interaction.channel_id, draft, embed, panel=panel, locale=locale_of(interaction)
@@ -1020,7 +1067,7 @@ class EventHandler:
         )
         if blocked:
             raise ValueError(blocked)
-        warnings = [permission_warning] if permission_warning else []
+        warnings = [rule_text(locale, permission_warning)] if permission_warning else []
         if dropped and event is None:
             warnings.append(
                 tr(
@@ -1218,6 +1265,9 @@ class EventHandler:
 
         @tasks.loop(minutes=1)
         async def check_scheduled_events():
+            # The next pass right after the next full minute, where reminders are set: a
+            # minute counted from the start would post every one of them up to 59 s late.
+            check_scheduled_events.change_interval(seconds=seconds_to_next_minute(datetime.now(UTC)))
             await self.run_scheduler_iteration()
 
         @check_scheduled_events.error
@@ -1381,12 +1431,15 @@ class EventHandler:
             return failure
         if not hasattr(channel, "send"):
             return DeliveryOutcome(False, "This channel cannot receive messages.", retry=False)
+        # The same for every attempt at this occurrence: when Discord posted the ping but its
+        # answer was lost, the next attempt gets that message instead of pinging again.
+        nonce = send_nonce("reminder", event.id, event.event_time.timestamp())
         try:
             details = parse_details(event.calendar_details) if event.from_calendar else None
             if details is not None:
-                warning = await self._send_calendar_ping(channel, event.role_names, details)
+                warning = await self._send_calendar_ping(channel, event.role_names, details, nonce)
             else:
-                warning = await self._send_event_notification(channel, event.role_names, event.message)
+                warning = await self._send_event_notification(channel, event.role_names, event.message, nonce)
         except discord.Forbidden:
             return DeliveryOutcome(False, "Missing permission to send messages in this channel.", retry=False)
         except discord.NotFound:
@@ -1439,13 +1492,14 @@ class EventHandler:
         channel: discord.abc.Messageable,
         role_names: list[str],
         message: str,
+        nonce: int | None = None,
     ) -> str | None:
         """Post a reminder pinging its roles (or @everyone). Returns a warning, if any."""
         mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
         content = f"{mentions}\n{message}" if mentions else message
         chunks = _chunk_message(content)
         # The first chunk carries the ping; failures there propagate so the send is retried.
-        await channel.send(chunks[0], allowed_mentions=allowed)
+        await channel.send(chunks[0], allowed_mentions=allowed, nonce=nonce)
         warnings = []
         for chunk in chunks[1:]:
             try:
@@ -1460,21 +1514,23 @@ class EventHandler:
             warnings.append(_missing_roles(missing))
         return " ".join(warnings)[:500] or None
 
-    async def _send_calendar_ping(self, channel, role_names: list[str], details) -> str | None:
+    async def _send_calendar_ping(
+        self, channel, role_names: list[str], details, nonce: int | None = None
+    ) -> str | None:
         """Post a calendar ping with its picture (``handlers/calendar_ping_post.py``)."""
         mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
         post = await build_post(details, mentions)
         warnings = []
         file = post.file()
         if file is None:
-            await channel.send(post.content, embed=post.embed, allowed_mentions=allowed)
+            await channel.send(post.content, embed=post.embed, allowed_mentions=allowed, nonce=nonce)
         else:
             try:
-                await channel.send(post.content, embed=post.embed, file=file, allowed_mentions=allowed)
+                await channel.send(post.content, embed=post.embed, file=file, allowed_mentions=allowed, nonce=nonce)
             except discord.Forbidden:
                 # Most likely no Attach Files here: nothing was posted, so posting again
                 # without the picture pings once. Without Send Messages this raises again.
-                await channel.send(post.content, embed=post.plain_embed, allowed_mentions=allowed)
+                await channel.send(post.content, embed=post.plain_embed, allowed_mentions=allowed, nonce=nonce)
                 warnings.append("Posted without the picture: the bot may not attach files in this channel.")
         if missing:
             warnings.append(_missing_roles(missing))
@@ -1492,10 +1548,9 @@ class EventHandler:
         if repeat_every_days == 1:
             interval = tr(locale, "Every day", "Щодня")
         else:
+            days = plural_uk(repeat_every_days, "день", "дні", "днів")
             interval = tr(
-                locale,
-                f"Every {repeat_every_days} days",
-                "Кожні " + plural_uk(repeat_every_days, "день", "дні", "днів"),
+                locale, f"Every {repeat_every_days} days", ("Кожен " if days.endswith("день") else "Кожні ") + days
             )
         return tr(
             locale,

@@ -19,10 +19,12 @@ from collections.abc import Iterable
 import discord
 
 from handlers.calendar_ping_post import BEAR_EMOJI, build_post, emoji_for, parse_details
-from handlers.i18n import locale_of, tr
+from handlers.i18n import locale_of, plural_uk, tr
 from handlers.permissions import AccessPolicy, interaction_guild_id
+from handlers.reminder_texts import rule_text
 from handlers.ui import EmbedColors, OwnedView, build_status_embed
 from services.calendar_ping_service import (
+    BEAR_TRAP_EVERY,
     BEAR_TRAPS,
     DEFAULT_LEAD,
     LEAD_CHOICES,
@@ -30,7 +32,6 @@ from services.calendar_ping_service import (
     CalendarPingService,
     EventChoice,
     PingSettings,
-    bear_trap_label,
     bear_trap_of,
     bear_trap_slot,
     check_ping_settings,
@@ -98,6 +99,8 @@ def bear_trap_lines(traps: Iterable[BearTrap], now: datetime, locale=None, time_
     clock too, which is how reminders are typed."""
     known = {trap.trap: trap for trap in traps}
     zone = _zone(time_zone)
+    days = BEAR_TRAP_EVERY.days
+    every = tr(locale, f"every {days} days at", f"кожні {plural_uk(days, 'день', 'дні', 'днів')} о")
     lines = []
     for number in BEAR_TRAPS:
         trap = known.get(number)
@@ -109,7 +112,7 @@ def bear_trap_lines(traps: Iterable[BearTrap], now: datetime, locale=None, time_
             stamp = int(start.timestamp())
             local = f" ({start.astimezone(zone):%H:%M} {time_zone})" if zone is not None else ""
             lines.append(
-                f"{name} · {bear_trap_label(trap)}{local} · "
+                f"{name} · {every} {trap.start.astimezone(UTC):%H:%M} UTC{local} · "
                 + tr(locale, f"next <t:{stamp}:R>", f"наступна <t:{stamp}:R>")
             )
     return "\n".join(lines)
@@ -234,7 +237,7 @@ class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
             try:
                 start = parse_bear_trap_time(field.value, now)
             except ValueError as error:
-                problems.append(tr(interaction, f"Trap {number}: {error}", f"Пастка {number}: {error}"))
+                problems.append(tr(interaction, f"Trap {number}: ", f"Пастка {number}: ") + rule_text(interaction, str(error)))
                 continue
             if start is not None:
                 traps.append(BearTrap(number, start))
@@ -279,6 +282,8 @@ class CalendarPingView(OwnedView):
         self.time_zone = time_zone
         self.settings = settings
         self.notes: list[str] = []
+        # The next pings as saved: read when the panel opens and after a save.
+        self._upcoming: list[Any] | None = None
         self.calendar = calendar
         self.bear_traps: list[BearTrap] = list(settings.bear_traps) if settings is not None else []
         keep = settings.events if settings is not None else ()
@@ -325,6 +330,8 @@ class CalendarPingView(OwnedView):
                     tr(self.locale, f"Next: {choice.next_start:%a %d %b, %H:%M} UTC", f"Наступна: {choice.next_start:%d.%m, %H:%M} UTC")
                     if choice.next_start
                     else tr(self.locale, "Running now", "Триває зараз")
+                    if choice.running
+                    else tr(self.locale, "Not on the calendar right now", "Зараз немає в календарі")
                 )[:100],
                 default=choice.slot in self.events,
             )
@@ -354,7 +361,10 @@ class CalendarPingView(OwnedView):
         self.preview_button.disabled = not self.events
 
     async def build_embed(self) -> discord.Embed:
-        upcoming = await self.service.upcoming(self.guild.id) if self.settings and self.settings.enabled else []
+        if self._upcoming is None:
+            enabled = self.settings is not None and self.settings.enabled
+            self._upcoming = await self.service.upcoming(self.guild.id) if enabled else []
+        upcoming = self._upcoming
         now = self.service.now()
         locale = self.locale
         embed = describe_settings(
@@ -520,7 +530,7 @@ class CalendarPingView(OwnedView):
             lead_minutes=self.lead,
         )
         if not check.ok:
-            self.notes = [check.message or tr(interaction, "This can't be saved.", "Це не можна зберегти.")]
+            self.notes = [rule_text(interaction, check.message) if check.message else tr(interaction, "This can't be saved.", "Це не можна зберегти.")]
             await self._redraw(interaction)
             return
         await interaction.response.defer()
@@ -535,6 +545,7 @@ class CalendarPingView(OwnedView):
             bear_traps=list(self.bear_traps),
         )
         self.events = list(self.settings.events)
+        self._upcoming = None
         if not events:
             self.notes = [
                 tr(
@@ -551,7 +562,7 @@ class CalendarPingView(OwnedView):
                     "✅ Збережено. Найближчі сповіщення вгорі; **👁️ Перегляд** показує, який вигляд вони матимуть.",
                 )
             ] + [
-                message for _, message in check.warnings
+                rule_text(interaction, message) for _, message in check.warnings
             ]
         await self._redraw(interaction)
 

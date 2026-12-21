@@ -4,7 +4,7 @@ picture; without Attach Files the same ping goes out once, as text."""
 import io
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 import discord
 import pytest
@@ -115,4 +115,4 @@ async def test_a_ping_written_before_details_existed_is_posted_as_text():
     channel = Channel()
     outcome = await _handler(channel)._attempt_send(_ping(None))
     assert outcome.delivered
-    assert channel.sent == [("@everyone\n⏰ Castle Battle starts at 12:00", {"allowed_mentions": channel.sent[0][1]["allowed_mentions"]})]
+    assert channel.sent == [("@everyone\n⏰ Castle Battle starts at 12:00", ANY)]

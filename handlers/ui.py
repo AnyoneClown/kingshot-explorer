@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 from io import BytesIO
@@ -82,6 +83,15 @@ class OwnedView(discord.ui.View):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         await send_ui_error(interaction, error)
+
+
+def send_nonce(*parts: object) -> int:
+    """A number for ``send(nonce=…)`` that is the same for the same ``parts``.
+
+    Discord remembers a message's nonce for a few minutes: a second send with it, after an
+    answer that was lost on the way, returns the first message and posts nothing."""
+    digest = hashlib.blake2b("\x1f".join(map(str, parts)).encode(), digest_size=8).digest()
+    return int.from_bytes(digest)
 
 
 async def edit_panel_message(message, **kwargs):
