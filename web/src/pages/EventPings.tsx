@@ -116,7 +116,7 @@ function readTrap(text: string, now = new Date()): { at: string } | { problem: s
 /**
  * Which trap the API's refusal of a time is about, and what to say at its field: the
  * `422 invalid_bear_trap` names the trap and whether its time can't be read or is too far
- * away (api/app.py). Null for a refusal of no single trap.
+ * away (api/routes/calendar_pings.py). Null for a refusal of no single trap.
  */
 function refusedTrap(refusal: unknown): { trap: number; text: string } | null {
   if (!(refusal instanceof ApiError) || refusal.code !== "invalid_bear_trap" || !refusal.trap) return null;

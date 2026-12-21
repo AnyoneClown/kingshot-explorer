@@ -814,7 +814,10 @@ The "FKA" brand is not renamed (decided 2026-12-13).
 
 | File | Role |
 |---|---|
-| `api/app.py` | The application: sessions, the four groups of addresses (any visitor, a server's people, a server's managers, owners), the built site, security headers |
+| `api/app.py` | The application (`create_app`): sessions, sign-in addresses, the rate limit, security headers and caching, error answers, the built site |
+| `api/routes/` | The addresses, one module per area: `servers.py` (`/api/me`, overview, search, jobs, settings, the owner's lists, the dashboard), `signup.py` (the public sign-up), `players.py` (with alliance import), `pictures.py`, `codes.py` (codes, redemptions, re-runs), `game.py` (calendar, KvK, rankings), `calendar_pings.py`, `reminders.py` |
+| `api/deps.py` | Who is asking: `signed_in`, `owner_only`, `in_server`, `managers_only`, a router for each group of addresses (any visitor, a server's people, a server's managers, owners, the home dashboard) and the `View` each reads with |
+| `api/reads.py`, `api/jobs.py`, `api/game_data.py` | Shared by the routes: one read against the database (`read`) and paging; handing a job to the bot and the answers about it; game data served from the bot's copies |
 | `api/auth.py` | Sign-in with Discord, the session cookie, who is an owner |
 | `api/access.py` | A visitor's servers and role in each, read from `discord_members`, and whose pictures they may have (both kept in memory for 30 s); `View`, which says what one read may return |
 | `api/queries.py` | Every database read, as SQLAlchemy expressions; each takes a `View` |
@@ -845,7 +848,7 @@ The "FKA" brand is not renamed (decided 2026-12-13).
 Decisions worth knowing:
 
 - **The server is in the address.** Everything about one server lives under
-  `/api/servers/{id}/…`, and one dependency (`in_server`) checks the visitor's membership
+  `/api/servers/{id}/…`, and one dependency (`in_server` in `api/deps.py`) checks the visitor's membership
   and role before any route runs. The manager addresses add `managers_only` on top of it. The addresses without a server are the owner's
   (`/api/players`, `/api/users`, …) or the visitor's own (`/api/me/…`).
 - **A read cannot leave its scope by mistake.** Every query that touches the gift-code
@@ -887,7 +890,7 @@ Decisions worth knowing:
   through the small `utc_day` construct in `api/queries.py`.
 - **Ids are strings in JSON.** Discord ids and CockroachDB row ids are 64-bit and do not fit
   a JavaScript number.
-- **One session per read**, opened inside the route (`_read`), not as a FastAPI dependency:
+- **One session per read**, opened inside the route (`read` in `api/reads.py`), not as a FastAPI dependency:
   a 404 raised while a dependency session is open would be logged as a database error.
 - **Both languages of a text are written where it is used**: `t("Players", "Гравці")`, and
   `plural(n, ["player", "players"], ["гравець", "гравці", "гравців"])` for counts. There
@@ -945,7 +948,7 @@ Python, decides how fast a page answers. What keeps it short:
   player's photo check is one read when the photo is queued or fresh already, a write only
   when it is not.
 - **Answers kept in memory** (`api/cache.py`, one process serves the site): a server's
-  kingdom and time zone for 30 seconds (`GAME_FACTS_SECONDS`; a settings job the page sees
+  kingdom and time zone for 30 seconds (`GAME_FACTS_SECONDS` in `api/game_data.py`; a settings job the page sees
   finish forgets them at once, a `/settings` change in Discord shows within the 30 seconds),
   and a copy of game data while it is fresh, at most 60 seconds (`SNAPSHOT_SECONDS`). An old
   copy is never kept, so a page waiting for the bot's new one reads the database on every

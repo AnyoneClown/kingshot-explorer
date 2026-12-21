@@ -89,7 +89,13 @@ from db.models import (
 )
 
 from repositories.discord_repositories import AUTO_REDEEM_PENDING, AUTO_REDEEM_REJECTED
-from services.calendar_ping_service import BEAR_TRAP_KEY, PingSettings, bear_trap_of, parse_details, title_of_slot
+from services.calendar_ping_service import (
+    BEAR_TRAP_KEY,
+    PingSettings,
+    bear_trap_of,
+    parse_details,
+    title_of_slot,
+)
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
 from services.gift_redemption_service import ALREADY_REDEEMED_ERROR_CODES, GLOBAL_CODE_ERROR_CODES
 from services.guild_configuration_service import (
@@ -154,7 +160,7 @@ def _rows(schema, result) -> list:
     return [schema.model_validate(dict(row._mapping)) for row in result]
 
 
-# The key of ``session.info`` under which the API (``api/app.py``: ``_read``) puts the
+# The key of ``session.info`` under which the API (``api/reads.py``: ``read``) puts the
 # ``DatabaseManager`` when independent reads may run at once, each on its own connection.
 PARALLEL = "parallel_reads"
 
@@ -1446,7 +1452,7 @@ async def search(session, view: View, term: str) -> SearchResults:
 
 # --- a server's manager pages: settings, reminders, running a code again ----------------
 # Every read here is of one server, named by the address and already checked against the
-# visitor (``api/app.py``: ``manager_of``). Nothing of another server is selected.
+# visitor (``api/deps.py``: ``managers_only``). Nothing of another server is selected.
 
 
 async def get_stored_settings(session, guild_id: int) -> GuildSettings:

@@ -198,7 +198,7 @@ export function pastTheEnd(list: { rows: unknown[]; total: number } | undefined,
   return Math.floor((list.total - 1) / limit) * limit;
 }
 
-/** The deepest offset the API serves (`MAX_OFFSET` in api/app.py): past it every page is the same one. */
+/** The deepest offset the API serves (`MAX_OFFSET` in api/reads.py): past it every page is the same one. */
 const DEEPEST_OFFSET = 10_000;
 
 export function Pager({

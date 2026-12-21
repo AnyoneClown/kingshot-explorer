@@ -22,7 +22,7 @@ const PHOTO_RECHECK_SECONDS = [30, 70, 120, 180];
 const PAGE = 50;
 /** The most accounts one change of several takes (api/schemas.py: MAX_BULK). */
 const MOST_AT_ONCE = 500;
-/** The longest page the API gives (api/app.py: _page_size), for selecting every match. */
+/** The longest page the API gives (api/reads.py: page_size), for selecting every match. */
 const LONGEST_PAGE = 200;
 /** The drawer's "Latest redemptions" holds this many (api/queries.py: get_player_detail). */
 const LATEST_SHOWN = 60;
