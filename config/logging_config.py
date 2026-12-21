@@ -117,8 +117,11 @@ def setup_logging(log_level: str = "INFO", instance: str | None = None) -> None:
     logging.getLogger("discord.http").setLevel(logging.WARNING)
     logging.getLogger("discord.gateway").setLevel(logging.INFO)
     logging.getLogger("aiohttp").setLevel(logging.WARNING)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # httpx2 and httpcore2 are the same libraries under new names, used by the AI SDKs.
+    for name in ("httpx", "httpcore", "httpx2", "httpcore2"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    # The cockroachdb dialect imports Alembic, which lists its plugins at INFO on every start.
+    logging.getLogger("alembic.runtime.plugins").setLevel(logging.WARNING)
 
     # Log startup message
     root_logger.info("=" * 80)
