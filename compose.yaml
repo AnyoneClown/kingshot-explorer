@@ -6,6 +6,19 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
+# The bot, the worker and the site write only to their volumes: a read-only file system, no
+# Linux capabilities and no way to gain any. A one-off script newer than the image runs in a
+# container of its own: docker compose run --rm --no-deps -v "$PWD:/src:ro" -w /src \
+#   translator-bot-local python scripts/<name>.py
+x-hardening: &hardening
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
 services:
   # This project's own Redis: the web site's jobs, the worker's lease and its status
   # (docs/web.md, "Work the bot does for the site"). It publishes no port: only the
@@ -61,6 +74,7 @@ services:
     logging: *default-logging
 
   translator-bot-local:
+    <<: *hardening
     build:
       context: .
       dockerfile: Dockerfile
@@ -102,6 +116,7 @@ services:
   # to Discord over HTTP with the bot's token and keeps no gateway connection of its own.
   # One runs at a time: a second one waits for the first one's lease in Redis.
   worker:
+    <<: *hardening
     build:
       context: .
       dockerfile: Dockerfile
@@ -141,6 +156,7 @@ services:
   # The web site and its API (docs/web.md). Visitors sign in with Discord, and its port is
   # open to this machine alone: the Cloudflare tunnel connects here, nothing on the network can.
   web:
+    <<: *hardening
     build:
       context: .
       dockerfile: Dockerfile
@@ -188,14 +204,6 @@ services:
     volumes:
       - pictures:/app/pictures:ro
       - web-logs:/app/logs
-    # It writes only its log: a read-only file system, no Linux capabilities, no way to gain any.
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
     dns:
       - 8.8.8.8
       - 1.1.1.1
