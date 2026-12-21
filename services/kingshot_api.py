@@ -19,6 +19,19 @@ MIN_REQUEST_INTERVAL_SECONDS = (
 )
 
 
+# The limit's window: an address that got a 429 is served again at the latest after this.
+RATE_LIMIT_WINDOW_SECONDS = 60.0
+
+
+def rate_limit_seconds(retry_after: str | None) -> float:
+    """How long a limited address has to wait: the server's word, within one window."""
+    try:
+        seconds = float(retry_after or "")
+    except ValueError:
+        return RATE_LIMIT_WINDOW_SECONDS
+    return min(max(seconds, 1.0), RATE_LIMIT_WINDOW_SECONDS)
+
+
 class KingshotAPIClient:
     """Client for original Kingshot gift code and player API."""
 
@@ -114,6 +127,7 @@ class KingshotAPIClient:
                         "code": 1,
                         "msg": "API rate limit exceeded (429 Too Many Requests).",
                         "err_code": 429,
+                        "retry_after": rate_limit_seconds(response.headers.get("Retry-After")),
                     }
 
                 try:

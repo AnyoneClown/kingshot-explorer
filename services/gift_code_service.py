@@ -20,7 +20,7 @@ from repositories.discord_repositories import (
     GiftCodeRepository,
     GiftCodeRerunRepository,
 )
-from services.kingshot_api import KingshotAPIClient
+from services.kingshot_api import RATE_LIMIT_WINDOW_SECONDS, KingshotAPIClient
 from services.transactions import run_db_operation
 from config.logging_config import describe_error
 
@@ -146,6 +146,8 @@ class GiftCodeService(IGiftCodeService):
         # comes back (time.monotonic()).
         self._proxy_failures: dict[KingshotAPIClient, int] = {}
         self._benched_until: dict[KingshotAPIClient, float] = {}
+        # Clients whose address the API limits now (429), and until when.
+        self._limited_until: dict[KingshotAPIClient, float] = {}
         logger.info(
             "GiftCodeService initialized using original Kingshot API (%s proxy/proxies + direct)",
             len(self._proxy_urls),
@@ -166,6 +168,10 @@ class GiftCodeService(IGiftCodeService):
 
     def _is_benched(self, client: KingshotAPIClient, now: float) -> bool:
         return self._benched_until.get(client, 0.0) > now
+
+    def _usable_at(self, client: KingshotAPIClient) -> float:
+        """When the client may be used again (``time.monotonic()``; in the past: now)."""
+        return max(self._benched_until.get(client, 0.0), self._limited_until.get(client, 0.0))
 
     @property
     def pool_size(self) -> int:
@@ -205,7 +211,10 @@ class GiftCodeService(IGiftCodeService):
         self._client = direct
 
     def _next_client(self) -> KingshotAPIClient:
-        """Return the next client of the round-robin pool, skipping left-out proxies."""
+        """The next client of the round-robin pool that is neither left out nor limited.
+
+        When there is none, the one that is usable first.
+        """
         if not self._clients:
             # Pool not yet built -- fall back to the single lazy client.
             return self._client  # type: ignore[return-value]
@@ -213,10 +222,9 @@ class GiftCodeService(IGiftCodeService):
         for _ in range(len(self._clients)):
             client = self._clients[self._next_index % len(self._clients)]
             self._next_index += 1
-            if not self._is_benched(client, now):
+            if self._usable_at(client) <= now:
                 return client
-        # Only proxies are ever left out, and the direct client is always first.
-        return self._clients[0]
+        return min(self._clients, key=self._usable_at)
 
     async def ensure_client(self) -> KingshotAPIClient:
         """Ensure client pool is initialised; return the next client from the pool."""
@@ -227,6 +235,45 @@ class GiftCodeService(IGiftCodeService):
             else:
                 await self._ensure_pool()
         return self._next_client()
+
+    async def _send_redemption(
+        self, player_id: str, kingdom_id: str, gift_code: str
+    ) -> tuple[KingshotAPIClient, dict[str, Any]]:
+        """One redemption request through a client the API serves now: the client and its answer.
+
+        A 429 limits one address, and the request it answers did nothing. So it goes on
+        through the next client, and the limited one rests until its window is over;
+        otherwise every player in flight soon meets the limited client and waits a minute.
+        Only when every client rests is the answer a 429, with the seconds until the first
+        of them is back (``retry_after``).
+        """
+        while True:
+            client = await self.ensure_client()
+            wait = self._usable_at(client) - time.monotonic()
+            if wait > 0:
+                return client, {
+                    "code": 1,
+                    "msg": "API rate limit exceeded (429 Too Many Requests).",
+                    "err_code": 429,
+                    "retry_after": wait,
+                }
+            try:
+                response = await client.redeem_code(player_id, kingdom_id, gift_code)
+            except ValueError as exc:
+                if getattr(client, "proxy_url", None) is not None:
+                    self._record_proxy_failure(client, type(exc).__name__)
+                raise
+            if response.get("err_code") != 429:
+                return client, response
+            rest = float(response.get("retry_after") or RATE_LIMIT_WINDOW_SECONDS)
+            self._limited_until[client] = time.monotonic() + rest
+            # "via" names the proxy (or "direct"), so the log shows whether the API limits
+            # one address or every request at once.
+            logger.info(
+                "Gift-code API limits requests via %s; it rests for %.0f s",
+                proxy_host(getattr(client, "proxy_url", None)),
+                rest,
+            )
 
     def _record_proxy_failure(self, client: KingshotAPIClient, reason: str) -> None:
         """Count a failed request of a proxied client; leave the proxy out after a run."""
@@ -276,6 +323,7 @@ class GiftCodeService(IGiftCodeService):
         for removed in current.values():
             self._proxy_failures.pop(removed, None)
             self._benched_until.pop(removed, None)
+            self._limited_until.pop(removed, None)
             await removed.close()
         logger.info(
             "Gift-code proxy pool: %s proxies (%s removed)",
@@ -291,6 +339,7 @@ class GiftCodeService(IGiftCodeService):
         self._next_index = 0
         self._proxy_failures.clear()
         self._benched_until.clear()
+        self._limited_until.clear()
         self._client = None
 
     async def get_redeemed_players(
@@ -479,8 +528,9 @@ class GiftCodeService(IGiftCodeService):
     ) -> dict[str, Any]:
         """Redeem a gift code through the current kingdom-aware upstream API.
 
-        Makes exactly one paced HTTP attempt. Retries (transient errors, rate limits)
-        are decided by ``GiftRedemptionService.redeem_with_retries`` only.
+        Makes one paced HTTP attempt (a limited address passes the request on, see
+        ``_send_redemption``). Retries are decided by
+        ``GiftRedemptionService.redeem_with_retries`` only.
         """
         if kingdom_id in (None, "", 0, "0"):
             return {
@@ -497,21 +547,19 @@ class GiftCodeService(IGiftCodeService):
         )
 
         try:
-            api_client = await self.ensure_client()
-            proxied = getattr(api_client, "proxy_url", None) is not None
-            try:
-                response_data = await api_client.redeem_code(
-                    str(player_id), str(kingdom_id), gift_code
-                )
-            except ValueError as exc:
-                if proxied:
-                    self._record_proxy_failure(api_client, type(exc).__name__)
-                raise
-            if proxied:
-                if (
-                    response_data.get("http_error")
-                    and response_data.get("err_code") != 429
-                ):
+            api_client, response_data = await self._send_redemption(
+                str(player_id), str(kingdom_id), gift_code
+            )
+            if response_data.get("err_code") == 429:
+                return {
+                    "success": False,
+                    "message": str(response_data["msg"]),
+                    "error_code": "429",
+                    "error_details": {"err_code": "429"},
+                    "retry_after": response_data["retry_after"],
+                }
+            if getattr(api_client, "proxy_url", None) is not None:
+                if response_data.get("http_error"):
                     # The proxy, or a firewall that blocks its address, answered instead
                     # of the gift-code API: says nothing about the player or the code.
                     status = response_data.get("err_code")
@@ -656,8 +704,6 @@ class GiftCodeService(IGiftCodeService):
                     "global_code_error": global_code_error,
                 }
 
-            # "via" names the proxy (or "direct") that got the answer, so a 429 shows
-            # whether the API limits one address or every request at once.
             logger.warning(
                 "Failed to redeem gift code '%s' for player %s: %s (code: %s, via %s)",
                 gift_code,

@@ -10,6 +10,7 @@ from services.gift_code_service import (
     parse_proxy_list,
     proxy_host,
 )
+from services.kingshot_api import rate_limit_seconds
 from services.gift_redemption_service import (
     GiftRedemptionService,
     is_retryable_result,
@@ -156,10 +157,10 @@ def test_a_run_is_estimated_by_the_clients_that_share_it():
         return round(service.estimate_seconds(players) / 60)
 
     # The direct client alone: 30 requests a minute.
-    assert minutes(1) == 48
+    assert minutes(1) == 57
     # Ten proxies: the players in flight set the pace, and more proxies change nothing.
-    assert minutes(11) == 11
-    assert minutes(200) == 11
+    assert minutes(11) == 7
+    assert minutes(200) == 7
     assert minutes(11, players=0) == 0
 
 
@@ -180,12 +181,64 @@ async def test_rate_limit_log_names_the_proxy_without_credentials(caplog):
     proxied = FakeClient("http://user:secret@3.3.3.3:8080", limited)
     service = pool_service(direct, proxied)
 
-    with caplog.at_level(logging.WARNING, logger=gift_module.logger.name):
+    with caplog.at_level(logging.INFO, logger=gift_module.logger.name):
         await service.redeem_gift_code_remote(1, "CODE", kingdom_id=1)
-        await service.redeem_gift_code_remote(2, "CODE", kingdom_id=1)
 
     assert "via direct" in caplog.text
     assert "via 3.3.3.3:8080" in caplog.text
     assert "secret" not in caplog.text
-    # A 429 says nothing about the proxy itself: it stays in the rotation.
+    # A 429 says nothing about the proxy itself: it does not count as a failure.
     assert service._benched_until == {}
+
+
+LIMITED = {"code": 1, "msg": "API rate limit exceeded (429 Too Many Requests).", "err_code": 429, "retry_after": 40.0}
+
+
+@pytest.mark.asyncio
+async def test_a_limited_client_passes_the_request_on_and_rests():
+    direct = FakeClient()
+    limited = FakeClient("http://u:p@1.1.1.1:80", LIMITED)
+    service = pool_service(limited, direct)
+
+    results = [await service.redeem_gift_code_remote(player, "CODE", kingdom_id=1) for player in range(6)]
+
+    # Nobody waits for the limited address, and it is not asked again while it rests.
+    assert all(result["success"] for result in results)
+    assert (limited.calls, direct.calls) == (1, 6)
+    # Its window is over: back in the rotation.
+    limited.response = {"code": 0, "msg": "SUCCESS"}
+    service._limited_until[limited] = 0
+    for player in range(2):
+        await service.redeem_gift_code_remote(player, "CODE", kingdom_id=1)
+    assert limited.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_when_every_client_is_limited_the_wait_is_for_the_first_one_back():
+    first = FakeClient(response=LIMITED)
+    second = FakeClient("http://u:p@1.1.1.1:80", {**LIMITED, "retry_after": 15.0})
+    service = pool_service(first, second)
+
+    for _ in range(3):
+        result = await service.redeem_gift_code_remote(1, "CODE", kingdom_id=1)
+        assert result["error_code"] == "429" and is_retryable_result(result)
+        assert 14.0 < result["retry_after"] <= 15.0
+    # Asked once each: further players learn it without another request.
+    assert (first.calls, second.calls) == (1, 1)
+
+    waits = []
+
+    async def wait(player_id, delay):
+        waits.append(delay)
+        if delay:
+            first.response = second.response = {"code": 0, "msg": "SUCCESS"}
+            service._limited_until.clear()
+
+    redemption = GiftRedemptionService(service, None)
+    redemption.REDEEM_RATE_LIMIT_MAX_DELAY_SECONDS = 0.01
+    result = await redemption.redeem_with_retries(1, "1", "CODE", "1", rate_limit_wait=wait)
+    assert result["success"] and len(waits) == 2
+
+
+def test_the_wait_after_a_429_is_the_servers_word_within_one_window():
+    assert [rate_limit_seconds(value) for value in ("12", "0", "900", None, "soon")] == [12.0, 1.0, 60.0, 60.0, 60.0]

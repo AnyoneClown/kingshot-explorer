@@ -57,8 +57,9 @@ async def test_century_requests_are_paced_to_advertised_minute_limit(monkeypatch
 
 
 class _FakeResponse:
-    def __init__(self, status, payload=None):
+    def __init__(self, status, payload=None, headers=None):
         self.status = status
+        self.headers = headers or {}
         self._payload = payload
 
     async def __aenter__(self):
@@ -92,7 +93,8 @@ class _FakeSession:
 @pytest.mark.parametrize(
     ("outcome", "expected"),
     [
-        (_FakeResponse(429), {"err_code": 429}),
+        (_FakeResponse(429), {"err_code": 429, "retry_after": 60.0}),
+        (_FakeResponse(429, headers={"Retry-After": "17"}), {"err_code": 429, "retry_after": 17.0}),
         (_FakeResponse(503), {"err_code": 503, "msg": "HTTP Error 503"}),
         (_FakeResponse(200, {"code": 0, "msg": "SUCCESS"}), {"code": 0}),
     ],

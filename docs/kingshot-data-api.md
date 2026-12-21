@@ -124,13 +124,22 @@ because the provider replaces proxies; when a download fails, the current proxie
   the live announcement's finish time (until 20 players were tried, then the run's own
   speed), the minutes a manager is told after running a code again, and whether a run is
   long enough for a live announcement. Without proxies the request limit sets the pace
-  (2.1 s a player); with them it is the players in flight, each holding its place for
-  about `PLAYER_SLOT_SECONDS` (4 s). For a re-run the worker sends its estimate with the
+  (about 2.5 s a player, retries included); with them it is the players in flight, each
+  holding its place for about `PLAYER_SLOT_SECONDS` (2.5 s). For a re-run the worker sends its estimate with the
   answer (`CodeRerun.run_seconds`), because only the worker downloads the proxy list.
 - A proxied request that gets a non-API HTTP answer (a 403 page of a firewall that blocks
   the proxy's address, a 407 of the proxy) or a transport error is `PROXY_ERROR`, which is
-  retried, so the next attempt goes through another client. A 429 is the API's own rate
-  limit and is handled as before.
+  retried, so the next attempt goes through another client.
+- A 429 limits one address, and the request it answers did nothing. That client rests until
+  its window is over (`Retry-After`, at most 60 s) and the request goes on through the next
+  client at once. Only when every client rests does a player wait, until the first of them
+  is back. The proxies' addresses are shared with other customers of the provider, so a
+  429 comes even though each client keeps to its own pace. Until 2026-12-21 the limited
+  client stayed in the rotation and the player waited 60 s: within seconds all eight
+  players in flight stood waiting, about once every two minutes. That was 351 s of the
+  690 s of the run for WINTER1220. In a simulation of the real `run_bulk` and client pool
+  that reproduces that run (1,362 players, 10 proxies, 48 answers of 429), the time falls
+  from 11.3 to 6.5 minutes.
 - A proxy that fails three requests in a row is left out of the rotation for ten
   minutes. The direct client is never left out.
 - Proxy user names and passwords never reach the logs: lines of the list are logged by

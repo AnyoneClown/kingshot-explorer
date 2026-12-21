@@ -500,11 +500,13 @@ class GiftRedemptionService:
     # takes a Jeab lookup when no kingdom is stored (not proxied) and a database
     # connection to save its result (the pool has 15, shared with everything else).
     MAX_REDEEM_CONCURRENCY = 8
+    # For the estimate of a run's length. About one request in five is answered with "retry
+    # later" (the Pi's log, December 2026).
+    REQUESTS_PER_PLAYER = 1.2
     # How long a player keeps its place among those in flight: the request, its retries and
-    # waits, and saving the result. Four full runs of ~1,360 players through 10 proxies
-    # (the Pi's log, 18-20 December 2026) took 5 to 12 minutes, 1.8 to 4.1 s per place; the
-    # value is near the slowest, so that a run seldom ends later than people were told.
-    PLAYER_SLOT_SECONDS = 4.0
+    # waits, and saving the result. Two full runs through 10 proxies in which the API limited
+    # few addresses (19 December 2026) took 1.8 and 2.5 s per place.
+    PLAYER_SLOT_SECONDS = 2.5
     # Automatic passes end after this many temporary failures in a row.
     TRANSIENT_ABORT_AFTER = 6
 
@@ -525,7 +527,7 @@ class GiftRedemptionService:
         """
         pool_size = max(1, getattr(self._gift_code_service, "pool_size", 1))
         per_player = max(
-            MIN_REQUEST_INTERVAL_SECONDS / pool_size,
+            self.REQUESTS_PER_PLAYER * MIN_REQUEST_INTERVAL_SECONDS / pool_size,
             self.PLAYER_SLOT_SECONDS / self.effective_concurrency,
         )
         return max(0, players) * per_player
@@ -896,7 +898,9 @@ class GiftRedemptionService:
             if rate_limited:
                 retry_delay = min(
                     self.REDEEM_RATE_LIMIT_MAX_DELAY_SECONDS,
-                    self.REDEEM_RATE_LIMIT_DELAY_SECONDS * attempt,
+                    # Every client is limited: the seconds until the first is served again.
+                    last_result.get("retry_after")
+                    or self.REDEEM_RATE_LIMIT_DELAY_SECONDS * attempt,
                 )
                 jitter = (1.0, 4.0)
             else:
