@@ -1060,6 +1060,8 @@ a.button:hover {
 /* --- table ------------------------------------------------------------------------ */
 
 .table-wrap {
+  /* Holds the cells' hidden words too: placed from the page, they made it wider than a phone. */
+  position: relative;
   overflow-x: auto;
 }
 
@@ -2164,6 +2166,10 @@ details.as-table .table-wrap {
 .form {
   display: grid;
   gap: 16px;
+}
+
+p + .form {
+  margin-top: 16px;
 }
 
 /* A checkbox drawn by the page: the real input sits on top, unseen, and takes the clicks. */
