@@ -317,7 +317,7 @@ const moment = (iso: string): string => `${dateTime(iso)} (${relative(iso)})`;
 
 /**
  * Running a code the bot already has once more for this server: a manager's /giftadmin
- * redeem (docs/web.md, "Running a code again"). The bot only puts the code back in its
+ * redeem (docs/web-api.md, "Running a code again"). The bot only puts the code back in its
  * queue; the redemptions themselves show up in the log afterwards.
  */
 function Rerun({ code, onChanged }: { code: string; onChanged: () => void }) {

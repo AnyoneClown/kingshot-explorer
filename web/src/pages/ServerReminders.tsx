@@ -1,6 +1,6 @@
 // A server's reminders, for its managers: what /reminders does in Discord. Creating and
 // editing are work for the bot (it asks Discord what the author may do in the channel), with
-// the same preview step as Discord's form; cancelling is immediate (docs/web.md, "Reminders").
+// the same preview step as Discord's form; cancelling is immediate (docs/web-api.md, "Reminders").
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 

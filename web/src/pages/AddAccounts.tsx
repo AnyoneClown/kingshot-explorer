@@ -50,7 +50,7 @@ function parse(text: string): { ids: string[]; skipped: string[] } {
   return { ids, skipped };
 }
 
-/** What the general failures mean for this request (the codes are in docs/web.md, "Jobs"). */
+/** What the general failures mean for this request (the codes are in docs/web-api.md, "Jobs"). */
 const OWN_FAILURES: Record<string, string> = {
   bot_unavailable: t(
     "The bot didn't take this request: it is probably restarting. Nothing was added. Try again in a few minutes.",

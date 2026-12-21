@@ -11,7 +11,10 @@ Project documentation lives in the repo-local `docs/` folder:
 - `docs/event-calendar.md` — kingshot.net events API, `/calendar` and the daily calendar post.
 - `docs/ai-providers.md` — Claude and NVIDIA: which model does what, the fallback, prompts, caching and the provider check script.
 - `docs/contextual-chat.md` — retries and diagnostics of the NVIDIA chat path.
-- `docs/web.md` — the web site (`web/`) and its HTTP API (`api/`): the roles (owner, manager, member) and what each sees, sign-in, the API reference, the jobs the bot runs for the site, settings, local run and deploy.
+- `docs/web.md` — the web site (`web/`) and its HTTP API (`api/`): the roles (owner, manager, member) and what each sees, sign-in, the jobs the bot runs for the site, settings, local run and deploy.
+- `docs/web-api.md` — the API reference of the site: addresses, shapes, jobs and error codes.
+- `docs/web-history.md` — past decisions about the site and what was verified when; new entries of either go there.
+- `docs/database.md` — the copies of the database and how to get data back.
 
 When changing behavior, API integration, data shapes, or operational assumptions, update the relevant file in `docs/` with:
 

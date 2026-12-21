@@ -404,6 +404,11 @@ docker compose -f compose.yaml restart translator-bot-local
 docker compose -f compose.yaml stop translator-bot-local
 ```
 
+### Getting data back
+
+Which copies of the database exist, and how to bring back rows or the whole database:
+[docs/database.md](docs/database.md).
+
 ## Commands Overview
 
 The bot registers slash commands through handler modules in handlers/.

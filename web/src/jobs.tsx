@@ -1,5 +1,5 @@
-// Work the bot does for the site (docs/web.md, "Work the bot does for the site" and "Jobs:
-// the limits and every error code"): how a page asks for it, follows it, and says in plain
+// Work the bot does for the site (docs/web.md, "Work the bot does for the site", and
+// docs/web-api.md, "Jobs: the limits and every error code"): how a page asks for it, follows it, and says in plain
 // words why it was refused or failed.
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router";

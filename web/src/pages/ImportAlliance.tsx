@@ -1,6 +1,6 @@
 // Putting a whole alliance on a server's list, for its managers: what /giftadmin import does.
 // Two jobs for the bot: the kingdom's alliances to choose from, then the import itself, which
-// says how far it is while it runs (docs/web.md, "Alliance import").
+// says how far it is while it runs (docs/web-api.md, "Alliance import").
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type { AllianceChoice, AllianceImportResult, AllianceList, JobProgress, JobView, ServerSettings } from "../types";

@@ -1,5 +1,5 @@
 // A server's settings, for its managers: what /settings does in Discord, as one form.
-// Saving is work for the bot (docs/web.md, "Settings"): the form is saved whole or not at all.
+// Saving is work for the bot (docs/web-api.md, "Settings"): the form is saved whole or not at all.
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
