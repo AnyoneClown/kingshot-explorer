@@ -41,6 +41,7 @@ from services.llm_client import (
     CLAUDE,
     ClaudeLLM,
     LLMError,
+    LLMBusyError,
     LLMRefusalError,
     LLMUsage,
     LLMUsageTracker,
@@ -121,14 +122,11 @@ class ClaudeChatbotService(IChatbotService):
         lines = history_lines(conversation_context)
 
         if not force_reply and self._semaphore.locked():
-            logger.debug("Random reply skipped: Claude chat is busy")
-            return None
+            raise LLMBusyError("Claude chat is busy")
         try:
             await asyncio.wait_for(self._semaphore.acquire(), timeout=self.QUEUE_WAIT_SECONDS)
         except TimeoutError:
-            if not force_reply:
-                return None
-            raise LLMError("Claude chat is busy") from None
+            raise LLMBusyError("Claude chat is busy") from None
 
         try:
             async with asyncio.timeout(self._reply_timeout_seconds):

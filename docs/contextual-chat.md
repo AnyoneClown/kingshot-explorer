@@ -15,7 +15,11 @@ direct mentions and the yes/no gate for random replies.
 
 A direct trigger is a mention of the bot user, a mention of the bot's own managed role
 (Discord's `@` autocomplete offers both under the same name), or a reply to one of the
-bot's messages. Direct mentions and replies to the bot normally allow two generation
+bot's own messages. A reply to a **translation** the bot posted is not one: it is meant for
+the member whose message was translated, so the bot stays out unless the text itself
+mentions it. Translations are also left out of the chat history the model reads (the
+original is there), and nothing is asked of a model in a channel where the bot may not
+reply. Direct mentions and replies to the bot normally allow two generation
 attempts:
 
 1. Use the configured model settings, including thinking mode

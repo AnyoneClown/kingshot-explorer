@@ -40,6 +40,10 @@ class LLMRefusalError(LLMError):
     """The provider declined this one request; it says nothing about the provider's health."""
 
 
+class LLMBusyError(LLMError):
+    """Every slot for this provider is taken: it was not asked, so nothing is wrong with it."""
+
+
 class LLMUnavailableError(LLMError):
     """No configured provider produced an answer."""
 
@@ -197,6 +201,7 @@ class ProviderHealth:
         self._clock = clock
         self._paused_until = 0.0
         self._reason: str | None = None
+        self._failed_at: float | None = None
         self._consecutive_failures = 0
 
     def available(self) -> bool:
@@ -211,7 +216,18 @@ class ProviderHealth:
     def paused_for_seconds(self) -> float:
         return max(0.0, self._paused_until - self._clock())
 
-    def record_success(self) -> None:
+    def started(self) -> float:
+        """Taken before a request and given to ``record_success`` with its answer."""
+        return self._clock()
+
+    def record_success(self, started: float | None = None) -> None:
+        """The provider answered a request that began at ``started``.
+
+        One that began before the last failure proves nothing about what came after it:
+        a slow answer must not end the pause an empty balance has just begun.
+        """
+        if started is not None and self._failed_at is not None and started < self._failed_at:
+            return
         if self._reason is not None:
             logger.info("%s is answering again", self.name)
         self._consecutive_failures = 0
@@ -220,6 +236,7 @@ class ProviderHealth:
 
     def record_failure(self, exc: BaseException) -> Failure:
         failure = self._classify(exc)
+        self._failed_at = self._clock()
         self._consecutive_failures += 1
         self._reason = failure.reason
         pause = failure.pause_seconds
@@ -403,12 +420,26 @@ class ClaudeLLM(LLMClient):
 
 
 class FallbackLLM(LLMClient):
-    """Asks the first client that is healthy; on a failure the next one answers."""
+    """Asks the first client that is healthy; on a failure the next one answers.
 
-    def __init__(self, clients: Sequence[LLMClient]):
+    Every client but the last has ``timeout_seconds`` in all, its own retries included: the
+    next one is there to answer meanwhile. An answer that ``usable`` refuses (prose instead
+    of the JSON asked for) is passed over too; when no client has a usable one, the last such
+    answer is returned, for the caller to report.
+    """
+
+    def __init__(
+        self,
+        clients: Sequence[LLMClient],
+        *,
+        timeout_seconds: float | None = None,
+        usable: Callable[[LLMResponse], bool] | None = None,
+    ):
         if not clients:
             raise ValueError("FallbackLLM needs at least one client")
         self._clients = list(clients)
+        self._timeout_seconds = timeout_seconds
+        self._usable = usable
         self.provider = self._clients[0].provider
         self.model = self._clients[0].model
 
@@ -420,12 +451,15 @@ class FallbackLLM(LLMClient):
         max_tokens: int,
     ) -> LLMResponse:
         last_error: BaseException | None = None
+        unusable: LLMResponse | None = None
         for client in self._clients:
             health = client.health
             if health is not None and not health.available():
                 continue
+            started = health.started() if health is not None else None
             try:
-                response = await client.complete(system=system, user=user, max_tokens=max_tokens)
+                async with asyncio.timeout(None if client is self._clients[-1] else self._timeout_seconds):
+                    response = await client.complete(system=system, user=user, max_tokens=max_tokens)
             except asyncio.CancelledError:
                 raise
             except LLMRefusalError as exc:
@@ -439,6 +473,14 @@ class FallbackLLM(LLMClient):
                 last_error = exc
                 continue
             if health is not None:
-                health.record_success()
-            return response
+                health.record_success(started)
+            if self._usable is None or self._usable(response):
+                return response
+            logger.warning(
+                "%s gave no usable answer (finish_reason=%s chars=%s)",
+                client.model, response.finish_reason, len(response.text),
+            )
+            unusable = response
+        if unusable is not None:
+            return unusable
         raise LLMUnavailableError("No AI provider answered") from last_error

@@ -80,7 +80,12 @@ def make_player_card_tool(player_info_handler: Any) -> ChatTool:
         await player_info_handler.track_player_card(message.author, player_id, card)
         if card is None:
             raise ToolError(f"No player was found with ID {player_id}. Ask them to check the ID in game.")
-        outbox.add(key, ChatPost(embeds=[card.embed], files=[card.file] if card.file else []))
+        files = [card.file] if card.file else []
+        if files and not bot_can_attach(message.channel):
+            # Discord would refuse the whole message, the reply with it.
+            files = []
+            card.embed.set_image(url=None)
+        outbox.add(key, ChatPost(embeds=[card.embed], files=files))
         data = card.player_data
         return {
             "status": "card_posted",

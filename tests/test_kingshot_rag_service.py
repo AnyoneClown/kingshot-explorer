@@ -76,6 +76,8 @@ class FakeDB:
     def session(self):
         return self.session_obj
 
+    read_session = session
+
 
 def test_format_vector_literal_validates_dimension():
     literal = KingshotRAGService.format_vector_literal(embedding())

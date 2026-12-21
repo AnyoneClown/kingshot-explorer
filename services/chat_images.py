@@ -15,6 +15,7 @@ import asyncio
 import base64
 import io
 import logging
+import warnings
 from collections import OrderedDict
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -27,9 +28,14 @@ logger = logging.getLogger(__name__)
 # Decoded size above which a picture is not opened at all. A 16-megapixel frame takes
 # 64 MB as RGBA; the bot has 512 MB, and a small PNG can claim to be far larger.
 MAX_PIXELS = 16_000_000
+# A phone's photo. An ordinary JPEG is decoded at an eighth to a half of its size, so a large
+# one takes no more memory than a small picture; a progressive one is held whole first.
+MAX_JPEG_PIXELS = 50_000_000
 # Pillow refuses (DecompressionBombError) anything over twice this, wherever the bot
 # decodes a picture it did not draw itself.
-Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+Image.MAX_IMAGE_PIXELS = MAX_JPEG_PIXELS // 2
+# Its warning from half of that on says nothing new: the limits above decide.
+warnings.filterwarnings("ignore", category=Image.DecompressionBombWarning)
 # Frames x pixels above which only the first frame of an animation is shown: reaching
 # the last frame of a GIF means decoding every frame before it.
 MAX_ANIMATION_PIXELS = 200_000_000
@@ -37,6 +43,16 @@ ANIMATION_FRAMES = 3
 # Transparent areas are shown on Discord's dark background, as members see them.
 _BACKGROUND = (49, 51, 56)
 _FRAME_GAP = 8
+_ORIENTATION = 0x0112
+_TURNS = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
 
 
 @dataclass(frozen=True)
@@ -97,7 +113,8 @@ def render_image(raw: bytes, *, key: str, max_side: int) -> ChatImage | None:
     """
     try:
         with Image.open(io.BytesIO(raw)) as image:
-            if image.width * image.height > MAX_PIXELS:
+            photo = image.format == "JPEG" and not image.info.get("progressive")
+            if image.width * image.height > (MAX_JPEG_PIXELS if photo else MAX_PIXELS):
                 logger.info("Chat image skipped: %sx%s pixels is too large", image.width, image.height)
                 return None
             count = int(getattr(image, "n_frames", 1) or 1)
@@ -122,7 +139,11 @@ def render_image(raw: bytes, *, key: str, max_side: int) -> ChatImage | None:
                 image.seek(0)
                 # Lets the JPEG decoder skip pixels that would be thrown away anyway.
                 image.draft("RGB", (max_side, max_side))
+                # A phone stores a portrait photo lying on its side, with a note to turn it.
+                turn = _TURNS.get(image.getexif().get(_ORIENTATION))
                 result = _shrunk_frame(image, max_side)
+                if turn is not None:
+                    result = result.transpose(turn)
                 frames = 1
             buffer = io.BytesIO()
             result.save(buffer, "JPEG", quality=85)

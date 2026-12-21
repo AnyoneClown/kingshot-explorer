@@ -53,7 +53,7 @@ from services.kingshot_calendar_service import KingshotCalendarService
 from services.kingshot_data_service import KingshotDataService
 from services.player_info_service import PlayerInfoService
 from services.player_registry_service import PlayerRegistryService
-from services.translation_service import TranslationService
+from services.translation_service import TranslationService, usable_translation
 from services.calendar_ping_service import CalendarPingService
 from services.discord_rest import RestDiscord
 from services.kvk_tracker import PASS_SECONDS as KVK_PASS_SECONDS
@@ -118,10 +118,13 @@ class Worker:
         usage = LLMUsageTracker()
         llm: LLMClient = NvidiaLLM(nvidia, config.nvidia_model, usage=usage)
         if config.anthropic_api_key:
-            claude = AsyncAnthropic(api_key=config.anthropic_api_key, timeout=config.llm_timeout_seconds, max_retries=1)
+            # No retries in the SDK, as in main.py: NVIDIA answers instead of a long wait.
+            claude = AsyncAnthropic(api_key=config.anthropic_api_key, timeout=config.llm_timeout_seconds, max_retries=0)
             self._clients.append(("Claude client", claude))
             llm = FallbackLLM(
-                [ClaudeLLM(claude, config.anthropic_model, health=ProviderHealth("Claude"), usage=usage), llm]
+                [ClaudeLLM(claude, config.anthropic_model, health=ProviderHealth("Claude"), usage=usage), llm],
+                timeout_seconds=config.llm_timeout_seconds,
+                usable=usable_translation,
             )
         return llm
 

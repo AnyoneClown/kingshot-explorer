@@ -305,12 +305,33 @@ def test_random_reply_stays_silent_when_the_chat_model_declines():
 def test_random_reply_is_skipped_while_every_slot_is_busy():
     service, messages = make_service([], max_concurrent_requests=1)
 
+    health = ProviderHealth("Claude")
+    health.record_failure(TimeoutError())
+    second = StubChat([])
+    chat = FallbackChatbotService(service, second, health)
+
     async def run():
         await service._semaphore.acquire()
-        return await service.generate_contextual_reply("who wants to rally?", [])
+        return await chat.generate_contextual_reply("who wants to rally?", [])
 
     assert asyncio.run(run()) is None
-    assert messages.calls == []
+    assert messages.calls == [] and second.calls == []
+    # Claude was not asked: that is neither an answer nor a failure of it.
+    assert health.reason == "TimeoutError"
+
+
+def test_a_full_queue_is_not_counted_as_claude_failing():
+    service, messages = make_service([], max_concurrent_requests=1)
+    service.QUEUE_WAIT_SECONDS = 0.01
+    health = ProviderHealth("Claude")
+    chat = FallbackChatbotService(service, StubChat(["nvidia"] * 4), health)
+
+    async def run():
+        await service._semaphore.acquire()
+        return [await chat.generate_contextual_reply("hello?", [], force_reply=True) for _ in range(4)]
+
+    assert asyncio.run(run()) == ["nvidia"] * 4
+    assert health.available() and health.reason is None
 
 
 def test_direct_reply_gives_up_on_a_full_queue_so_the_fallback_can_answer():

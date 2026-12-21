@@ -55,7 +55,7 @@ from services.kvk_service import KVKService
 from services.mightpulse_service import MightPulseAllianceDirectory, MightPulseService
 from services.player_info_service import PlayerInfoService
 from services.player_registry_service import PlayerRegistryService
-from services.translation_service import TranslationService
+from services.translation_service import TranslationService, usable_translation
 from services.calendar_ping_service import CalendarPingService
 from services.chat_images import ChatImageLoader
 from services.chat_tools import build_chat_tool_registry
@@ -291,10 +291,12 @@ class TranslatorBot:
         self.claude_client: AsyncAnthropic | None = None
         self.claude_health: ProviderHealth | None = None
         if config.anthropic_api_key:
+            # No retries in the SDK: it sleeps for as long as a rate limit asks, up to a
+            # minute, while NVIDIA could answer at once.
             self.claude_client = AsyncAnthropic(
                 api_key=config.anthropic_api_key,
                 timeout=config.llm_timeout_seconds,
-                max_retries=1,
+                max_retries=0,
             )
             self.bot.add_cleanup("Claude client", self.claude_client.close)
             self.claude_health = ProviderHealth("Claude")
@@ -307,7 +309,9 @@ class TranslatorBot:
                         usage=self.llm_usage,
                     ),
                     translation_llm,
-                ]
+                ],
+                timeout_seconds=config.llm_timeout_seconds,
+                usable=usable_translation,
             )
         self.translation_service = TranslationService(translation_llm)
         self.event_scheduler_service = EventSchedulerService(self.db_manager)
@@ -388,7 +392,8 @@ class TranslatorBot:
             guild_configuration_service=self.guild_configuration_service,
         )
         self.chatbot_service: IChatbotService = ChatbotService(
-            self.nvidia_client,
+            # It has its own attempts and backoff (docs/contextual-chat.md).
+            self.nvidia_client.with_options(max_retries=0),
             model=config.nvidia_chat_model,
             seed=42,
             tool_model=config.nvidia_model,

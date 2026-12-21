@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 from collections.abc import Sequence
@@ -58,6 +59,7 @@ class KingshotRAGService:
     # Cosine distance (0 = identical, 1 = unrelated). Chunks farther than this are not
     # treated as answers; tune with the distances logged by ``search``.
     DEFAULT_MAX_DISTANCE = 0.7
+    QUESTIONS_KEPT = 64
     NO_MATCH_ANSWER = "I couldn't find matching knowledge for that in the Kingshot knowledge base."
 
     def __init__(
@@ -76,6 +78,8 @@ class KingshotRAGService:
         self._chat_model = chat_model
         self._max_answer_chars = max_answer_chars
         self._max_distance = max_distance
+        # A question is often searched twice, with and without a type filter.
+        self._question_vectors: OrderedDict[str, list[float]] = OrderedDict()
         logger.info(
             "KingshotRAGService initialized with embedding model %s, chat model %s and max distance %.3f",
             embedding_model,
@@ -279,7 +283,12 @@ class KingshotRAGService:
             entity_type,
             safe_limit,
         )
-        query_embedding = await self.embed_text(cleaned_query, input_type="query")
+        query_embedding = self._question_vectors.get(cleaned_query)
+        if query_embedding is None:
+            query_embedding = await self.embed_text(cleaned_query, input_type="query")
+            self._question_vectors[cleaned_query] = query_embedding
+            while len(self._question_vectors) > self.QUESTIONS_KEPT:
+                self._question_vectors.popitem(last=False)
         params: dict[str, Any] = {
             "query_vector": self.format_vector_literal(query_embedding),
             "limit": safe_limit,
@@ -310,7 +319,7 @@ class KingshotRAGService:
             """
         )
 
-        async with self._db_manager.session() as session:
+        async with self._db_manager.read_session() as session:
             result = await session.execute(sql, params)
             chunks = [self._retrieved_chunk_from_row(row) for row in result.mappings().all()]
 

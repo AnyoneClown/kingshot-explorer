@@ -6,12 +6,14 @@ import re
 import time
 from urllib.parse import urlsplit
 
+import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from handlers.chat_actions import send_chat_posts
 from handlers.i18n import is_ukrainian, tr
+from handlers.setup_prompts import bot_can_reply
 from handlers.ui import EmbedColors, build_status_embed
 from services.chat_images import ChatImageLoader, MediaRef
 from services.chat_tools import ChatOutbox, ToolContext
@@ -169,8 +171,8 @@ class TranslationHandler:
 
             await self._bot.process_commands(message)
 
-            # Stop if command or DM
-            if message.content.startswith(self._bot.command_prefix) or not message.guild:
+            # Stop if command or DM. "!!! Увага" and "!Увага" are chat, not commands.
+            if self._is_command(message.content) or not message.guild:
                 return
 
             # Side by side: an answer to a mention does not wait for the translation of
@@ -186,6 +188,12 @@ class TranslationHandler:
                     raise outcome
 
     # ------------------------------------------------------------------ access
+
+    def _is_command(self, content: str) -> bool:
+        """Whether a message calls a command, of this bot or (with its prefix) an unknown one."""
+        prefix = self._bot.command_prefix
+        name = content[len(prefix):][:1] if content.startswith(prefix) else ""
+        return name.isascii() and name.isalnum()
 
     def _is_banned(self, user_id) -> bool:
         if self._access is not None:
@@ -572,7 +580,7 @@ class TranslationHandler:
 
     async def _handle_auto_translation(self, message: discord.Message):
         """Translate a chat message into every server language it is not written in."""
-        content = message.content or ""
+        content = self._message_text(message)
         # Skip empty or command-like messages ("!rank", "?help"); "?? 왜" and "$100 es
         # mucho" are ordinary chat.
         if not content.strip() or _COMMAND_LIKE.match(content):
@@ -594,6 +602,8 @@ class TranslationHandler:
             languages = tuple(language for language in languages if language.code != ENGLISH.code)
             if not languages:
                 return
+        if not bot_can_reply(message.channel):
+            return  # A channel the bot only reads: the translation could not be posted.
 
         if self._pending_auto_translations >= self.MAX_PENDING_AUTO_TRANSLATIONS:
             logger.warning(
@@ -734,6 +744,8 @@ class TranslationHandler:
         reaction_candidate = not direct_trigger and await self._should_consider_reaction(message, named=named)
         if not reply_candidate and not reaction_candidate:
             return
+        if not bot_can_reply(message.channel):
+            return
 
         previous_reaction_at = self._last_reaction_at.get(message.channel.id)
         if direct_trigger:
@@ -751,8 +763,6 @@ class TranslationHandler:
                 self._last_reaction_at[message.channel.id] = time.monotonic()
 
         try:
-            history = await self._collect_conversation_context(message)
-            reply_context = await self._collect_reply_context(message)
             latest = self._with_media({}, message)
             # Cards the tools want posted with the reply (a /player card, a reminder preview).
             outbox = ChatOutbox() if direct_trigger and guild_id else None
@@ -767,8 +777,10 @@ class TranslationHandler:
                 if outbox is not None
                 else None
             )
-            typing = message.channel.typing() if direct_trigger else contextlib.nullcontext()
-            async with typing:
+            async with self._typing(message.channel) if direct_trigger else contextlib.nullcontext():
+                history, reply_context = await asyncio.gather(
+                    self._collect_conversation_context(message), self._collect_reply_context(message)
+                )
                 # The bot looks at pictures only when it was asked something; a random
                 # candidate is told that a picture was posted, nothing more.
                 await self._show_pictures(latest, reply_context, history, look=direct_trigger)
@@ -824,6 +836,22 @@ class TranslationHandler:
             self._last_chat_reply_at[message.channel.id] = time.monotonic()
         except Exception as e:
             logger.error(f"Contextual chat error: {e}", exc_info=True)
+
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _typing(channel):
+        """The typing indicator, or nothing when Discord refuses it: the answer matters more."""
+        indicator = channel.typing()
+        try:
+            await indicator.__aenter__()
+        except (discord.HTTPException, aiohttp.ClientError, OSError, TimeoutError) as exc:
+            logger.info("No typing indicator in channel %s: %s", getattr(channel, "id", None), describe_error(exc))
+            yield
+            return
+        try:
+            yield
+        finally:
+            await indicator.__aexit__(None, None, None)
 
     # ------------------------------------------------------------------ reactions
 
@@ -985,14 +1013,28 @@ class TranslationHandler:
         if not reference:
             return False
 
-        resolved = getattr(reference, "resolved", None)
-        return self._message_is_from_bot(resolved)
+        return self._message_speaks_for_bot(getattr(reference, "resolved", None))
+
+    def _message_speaks_for_bot(self, message: object) -> bool:
+        """The bot's own words. A translation is somebody else's: a reply to it is for them."""
+        return self._message_is_from_bot(message) and not self._is_translation_post(message)
 
     @staticmethod
-    def _has_unresolved_reference(message: discord.Message) -> bool:
+    def _is_translation_post(message: object) -> bool:
+        """Whether a message of the bot is a translation: quotes under language headings only."""
+        lines = str(getattr(message, "content", None) or "").splitlines()
+        return bool(lines) and all(line.startswith((">", "-# ")) for line in lines)
+
+    @staticmethod
+    def _is_forward(message: object) -> bool:
+        reference = getattr(message, "reference", None)
+        return getattr(reference, "type", None) == discord.MessageReferenceType.forward
+
+    @classmethod
+    def _has_unresolved_reference(cls, message: discord.Message) -> bool:
         """True when the message replies to something Discord did not include in the event."""
         reference = getattr(message, "reference", None)
-        if not reference or not getattr(reference, "message_id", None):
+        if not reference or not getattr(reference, "message_id", None) or cls._is_forward(message):
             return False
         return getattr(reference, "resolved", None) is None
 
@@ -1015,7 +1057,7 @@ class TranslationHandler:
             logger.debug("Could not fetch referenced message %s for direct reply detection", message_id, exc_info=True)
             return False
 
-        return self._message_is_from_bot(replied_to)
+        return self._message_speaks_for_bot(replied_to)
 
     def _message_mentions_bot(self, message: discord.Message) -> bool:
         bot_user = self._bot.user
@@ -1023,7 +1065,12 @@ class TranslationHandler:
             return False
 
         bot_id = getattr(bot_user, "id", None)
-        if any(
+        resolved = getattr(getattr(message, "reference", None), "resolved", None)
+        if self._message_is_from_bot(resolved) and self._is_translation_post(resolved):
+            # Discord also counts the author of the replied-to message as mentioned.
+            if bot_id in (getattr(message, "raw_mentions", None) or ()):
+                return True
+        elif any(
             mention == bot_user or getattr(mention, "id", None) == bot_id
             for mention in getattr(message, "mentions", ())
         ):
@@ -1052,9 +1099,9 @@ class TranslationHandler:
     def _content_for_ai(message: discord.Message) -> str:
         """Return content with Discord mention tokens resolved to readable names."""
         clean_content = getattr(message, "clean_content", None)
-        if isinstance(clean_content, str):
+        if isinstance(clean_content, str) and clean_content.strip():
             return clean_content.strip()
-        return str(getattr(message, "content", "") or "").strip()
+        return str(TranslationHandler._message_text(message)).strip()
 
     async def _collect_conversation_context(self, message: discord.Message) -> list[dict[str, object]]:
         """Collect recent messages above the current one for context."""
@@ -1066,6 +1113,8 @@ class TranslationHandler:
                 continue
 
             is_own = previous.author == self._bot.user
+            if is_own and self._is_translation_post(previous):
+                continue  # The message it translates is in the history already.
             entry = {
                 "author": previous.author.display_name,
                 "is_bot": is_own,
@@ -1086,7 +1135,7 @@ class TranslationHandler:
     async def _collect_reply_context(self, message: discord.Message) -> dict[str, object] | None:
         """Collect the exact message this message replies to, if available."""
         reference = message.reference
-        if not reference:
+        if not reference or self._is_forward(message):
             return None
 
         resolved = getattr(reference, "resolved", None)
@@ -1122,7 +1171,14 @@ class TranslationHandler:
         """Add what was posted with a message: pictures under ``media``, the rest under ``notes``."""
         media: list[MediaRef] = []
         notes: list[str] = []
-        for attachment in getattr(message, "attachments", None) or ():
+        # A forwarded message keeps what was posted with it in its snapshot.
+        snapshots = getattr(message, "message_snapshots", None)
+        parts = [message, *(snapshots if isinstance(snapshots, (list, tuple)) else ())]
+
+        def posted(kind: str) -> list:
+            return [item for part in parts for item in getattr(part, kind, None) or ()]
+
+        for attachment in posted("attachments"):
             name = str(getattr(attachment, "filename", "") or "")
             kind = str(getattr(attachment, "content_type", "") or "").lower()
             url = getattr(attachment, "url", None)
@@ -1141,7 +1197,7 @@ class TranslationHandler:
                 notes.append("audio")
             else:
                 notes.append(f"file {name}" if name else "file")
-        for embed in getattr(message, "embeds", None) or ():
+        for embed in posted("embeds"):
             # A GIF from Discord's picker is a link with a video: its preview frame is the picture.
             # Discord's proxy address is used, never the address the member posted.
             url = getattr(getattr(embed, "thumbnail", None), "proxy_url", None) or getattr(
@@ -1149,7 +1205,7 @@ class TranslationHandler:
             )
             if url and getattr(embed, "type", None) in ("image", "gifv", "rich"):
                 media.append(MediaRef(url=url, key=f"embed:{urlsplit(url).path}", name="gif"))
-        for sticker in getattr(message, "stickers", None) or ():
+        for sticker in posted("stickers"):
             name = str(getattr(sticker, "name", "") or "")
             url = getattr(sticker, "url", None)
             if url and getattr(getattr(sticker, "format", None), "name", None) in _PICTURE_STICKER_FORMATS:

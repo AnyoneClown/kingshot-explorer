@@ -50,7 +50,7 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   answered late.
 - Right-click a message → **Apps → Translate** shows a private translation in the
   reader's own Discord language. Forwarded messages are translated from the forwarded
-  text.
+  text, here and in chat translation.
 - The bot answers each person in their Discord language, English or Ukrainian: private
   replies, forms, `/help`, errors and the panels opened for one person follow the
   client's language, and the commands' descriptions are shown in Ukrainian to Ukrainian

@@ -172,16 +172,27 @@ def parse_ambient_decision(answer: str, *, allow_reply: bool, allow_reaction: bo
     return AmbientDecision()
 
 
-def split_reaction(text: str) -> tuple[str | None, str]:
-    """Take a leading ``REACTION: <emoji>`` line off a plain-text answer.
+_REACTION_LABEL = re.compile(r"[ \t*_`]*REACTION[ \t*_`]*:[ \t*_`]*([^\s*_`]*)[*_`]*[ \t]*", re.IGNORECASE)
 
-    Returns the allowed emoji (or ``None``) and the rest of the text. The line is
-    removed even when its emoji is not on the list: it is never shown as a reply.
+
+def split_reaction(text: str) -> tuple[str | None, str]:
+    """Take a ``REACTION: <emoji>`` label off a plain-text answer's first or last line.
+
+    Returns the allowed emoji (or ``None``) and the rest of the text, also when the model
+    put the reply on the same line or decorated the label. The label is removed even when
+    its emoji is not on the list: it is never shown as a reply.
     """
-    match = re.match(r"^\s*REACTION:[ \t]*(\S*)[ \t]*(?:\r?\n|$)", text or "", flags=re.IGNORECASE)
-    if not match:
-        return None, (text or "").strip()
-    return normalize_reaction(match.group(1)), text[match.end():].strip()
+    lines = (text or "").strip().split("\n")
+    for index in dict.fromkeys((0, len(lines) - 1)):
+        match = _REACTION_LABEL.match(lines[index])
+        if not match:
+            continue
+        rest = lines[index][match.end():]
+        if rest and re.search(r"\w", match.group(1)):
+            rest = lines[index][match.start(1):]  # No emoji after the label: the reply itself.
+        lines[index] = re.sub(r"^[-\u2013\u2014:|]\s+", "", rest)
+        return normalize_reaction(match.group(1)), "\n".join(lines).strip()
+    return None, "\n".join(lines)
 
 
 @dataclass(frozen=True)

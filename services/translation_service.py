@@ -14,7 +14,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from collections.abc import Sequence
 
-from services.llm_client import LLMClient
+from services.llm_client import LLMClient, LLMResponse
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +91,10 @@ _WORD_PATTERN = re.compile(r"[a-z]+(?:'[a-z]+)?")
 
 
 # English words that are also everyday words elsewhere (Portuguese, Spanish, Italian,
-# German, Tagalog) or game terms used untranslated in every language.
-_HOMOGRAPHS = frozenset("a as no me come do time so may war yo man son once sin mas dos pan con fin par".split())
+# German, Polish, Romanian, Tagalog) or game terms used untranslated in every language.
+_HOMOGRAPHS = frozenset(
+    "a am are as come con do dos fin has her man mas may me my no on once pan par sin so son time to war was yo".split()
+)
 _AMBIGUOUS_WORDS = _HOMOGRAPHS | frozenset(
     """
     alliance rally rallies bear trap event events reward rewards hero heroes troops troop march marches
@@ -106,13 +108,13 @@ _AMBIGUOUS_WORDS = _HOMOGRAPHS | frozenset(
 # Chat noises every player reads without a translation, whatever their language.
 _UNIVERSAL_WORDS = frozenset(
     """
-    ok okay okey kk lol lmao lmfao rofl omg gg ggs wp gl hf afk xd xdd wow wtf
+    ok okay okey kk lol lmao lmfao rofl omg gg ggs ggwp gj wp gl hf afk xd xdd wow wtf mdr
     ок окей лол кек гг хд
     """.split()
 )
 _LAUGHTER = re.compile(
-    r"a?(?:ha){2,}h?|(?:he){2,}h?|(?:ja){2,}j?|(?:ah){2,}a?|k{3,}|w{3,}|x+d+"
-    r"|а?(?:ха){2,}х?|(?:ах){2,}а?|(?:хи){2,}|ㅋ{2,}|ㅎ{2,}"
+    r"a?(?:ha){2,}h?|(?:he){2,}h?|(?:hi){2,}|(?:ja){2,}j?|(?:je){2,}j?|(?:ah){2,}a?|(?:rs){2,}"
+    r"|k{3,}|w{3,}|z{3,}|x+d+|а?(?:ха){2,}х?|(?:ах){2,}а?|(?:хи){2,}|ㅋ{2,}|ㅎ{2,}|[ㅠㅜ]{2,}"
 )
 _ANY_WORD_PATTERN = re.compile(r"[^\W\d_]+")
 
@@ -191,13 +193,29 @@ def is_english_language(language: str | None) -> bool:
     return first_word == "english" or (first_word in {"american", "british"} and "english" in normalized)
 
 
+def _link_end(link: str) -> int:
+    """Where a bare link ends: ``)`` it did not open and the sentence's punctuation are text."""
+    end = len(link)
+    while end:
+        last = link[end - 1]
+        if last in ".,;:!?'\"*_~|" or (last == ")" and link.count(")", 0, end) > link.count("(", 0, end)):
+            end -= 1
+        elif last == "]" and link.count("]", 0, end) > link.count("[", 0, end):
+            end -= 1
+        else:
+            break
+    return end
+
+
 def protect_markup(text: str) -> tuple[str, list[str]]:
     """Replace Discord markup and links with numbered placeholders like ``[[1]]``."""
     originals: list[str] = []
 
     def replace(match: re.Match) -> str:
-        originals.append(match.group(0))
-        return f"[[{len(originals)}]]"
+        found = match.group(0)
+        end = _link_end(found) if found.startswith("http") else len(found)
+        originals.append(found[:end])
+        return f"[[{len(originals)}]]{found[end:]}"
 
     return _PROTECTED_PATTERN.sub(replace, text), originals
 
@@ -223,9 +241,16 @@ def restore_markup(text: str, originals: list[str]) -> str:
 
 
 def normalize_text(text: str) -> str:
-    """Tidy whitespace while keeping line breaks and indentation."""
+    """Tidy whitespace while keeping line breaks, indentation and the columns of code blocks."""
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n")
-    lines = [re.sub(r"(?<=\S)[ \t ]{2,}", " ", line).rstrip() for line in text.split("\n")]
+    lines: list[str] = []
+    in_code = False
+    for line in text.split("\n"):
+        fences = line.count("```")
+        if not in_code and not fences:
+            line = re.sub(r"(?<=\S)[ \t\u00a0]{2,}", " ", line)
+        in_code ^= bool(fences % 2)
+        lines.append(line.rstrip())
     joined = "\n".join(lines)
     joined = re.sub(r"\n{3,}", "\n\n", joined)
     return joined.strip()
@@ -330,7 +355,8 @@ def extract_json_object(response_text: str) -> dict[str, object] | None:
         stripped = re.sub(r"^```(?:json)?\s*", "", stripped)
         stripped = re.sub(r"\s*```$", "", stripped)
 
-    decoder = json.JSONDecoder()
+    # Not strict: a model may leave a line break inside a string as it is.
+    decoder = json.JSONDecoder(strict=False)
     for index, char in enumerate(stripped):
         if char != "{":
             continue
@@ -341,6 +367,35 @@ def extract_json_object(response_text: str) -> dict[str, object] | None:
         except json.JSONDecodeError:
             continue
     return None
+
+
+def _answers(raw: object) -> dict[str, str | None] | None:
+    """Translations by lower-cased target name; ``None`` when the field is unusable."""
+    if isinstance(raw, dict):
+        pairs = list(raw.items())
+    elif isinstance(raw, list):
+        pairs = [(item.get("language"), item.get("text")) for item in raw if isinstance(item, dict)]
+    else:
+        return None
+    answers: dict[str, str | None] = {}
+    for name, value in pairs:
+        if isinstance(name, str) and name.strip():
+            answers[name.strip().lower()] = value.strip() if isinstance(value, str) and value.strip() else None
+    return answers
+
+
+def usable_translation(response: LLMResponse) -> bool:
+    """Whether an answer to ``_SYSTEM_PROMPT`` can be read, or is worth asking for again.
+
+    For ``FallbackLLM``: the next provider is asked instead of failing on the first one's prose.
+    """
+    if response.finish_reason == "length" or response.text.strip().lower() == "null":
+        return True
+    payload = extract_json_object(response.text)
+    if payload is None:
+        return False
+    language = payload.get("language")
+    return isinstance(language, str) and bool(language.strip()) and _answers(payload.get("translations")) is not None
 
 
 @dataclass(frozen=True)
@@ -425,21 +480,6 @@ class TranslationService(ITranslationService):
             break
         raise TranslationUnavailableError("Translation model returned an unusable response")
 
-    @staticmethod
-    def _answers(raw: object) -> dict[str, str | None] | None:
-        """Translations by lower-cased target name; ``None`` when the field is unusable."""
-        if isinstance(raw, dict):
-            pairs = list(raw.items())
-        elif isinstance(raw, list):
-            pairs = [(item.get("language"), item.get("text")) for item in raw if isinstance(item, dict)]
-        else:
-            return None
-        answers: dict[str, str | None] = {}
-        for name, value in pairs:
-            if isinstance(name, str) and name.strip():
-                answers[name.strip().lower()] = value.strip() if isinstance(value, str) and value.strip() else None
-        return answers
-
     async def _translate(self, text: str, targets: list[str]) -> _Outcome | None:
         """Translate ``text`` into ``targets``, asking the model only for what is not cached."""
         cleaned = normalize_text(text)
@@ -464,7 +504,7 @@ class TranslationService(ITranslationService):
             if payload is None:
                 return None
             reported = payload.get("language")
-            answers = self._answers(payload.get("translations"))
+            answers = _answers(payload.get("translations"))
             if not isinstance(reported, str) or not reported.strip() or answers is None:
                 raise TranslationUnavailableError("Translation response was missing fields")
             language = reported.strip()

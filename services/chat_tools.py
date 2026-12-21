@@ -125,7 +125,7 @@ class ChatToolRegistry:
         tools: Iterable[ChatTool] = (),
         *,
         timeout_seconds: float = 15.0,
-        max_result_chars: int = 4000,
+        max_result_chars: int = 9000,
     ):
         self._tools: dict[str, ChatTool] = {}
         self._timeout_seconds = timeout_seconds
@@ -198,13 +198,36 @@ class ChatToolRegistry:
         return parsed
 
     def _encode(self, payload: dict) -> str:
+        """The result as JSON the model can read whole: long lists lose their last entries."""
         encoded = json.dumps(payload, ensure_ascii=False, default=_json_default)
         if len(encoded) <= self._max_result_chars:
             return encoded
+        shorter = json.loads(encoded)
+        shorter["truncated"] = True
+        while (longest := _longest_list(shorter)) is not None:
+            del longest[-max(1, len(longest) // 8):]
+            encoded = json.dumps(shorter, ensure_ascii=False)
+            if len(encoded) <= self._max_result_chars:
+                return encoded
         return json.dumps(
             {"ok": payload.get("ok", False), "truncated": True, "data_preview": encoded[: self._max_result_chars]},
             ensure_ascii=False,
         )
+
+
+def _longest_list(value: Any) -> list | None:
+    """The list that takes the most room in a decoded JSON value, of those with more than one entry."""
+    best: list | None = None
+    size = 0
+    waiting = [value]
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, list) and len(item) > 1:
+            length = len(json.dumps(item, ensure_ascii=False))
+            if length > size:
+                best, size = item, length
+        waiting.extend(item.values() if isinstance(item, dict) else item if isinstance(item, list) else ())
+    return best
 
 
 def _json_default(value: Any) -> Any:

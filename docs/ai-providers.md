@@ -37,17 +37,21 @@ and chat because every key of an organization draws from the same balance.
 | No credit, spend limit, organization on hold (HTTP 402, `billing_error`, spend-limit 429s, or the credit-balance message on a 400) | That request is answered by NVIDIA and Claude is paused for 1 hour |
 | Key or model rejected (401, 403, 404) | Same: NVIDIA answers, Claude is paused for 1 hour |
 | Rate limit (429) | NVIDIA answers; Claude is paused for the `retry-after` time (30 s if absent, at most 5 minutes) |
-| Timeout, connection error, 5xx, overloaded, empty answer | NVIDIA answers that request; after 3 failures in a row Claude is paused for 2 minutes |
+| Timeout, connection error, 5xx, overloaded, empty or (translation) unreadable answer | NVIDIA answers that request; after 3 failures in a row Claude is paused for 2 minutes |
 | Other rejected request (400, 422) | NVIDIA answers that request; after 3 in a row Claude is paused for 10 minutes |
 | Claude declines a message (`stop_reason: "refusal"`) | NVIDIA answers that one message; Claude's health is not affected |
 
 While Claude is paused it is not called at all, so a spent credit costs no latency.
 When a pause ends, the next real request goes to Claude: a success clears the state, a
 failure pauses it again. With no credit this is one quickly rejected request per hour.
-A successful request resets the failure count.
+A successful request resets the failure count, unless it began before the last failure: a
+slow answer must not end a pause that started meanwhile. An unreadable translation goes to
+NVIDIA without counting as a failure, and so does a mention that found every Claude slot
+taken for 30 seconds.
 
-The Anthropic client retries once by itself (`max_retries=1`) and uses
-`LLM_TIMEOUT_SECONDS`. A Claude chat reply, lookups included, has 45 seconds; after
+The Anthropic client makes no retries of its own (`max_retries=0`): the SDK sleeps for as
+long as a rate limit asks, up to a minute, while NVIDIA can answer at once. A translation
+has `LLM_TIMEOUT_SECONDS` in all on Claude. A Claude chat reply, lookups included, has 45 seconds; after
 that the NVIDIA path (its limits are in [contextual-chat.md](contextual-chat.md)) takes
 over.
 
@@ -131,7 +135,9 @@ from the conversation: image attachments, GIFs, and PNG, APNG or GIF stickers.
 - **Safety:** only `https` addresses on `discordapp.com` and `discordapp.net` are
   downloaded, and redirects are not followed: the bot runs on a home network and must not
   fetch an address a chat member chose. For link embeds Discord's proxy address is used.
-  Files over 12 MB or 50 megapixels are skipped. The last 48 prepared pictures are kept in
+  Files over 12 MB are skipped, and pictures over 16 megapixels, or 50 for an ordinary
+  (not progressive) JPEG, which is decoded at a fraction of its size. A phone's photo is
+  turned the way it was taken. The last 48 prepared pictures are kept in
   memory, because the same picture stays in the history of the next replies.
 - **Privacy:** a picture is sent to the AI provider only as part of answering a mention
   in a server that has AI replies switched on; nothing is stored by the bot.
@@ -171,9 +177,11 @@ Decisions:
   most three cards.
 - **Errors post nothing.** An unknown player, a member who is not a manager or a time
   in the past comes back to the model as an error it explains.
-- If Discord refuses a card (for example no Attach Files permission), the text is
-  still sent. A card next to the "I couldn't generate a reply" fallback is sent
+- Where the bot may not attach files, a card goes out without its picture. If Discord
+  refuses a card all the same, the text is still sent. A card next to the "I couldn't generate a reply" fallback is sent
   without that sentence.
+- A tool result longer than 9,000 characters loses the last entries of its longest lists
+  and is marked `truncated`; it is never cut in the middle.
 - `show_player_profile` may take 30 seconds and `show_event_calendar` 25 (other tools
   15): they draw a picture.
 

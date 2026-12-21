@@ -62,6 +62,7 @@ def _claiming_size(raw: bytes, width: int, height: int) -> bytes:
     return raw[:8] + struct.pack(">I", 13) + chunk + struct.pack(">I", zlib.crc32(chunk)) + raw[33:]
 
 
+@pytest.mark.filterwarnings("ignore::PIL.Image.DecompressionBombWarning")
 def test_a_small_file_claiming_a_huge_picture_is_not_decoded():
     bomb = _claiming_size(picture_bytes(size=(8, 8), mode="RGBA"), 7000, 7000)
     assert len(bomb) < 1000

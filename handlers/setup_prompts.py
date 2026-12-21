@@ -26,6 +26,21 @@ def bot_can_post(channel) -> bool:
     return bool(permissions.view_channel and bot_send_permission(channel, permissions) and permissions.embed_links)
 
 
+def bot_can_reply(channel) -> bool:
+    """Whether the bot can answer a message of ``channel`` (True when it cannot be checked).
+
+    A reply points at the message, for which Discord asks for Read Message History as well.
+    """
+    me = getattr(getattr(channel, "guild", None), "me", None)
+    if me is None or not hasattr(channel, "permissions_for"):
+        return True
+    try:
+        permissions = channel.permissions_for(me)
+        return bool(bot_send_permission(channel, permissions) and permissions.read_message_history)
+    except Exception:
+        return True
+
+
 def bot_can_attach(channel) -> bool:
     """Whether the bot may upload files in ``channel`` (True when it cannot be checked)."""
     guild = getattr(channel, "guild", None)

@@ -26,7 +26,6 @@ from collections.abc import Callable, Sequence
 
 from openai import (
     APIConnectionError,
-    APIStatusError,
     APITimeoutError,
     AsyncOpenAI,
     BadRequestError,
@@ -46,7 +45,7 @@ from services.chat_prompts import (
 )
 from services.chat_reactions import normalize_reaction
 from services.chat_tools import ChatToolRegistry, ToolContext
-from services.llm_client import NVIDIA, LLMRefusalError, LLMUsage, LLMUsageTracker, ProviderHealth
+from services.llm_client import NVIDIA, LLMBusyError, LLMRefusalError, LLMUsage, LLMUsageTracker, ProviderHealth
 from services.text_utils import truncate_cleanly
 from config.logging_config import describe_error
 
@@ -499,11 +498,16 @@ class ChatbotService(IChatbotService):
                     ],
                 }
             )
-            for index, call in enumerate(tool_calls):
-                if index < self._max_tool_calls_per_round:
-                    result = await self._tools.execute(call.function.name, call.function.arguments, tool_context)
-                else:
-                    result = json.dumps({"ok": False, "error": "Too many tool calls in one step."})
+            allowed = tool_calls[: self._max_tool_calls_per_round]
+            results = await asyncio.gather(
+                *(
+                    self._tools.execute(call.function.name, call.function.arguments, tool_context)
+                    for call in allowed
+                )
+            )
+            refused = json.dumps({"ok": False, "error": "Too many tool calls in one step."})
+            results += [refused] * (len(tool_calls) - len(allowed))
+            for call, result in zip(tool_calls, results):
                 conversation.append({"role": "tool", "tool_call_id": call.id, "content": result})
             logger.info(
                 "Chat tool round %s: %s",
@@ -742,13 +746,17 @@ class ChatbotService(IChatbotService):
             return status
         response = getattr(exc, "response", None)
         status = getattr(response, "status_code", None)
-        return status if isinstance(status, int) else None
+        if isinstance(status, int):
+            return status
+        # An error inside a stream that began with 200: the status is in its body.
+        code = str(getattr(exc, "code", None) or "")
+        return int(code) if re.fullmatch(r"[45]\d\d", code) else None
 
     @classmethod
     def _is_transient_provider_error(cls, exc: BaseException) -> bool:
         if isinstance(exc, (APITimeoutError, APIConnectionError, TimeoutError, ConnectionError)):
             return True
-        status = cls._provider_status(exc) if isinstance(exc, APIStatusError) or hasattr(exc, "status_code") else None
+        status = cls._provider_status(exc)
         if status == 429 or (status is not None and 500 <= status <= 599):
             return True
         return any(marker in str(exc).lower() for marker in cls._TRANSIENT_MARKERS)
@@ -849,10 +857,16 @@ class FallbackChatbotService(IChatbotService):
             "named": named,
         }
         if self._health.available():
+            started = self._health.started()
             try:
                 reply = await self._primary.generate_contextual_reply(message, conversation_context, **options)
             except asyncio.CancelledError:
                 raise
+            except LLMBusyError as exc:
+                if not force_reply:
+                    logger.debug("Random reply skipped: %s", exc)
+                    return None
+                logger.info("%s, using the fallback model", exc)
             except LLMRefusalError as exc:
                 logger.warning("Primary chat model declined a message, using the fallback model: %s", exc)
             except Exception as exc:
@@ -861,6 +875,6 @@ class FallbackChatbotService(IChatbotService):
                     "Primary chat model failed (%s), using the fallback model: %s", type(exc).__name__, exc
                 )
             else:
-                self._health.record_success()
+                self._health.record_success(started)
                 return reply
         return await self._secondary.generate_contextual_reply(message, conversation_context, **options)
