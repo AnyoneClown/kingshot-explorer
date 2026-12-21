@@ -397,7 +397,7 @@ class KingshotDataService:
             tag = self._alliance_tag(alliance.get("abbr"))
             if tag is not None:
                 return self._ranked_alliance(candidate, tag, alliance.get("name"), member_count)
-        if strict and failed:
+        if strict and failed and not fallback_name:
             raise DataUnavailable("no member's profile could be read")
         return self._ranked_alliance(candidate, None, fallback_name, member_count)
 

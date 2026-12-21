@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 UNAVAILABLE = "unavailable"
 FETCH_SECONDS = 50  # the job itself may take 60
+LEDGER_SECONDS = 30  # of them, for the details of a KvK
 
 
 def _bear_traps(value: Any) -> list[BearTrap] | None:
@@ -128,7 +129,9 @@ class GameSiteJobs:
             if not result.get("success"):
                 return UNAVAILABLE
             summary = result["data"]
-            records = await self._kvk_details.seasons(request["kingdom"]) if self._kvk_details is not None else []
+            records = []
+            if self._kvk_details is not None:
+                records = await self._kvk_details.seasons(request["kingdom"], wait=LEDGER_SECONDS)
             add_prep_points(summary.get("history") or [], records)
             if records:
                 fill_result(records[0], summary.get("history") or [])

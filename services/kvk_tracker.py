@@ -70,8 +70,9 @@ LEDGER_CACHE_SECONDS = 10 * 60
 # After a failed request the ledger is left alone this long, then asked again.
 LEDGER_FAILED_SECONDS = 60
 LEDGER_CACHE_SIZE = 256
-# ``/kvk`` and the site do not wait longer for these details: they are an extra, and an
-# answer that comes later is kept for the next time.
+# ``/kvk`` does not wait longer for these details: they are an extra, and an answer that
+# comes later is kept for the next time. The site's copy is kept for half an hour, so its
+# job waits longer (``handlers/game_site_jobs.py``).
 LEDGER_WAIT_SECONDS = 5.0
 # A kingdom whose newest kept KvK ended longer ago may have played another one since,
 # while no server followed it.
@@ -669,8 +670,9 @@ class KvkDetails:
         self._ledger: dict[int, tuple[datetime, list[KvkRecord]]] = {}
         self._reading: dict[int, asyncio.Task[list[KvkRecord]]] = {}
 
-    async def seasons(self, kingdom: int) -> list[KvkRecord]:
-        """The kingdom's seasons, the newest first; never raises."""
+    async def seasons(self, kingdom: int, *, wait: float | None = None) -> list[KvkRecord]:
+        """The kingdom's seasons, the newest first; never raises. ``wait``: how many seconds
+        to wait for the API's ledger (``LEDGER_WAIT_SECONDS``)."""
         kept: list[KvkRecord] = []
         try:
             if self.store is not None:
@@ -678,7 +680,7 @@ class KvkDetails:
                 if kept and not self._is_old(kept[0]):
                     return kept
             known = {record.season for record in kept}
-            ledger = await self._from_ledger(kingdom)
+            ledger = await self._from_ledger(kingdom, LEDGER_WAIT_SECONDS if wait is None else wait)
             newer = [record for record in ledger if record.season not in known]
             return sorted([*kept, *newer], key=lambda record: record.season, reverse=True)
         except Exception:
@@ -688,7 +690,7 @@ class KvkDetails:
     def _is_old(self, newest: KvkRecord) -> bool:
         return newest.ends_at is None or self._clock() - newest.ends_at > KEPT_IS_OLD
 
-    async def _from_ledger(self, kingdom: int) -> list[KvkRecord]:
+    async def _from_ledger(self, kingdom: int, wait: float) -> list[KvkRecord]:
         if self._data is None:
             return []
         cached = self._ledger.get(kingdom)
@@ -698,7 +700,7 @@ class KvkDetails:
         if reading is None:
             reading = self._reading[kingdom] = asyncio.create_task(self._read_ledger(kingdom))
             reading.add_done_callback(lambda _: self._reading.pop(kingdom, None))
-        done, _ = await asyncio.wait([reading], timeout=LEDGER_WAIT_SECONDS)
+        done, _ = await asyncio.wait([reading], timeout=wait)
         if not done:
             logger.info("The KvK ledger of kingdom %s is slow: shown without it", kingdom)
             return []

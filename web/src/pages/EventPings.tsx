@@ -135,15 +135,16 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
   const { data, error, loading, reload } = useApi<CalendarPings>(`${scope.api}/calendar-pings`);
 
   // The calendar copy is being fetched: the events fill in when it is there.
-  const tries = useRef(0);
+  const [tries, setTries] = useState(0);
   useEffect(() => {
-    if (!data?.refreshing || tries.current >= 20) return;
+    // `loading` and `tries` too: an answer that failed leaves `data` as it was.
+    if (!data?.refreshing || loading || tries >= 20) return;
     const timer = window.setTimeout(() => {
-      tries.current += 1;
+      setTries((count) => count + 1);
       reload();
     }, 3000);
     return () => window.clearTimeout(timer);
-  }, [data, reload]);
+  }, [data, loading, tries, reload]);
 
   // The form, and what it is compared with to tell whether it holds unsaved changes.
   const [form, setForm] = useState<Form | null>(null);

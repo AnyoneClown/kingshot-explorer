@@ -425,9 +425,10 @@ async def test_a_failed_ledger_is_forgotten_soon_and_a_slow_one_is_not_waited_fo
             return {"success": True, "data": answers.answers["matchups"]}
 
     slow = KvkDetails(make_db(), SlowApi(), clock=clock)
+    patient = asyncio.create_task(slow.seasons(KINGDOM, wait=5))  # The site's job.
     assert await asyncio.gather(slow.seasons(KINGDOM), slow.seasons(KINGDOM)) == [[], []]
     go.set()
-    await asyncio.sleep(0.01)
+    assert [record.season for record in await patient] == [SEASON]
     # One request for all who asked, and its late answer serves the next.
     assert [record.season for record in await slow.seasons(KINGDOM)] == [SEASON] and len(calls) == 1
 

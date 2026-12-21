@@ -5,7 +5,7 @@ import asyncio
 import httpx
 import pytest
 
-from services.kingshot_data_service import KingshotDataService
+from services.kingshot_data_service import DataUnavailable, KingshotDataService
 
 
 @pytest.mark.asyncio
@@ -640,11 +640,15 @@ async def test_get_alliance_identity_reads_the_tag_from_the_leader_profile():
             return httpx.Response(200, json={"members": [{"uid": 7, "rank": 1}, {"uid": 9, "rank": 5}]})
         if path == "/v1/alliances/83900999":
             return httpx.Response(200, json={"members": []})
+        if path == "/v1/alliances/83900005":
+            return httpx.Response(200, json={"name": "Aquarium", "members": [{"uid": 11, "rank": 5}]})
+        if path == "/v1/alliances/83900006":
+            return httpx.Response(200, json={"members": [{"uid": 11, "rank": 5}]})
         if path == "/v1/players/9":
             return httpx.Response(
                 200, json={"uid": 9, "alliance": {"aid": 83900004, "abbr": "KOR", "name": " Serendipity "}}
             )
-        return httpx.Response(404, json={})
+        return httpx.Response(503 if path == "/v1/players/11" else 404, json={})
 
     service = KingshotDataService(api_key="key", base_url="https://ks.example")
     service._client = httpx.AsyncClient(
@@ -657,13 +661,19 @@ async def test_get_alliance_identity_reads_the_tag_from_the_leader_profile():
         found = await service.get_alliance_identity("83900004", 830)
         missing = await service.get_alliance_identity(83900999, 830)
         invalid = await service.get_alliance_identity("abc", 830)
+        seen = [request.url.path for request in requests]
+        # Its members' profiles do not answer: the name it gave itself is enough, no name is not.
+        named = await service.get_alliance_identity(83900005, 830)
+        with pytest.raises(DataUnavailable):
+            await service.get_alliance_identity(83900006, 830)
     finally:
         await service.close()
 
+    assert named["name"] == "Aquarium" and named["abbr"] is None
     assert found == {"aid": 83900004, "abbr": "KOR", "name": "Serendipity", "member_count": 2}
     assert missing is None and invalid is None
     # The leader is asked first, so one profile is enough.
-    assert [request.url.path for request in requests] == [
+    assert seen == [
         "/v1/alliances/83900004",
         "/v1/players/9",
         "/v1/alliances/83900999",

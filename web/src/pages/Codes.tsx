@@ -410,7 +410,7 @@ function Rerun({ code, onChanged }: { code: string; onChanged: () => void }) {
                 "Запускає код ще раз для ввімкнених акаунтів цього сервера, які його ще не мають, і публікує підсумок у каналі подарункових кодів сервера. Можна раз на годину для одного коду.",
               )}
         </p>
-        {error && !data ? (
+        {error ? (
           <span className="form-error">
             {error}{" "}
             <button type="button" className="link-button" onClick={reload}>

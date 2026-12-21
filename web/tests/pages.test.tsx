@@ -171,3 +171,47 @@ test("a page that fails leaves the menu and offers a reload", async () => {
     console.error = quiet;
   }
 });
+
+test("one failed answer while the calendar loads does not stop the page from asking", async () => {
+  let asks = 0;
+  site("/s/1/reminders", (path) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/calendar-pings")) {
+      asks += 1;
+      if (asks === 1) return pings({ choices: [], events: [], refreshing: true });
+      return asks === 2 ? refuse(503) : pings({});
+    }
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+  });
+  await screen.findByText(/Loading the calendar/);
+  expect(await screen.findAllByText("Event A", {}, { timeout: 10_000 })).not.toHaveLength(0);
+  expect(asks).toBe(3);
+}, 15_000);
+
+test("a code's state that could not be read again can be asked for again", async () => {
+  let asks = 0;
+  const state = { code: "ABC", status: "completed", canRerun: false, lastRerunAt: null, nextRerunAt: null, expired: false };
+  site("/s/1/codes/ABC", (path) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/rerun")) {
+      asks += 1;
+      // The hour is nearly over: the page asks again by itself, and that fails.
+      if (asks === 1) return { ...state, nextRerunAt: new Date(Date.now() + 100).toISOString() };
+      return asks === 2 ? refuse(503) : { ...state, canRerun: true };
+    }
+    if (path.endsWith("/codes")) return [];
+    if (path.endsWith("/codes/ABC")) {
+      return {
+        code: { code: "ABC", discoveredAt: "2026-12-01T00:00:00Z", expiresAt: null, status: "completed", completedAt: null, ok: 1, already: 0, failed: 0, players: 1, attempts: 1 },
+        errors: [], announcements: [], rejectedReason: null,
+      };
+    }
+  });
+  const again = await screen.findByRole("button", { name: "Run again" }) as HTMLButtonElement;
+  expect(again.disabled).toBe(true);
+  await waitFor(() => expect(asks).toBe(2), { timeout: 5_000 });
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(again.disabled).toBe(false));
+}, 15_000);
