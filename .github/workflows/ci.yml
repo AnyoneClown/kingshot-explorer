@@ -14,15 +14,15 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
@@ -47,15 +47,15 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
@@ -68,6 +68,68 @@ jobs:
       - name: Run card tests in the classic theme
         run: BOT_THEME=classic uv run pytest -q tests/test_card_theme.py tests/test_*_card_renderer.py
 
+  # The other tests use SQLite built from the models: only this one runs the migrations.
+  database:
+    name: Migrations on CockroachDB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --group dev
+
+      - name: Start CockroachDB
+        # The version the cloud cluster runs (SELECT version()).
+        run: |
+          docker run -d --name cockroach -p 127.0.0.1:26257:26257 cockroachdb/cockroach:v26.2.11 \
+            start-single-node --insecure --store=type=mem,size=1GiB
+          for _ in $(seq 60); do
+            if docker exec cockroach cockroach sql --insecure -e "SELECT 1" >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          docker logs cockroach
+          exit 1
+
+      - name: Migrate an empty database and use it
+        env:
+          TEST_COCKROACHDB_URL: cockroachdb+asyncpg://root@127.0.0.1:26257/defaultdb
+        run: uv run pytest -q tests/test_cockroachdb.py
+
+  # Fails when a locked package has a published vulnerability.
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Python packages
+        run: |
+          uv export --frozen --no-dev --format requirements-txt --output-file requirements.txt >/dev/null
+          uvx pip-audit --requirement requirements.txt --require-hashes --disable-pip
+
+      - name: Web packages
+        working-directory: web
+        run: npm audit --audit-level=high
+
   web:
     name: Web site
     runs-on: ubuntu-latest
@@ -77,10 +139,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
@@ -98,7 +160,7 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Build image
         run: docker build --tag ds-translator:ci .
