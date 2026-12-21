@@ -225,7 +225,7 @@ class DiscordAuth:
         waiting = self._read(cookie, "signin")
         if waiting is None:
             raise SignInFailed("expired")
-        if not state or not hmac.compare_digest(str(waiting.get("state", "")), state):
+        if not state or not hmac.compare_digest(str(waiting.get("state", "")).encode(), state.encode()):
             raise SignInFailed("mismatch")
         if not code:
             raise SignInFailed("declined")

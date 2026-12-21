@@ -605,6 +605,22 @@ async def test_a_reminder_that_is_gone_or_belongs_elsewhere_cannot_be_edited(wor
     unknown = await world.ask(SAVE_REMINDER, ADMIN, reminder(reminderId=424242, when=None))
 
     assert [refusal(job) for job in (foreign, stopped, unknown)] == [(FAILED, "reminder_gone")] * 3
+
+    with Session(world.db.engine) as session:
+        session.add(
+            ScheduledReminder(
+                channel_id=GIFTS, guild_id=GUILD, reminder_time=when.replace(tzinfo=None), message="Bear Trap 1",
+                role_names_json='["everyone"]', calendar_events="[]", is_active=True,
+            )
+        )
+        session.commit()
+    ping = world.reminders()[-1]
+    followed = await world.ask(SAVE_REMINDER, ADMIN, reminder(reminderId=ping.id, when=None, message="Mine now"))
+    assert refusal(followed) == (FAILED, "calendar_ping")
+    assert world.reminders()[-1].message == "Bear Trap 1"
+    with Session(world.db.engine) as session:
+        session.delete(session.get(ScheduledReminder, ping.id))
+        session.commit()
     assert [row.message for row in world.reminders()] == ["Theirs", "Cancelled"]
 
 

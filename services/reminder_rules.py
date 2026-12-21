@@ -61,10 +61,14 @@ def parse_event_time(date: str, time: str, time_zone: str) -> datetime:
             "for example Europe/Kyiv or America/New_York.",
         ) from None
     candidates = set()
-    for fold in (0, 1):
-        candidate = local.replace(tzinfo=zone, fold=fold).astimezone(UTC)
-        if candidate.astimezone(zone).replace(tzinfo=None) == local:
-            candidates.add(candidate)
+    try:
+        for fold in (0, 1):
+            candidate = local.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+            if candidate.astimezone(zone).replace(tzinfo=None) == local:
+                candidates.add(candidate)
+    except OverflowError:
+        # The first or last day a date can have: in UTC it is out of range.
+        raise ReminderProblem("invalid_time", "Use YYYY-MM-DD for the date and HH:MM for the time.") from None
     if not candidates:
         raise ReminderProblem(
             "time_does_not_exist",

@@ -25,6 +25,7 @@ import pytest
 from sqlalchemy import create_engine, delete, inspect, select, text
 from sqlalchemy.engine import make_url
 
+from api import queries
 from db.models import Base, ScheduledReminder
 from db.session import DatabaseManager
 from services.calendar_ping_service import CalendarPingService
@@ -39,6 +40,33 @@ pytestmark = [
     pytest.mark.skipif(not SERVER, reason="TEST_COCKROACHDB_URL is not set"),
     pytest.mark.filterwarnings("ignore:Did not recognize type 'vector'"),
 ]
+
+
+def test_many_pages_that_read_before_their_parallel_reads_do_not_wait_for_each_other(database):
+    """Each held a connection of the read pool while it waited for two more: from as many
+    pages as the pool has connections on, all of them (and every other page) stood still
+    until the pool's 30 s timeout."""
+    async def check():
+        db = DatabaseManager(database, read_pool_size=1)  # and 5 more under load
+        db.parallel_reads = True
+
+        async def page():
+            async def read(session):
+                return (await session.execute(text("SELECT 1"))).scalar_one()
+
+            async with db.read_session() as session:
+                session.info[queries.PARALLEL] = db
+                first = await read(session)
+                # A read made of reads, as on the pages of one server.
+                return first, await queries.together(session, read, lambda own: queries.together(own, read, read))
+
+        try:
+            async with asyncio.timeout(15):
+                assert await asyncio.gather(*(page() for _ in range(30))) == [(1, [1, [1, 1]])] * 30
+        finally:
+            await db.close()
+
+    asyncio.run(check())
 
 
 def _alembic(url: str, *arguments: str) -> None:

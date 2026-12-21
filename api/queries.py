@@ -170,6 +170,10 @@ async def together(session, *reads):
     db = getattr(session, "info", {}).get(PARALLEL)
     if db is None or len(reads) < 2:
         return [await read(session) for read in reads]
+    # Give back the connection an earlier read of ``session`` left it with. Holding one while
+    # waiting for more, a dozen such pages at once took every connection of the pool and
+    # waited for each other until the pool's timeout.
+    await session.commit()
 
     async def run(read):
         async with db.read_session() as own:

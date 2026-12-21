@@ -24,6 +24,7 @@ from api.access import View
 from api.auth import SiteUser
 from api.schemas import BulkResult, ReminderRow
 from db.models import RegisteredPlayer
+from db.session import read_with_retry
 from repositories.discord_repositories import UserRepository
 from services.event_scheduler_service import EventSchedulerService
 from services.player_registry_service import MoveOutcome, PlayerRegistryService
@@ -175,14 +176,10 @@ async def want_player_photo(db, player_id: str) -> bool | None:
     """
     now = datetime.now(UTC)
     # Usually the photo is queued or fresh already: one read answers, with no transaction.
-    async with db.read_session() as session:
-        found = (
-            await session.execute(
-                select(RegisteredPlayer.avatar_wanted_at, RegisteredPlayer.avatar_checked_at).where(
-                    RegisteredPlayer.player_id == player_id
-                )
-            )
-        ).first()
+    queued = select(RegisteredPlayer.avatar_wanted_at, RegisteredPlayer.avatar_checked_at).where(
+        RegisteredPlayer.player_id == player_id
+    )
+    found = (await read_with_retry(db, lambda session: session.execute(queued))).first()
     if found is None:
         return None
     if found.avatar_wanted_at is not None:
@@ -215,12 +212,10 @@ async def want_player_photo(db, player_id: str) -> bool | None:
 
 async def cancel_reminder(db, owner: SiteUser, reminder_id: int) -> ReminderRow | None:
     """Stop a reminder for good, as "Cancel" in the bot's /reminders does. None: no such reminder."""
-    async with db.read_session() as session:
-        reminder = await queries.get_reminder(session, reminder_id)
+    reminder = await read_with_retry(db, lambda session: queries.get_reminder(session, reminder_id))
     if reminder is None:
         return None
     if reminder.is_active:
         await EventSchedulerService(db_manager=db).cancel_event(int(reminder.channel_id), reminder_id)
         logger.info("Site: owner %s (%s) cancelled reminder %s", owner.id, owner.name, reminder_id)
-    async with db.read_session() as session:
-        return await queries.get_reminder(session, reminder_id)
+    return await read_with_retry(db, lambda session: queries.get_reminder(session, reminder_id))

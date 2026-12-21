@@ -66,6 +66,9 @@ def test_timezone_conversion_rejects_dst_gaps_overlaps_and_bad_zones():
         ("2026-11-01", "01:30", "America/New_York", "occurs twice"),
         ("2099-01-01", "12:00", "No/Such_Zone", "timezone"),
         ("not a date", "12:00", "UTC", "YYYY-MM-DD"),
+        # Out of the range of dates once it is in UTC.
+        ("0001-01-01", "00:00", "Europe/Kyiv", "YYYY-MM-DD"),
+        ("9999-12-31", "23:59", "America/New_York", "YYYY-MM-DD"),
     ]:
         with pytest.raises(ValueError, match=reason):
             parse_event_time(date, time, zone)

@@ -910,7 +910,11 @@ Python, decides how fast a page answers. What keeps it short:
   own (`queries.together`; the API sets `DatabaseManager.parallel_reads` and a read pool of
   `READ_POOL_SIZE` = 12, enough for the largest page: a read past the pool opens a new
   connection and waits that second). The owner's overview went from about 560 ms to one round trip of
-  its slowest read; a server's detail page from about 520 ms likewise. In tests (one SQLite
+  its slowest read; a server's detail page from about 520 ms likewise. A page that reads
+  something first gives that connection back before it asks for more
+  (`queries.together` commits): holding it, 17 log pages filtered by a code at once
+  waited for each other for 30 s and stopped every other page. The owner's overview is
+  also kept for 30 s (`OVERVIEW_SECONDS`), until somebody changes something. In tests (one SQLite
   session, no `parallel_reads`) the same reads run one after another.
 - **Counting only what is shown.** The overviews show six codes and six people, a code's
   page one code, a person's page one person: their redemption, account and translation
@@ -1088,6 +1092,8 @@ database did not answer the check).
   A reminder, channel or role of another server is not found or not accepted, for an
   owner's request through a server's address as well. `tests/test_api_manager.py` holds
   these rules.
+- A request body may be at most 64 KB (`MAX_BODY_BYTES` in `api/app.py`), counted as it
+  arrives, so nobody can fill the container's memory, signed in or not.
 - Request bodies are validated (`api/schemas.py`): at most 500 Governor IDs in a change,
   each 1–32 characters; a reminder message of at most 4,000 characters (the rule itself,
   1,900, is the bot's); anything else is a 422.
@@ -1108,7 +1114,8 @@ database did not answer the check).
   database URL and the site's settings, never the bot's token or API keys), runs with a
   read-only file system, no Linux capabilities and `no-new-privileges`.
 - Reads go through `DatabaseManager.read_session`: a separate pool in autocommit, so a
-  read is one round trip to the database, tried once more if its connection was dead.
+  read is one round trip to the database, tried once more if its connection was dead
+  (`read_with_retry` in `db/session.py`, for every read of the API).
 
 ### The home dashboard
 
@@ -1342,6 +1349,7 @@ present and may be null.
 | 405 | An unknown address with a method other than GET | `{"error": "Method not allowed"}` |
 | 409 | `POST /api/players/move`: the server has no room | `{"error": "...", "room": <number>}` |
 | 409 | A manager's change that cannot be made now: a reminder that is no longer active, a code re-run inside the hour, an edit of an event ping | `{"error": "...", "code": "reminder_gone" \| "too_soon" \| "calendar_ping"}` (`too_soon` with `nextRerunAt`) |
+| 413 | A body over 64 KB (`MAX_BODY_BYTES`); it is refused before it is read | `{"error": "Content Too Large"}` or the same text as plain text |
 | 422 | A body or parameter of the wrong shape | `{"error": "The request is not valid."}` |
 | 422 | A settings, reminder or event-ping form with a wrong value; a wrong kingdom or ranking on a game page | `{"error": "...", "code": "<code>"}`, for settings also `problems` (see the managers' part) |
 | 429 | Too many requests (60 at once, then 2 a second) | `{"error": "Too many requests. Wait a few seconds."}`, header `Retry-After: <seconds>` |
@@ -1350,7 +1358,7 @@ present and may be null.
 | 503 | An address that queues a job, while the job queue (Redis) cannot be reached | `{"error": "...", "code": "queue_unavailable"}` ("Jobs: the limits and every error code") |
 
 - **Lists** take `limit` (1–200, default 50) and `offset` (0–10,000); values outside are
-  clamped, not refused.
+  clamped, not refused. The page's pager stops there and says to narrow the list.
 - **Who may call** is written per group below. "Server people" means a member or manager
   of the server in the address, or an owner. To everyone else a server address answers
   404, whatever comes after the server id. A manager's address answers a member of the
@@ -2041,6 +2049,7 @@ RerunResult {
   status: "queued"        // the code is running again; watch the redemption log and the Discord summary
         | "not_needed"    // every enabled account of the server has the code (or it has no accounts)
         | "too_soon"      // a manager of this server ran it within the hour: see nextRerunAt
+        | "expired"       // the code's time is over: nobody can redeem it any more
         | "running" | "busy"   // the code is being redeemed already
         | "unavailable",  // the bot is shutting down, or could not reopen the code
   missing: number, total: number,    // enabled accounts of the server without the code, and all of them (an owner: of every server)
@@ -2107,6 +2116,7 @@ Per kind, in addition:
 | `settings.update` | `invalid` | The payload is not a settings form (not reachable from the site's address). Wrong values are not failures: the job is `done` with `saved: false` and `problems` |
 | `reminders.save` | `channel_gone` | The channel is not in the server any more |
 | | `reminder_gone` | (edit) the reminder is no longer active, or was cancelled meanwhile |
+| | `calendar_ping` | (edit) the reminder is an event ping: it is changed under Event pings (the API answers a 409 first) |
 | | `cannot_post` | The author cannot write in that channel |
 | | `bot_cannot_post` | The bot cannot write in that channel |
 | | `invalid_time`, `time_does_not_exist`, `time_is_ambiguous`, `time_in_past`, `invalid_time_zone`, `invalid_message`, `invalid_repeat` | The form's own checks, made again by the bot (the API answers them with a 422 first) |

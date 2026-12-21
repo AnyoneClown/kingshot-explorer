@@ -76,6 +76,22 @@ def is_retryable_db_error(error: BaseException) -> bool:
     return "restart transaction" in message or "40001" in message
 
 
+async def read_with_retry(db, load: Callable[[AsyncSession], Awaitable[T]]) -> T:
+    """``load(session)`` in a read session of ``db``, once more when its connection is dead.
+
+    The pool tests no connection on checkout. When one turns out to be dead (a restart of the
+    database, a network blip) it drops all of them, so the second try gets a new one.
+    """
+    try:
+        async with db.read_session() as session:
+            return await load(session)
+    except DBAPIError as error:
+        if not error.connection_invalidated:
+            raise
+    async with db.read_session() as session:
+        return await load(session)
+
+
 class DatabaseManager:
     """Manages database connections and sessions."""
 

@@ -192,6 +192,9 @@ export function Empty({ title, children, actions }: { title: string; children?: 
   );
 }
 
+/** The deepest offset the API serves (`MAX_OFFSET` in api/app.py): past it every page is the same one. */
+const DEEPEST_OFFSET = 10_000;
+
 export function Pager({
   total,
   offset,
@@ -206,16 +209,18 @@ export function Pager({
   if (total <= limit && offset === 0) return null;
   const from = total === 0 ? 0 : offset + 1;
   const to = Math.min(offset + limit, total);
+  const deepest = offset + limit > DEEPEST_OFFSET;
   return (
     <div className="pager">
       <span className="count">
         {num(from)}–{num(to)} {t("of", "з")} {num(total)}
+        {deepest && to < total && t(". Older ones: narrow the list with a filter.", ". Давніші — звузьте список фільтром.")}
       </span>
       <div className="pager-buttons">
         <Button disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>
           {t("Previous", "Попередні")}
         </Button>
-        <Button disabled={to >= total} onClick={() => onChange(offset + limit)}>
+        <Button disabled={to >= total || deepest} onClick={() => onChange(offset + limit)}>
           {t("Next", "Наступні")}
         </Button>
       </div>

@@ -408,6 +408,9 @@ class SiteJobs:
         reminder_id = payload.get("reminderId")
         channel = self._reminder_channel(guild, payload.get("channelId"))
         event = await self._active_reminder(guild, channel, reminder_id) if reminder_id is not None else None
+        if event is not None and event.from_calendar:
+            # Its text and time are written again from the calendar: an edit would not last.
+            raise JobFailed("calendar_ping", "This ping follows the calendar: change it under Event pings.")
 
         time_zone = await self._time_zone(job.guild_id)
         date, clock = split_when(payload.get("when"))

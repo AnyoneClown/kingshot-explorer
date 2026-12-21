@@ -23,7 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from redis.exceptions import RedisError
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from api import actions, images, queries
@@ -79,7 +79,7 @@ from api.schemas import (
     user_avatar,
 )
 from config.logging_config import setup_logging
-from db.session import DatabaseManager
+from db.session import DatabaseManager, read_with_retry
 from services.leases import connect as connect_redis
 from services import game_snapshots
 from services.calendar_ping_service import (
@@ -160,6 +160,11 @@ PICTURE_PATH = re.compile(r"^/api/(players/[^/]+/photo|users/[^/]+/avatar|server
 GAME_FACTS_SECONDS = 30.0
 # How long the home dashboard's numbers are kept: it asks every few minutes from every open tab.
 DASHBOARD_SECONDS = 300.0
+# The owners' overview, the same for every owner (api/cache.py), and how long it is kept.
+OVERVIEW = ("overview",)
+OVERVIEW_SECONDS = 30.0
+# The largest request a page of the site sends is a list of player IDs, a few kilobytes.
+MAX_BODY_BYTES = 64 * 1024
 # The longest a fresh copy of game data is kept in memory; never past the moment it goes stale.
 SNAPSHOT_SECONDS = 60.0
 # Connections of the site's read pool kept open: a page's reads run at once (api/queries.py),
@@ -307,17 +312,13 @@ async def _read(request: Request, load):
     when the connection they got turns out to be dead.
     """
     db = request.app.state.db
-    for last_try in (False, True):
-        try:
-            async with db.read_session() as session:
-                if getattr(db, "parallel_reads", False):
-                    session.info[queries.PARALLEL] = db
-                value = await load(session)
-            break
-        except DBAPIError as error:
-            if last_try or not error.connection_invalidated:
-                raise
-    return _found(value)
+
+    async def run(session):
+        if getattr(db, "parallel_reads", False):
+            session.info[queries.PARALLEL] = db
+        return await load(session)
+
+    return _found(await read_with_retry(db, run))
 
 
 def _found(value):
@@ -1031,7 +1032,7 @@ async def server_kvk(request: Request):
 @server_router.get("/kvk/{opponent}", response_model=GameData)
 async def server_kvk_compare(opponent: str, request: Request):
     """The server's kingdom side by side with another one."""
-    number = int(opponent) if opponent.isdigit() and len(opponent) <= 5 else None
+    number = int(opponent) if re.fullmatch(r"[0-9]{1,5}", opponent) else None
     if not game_snapshots.valid_kingdom(number):
         return _refused("Enter a kingdom number from 1 to 99999.", "invalid_kingdom")
     kingdom, time_zone = await _server_game_facts(request)
@@ -1237,7 +1238,12 @@ owner_router = APIRouter(prefix="/api", dependencies=[Depends(owner_only)])
 @owner_router.get("/overview", response_model=Overview)
 async def overview(request: Request):
     view = _owner_view(request)
-    return await _read(request, lambda session: queries.get_overview(session, view))
+    # Counts over whole tables: kept for half a minute, or until something is changed here.
+    return await request.app.state.kept.get(
+        OVERVIEW,
+        lambda: _read(request, lambda session: queries.get_overview(session, view)),
+        lambda _: OVERVIEW_SECONDS,
+    )
 
 
 @owner_router.get("/public-signup", response_model=PublicSignupSettings)
@@ -1501,7 +1507,11 @@ def create_app(
             if getattr(app.state, "redis", None) is not None:
                 await app.state.redis.aclose()
 
-    app = FastAPI(title="KingShot site", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="KingShot site", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
+        # A larger body is refused before it is read into memory.
+        max_body_size=MAX_BODY_BYTES,
+    )
     app.state.db = db
     # The folder the bot fills (PICTURES_DIR); the site only reads it.
     app.state.pictures = pictures or images.PictureFiles()
@@ -1563,6 +1573,8 @@ def create_app(
             _log_request(request, 500, time.monotonic() - started)
             raise
         _log_request(request, response.status_code, time.monotonic() - started)
+        if request.method not in SAFE_METHODS and response.status_code < 400:
+            app.state.kept.forget(OVERVIEW)
         response.headers.update(SECURITY_HEADERS)
         if settings.secure:
             response.headers["Strict-Transport-Security"] = STRICT_TRANSPORT
@@ -1652,10 +1664,12 @@ def create_app(
         try:
             servers = await access.servers(request.app.state.db, user)
             if not servers and not user.is_owner:
-                async with request.app.state.db.read_session() as session:
-                    state = await public_signup.read_state(session)
-                    owned = await queries.count_owned(session, user.id) if not state.open else 0
-                if not state.open and owned == 0:
+                async def sign_up_state(session):
+                    signup = await public_signup.read_state(session)
+                    return signup.open, await queries.count_owned(session, user.id) if not signup.open else 0
+
+                is_open, owned = await read_with_retry(request.app.state.db, sign_up_state)
+                if not is_open and owned == 0:
                     logger.info("Sign-in refused, in no server with the bot and the sign-up is closed: %s (%s)", user.id, user.name)
                     return back_to_site("/?signin=signup_closed")
             # Before anything they do on the site can point at their row in ``users``.
@@ -1694,8 +1708,12 @@ def create_app(
         async def site(path: str, request: Request):
             # A file of the built site, or the page itself for any address the page routes.
             request.state.site_file = True
-            candidate = (root / path).resolve()
-            if path and candidate.is_file() and candidate.is_relative_to(root):
+            try:
+                candidate = (root / path).resolve()
+                found = bool(path) and candidate.is_file() and candidate.is_relative_to(root)
+            except (OSError, ValueError):
+                found = False  # Not a name a file can have: too long, or with a zero byte.
+            if found:
                 return FileResponse(candidate)
             if "." in path.rsplit("/", 1)[-1]:
                 # A file name that is not there, not a page.

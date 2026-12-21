@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, UTC
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import event
 
 from api.access import Access
 from api.app import create_app
@@ -591,6 +592,12 @@ async def test_files_outside_the_site_are_never_served(site, path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/%00", "/" + "a" * 5000, "/assets/%00.js"])
+async def test_an_address_no_file_can_have_is_not_an_error(site, path):
+    assert (await site.get(path)).status_code == (404 if path.endswith(".js") else 200)
+
+
+@pytest.mark.asyncio
 async def test_unknown_api_addresses_do_not_fall_through_to_the_page(site):
     response = await site.get("/api/nothing")
 
@@ -623,6 +630,45 @@ async def test_a_read_on_a_dead_connection_is_tried_once_more():
             yield session
 
     db.read_session = flaky
+    # Reads outside a page's own: who the visitor is, a photo check, a cancelled reminder.
+    for who, method, path in (
+        (ANNA, "GET", "/api/codes"), (BORYS, "GET", "/api/me"), (ANNA, "POST", "/api/players/1001/photo-check"),
+        (ANNA, "POST", "/api/reminders/999/cancel"),
+    ):
+        tries.clear()
+        async with client(db, who) as browser:
+            response = await browser.request(method, path, headers=FROM_SITE)
+        assert response.status_code in (200, 404) and len(tries) >= 2, path
+
+
+@pytest.mark.asyncio
+async def test_a_body_no_page_sends_is_refused_unread(db):
+    for body in (b"x" * 70_000, (b"x" * 1000 for _ in range(5000))):
+        sent = [0]
+
+        async def chunks(body=body, sent=sent):
+            for piece in ([body] if isinstance(body, bytes) else body):
+                sent[0] += len(piece)
+                yield piece
+
+        async with client(db, None) as browser:
+            # Also without a Content-Length, and from someone who is not signed in.
+            refused = await browser.request("PATCH", "/api/players/1001", content=chunks(), headers=FROM_SITE)
+        assert refused.status_code in (401, 413) and sent[0] <= 100_000
     async with client(db, ANNA) as browser:
-        response = await browser.get("/api/codes")
-    assert response.status_code == 200 and len(tries) == 2
+        fine = await browser.patch("/api/players/1001", json={"enabled": True}, headers=FROM_SITE)
+        large = await browser.patch("/api/players/1001", json={"enabled": True, "x": "a" * 70_000}, headers=FROM_SITE)
+    assert (fine.status_code, large.status_code) == (200, 413)
+
+
+@pytest.mark.asyncio
+async def test_the_overview_is_counted_once_in_a_while_and_after_a_change(db):
+    statements = []
+    event.listen(db.engine, "before_cursor_execute", lambda c, cursor, text, *_: statements.append(text))
+    async with client(db, ANNA) as browser:
+        first = (await browser.get("/api/overview")).json()
+        statements.clear()
+        assert (await browser.get("/api/overview")).json() == first and statements == []
+        await browser.patch("/api/players/1001", json={"enabled": False}, headers=FROM_SITE)
+        changed = (await browser.get("/api/overview")).json()
+    assert changed["totals"]["playersEnabled"] == first["totals"]["playersEnabled"] - 1

@@ -122,6 +122,9 @@ class Session:
         self.db.running -= 1
         return (self.name, answer)
 
+    async def commit(self):
+        """Gives its connection back, before it waits for others."""
+
 
 class ParallelDb:
     def __init__(self):

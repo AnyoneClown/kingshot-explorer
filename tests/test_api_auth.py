@@ -290,7 +290,7 @@ async def test_a_failed_sign_in_lands_on_the_page_with_the_reason_and_no_session
     async with client_for(auth_with()) as client:
         cold = await client.get("/auth/callback", params={"code": "c", "state": "x"})
         await client.get("/auth/login")
-        back = await client.get("/auth/callback", params={"code": "c", "state": "made-up"})
+        back = await client.get("/auth/callback", params={"code": "c", "state": "é"})
         # One answer per attempt: the cookie that waited is gone after the first.
         again = await client.get("/auth/callback", params={"code": "c", "state": "made-up"})
         start = await client.get("/auth/login")

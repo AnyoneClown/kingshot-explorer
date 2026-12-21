@@ -29,6 +29,7 @@ from sqlalchemy import or_, select
 
 from api.auth import SiteUser
 from db.models import DiscordGuild, DiscordMember, RegisteredPlayer
+from db.session import read_with_retry
 from services.server_roles import MANAGER, MEMBER, OWNER
 
 # How long a visitor's servers and roles are kept in memory.
@@ -181,8 +182,7 @@ class Access:
         """The servers this visitor may open, by name."""
 
         async def load():
-            async with db.read_session() as session:
-                return await self._load(session, user)
+            return await read_with_retry(db, lambda session: self._load(session, user))
 
         return await self._kept("servers", user, load)
 
@@ -198,9 +198,9 @@ class Access:
             allowed = [RegisteredPlayer.added_by_user_id == user.id]
             if server_ids:
                 allowed.append(RegisteredPlayer.added_in_guild_id.in_(server_ids))
+
             async def read(statement) -> list:
-                async with db.read_session() as session:
-                    return (await session.execute(statement)).all()
+                return (await read_with_retry(db, lambda session: session.execute(statement))).all()
 
             # Each on a connection of its own, at once (see ``api.queries.together``).
             reads = [read(select(RegisteredPlayer.player_id).where(or_(*allowed)).distinct())]

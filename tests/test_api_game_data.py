@@ -134,6 +134,7 @@ async def test_rankings_of_all_kingdoms_and_a_comparison_are_checked_here_first(
         (f"/servers/{B}/leaderboard?scope=world", "invalid_board"),
         (f"/servers/{B}/kvk/abc", "invalid_kingdom"),
         (f"/servers/{B}/kvk/0", "invalid_kingdom"),
+        (f"/servers/{B}/kvk/\u00b2", "invalid_kingdom"),
         (f"/servers/{B}/kvk/795", "same_kingdom"),
     ):
         async with browser(site, BRUNO) as client:
