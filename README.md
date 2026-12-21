@@ -126,7 +126,7 @@ Gift code support includes:
   The same player under another Governor ID (the game's uid matches) counts as already
   there too. An account of another server is left exactly as it is: adding or importing
   it elsewhere neither renames it, nor refreshes it, nor switches it on.
-- Polling the upstream gift code source every minute (with back-off on network errors).
+- Polling the upstream gift code source every minute.
   Only codes that are new or changed since the last poll are written to the database.
   Discovery runs independently of redemption, so a new code is recorded even while
   another code is being redeemed. Members can also send in a code with **Submit a code**
@@ -509,6 +509,12 @@ Additional commands are provided by translation, event, player info, KVK, and da
   details (model names, server count) and scheduler error text are shown to bot
   owners only. Usage is stored as one counter per command, server and UTC day
   (`command_usage_daily`, kept 180 days), without user data.
+- The bot owners (`ADMIN_USER_IDS`) get a private message when something stays broken, and
+  another when it is over (`handlers/owner_alerts.py`, checked every 5 minutes): the worker
+  is gone or one of its loops stopped (10 minutes), the KingShot Data API is down (1 hour,
+  with the reason it gives), kingshot.net has not given the list of codes for 2 hours, or a
+  gift code is still not redeemed for everyone after 3 hours. A restart does not repeat a
+  message. When the bot itself is down nobody is told.
 
 After an update, apply the database migrations before starting the bot. For Docker:
 

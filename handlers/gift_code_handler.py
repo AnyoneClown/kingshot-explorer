@@ -11,7 +11,6 @@ persistence, the per-code job guard) lives in ``services.gift_redemption_service
 
 import asyncio
 import logging
-import socket
 import time
 from datetime import datetime, timedelta, UTC
 from typing import Any
@@ -55,7 +54,6 @@ from handlers.gift_alliances import GiftAlliancesMixin
 from handlers.gift_announcements import GiftAnnouncementsMixin
 from handlers.gift_members import GiftMembersMixin
 from handlers.gift_roster import GiftRosterMixin
-from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -155,8 +153,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._mightpulse_service = mightpulse_service
         self._alliance_directory_service = alliance_directory_service
         self._polling_loop = None
-        self._poll_backoff_until: datetime | None = None
-        self._poll_backoff_delta = timedelta(minutes=2)
+        # Since when kingshot.net does not give the list of codes (None: it does).
+        self.code_list_failing_since: datetime | None = None
         self._alliance_cache: dict[
             int,
             tuple[float, list[dict[str, Any]], bool],
@@ -219,13 +217,6 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         keeps the Discord side and does not poll.
         """
         self._remote_runs = runs
-
-    def _can_poll(self) -> bool:
-        return self._poll_backoff_until is None or datetime.now(UTC) >= self._poll_backoff_until
-
-    def _mark_poll_backoff(self, error: Exception) -> None:
-        self._poll_backoff_until = datetime.now(UTC) + self._poll_backoff_delta
-        logger.warning("Gift code polling will retry after %s because of networking error: %s", self._poll_backoff_delta, describe_error(error))
 
     def register_commands(self):
         """Register ``/gift`` (everyone: the gift-code panel) and ``/giftadmin ...`` (managers).
@@ -352,21 +343,19 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         """Record codes from the upstream list; never raises (it runs inside the loop)."""
         if self._closing:
             return
-        if not self._can_poll():
-            logger.debug("Skipping gift-code polling due temporary network error backoff window")
-            return
         try:
             response = await self._gift_code_service.get_available_gift_codes()
             if response.get("success"):
+                if self.code_list_failing_since is not None:
+                    logger.info("The list of gift codes can be read again (failing since %s)", self.code_list_failing_since)
+                    self.code_list_failing_since = None
                 self._remember_active_codes(response.get("data") or [])
                 new_codes = await self._record_discovered_codes(response.get("data") or [])
                 if new_codes:
                     logger.info("Found %s new gift codes: %s", len(new_codes), ", ".join(new_codes))
-            else:
-                logger.warning("Failed to poll gift codes: %s", response.get("message"))
-        except socket.gaierror as e:
-            self._mark_poll_backoff(e)
-            logger.error("Error in poll_gift_codes background task: %s", e, exc_info=True)
+            elif self.code_list_failing_since is None:
+                # The service logs every failed try; the next one is in a minute.
+                self.code_list_failing_since = datetime.now(UTC)
         except Exception:
             logger.exception("Error in poll_gift_codes background task")
 

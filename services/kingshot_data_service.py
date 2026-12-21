@@ -682,11 +682,11 @@ class KingshotDataService:
 
     @staticmethod
     def _extract_error(payload: Any, status_code: int) -> str:
+        """The API's own words, whichever of its error shapes it used (``detail``: FastAPI's)."""
         if isinstance(payload, dict):
-            if isinstance(payload.get("error"), str):
-                return payload["error"]
-            if isinstance(payload.get("message"), str):
-                return payload["message"]
+            for key in ("error", "message", "detail"):
+                if isinstance(payload.get(key), str) and payload[key].strip():
+                    return payload[key]
         return f"HTTP {status_code}"
 
     @staticmethod

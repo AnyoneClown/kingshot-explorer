@@ -1,0 +1,220 @@
+"""Private messages to the bot's owners when something they rely on stays broken.
+
+``/status`` shows the same things, but only to someone who asks. The bot checks every
+``CHECK_MINUTES`` and writes once when a problem has lasted its ``after``, and once more
+when it is over: the worker is gone, a loop of it stopped, the KingShot Data API or the
+list of gift codes does not answer, a gift code is still not redeemed.
+
+What was told is kept in Redis, so a restart in the middle of an outage does not tell it again.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timedelta, UTC
+from typing import Any
+
+import discord
+
+from handlers.ui import EmbedColors, build_status_embed
+from handlers.worker_status import CALENDAR, GIFT_CODES, REMINDERS, WorkerStatus
+
+logger = logging.getLogger(__name__)
+
+CHECK_MINUTES = 5
+STATE_KEY = "ds:owner-alerts"
+# A problem nobody saw end (the bot was off, a code was deleted) is forgotten after this.
+STATE_SECONDS = 30 * 24 * 3600
+
+LOOP_NAMES = {REMINDERS: "reminders", GIFT_CODES: "gift codes", CALENDAR: "the daily calendar"}
+# A code normally takes minutes; its last retry comes within about an hour.
+CODE_PENDING_AFTER = timedelta(hours=3)
+
+
+@dataclass(frozen=True)
+class Problem:
+    """Something that is wrong right now. ``key`` names it from one check to the next."""
+
+    key: str
+    title: str
+    text: str
+    # Said when it is over.
+    recovered: str
+    # How long it must last before the owners hear of it.
+    after: timedelta = timedelta(0)
+
+
+class OwnerAlerts:
+    """Finds problems (``checks``) and tells the owners when one starts and when it ends."""
+
+    def __init__(
+        self,
+        redis: Any,
+        send: Callable[[int, discord.Embed], Awaitable[bool]],
+        owner_ids: Iterable[int],
+        checks: Iterable[Callable[[], Awaitable[list[Problem] | None]]],
+    ):
+        self._redis = redis
+        self._send = send
+        self._owner_ids = sorted(owner_ids)
+        self._checks = list(checks)
+        # {key: {"since": unix time, "told": bool, "recovered": text, "check": name}}
+        self._open: dict[str, dict[str, Any]] | None = None
+
+    async def run_once(self) -> None:
+        """One round of checks; never raises (it runs in a loop)."""
+        if not self._owner_ids:
+            return
+        try:
+            if self._open is None:
+                self._open = await self._load()
+            before = json.dumps(self._open, sort_keys=True)
+            for check in self._checks:
+                await self._run_check(check)
+            if json.dumps(self._open, sort_keys=True) != before:
+                await self._save()
+        except Exception:
+            logger.exception("Could not check what the owners should hear about")
+
+    async def _run_check(self, check: Callable[[], Awaitable[list[Problem] | None]]) -> None:
+        name = check.__name__
+        try:
+            problems = await check()
+        except Exception:
+            logger.exception("Owner check %s failed", name)
+            return
+        if problems is None:
+            return  # It could not tell: what is open stays open.
+        assert self._open is not None
+        now = time.time()
+        for problem in problems:
+            entry = self._open.setdefault(problem.key, {"since": now, "told": False, "check": name})
+            entry["recovered"] = problem.recovered
+            if not entry["told"] and now - entry["since"] >= problem.after.total_seconds():
+                entry["told"] = await self._tell(problem.title, problem.text, EmbedColors.WARNING)
+        current = {problem.key for problem in problems}
+        for key, entry in list(self._open.items()):
+            if entry.get("check") != name or key in current:
+                continue
+            del self._open[key]
+            if entry["told"]:
+                since = f"<t:{int(entry['since'])}:R>"
+                await self._tell(f"✅ {entry['recovered']}", f"The problem began {since}.", EmbedColors.SUCCESS)
+
+    async def _tell(self, title: str, text: str, color: discord.Color) -> bool:
+        embed = build_status_embed(title=title, description=text, color=color)
+        told = False
+        for owner_id in self._owner_ids:
+            if await self._send(owner_id, embed):
+                told = True
+            else:
+                logger.info("Could not DM owner %s: %s", owner_id, title)
+        return told
+
+    async def _load(self) -> dict[str, dict[str, Any]]:
+        text = await self._redis.get(STATE_KEY)
+        state = json.loads(text) if text else {}
+        return state if isinstance(state, dict) else {}
+
+    async def _save(self) -> None:
+        try:
+            if self._open:
+                await self._redis.set(STATE_KEY, json.dumps(self._open), ex=STATE_SECONDS)
+            else:
+                await self._redis.delete(STATE_KEY)
+        except Exception:
+            logger.warning("Could not store what the owners were told", exc_info=True)
+
+
+class OwnerChecks:
+    """The checks themselves, over what the bot already has."""
+
+    def __init__(self, worker_status: WorkerStatus, kingshot_data_service: Any, gift_code_service: Any):
+        self._worker = worker_status
+        self._data_api = kingshot_data_service
+        self._gift_codes = gift_code_service
+
+    def all(self) -> list[Callable[[], Awaitable[list[Problem] | None]]]:
+        return [self.worker, self.data_api, self.codes]
+
+    async def worker(self) -> list[Problem] | None:
+        await self._worker.refresh_status()
+        if not self._worker.reachable:
+            return None  # Redis itself does not answer: this says nothing about the worker.
+        if not self._worker.reported:
+            return [
+                Problem(
+                    "worker",
+                    "⚠️ The worker is not running",
+                    "Reminders, gift codes and the daily calendar are not being sent. "
+                    "On the server: `docker compose ps` and `docker compose logs --tail 50 worker`.",
+                    "The worker runs again",
+                    timedelta(minutes=10),
+                )
+            ]
+        problems = []
+        stopped = [name for loop, name in LOOP_NAMES.items() if not self._worker.loop_running(loop)]
+        if stopped:
+            problems.append(
+                Problem(
+                    "loops",
+                    "⚠️ Part of the worker stopped",
+                    f"The worker runs, but not its part for {' and '.join(stopped)}. "
+                    "To restart it: `docker compose restart worker`.",
+                    "Every part of the worker runs again",
+                    timedelta(minutes=10),
+                )
+            )
+        failing_since = self._worker.code_list_failing_since()
+        if failing_since is not None and datetime.now(UTC) - failing_since >= timedelta(hours=2):
+            problems.append(
+                Problem(
+                    "code-list",
+                    "⚠️ New gift codes are not being found",
+                    f"kingshot.net has not given the list of gift codes since <t:{int(failing_since.timestamp())}:f>. "
+                    "A code entered by hand with `/gift` is still redeemed for everyone.",
+                    "The list of gift codes can be read again",
+                )
+            )
+        return problems
+
+    async def data_api(self) -> list[Problem]:
+        result = await self._data_api.get_health()
+        if result.get("success") is True:
+            return []
+        reason = str(result.get("error_message") or result.get("error_code") or "no answer")[:300]
+        return [
+            Problem(
+                "data-api",
+                "⚠️ The KingShot Data API is down",
+                f"`/player`, `/scout`, `/leaderboard` and adding accounts may not work. It answers: `{reason}`. "
+                "Only its owner can fix it.",
+                "The KingShot Data API answers again",
+                timedelta(hours=1),
+            )
+        ]
+
+    async def codes(self) -> list[Problem]:
+        now = datetime.now(UTC)
+        problems = []
+        for row in await self._gift_codes.list_pending_gift_codes():
+            found = row.discovered_at if row.discovered_at.tzinfo else row.discovered_at.replace(tzinfo=UTC)
+            if now - found < CODE_PENDING_AFTER:
+                continue
+            code = discord.utils.escape_markdown(str(row.code))
+            problems.append(
+                Problem(
+                    f"code:{row.code}",
+                    f"⚠️ Gift code {code} is still not redeemed for everyone",
+                    f"It was found <t:{int(found.timestamp())}:R>. Normally a code takes minutes. "
+                    "The accounts still without it are retried until the code expires.",
+                    f"Gift code {code} is done",
+                    # A manager's re-run makes an old code pending again: give it its time too.
+                    CODE_PENDING_AFTER,
+                )
+            )
+        return problems

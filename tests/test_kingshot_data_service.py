@@ -668,3 +668,16 @@ async def test_get_alliance_identity_reads_the_tag_from_the_leader_profile():
         "/v1/players/9",
         "/v1/alliances/83900999",
     ]
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"error": "not found"}, "not found"),
+        ({"detail": "version_freeze_active: version freeze active"}, "version_freeze_active: version freeze active"),
+        ({"detail": [{"loc": ["query"], "msg": "bad"}]}, "HTTP 503"),
+        ({"raw": "<html>"}, "HTTP 503"),
+    ],
+)
+def test_the_reason_of_a_failure_is_the_apis_own_words(payload, message):
+    assert KingshotDataService._extract_error(payload, 503) == message

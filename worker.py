@@ -195,6 +195,7 @@ class Worker:
                 CALENDAR: self.calendar_handler.is_daily_post_running,
             },
             scheduler_health=self.event_handler.scheduler_health,
+            code_list_failing_since=lambda: self.gift_code_handler.code_list_failing_since,
         )
 
     # --- running ------------------------------------------------------------------------

@@ -58,10 +58,12 @@ class WorkerHeartbeat:
         loops: dict[str, Callable[[], bool]],
         *,
         scheduler_health: Callable[[], SchedulerHealth | None] | None = None,
+        code_list_failing_since: Callable[[], datetime | None] | None = None,
     ):
         self._redis = redis
         self._loops = loops
         self._scheduler_health = scheduler_health
+        self._code_list_failing_since = code_list_failing_since
 
     def report(self) -> dict[str, Any]:
         loops = {}
@@ -71,9 +73,11 @@ class WorkerHeartbeat:
             except Exception:
                 loops[name] = False
         health = self._scheduler_health() if self._scheduler_health is not None else None
+        failing_since = self._code_list_failing_since() if self._code_list_failing_since is not None else None
         return {
             "at": datetime.now(UTC).isoformat(),
             "loops": loops,
+            "code_list_failing_since": _encode(failing_since),
             "scheduler": {key: _encode(value) for key, value in asdict(health).items()} if health is not None else None,
         }
 
@@ -101,26 +105,40 @@ class WorkerStatus:
     def __init__(self, redis):
         self._redis = redis
         self._report: dict[str, Any] | None = None
+        # False when Redis itself did not answer the last ``refresh_status``.
+        self.reachable = False
 
     async def refresh_status(self) -> None:
         try:
             text = await self._redis.get(STATUS_KEY)
             self._report = json.loads(text) if text else None
+            self.reachable = True
         except Exception:
             logger.warning("Could not read the worker's status", exc_info=True)
             self._report = None
+            self.reachable = False
 
-    def _running(self, loop: str) -> bool:
+    @property
+    def reported(self) -> bool:
+        """Whether the worker wrote a report in the last ``EXPIRES_SECONDS``."""
+        return self._report is not None
+
+    def loop_running(self, loop: str) -> bool:
         return bool(((self._report or {}).get("loops") or {}).get(loop))
 
     def is_scheduler_running(self) -> bool:
-        return self._running(REMINDERS)
+        return self.loop_running(REMINDERS)
 
     def is_polling_running(self) -> bool:
-        return self._running(GIFT_CODES)
+        return self.loop_running(GIFT_CODES)
 
     def is_daily_post_running(self) -> bool:
-        return self._running(CALENDAR)
+        return self.loop_running(CALENDAR)
+
+    def code_list_failing_since(self) -> datetime | None:
+        """Since when the worker cannot read the list of gift codes (None: it can)."""
+        value = (self._report or {}).get("code_list_failing_since")
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
 
     def scheduler_health(self) -> SchedulerHealth | None:
         return _decode_health((self._report or {}).get("scheduler"))

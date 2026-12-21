@@ -28,6 +28,7 @@ from handlers.guild_config_handler import GuildConfigHandler
 from handlers.help_handler import HelpHandler
 from handlers.kvk_handler import KVKHandler
 from handlers.leaderboard_handler import LeaderboardHandler
+from handlers.owner_alerts import CHECK_MINUTES, OwnerAlerts, OwnerChecks
 from handlers.player_info_handler import PlayerInfoHandler
 from handlers.status_handler import StatusHandler
 from handlers.translation_handler import TranslationHandler
@@ -523,6 +524,14 @@ class TranslatorBot:
         # the worker (worker.py). What touches a run is asked of it through Redis.
         self.gift_code_handler.use_remote_runs(RemoteGiftRuns(self.site_job_queue))
         self.worker_status = WorkerStatus(self.redis)
+        # What /status shows, told to the owners when it stays broken.
+        self.owner_alerts = OwnerAlerts(
+            self.redis,
+            self._dm_owner,
+            config.admin_user_ids,
+            # A report of its own: /status refreshes the one above at any moment.
+            OwnerChecks(WorkerStatus(self.redis), self.kingshot_data_service, self.gift_code_service).all(),
+        )
         site_jobs = SiteJobs(
             self.bot,
             access_policy=self.access_policy,
@@ -584,6 +593,7 @@ class TranslatorBot:
             self.player_avatar_service.run_wanted
         )
         self._usage_flush_loop = tasks.loop(minutes=5)(self.usage_stats_service.flush)
+        self._owner_alert_loop = tasks.loop(minutes=CHECK_MINUTES)(self.owner_alerts.run_once)
         # A visitor waits for these, so the list is read every second (one Redis call).
         self._site_job_loop = tasks.loop(seconds=1)(self.site_job_runner.run_once)
         logger.info("All handlers initialized")
@@ -656,6 +666,8 @@ class TranslatorBot:
                 self._usage_flush_loop.start()
             if not self._site_job_loop.is_running():
                 self._site_job_loop.start()
+            if not self._owner_alert_loop.is_running():
+                self._owner_alert_loop.start()
 
         @self.bot.event
         async def on_command_error(ctx, error):
@@ -863,11 +875,21 @@ class TranslatorBot:
             self._directory_loop,
             self._player_avatar_loop,
             self._wanted_photo_loop,
+            self._owner_alert_loop,
         ):
             if loop.is_running():
                 loop.cancel()
         if self._usage_flush_loop.is_running():
             self._usage_flush_loop.cancel()
+
+    async def _dm_owner(self, user_id: int, embed: discord.Embed) -> bool:
+        """A private message to a bot owner; False when Discord does not deliver it."""
+        try:
+            user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+            await user.send(embed=embed)
+            return True
+        except discord.HTTPException:
+            return False
 
     async def _run_maintenance(self) -> None:
         """Daily housekeeping: drop stored data past its retention.
