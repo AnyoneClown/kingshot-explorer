@@ -527,6 +527,27 @@ async def test_a_message_translated_into_three_languages_is_logged_in_one_transa
 
 
 @pytest.mark.asyncio
+async def test_a_look_at_the_photo_is_not_a_change_of_the_account(db):
+    """A redemption that fails looks at the profile: were that a change, the account would
+    count as corrected since, and be asked about again in every run of the code."""
+    before = datetime(2026, 1, 1)
+    with Session(db.engine) as session, session.begin():
+        session.add(RegisteredPlayer(player_id="1", player_name="P1", kingdom=KINGDOM, castle_level="30",
+                                     enabled=True, added_by_user_id=1, updated_at=before))
+    tracking = InteractionTrackingService(db)
+    same = {"player_id": "1", "player_name": "P1", "kingdom": KINGDOM, "castle_level": "30"}
+
+    await tracking.sync_player_metadata_many([{**same, "avatar_url": ""}])
+    await tracking.sync_player_metadata_many([{**same, "avatar_url": "https://photo.test/1.png"}])
+    row = stored(db, "1")
+    assert row.updated_at == before
+    assert row.avatar_checked_at is not None and row.avatar_url == "https://photo.test/1.png"
+
+    await tracking.sync_player_metadata_many([{**same, "castle_level": "31", "avatar_url": ""}])
+    assert stored(db, "1").updated_at > before
+
+
+@pytest.mark.asyncio
 async def test_user_and_profile_upserts_use_integrity_retries():
     calls = []
 

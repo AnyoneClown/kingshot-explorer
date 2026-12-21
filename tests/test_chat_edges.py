@@ -355,6 +355,13 @@ def test_a_phone_photo_is_shown_the_right_way_up():
     assert picture.getpixel((100, 20))[2] > 150 and picture.getpixel((100, 380))[0] > 150
 
 
+def test_a_picture_with_a_broken_note_about_its_side_is_still_shown():
+    broken = photo((40, 20), "PNG", exif=b"Exif\x00\x00garbagegarbage")
+    with pytest.raises(Exception):  # noqa: B017 - which one depends on Pillow
+        Image.open(io.BytesIO(broken)).getexif()
+    assert render_image(broken, key="k", max_side=400) is not None
+
+
 def test_a_large_photo_is_shown_and_a_progressive_one_is_not_unpacked():
     size = (6000, 4000)  # 24 megapixels, an ordinary phone.
     assert Image.open(io.BytesIO(render_image(photo(size), key="k", max_side=768).data)).size == (768, 512)

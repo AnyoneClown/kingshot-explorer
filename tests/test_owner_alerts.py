@@ -23,6 +23,7 @@ def clock(monkeypatch):
 
 def alerts(redis, checks, *, sent, delivered=True):
     async def send(user_id, embed):
+        assert "{since}" not in embed.description
         sent.append((user_id, embed.title))
         return delivered
 
@@ -84,11 +85,25 @@ async def test_a_message_that_did_not_arrive_is_tried_again(clock):
     async def check():
         return [Problem("x", "⚠️ X", "text", "ok")]
 
-    sent = []
-    owner_alerts = alerts(fake_redis(), [check], sent=sent, delivered=False)
+    redis, sent = fake_redis(), []
+    owner_alerts = alerts(redis, [check], sent=sent, delivered=False)
     await owner_alerts.run_once()
     await owner_alerts.run_once()
-    assert len(sent) == 2
+    assert len(sent) == 1  # the same moment
+
+    # An owner whose messages are closed: a few tries, then one a day, not one per check.
+    for _ in range(3 * 24 * 12):
+        clock.value += 300
+        await owner_alerts.run_once()
+    assert len(sent) == 11
+
+    # Reached again: told, once.
+    reached = alerts(redis, [check], sent=sent)
+    clock.value += 24 * 3600
+    await reached.run_once()
+    clock.value += 24 * 3600
+    await reached.run_once()
+    assert len(sent) == 12
 
 
 def checks(redis, *, health=None, codes=()):
@@ -102,22 +117,56 @@ def checks(redis, *, health=None, codes=()):
 @pytest.mark.asyncio
 async def test_the_worker_check_tells_a_gone_worker_from_a_stopped_loop_and_from_redis_being_away():
     redis = fake_redis()
-    assert [problem.key for problem in await checks(redis).worker()] == ["worker"]
+    gone = checks(redis)
+    assert [problem.key for problem in await gone.worker()] == ["worker"]
+    assert await gone.loops() is None and await gone.code_list() is None
 
-    failing_since = datetime.now(UTC) - timedelta(hours=3)
     loops = {REMINDERS: lambda: True, GIFT_CODES: lambda: True, CALENDAR: lambda: False}
-    await WorkerHeartbeat(redis, loops, code_list_failing_since=lambda: failing_since).beat()
-    stopped, code_list = await checks(redis).worker()
+    await WorkerHeartbeat(redis, loops, code_list_readable=lambda: False).beat()
+    runs = checks(redis)
+    assert await runs.worker() == []
+    (stopped,), (code_list,) = await runs.loops(), await runs.code_list()
     assert (stopped.key, code_list.key) == ("loops", "code-list")
     assert "the daily calendar" in stopped.text and "reminders" not in stopped.text
-    assert f"<t:{int(failing_since.timestamp())}:f>" in code_list.text
 
     loops[CALENDAR] = lambda: True
-    await WorkerHeartbeat(redis, loops, code_list_failing_since=lambda: datetime.now(UTC)).beat()
-    assert await checks(redis).worker() == []
+    await WorkerHeartbeat(redis, loops, code_list_readable=lambda: True).beat()
+    assert await runs.loops() == [] and await runs.code_list() == []
 
-    broken = SimpleNamespace(get=AsyncMock(side_effect=ConnectionError("redis")))
-    assert await checks(broken).worker() is None
+    broken = checks(SimpleNamespace(get=AsyncMock(side_effect=ConnectionError("redis"))))
+    assert await broken.worker() is None and await broken.loops() is None and await broken.code_list() is None
+
+
+@pytest.mark.asyncio
+async def test_a_worker_started_again_does_not_end_a_problem_it_has_not_looked_at_yet(clock):
+    redis, sent = fake_redis(), []
+    readable = SimpleNamespace(value=False)
+    loops = {name: lambda: True for name in (REMINDERS, GIFT_CODES, CALENDAR)}
+    worker = WorkerHeartbeat(redis, loops, code_list_readable=lambda: readable.value)
+    owner_alerts = alerts(redis, checks(redis).all(), sent=sent)
+
+    await worker.beat()
+    await owner_alerts.run_once()
+    clock.value += 2 * 3600
+    await worker.beat()
+    await owner_alerts.run_once()
+    warning = (OWNER, "⚠️ New gift codes are not being found")
+    assert sent == [warning]
+
+    await worker.clear()  # A deploy: no report, then one from a worker that has not asked yet.
+    await owner_alerts.run_once()
+    readable.value = None
+    await worker.beat()
+    await owner_alerts.run_once()
+    readable.value = False
+    await worker.beat()
+    await owner_alerts.run_once()
+    assert sent == [warning]
+
+    readable.value = True
+    await worker.beat()
+    await owner_alerts.run_once()
+    assert sent == [warning, (OWNER, "✅ The list of gift codes can be read again")]
 
 
 @pytest.mark.asyncio

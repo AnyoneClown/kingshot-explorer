@@ -29,6 +29,9 @@ CHECK_MINUTES = 5
 STATE_KEY = "ds:owner-alerts"
 # A problem nobody saw end (the bot was off, a code was deleted) is forgotten after this.
 STATE_SECONDS = 30 * 24 * 3600
+# A message no owner got (their DMs are closed) is tried again after 5 minutes, then after
+# twice as long each time, up to a day.
+RETRY_SECONDS, LONGEST_RETRY_SECONDS = 300, 24 * 3600
 
 LOOP_NAMES = {REMINDERS: "reminders", GIFT_CODES: "gift codes", CALENDAR: "the daily calendar"}
 # A code normally takes minutes; its last retry comes within about an hour.
@@ -41,6 +44,7 @@ class Problem:
 
     key: str
     title: str
+    # ``{since}`` in it: when the problem was first seen, however often the worker restarted.
     text: str
     # Said when it is over.
     recovered: str
@@ -62,7 +66,8 @@ class OwnerAlerts:
         self._send = send
         self._owner_ids = sorted(owner_ids)
         self._checks = list(checks)
-        # {key: {"since": unix time, "told": bool, "recovered": text, "check": name}}
+        # {key: {"since": unix time, "told": bool, "recovered": text, "check": name}}, and
+        # "tries" and "next_try" while a message about it reached no owner.
         self._open: dict[str, dict[str, Any]] | None = None
 
     async def run_once(self) -> None:
@@ -94,8 +99,16 @@ class OwnerAlerts:
         for problem in problems:
             entry = self._open.setdefault(problem.key, {"since": now, "told": False, "check": name})
             entry["recovered"] = problem.recovered
-            if not entry["told"] and now - entry["since"] >= problem.after.total_seconds():
-                entry["told"] = await self._tell(problem.title, problem.text, EmbedColors.WARNING)
+            if entry["told"] or now - entry["since"] < problem.after.total_seconds() or now < entry.get("next_try", 0):
+                continue
+            text = problem.text.replace("{since}", f"<t:{int(entry['since'])}:f>")
+            entry["told"] = await self._tell(problem.title, text, EmbedColors.WARNING)
+            if entry["told"]:
+                entry.pop("tries", None)
+                entry.pop("next_try", None)
+            else:
+                tries = entry["tries"] = entry.get("tries", 0) + 1
+                entry["next_try"] = now + min(RETRY_SECONDS * 2 ** min(tries - 1, 16), LONGEST_RETRY_SECONDS)
         current = {problem.key for problem in problems}
         for key, entry in list(self._open.items()):
             if entry.get("check") != name or key in current:
@@ -139,48 +152,60 @@ class OwnerChecks:
         self._gift_codes = gift_code_service
 
     def all(self) -> list[Callable[[], Awaitable[list[Problem] | None]]]:
-        return [self.worker, self.data_api, self.codes]
+        return [self.worker, self.loops, self.code_list, self.data_api, self.codes]
 
     async def worker(self) -> list[Problem] | None:
         await self._worker.refresh_status()
         if not self._worker.reachable:
             return None  # Redis itself does not answer: this says nothing about the worker.
+        if self._worker.reported:
+            return []
+        return [
+            Problem(
+                "worker",
+                "⚠️ The worker is not running",
+                "Reminders, gift codes and the daily calendar are not being sent. "
+                "On the server: `docker compose ps` and `docker compose logs --tail 50 worker`.",
+                "The worker runs again",
+                timedelta(minutes=10),
+            )
+        ]
+
+    async def loops(self) -> list[Problem] | None:
+        await self._worker.refresh_status()
         if not self._worker.reported:
-            return [
-                Problem(
-                    "worker",
-                    "⚠️ The worker is not running",
-                    "Reminders, gift codes and the daily calendar are not being sent. "
-                    "On the server: `docker compose ps` and `docker compose logs --tail 50 worker`.",
-                    "The worker runs again",
-                    timedelta(minutes=10),
-                )
-            ]
-        problems = []
+            return None  # What the worker does is known only from the worker.
         stopped = [name for loop, name in LOOP_NAMES.items() if not self._worker.loop_running(loop)]
-        if stopped:
-            problems.append(
-                Problem(
-                    "loops",
-                    "⚠️ Part of the worker stopped",
-                    f"The worker runs, but not its part for {' and '.join(stopped)}. "
-                    "To restart it: `docker compose restart worker`.",
-                    "Every part of the worker runs again",
-                    timedelta(minutes=10),
-                )
+        if not stopped:
+            return []
+        return [
+            Problem(
+                "loops",
+                "⚠️ Part of the worker stopped",
+                f"The worker runs, but not its part for {' and '.join(stopped)}. "
+                "To restart it: `docker compose restart worker`.",
+                "Every part of the worker runs again",
+                timedelta(minutes=10),
             )
-        failing_since = self._worker.code_list_failing_since()
-        if failing_since is not None and datetime.now(UTC) - failing_since >= timedelta(hours=2):
-            problems.append(
-                Problem(
-                    "code-list",
-                    "⚠️ New gift codes are not being found",
-                    f"kingshot.net has not given the list of gift codes since <t:{int(failing_since.timestamp())}:f>. "
-                    "A code entered by hand with `/gift` is still redeemed for everyone.",
-                    "The list of gift codes can be read again",
-                )
+        ]
+
+    async def code_list(self) -> list[Problem] | None:
+        await self._worker.refresh_status()
+        readable = self._worker.code_list_readable()
+        if readable is None:
+            return None  # No report, or a worker that has just started and not asked yet.
+        if readable:
+            return []
+        return [
+            Problem(
+                "code-list",
+                "⚠️ New gift codes are not being found",
+                "kingshot.net has not given the list of gift codes since {since}. "
+                "A code entered by hand with `/gift` is still redeemed for everyone.",
+                "The list of gift codes can be read again",
+                timedelta(hours=2),
             )
-        return problems
+        ]
 
     async def data_api(self) -> list[Problem]:
         result = await self._data_api.get_health()

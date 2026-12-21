@@ -7,10 +7,11 @@ from datetime import date, datetime, UTC
 from typing import Any
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy import case, delete, event, func, inspect, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from db.models import (
     CommandUsageDaily,
@@ -216,6 +217,23 @@ def _set_avatar(player: RegisteredPlayer, avatar_url: str | None) -> None:
         return
     player.avatar_url = avatar_url[:512] or None
     player.avatar_checked_at = datetime.now(UTC)
+
+
+_PHOTO_FIELDS = frozenset({"avatar_url", "avatar_checked_at", "avatar_wanted_at"})
+
+
+@event.listens_for(RegisteredPlayer, "before_update")
+def _a_photo_is_not_a_change(_mapper, _connection, player: RegisteredPlayer) -> None:
+    """Keep ``updated_at`` when only the photo was looked at.
+
+    An account changed after a code failed for it gets the code again
+    (``GiftRedemptionService``); a failed redemption looks at the profile, photo included.
+    """
+    state = inspect(player)
+    changed = {attribute.key for attribute in state.attrs if attribute.history.has_changes()}
+    if changed <= _PHOTO_FIELDS and "updated_at" in state.dict:
+        # Written as it is: a column left out of the UPDATE would be set to now (``onupdate``).
+        flag_modified(player, "updated_at")
 
 
 class RegisteredPlayerRepository:

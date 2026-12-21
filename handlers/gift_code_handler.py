@@ -165,8 +165,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._mightpulse_service = mightpulse_service
         self._alliance_directory_service = alliance_directory_service
         self._polling_loop = None
-        # Since when kingshot.net does not give the list of codes (None: it does).
-        self.code_list_failing_since: datetime | None = None
+        # Whether kingshot.net gave the list of codes the last time (None: not asked yet).
+        self.code_list_readable: bool | None = None
         self._alliance_cache: dict[
             int,
             tuple[float, list[dict[str, Any]], bool],
@@ -366,16 +366,16 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         try:
             response = await self._gift_code_service.get_available_gift_codes()
             if response.get("success"):
-                if self.code_list_failing_since is not None:
-                    logger.info("The list of gift codes can be read again (failing since %s)", self.code_list_failing_since)
-                    self.code_list_failing_since = None
+                if self.code_list_readable is False:
+                    logger.info("The list of gift codes can be read again")
+                self.code_list_readable = True
                 self._remember_active_codes(response.get("data") or [])
                 new_codes = await self._record_discovered_codes(response.get("data") or [])
                 if new_codes:
                     logger.info("Found %s new gift codes: %s", len(new_codes), ", ".join(new_codes))
-            elif self.code_list_failing_since is None:
+            else:
                 # The service logs every failed try; the next one is in a minute.
-                self.code_list_failing_since = datetime.now(UTC)
+                self.code_list_readable = False
         except Exception:
             logger.exception("Error in poll_gift_codes background task")
 

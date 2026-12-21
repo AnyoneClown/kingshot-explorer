@@ -91,6 +91,14 @@ def _flatten(image: Image.Image) -> Image.Image:
     return image.convert("RGB")
 
 
+def _turn(image: Image.Image) -> Image.Transpose | None:
+    """How to turn a photo upright; a note that cannot be read leaves it as it lies."""
+    try:
+        return _TURNS.get(image.getexif().get(_ORIENTATION))
+    except Exception:
+        return None
+
+
 def _shrunk_frame(image: Image.Image, side: int) -> Image.Image:
     """The current frame at most ``side`` pixels wide and high, flattened to RGB.
 
@@ -140,7 +148,7 @@ def render_image(raw: bytes, *, key: str, max_side: int) -> ChatImage | None:
                 # Lets the JPEG decoder skip pixels that would be thrown away anyway.
                 image.draft("RGB", (max_side, max_side))
                 # A phone stores a portrait photo lying on its side, with a note to turn it.
-                turn = _TURNS.get(image.getexif().get(_ORIENTATION))
+                turn = _turn(image)
                 result = _shrunk_frame(image, max_side)
                 if turn is not None:
                     result = result.transpose(turn)

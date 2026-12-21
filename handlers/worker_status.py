@@ -58,12 +58,12 @@ class WorkerHeartbeat:
         loops: dict[str, Callable[[], bool]],
         *,
         scheduler_health: Callable[[], SchedulerHealth | None] | None = None,
-        code_list_failing_since: Callable[[], datetime | None] | None = None,
+        code_list_readable: Callable[[], bool | None] | None = None,
     ):
         self._redis = redis
         self._loops = loops
         self._scheduler_health = scheduler_health
-        self._code_list_failing_since = code_list_failing_since
+        self._code_list_readable = code_list_readable
 
     def report(self) -> dict[str, Any]:
         loops = {}
@@ -73,11 +73,10 @@ class WorkerHeartbeat:
             except Exception:
                 loops[name] = False
         health = self._scheduler_health() if self._scheduler_health is not None else None
-        failing_since = self._code_list_failing_since() if self._code_list_failing_since is not None else None
         return {
             "at": datetime.now(UTC).isoformat(),
             "loops": loops,
-            "code_list_failing_since": _encode(failing_since),
+            "code_list_readable": self._code_list_readable() if self._code_list_readable is not None else None,
             "scheduler": {key: _encode(value) for key, value in asdict(health).items()} if health is not None else None,
         }
 
@@ -135,10 +134,9 @@ class WorkerStatus:
     def is_daily_post_running(self) -> bool:
         return self.loop_running(CALENDAR)
 
-    def code_list_failing_since(self) -> datetime | None:
-        """Since when the worker cannot read the list of gift codes (None: it can)."""
-        value = (self._report or {}).get("code_list_failing_since")
-        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    def code_list_readable(self) -> bool | None:
+        """Whether the worker could read the list of gift codes the last time (None: not known)."""
+        return (self._report or {}).get("code_list_readable")
 
     def scheduler_health(self) -> SchedulerHealth | None:
         return _decode_health((self._report or {}).get("scheduler"))
