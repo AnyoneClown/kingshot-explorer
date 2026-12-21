@@ -5,6 +5,7 @@ import urllib.parse
 from typing import Any
 
 import aiohttp
+from yarl import URL
 
 SALT = "mN4!pQs6JrYwV9"
 HOSTNAME = "https://kingshot-giftcode.centurygame.com"
@@ -38,6 +39,16 @@ class KingshotAPIClient:
     def __init__(self, *, proxy_url: str | None = None):
         self._session: aiohttp.ClientSession | None = None
         self._proxy_url = proxy_url
+        # Apart from the address: when a proxy refuses a connection, aiohttp's error and its
+        # traceback name the address, and both go to the log.
+        self._proxy: dict[str, Any] = {}
+        if proxy_url:
+            address = URL(proxy_url)
+            self._proxy["proxy"] = address.with_user(None)
+            if address.user is not None:
+                self._proxy["proxy_headers"] = {
+                    "Proxy-Authorization": aiohttp.encode_basic_auth(address.user, address.password or "")
+                }
         self._request_slot_lock = asyncio.Lock()
         self._last_request_started_at: float | None = None
 
@@ -120,7 +131,7 @@ class KingshotAPIClient:
                 data=body,
                 headers=headers,
                 timeout=aiohttp.ClientTimeout(total=10),
-                proxy=self._proxy_url,
+                **self._proxy,
             ) as response:
                 if response.status == 429:
                     return {

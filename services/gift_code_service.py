@@ -437,10 +437,8 @@ class GiftCodeService(IGiftCodeService):
     async def list_pending_gift_codes(self) -> list[Any]:
         """Codes whose automatic redemption has not finished (oldest first)."""
 
-        async def _inner(db_session: AsyncSession):
+        async with (await self._get_db_manager()).read_session() as db_session:
             return await GiftCodeRepository(db_session).list_pending()
-
-        return await self._with_session(None, _inner)
 
     async def mark_gift_code_completed(self, code_id: int) -> bool:
         async def _inner(db_session: AsyncSession):

@@ -96,6 +96,8 @@ async def test_asyncpg_connections_get_connect_and_statement_timeouts(monkeypatc
     # A half-open connection must fail the statement, not stall its caller for ~15 minutes.
     assert captured["timeout"] == DB_CONNECT_TIMEOUT_SECONDS
     assert captured["command_timeout"] == DB_COMMAND_TIMEOUT_SECONDS
+    # Without it CockroachDB runs a plain BEGIN as SERIALIZABLE (tests/test_cockroachdb.py).
+    assert captured["server_settings"] == {"default_transaction_isolation": "read committed"}
 
 
 def test_cloud_connections_verify_the_certificate_and_local_ones_stay_plain():

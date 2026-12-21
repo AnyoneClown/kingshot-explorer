@@ -101,7 +101,14 @@ class DatabaseManager:
         # scheduler or gift-code loop awaiting it) until the kernel gives up, ~15 minutes.
         connect_args = {}
         if "+asyncpg" in database_url.split("://", 1)[0]:
-            connect_args = {"timeout": DB_CONNECT_TIMEOUT_SECONDS, "command_timeout": DB_COMMAND_TIMEOUT_SECONDS}
+            connect_args = {
+                "timeout": DB_CONNECT_TIMEOUT_SECONDS,
+                "command_timeout": DB_COMMAND_TIMEOUT_SECONDS,
+                # What the code is written for (FOR UPDATE where a read decides a write).
+                # SQLAlchemy 2.0.59 sends a plain BEGIN (2.0.36 named the level), which
+                # CockroachDB takes as SERIALIZABLE: writers of one row then get conflicts.
+                "server_settings": {"default_transaction_isolation": "read committed"},
+            }
             context = tls_context(database_url)
             if context is not None:
                 connect_args["ssl"] = context
@@ -183,7 +190,7 @@ class DatabaseManager:
         upserts, where a concurrent insert of the same key surfaces as a unique
         violation and the retry then finds the existing row.
 
-        SQLAlchemy's asyncpg driver opens every transaction as READ COMMITTED, and
+        Every transaction is READ COMMITTED (``connect_args`` in ``__init__``), and
         CockroachDB honours that once ``sql.txn.read_committed_isolation.enabled`` is
         on. Pass ``isolation_level="SERIALIZABLE"`` when the operation checks a count
         or other invariant before writing, so concurrent callers get a 40001 retry

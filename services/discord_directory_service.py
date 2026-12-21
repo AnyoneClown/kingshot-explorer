@@ -331,6 +331,10 @@ class DiscordDirectoryService:
         """The server's name, icon, channels, roles and members. False: the bot is no
         longer in it, so nothing was written."""
         guild_id = int(guild.id)
+        if getattr(guild, "unavailable", False):
+            # Discord has not sent it (an outage, a slow start): it looks like a server without
+            # a name, channels or roles. What is stored stays until ``on_guild_available``.
+            return True
         icon: dict[int, str | None] = {}
 
         async def work():

@@ -39,6 +39,15 @@ if config.config_file_name is not None:
 # for 'autogenerate' support
 target_metadata = Base.metadata
 
+
+
+def include_object(obj, name, type_, reflected, compare_to):
+    """What ``--autogenerate`` compares. The knowledge base (``kingshot_*``) has vector and JSON
+    indexes that only its migrations describe: without this it would propose to drop them.
+    Read what it proposes all the same: the migrations here are written by hand."""
+    return not (type_ == "index" and reflected and (obj.table.name or "").startswith("kingshot_"))
+
+
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
 # my_important_option = config.get_main_option("my_important_option")
@@ -93,7 +102,7 @@ def run_migrations_online() -> None:
     )
 
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(connection=connection, target_metadata=target_metadata, include_object=include_object)
 
         with context.begin_transaction():
             context.run_migrations()

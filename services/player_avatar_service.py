@@ -103,7 +103,7 @@ class PlayerAvatarService:
 
     async def _due(self) -> list[tuple[int, str, str | None]]:
         cutoff = datetime.now(UTC) - STALE_AFTER
-        async with self._db.session() as session:
+        async with self._db.read_session() as session:
             rows = await session.execute(
                 select(RegisteredPlayer.id, RegisteredPlayer.player_id, RegisteredPlayer.player_uid)
                 .where(
@@ -115,7 +115,7 @@ class PlayerAvatarService:
             return [(row.id, row.player_id, row.player_uid) for row in rows]
 
     async def _wanted(self) -> list[tuple[int, str, str | None]]:
-        async with self._db.session() as session:
+        async with self._db.read_session() as session:
             rows = await session.execute(
                 select(RegisteredPlayer.id, RegisteredPlayer.player_id, RegisteredPlayer.player_uid)
                 .where(RegisteredPlayer.avatar_wanted_at.is_not(None))

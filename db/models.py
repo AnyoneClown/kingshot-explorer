@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     false,
     func,
+    text,
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -114,6 +115,13 @@ class RegisteredPlayer(Base):
     """
 
     __tablename__ = "registered_players"
+    __table_args__ = (
+        # The bot looks for wanted photos every minute and nearly always finds none.
+        Index(
+            "ix_registered_players_avatar_wanted", "avatar_wanted_at", "id",
+            postgresql_where=text("avatar_wanted_at IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     player_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)

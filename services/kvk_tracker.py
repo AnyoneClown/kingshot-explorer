@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable
 from sqlalchemy import select
 
 from db.models import GuildConfiguration, KvkSeason
+from services.left_guilds import bot_has_left
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
@@ -331,7 +332,7 @@ class KvkSeasonStore:
 
     async def seasons(self, kingdom: int) -> list[KvkRecord]:
         """The kingdom's seasons on record, the newest first."""
-        async with self._db.session() as session:
+        async with self._db.read_session() as session:
             rows = (
                 await session.execute(
                     select(KvkSeason).where(KvkSeason.kingdom == kingdom).order_by(KvkSeason.season.desc())
@@ -404,11 +405,13 @@ def _keep_prep(row: KvkSeason, prep: dict[str, Any] | None, observed_at: datetim
 
 
 async def tracked_kingdoms(db_manager) -> list[int]:
-    """Every kingdom some server has set, once."""
-    async with db_manager.session() as session:
+    """Every kingdom some server the bot is in has set, once."""
+    async with db_manager.read_session() as session:
         values = (
             await session.execute(
-                select(GuildConfiguration.kingdom_id).where(GuildConfiguration.kingdom_id.is_not(None)).distinct()
+                select(GuildConfiguration.kingdom_id)
+                .where(GuildConfiguration.kingdom_id.is_not(None), ~bot_has_left(GuildConfiguration.guild_id))
+                .distinct()
             )
         ).scalars().all()
     return sorted({int(value) for value in values if _int(value) and value > 0})

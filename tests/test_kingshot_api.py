@@ -1,3 +1,7 @@
+import asyncio
+import base64
+import traceback
+
 import pytest
 
 from services.kingshot_api import (
@@ -118,6 +122,32 @@ async def test_request_makes_exactly_one_attempt(monkeypatch, outcome, expected)
 
     assert session.posts == 1
     assert expected.items() <= result.items()
+
+
+@pytest.mark.asyncio
+async def test_a_proxys_password_never_reaches_an_error():
+    """The error and its traceback are logged; the proxy still gets the password."""
+    asked = []
+
+    async def refuse(reader, writer):
+        asked.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(refuse, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    client = KingshotAPIClient(proxy_url=f"http://puser:SECRET%40PW@127.0.0.1:{port}")
+    try:
+        with pytest.raises(ValueError) as error:
+            await client._request("/gift_code", {"fid": "1"})
+    finally:
+        await client.close()
+        server.close()
+    login = base64.b64encode(b"puser:SECRET@PW")
+    assert b"Proxy-Authorization: Basic " + login in asked[0]
+    text = "".join(traceback.format_exception(error.value))
+    assert "407" in text and "SECRET" not in text and login.decode() not in text
 
 
 @pytest.mark.asyncio

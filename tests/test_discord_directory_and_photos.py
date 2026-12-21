@@ -80,6 +80,20 @@ async def test_a_full_pass_saves_servers_channels_and_forgets_what_is_gone():
 
 
 @pytest.mark.asyncio
+async def test_a_server_discord_has_not_sent_yet_keeps_what_is_known_about_it():
+    db = database()
+    service = DiscordDirectoryService(db)
+    await service.sync_all([guild(1, "Alpha", [(10, "general", "text", 0)], icon=HASH)], lambda _id: None)
+    # After a restart during an outage Discord lists it by its id alone.
+    waiting = guild(1, None)
+    waiting.unavailable = True
+    await service.sync_all([waiting], lambda _id: None)
+    [row] = await rows(db, DiscordGuild)
+    assert (row.name, row.icon_hash, row.bot_present) == ("Alpha", HASH, True)
+    assert len(await rows(db, DiscordChannel)) == 1
+
+
+@pytest.mark.asyncio
 async def test_channel_events_keep_the_list_current():
     db = database()
     service = DiscordDirectoryService(db)
