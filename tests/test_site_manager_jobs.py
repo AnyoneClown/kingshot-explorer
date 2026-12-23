@@ -167,9 +167,8 @@ class GameData:
     async def get_alliance_full(self, aid, kid):
         return {"success": True, "data": self.alliance}
 
-    async def get_player(self, uid):
-        profile = self.profiles.get(str(uid))
-        return {"success": True, "data": profile or {"uid": uid, "fid": None}}
+    async def resolve_players(self, uids):
+        return {uid: self.profiles.get(uid, {"uid": uid, "fid": None}) for uid in uids}
 
     async def get_ranked_alliances(self, kid, limit=25, *, exhaustive=False):
         return {"success": True, "data": [], "resolution_complete": True}
@@ -329,6 +328,7 @@ async def test_a_settings_form_is_saved_through_the_bots_own_service_with_what_f
         "kingdom": KINGDOM, "gift_code_channel_id": str(GIFTS), "calendar_channel_id": str(CALENDAR),
         "update_news_channel_id": str(GIFTS), "update_news_enabled": True, "translation_languages": ["en", "uk"],
         "time_zone": "Europe/Kyiv", "manager_role_id": str(STEWARD_ROLE), "ai_replies": True,
+        "alliance_notice_aid": None, "alliance_notice_name": None, "alliance_notice_channel_id": None,
     }
     # Today's calendar is posted once the daily post has a kingdom and a channel, as after /settings.
     assert result.calendar.model_dump() == {"posted": True, "message": "Today's calendar is posted."}
@@ -464,6 +464,26 @@ async def test_channels_can_be_cleared_and_a_channel_the_bot_cannot_post_in_is_s
     )
     # A server that never chose languages and a form that sends none are the same picture.
     assert "translationLanguages" not in off.changed
+
+
+@pytest.mark.asyncio
+async def test_an_alliance_for_its_notices_is_picked_from_the_kingdoms_list(world):
+    await world.settings.update_for_guild(GUILD, kingdom_id=KINGDOM)
+    world.guild.get_channel(LOCKED).by_member[BOT] = permissions(embed_links=False)
+
+    saved = SettingsResult.model_validate((await world.ask(UPDATE_SETTINGS, ADMIN, {"changes": {
+        "alliance_notice_aid": 83900010, "alliance_notice_channel_id": LOCKED,
+    }})).result)
+
+    assert saved.saved and saved.changed == ["allianceNoticeAid", "allianceNoticeChannelId"]
+    assert (saved.settings.alliance_notice_aid, saved.settings.alliance_notice_name) == ("83900010", "[SUN] Sunfire")
+    assert [(warning.code, warning.field) for warning in saved.warnings] == [("bot_cannot_post", "allianceNoticeChannelId")]
+
+    unknown = SettingsResult.model_validate((await world.ask(UPDATE_SETTINGS, ADMIN, {"changes": {
+        "alliance_notice_aid": 83999999,
+    }})).result)
+    assert not unknown.saved and [(p.field, p.code) for p in unknown.problems] == [("allianceNoticeAid", "unknown_alliance")]
+    assert unknown.settings.alliance_notice_aid == "83900010"
 
 
 # --- reminders --------------------------------------------------------------------------

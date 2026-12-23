@@ -29,8 +29,13 @@ https://ks.jeab.dev
 No auth is required:
 
 ```bash
-curl https://ks.jeab.dev/healthz
+curl "https://ks.jeab.dev/healthz?summary=1"
 ```
+
+Always ask for the summary. Without it the answer lists every game account behind the API:
+2.4 MB on 2026-12-23, which took 4 to 15 seconds, so `/status` (5 s at most) could call a
+healthy API unavailable. The summary is 133 bytes and has the fields the bot reads
+(`status`, `connected`, `login`).
 
 `KingshotDataService.get_health()` calls this endpoint without requiring an API key. The
 bot's private `/status` response uses it to distinguish a reachable gateway from
@@ -44,6 +49,7 @@ Use `fid` for the Governor ID shown in game. Use `uid` only when the API has alr
 ```text
 GET /v1/players/by-fid/{fid}
 GET /v1/players/{uid}
+POST /v1/players/resolve          {"uids": [ … ]}, at most 50
 ```
 
 Example:
@@ -69,6 +75,24 @@ Important response behavior:
 removed, so it is not used for profiles. `/player` reuses that modern profile for power,
 alliance, and arena lookups. An explicit `fid not found` is reported as missing; a
 gateway failure is reported as a temporary lookup problem.
+
+### Many players at once
+
+`POST /v1/players/resolve` answers `{"requested": n, "players": [profile, …]}`, each profile
+as from `/v1/players/{uid}` but without `raw`. More than 50 uids are refused with 422. A uid
+the game does not know is absent from `players`. A refusal of the game comes as HTTP 200
+with `error` and `code` beside the list. `KingshotDataService.resolve_players` splits a
+longer list into pages, leaves out what could not be read, and raises `DataUnavailable` only
+when no page could be read.
+
+Used since 2026-12-23 where the bot asked for profiles one by one:
+
+- the alliance import, for members without a Governor ID (100 members: 2 requests, not 100);
+- the names in a KvK preparation day's top (`services/kvk_tracker.py`);
+- the weekly photo check (`services/player_avatar_service.py`), for accounts whose uid is on
+  record. One that is missing from the answer counts as an empty profile: its photo stays and
+  it is asked about again in an hour. Accounts without a uid are still asked about one by one
+  by Governor ID.
 
 ### Gift-code kingdom resolution
 
@@ -195,11 +219,15 @@ in the database and resume after a bot restart.
 ```text
 GET /v1/alliances/{aid}?kid={kid}
 GET /v1/alliances/{aid}/full?kid={kid}
+GET /v1/alliances/{aid}/notice?kid={kid}
 ```
 
 Use `/v1/alliances/{aid}` for alliance summary plus lean roster.
 
 Use `/v1/alliances/{aid}/full` when full member profiles are needed. This is preferred over firing many individual player requests because the API paces the member fetches.
+
+`/v1/alliances/{aid}/notice` gives any alliance's current notice with its tag and name, in
+one request and without membership (see [Alliance notices](#alliance-notices)).
 
 Example:
 
@@ -376,8 +404,9 @@ against the live API on 2026-11-11:
 - Alliance boards (`1`, `2`) carry the alliance id in `uid`. Do not pass `resolve=true`
   for them: the id is then looked up as a player and comes back as `lord<number>`.
 - `/v1/alliances/{aid}?kid=` returned the roster without the alliance's `name` and `abbr`.
-  `KingshotDataService.get_alliance_identity` reads them from a member's profile, the
-  leader first. The lookup needs the right `kid`: with another kingdom the roster is empty.
+  `KingshotDataService.get_alliance_identity` reads them from `/v1/alliances/{aid}/notice`
+  (since 2026-12-23; before, from the roster and up to three members' profiles). The lookup
+  needs the right `kid`: another kingdom answers 404.
 - Alliance names for a board page come from two places. Resolved player boards carry each
   player's alliance (`aid`, `abbr`, `name`), so the Personal Power and Kill Count boards of
   the same scope name the strongest alliances with two requests. The rest are looked up
@@ -387,7 +416,7 @@ against the live API on 2026-11-11:
 - A global alliance board has no kingdom to look alliances up in. Alliance ids follow
   `(kingdom + 9) * 100000 + n` for kingdoms 240, 271, 555 and 830, so the kingdom is
   guessed from the id. This is an observation, not a documented rule; when the guess is
-  wrong the roster is empty and the alliance is shown by its id.
+  wrong the answer is 404 and the alliance is shown by its id.
 - The Town Center board's score is the profile's `stove_lv`. Levels above 30 are shown as
   Truegold levels: every fifth level is a `TG` level (35 = TG1, 70 = TG8) and the four
   between are its steps (`TG7-3`).
@@ -542,7 +571,7 @@ When the worker calls (one pass every 15 minutes; "live" means the call logs a c
 
 What is kept:
 - A report that the API observed earlier than the one on record only fills empty fields. A missing value (the winner, the points) never clears one on record.
-- Boards keep the top 50. Each side's first 10 players are named through `/v1/players/{uid}`, with names cached in memory. A finished day saved without names (the profiles were unavailable) gets them later, at most every 6 hours for 7 days after the event; the day itself is not read again.
+- Boards keep the top 50. Each side's first 10 players are named with one `POST /v1/players/resolve`, with names cached in memory. A finished day saved without names (the profiles were unavailable) gets them later, at most every 6 hours for 7 days after the event; the day itself is not read again.
 
 Who reads it:
 - `/kvk` in Discord: under the history, a field for the running, next or last KvK (up to 21 days after it ended). It shows the sides, the battle time (Discord's own timestamp), preparation by day and the kingdom's first players on the last day with a board. History lines also get both sides' points.
@@ -557,12 +586,71 @@ Verification (2026-12-10):
 - No live pairing call was made: the calendar said the next KvK starts on 2026-12-28.
 - Not verified: a pass during preparation against the real API (none ran on 2026-12-10), and how long day boards stay available after an event.
 
+## Alliance notices
+
+Added 2026-12-23. A server manager picks one alliance of the server's kingdom and a channel
+under `/settings` → **News & notices** or on the site's settings page; the worker (`handlers/alliance_notices.py`) posts that
+alliance's in-game notice there each time it changes, in the server's chat languages.
+
+`GET /v1/alliances/{aid}/notice?kid=` answers `{aid, kid, name, abbr, notice, notice_uid,
+notice_time, manifesto}`: only the current notice, who wrote it and when. It took 1 to 4 s. A
+wrong kingdom or an unknown alliance answers 404. The eleven notices read on 2026-12-23 were
+plain text of 1 to 291 characters, one of them a single emoji; none had game markup.
+
+When the worker calls:
+
+| What | When |
+|---|---|
+| The servers' choices (database) | Every 2 minutes, so a new choice is posted soon |
+| One alliance's notice | Every 10 minutes, once for all servers that chose it; 3 requests at a time; 5 minutes after a failed read |
+| The author's name | Once per post, with `resolve_players`; the post is made without it if that fails |
+
+What is posted:
+
+- One embed per language of the server, in the server's order. A language the notice is
+  written in shows the original; when it is in none of them, the original comes last under
+  `Original · <language>`. A server without chat translation gets English. A notice with
+  nothing to translate (an emoji) is posted as it is.
+- The text is a player's, so its Markdown is escaped and nothing in it can ping.
+- An empty notice is not posted. The same words published again are a new notice.
+
+What is kept: four columns of `guild_configurations` (migration `20261223120000`), the
+alliance's id and name, the channel, and `alliance_notice_last`, the time and a digest of the
+notice posted last. Decisions:
+
+- The marker is claimed in the database before posting and given back when the post fails, as
+  for the update news, so two workers cannot post the same notice and a restart does not
+  repeat it.
+- Choosing another alliance or channel clears the marker: the current notice is then posted
+  within a few minutes, which shows the manager that it works.
+- A new kingdom clears the alliance, because the ids belong to a kingdom. `/settings` and the
+  site both say so. The channel stays.
+- The rules are in `services/server_settings.py` for both. The site sends only the alliance's
+  id: the bot finds it in the kingdom's list, which also gives its name, and refuses one that
+  is not there. The site loads that list with the job the alliance import uses, on a button,
+  so opening the page asks the game nothing.
+- After three failed translations a notice is posted as it was written.
+
+Known limits:
+
+- A notice that was replaced within the same 10 minutes is never seen.
+- The menu offers the kingdom's 15 strongest alliances, the list the alliance import uses.
+- An alliance that was disbanded or moved to another kingdom answers 404. The worker writes
+  that to its log and posts nothing; the manager is not told.
+
+Verification (2026-12-23): mocked tests cover the order of languages, posting once across
+restarts, failed reads, translations and posts, a closed channel, the menus, the site's form
+and the migration (`tests/test_alliance_notices.py`, `tests/test_guild_config_handler.py`,
+`tests/test_server_settings.py`, `web/tests/pages.test.tsx`). A read-only run
+against the real API and NVIDIA read the notice of `[KOR] Serendipity` in kingdom 830 and
+translated it into English and Ukrainian in 2 s. Not verified: a post in a real Discord server.
+
 ## Client Etiquette
 
 The API sits in front of a real game gateway session. Keep usage modest:
 
 - Avoid tight polling loops.
 - Cache repeated reads on your side when practical.
-- Prefer alliance `/full` over many parallel player calls.
+- Prefer `POST /v1/players/resolve` over many parallel player calls.
 - Avoid heavy map sweeps from public Discord commands.
 - Add cooldowns or admin gates for expensive bot commands.

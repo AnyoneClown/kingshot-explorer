@@ -34,6 +34,10 @@ EDITABLE_GUILD_SETTINGS = frozenset(
         "update_news_enabled",
         "update_news_channel_id",
         "update_news_last_id",
+        "alliance_notice_aid",
+        "alliance_notice_name",
+        "alliance_notice_channel_id",
+        "alliance_notice_last",
     }
 )
 
@@ -103,6 +107,13 @@ class GuildSettings:
     update_news_channel_id: int | None = None
     # Id of the newest update note this server was given; None before the first one.
     update_news_last_id: str | None = None
+    # The alliance whose in-game notice is posted in the server, translated
+    # (``handlers.alliance_notices``): its game id and "[TAG] Name", the channel, and the
+    # notice posted last.
+    alliance_notice_aid: int | None = None
+    alliance_notice_name: str | None = None
+    alliance_notice_channel_id: int | None = None
+    alliance_notice_last: str | None = None
 
     @classmethod
     def from_model(cls, model) -> GuildSettings:
@@ -316,10 +327,16 @@ class GuildConfigurationService:
         False when the marker is no longer ``seen_id``: another instance of the bot
         moved it first, and the news it claimed must not be posted twice.
         """
+        return await self._claim(guild_id, "update_news_last_id", seen_id, new_id)
 
+    async def claim_alliance_notice(self, guild_id: int, seen: str | None, new: str | None) -> bool:
+        """The same for the marker of the alliance notice posted last."""
+        return await self._claim(guild_id, "alliance_notice_last", seen, new)
+
+    async def _claim(self, guild_id: int, marker: str, seen: str | None, new: str | None) -> bool:
         async def operation(session):
             await self.get_or_create_guild_configuration(session, guild_id, self._default_use_random_replies)
-            return await GuildConfigurationRepository(session).move_update_news_marker(guild_id, seen_id, new_id)
+            return await GuildConfigurationRepository(session).move_marker(guild_id, marker, seen, new)
 
         self._generations[guild_id] = self._generations.get(guild_id, 0) + 1
         self.invalidate(guild_id)

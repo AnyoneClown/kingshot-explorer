@@ -391,6 +391,9 @@ SettingsValues {
   calendarChannelId: string | null,     // the daily event calendar; needs a kingdom
   updateNewsChannelId: string | null,   // null: the server's general channel
   updateNewsEnabled: boolean,
+  allianceNoticeAid: string | null,     // the alliance whose in-game notice is posted, one of the server's kingdom
+  allianceNoticeName: string | null,    // "[TAG] Name" when it was picked; read only, ignored when sent
+  allianceNoticeChannelId: string | null, // where; nothing is posted without both an alliance and a channel
   translationLanguages: string[],       // language codes, at most maxLanguages; []: translation is off
   timeZone: string,                     // IANA name; reminder times are entered in it
   managerRoleId: string | null,         // null: only members with Manage Server manage the bot
@@ -432,6 +435,8 @@ SettingsChange {
   calendarChannelId?: string | null,
   updateNewsChannelId?: string | null,  // choosing a channel also switches the news on, unless updateNewsEnabled is sent
   updateNewsEnabled?: boolean,
+  allianceNoticeAid?: string | null,    // an "aid" of POST …/alliances/lookup for the kingdom of this form (or the saved one); null: off
+  allianceNoticeChannelId?: string | null,
   translationLanguages?: string[],      // [] switches translation off
   timeZone?: string,                    // matched as /settings does: case is ignored, "Kyiv" finds Europe/Kyiv
   managerRoleId?: string | null,        // null: back to Manage Server only
@@ -467,7 +472,9 @@ A form is saved whole or not at all: one problem and no field is changed.
 | `invalid_kingdom` | `kingdom` | Not a number from 1 to 99999, or an attempt to remove the kingdom |
 | `kingdom_not_tracked` | `kingdom` | The event calendar (kingshot.net) does not know this kingdom. Only the bot can tell: comes in a `done` result |
 | `unknown_channel` | a channel field | Not a text or announcement channel of this server |
-| `kingdom_required` | `calendarChannelId` | A calendar channel needs a kingdom: send both |
+| `kingdom_required` | `calendarChannelId`, `allianceNoticeAid` | A calendar channel and an alliance need a kingdom: send both |
+| `unknown_alliance` | `allianceNoticeAid` | Not an id, or not among the kingdom's 15 strongest alliances. The second only the bot can tell: comes in a `done` result |
+| `alliances_unavailable` | `allianceNoticeAid` | The bot could not load the kingdom's alliances to check the choice; comes in a `done` result |
 | `unknown_language`, `too_many_languages` | `translationLanguages` | A code not in `languages`; more than `maxLanguages` |
 | `unknown_time_zone` | `timeZone` | Not a name from `timeZones` (`GMT+2` is refused on purpose) |
 | `manager_role_denied` | `managerRoleId` | The visitor may not change the manager role |
@@ -477,6 +484,7 @@ A form is saved whole or not at all: one problem and no field is changed.
 |---|---|
 | `bot_cannot_post` | Saved, but the bot lacks View Channel, Send Messages or Embed Links in the channel named by `field` |
 | `kingdom_unchecked` | Saved, but the event calendar did not answer, so the kingdom was not checked |
+| `alliance_notice_off` | Saved, and the server's [alliance notices](kingshot-data-api.md#alliance-notices) stopped: the alliance belongs to the kingdom before. Not said when the form itself sent `allianceNoticeAid` |
 
 `calendar` is null unless the kingdom or the calendar channel changed and the server has
 both; `posted: false` comes with the calendar's own sentence (for example that it will

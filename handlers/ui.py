@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import logging
 import os
+from collections.abc import Iterable
 from io import BytesIO
 
 import discord
@@ -18,6 +19,9 @@ logger = logging.getLogger(__name__)
 # The bot's web site (docs/web.md). The site's own setting names it; the bot falls back to
 # the address it runs at, so no setting is needed for the links below.
 DEFAULT_SITE_URL = "https://kingshot.anyoneclown.com"
+
+# Just under Discord's limit for all embeds of one message together.
+MESSAGE_EMBED_CHARS = 5800
 
 
 def site_url(path: str = "") -> str:
@@ -153,6 +157,16 @@ def build_status_embed(
     if footer:
         embed.set_footer(text=footer)
     return embed
+
+
+def fit_messages(embeds: Iterable[discord.Embed]) -> list[list[discord.Embed]]:
+    """The embeds in as few messages as Discord's size limit for one message allows, in order."""
+    messages: list[list[discord.Embed]] = [[]]
+    for embed in embeds:
+        if messages[-1] and sum(len(item) for item in messages[-1]) + len(embed) > MESSAGE_EMBED_CHARS:
+            messages.append([])
+        messages[-1].append(embed)
+    return messages
 
 
 def status_value(ok: bool, success_text: str = "Online", failure_text: str = "Unavailable") -> str:

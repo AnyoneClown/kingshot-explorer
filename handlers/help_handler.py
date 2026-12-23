@@ -80,10 +80,10 @@ SECTIONS = (
             (
                 "settings",
                 (
-                    "the server's kingdom, channels, chat translation, update news, timezone, manager role and "
-                    "AI replies; post the gift-code panel",
-                    "королівство сервера, канали, переклад чату, новини оновлень, часовий пояс, роль менеджера й "
-                    "відповіді ШІ; опублікувати панель подарункових кодів",
+                    "the server's kingdom, channels, chat translation, update news, alliance notices, timezone, "
+                    "manager role and AI replies; post the gift-code panel",
+                    "королівство сервера, канали, переклад чату, новини оновлень, оголошення альянсу, часовий "
+                    "пояс, роль менеджера й відповіді ШІ; опублікувати панель подарункових кодів",
                 ),
             ),
             ("giftadmin import", ("add a whole alliance to the gift-code list", "додати весь альянс до списку подарункових кодів")),

@@ -37,8 +37,13 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   whose kingdom has one. A
   server gets them in its general channel (Discord's system channel, else a channel
   called `general`) until a manager picks another channel or turns them off with the
-  **Update news** button of `/settings`. A server that is new to the notes, or that just
+  **News & notices** button of `/settings`. A server that is new to the notes, or that just
   added the bot, never gets the history; one that fell behind gets the newest three.
+- Alliance notices: under `/settings` → **News & notices**, or on the site's settings page, a
+  manager picks one of the kingdom's 15 strongest alliances and a channel. The bot posts that
+  alliance's notice from the game there, in the server's chat languages and in the original,
+  within about ten minutes of each change
+  ([alliance notices](docs/kingshot-data-api.md#alliance-notices)).
 - Two-way chat translation without roles: a server manager picks the server's languages
   in `/settings` (up to three, for example English + Ukrainian), and every chat message
   gets a reply in each of those languages it is not written in. English is answered in
@@ -259,7 +264,7 @@ REDIS_URL=redis://127.0.0.1:6390/0
 The bot and the worker are two processes and both are needed: the bot
 (`uv run python main.py`) holds the Discord connection and answers commands, the worker
 (`uv run python worker.py`) runs the gift-code polling and redemption, reminders, the daily
-calendar post and the update news, posting to Discord over HTTP with the same token.
+calendar post, alliance notices and the update news, posting to Discord over HTTP with the same token.
 Only one worker runs at a time (a lease in Redis); a second one waits. See
 [docs/web.md](docs/web.md#background-work-the-worker-and-redis).
 
@@ -349,7 +354,7 @@ Docker uses one Compose file with five services:
   commands, translation, chat and the site's jobs. It shuts down gracefully on
   `docker stop` (SIGTERM, 30 s grace period).
 - `worker` uses `.env.local` too and runs the background work: gift-code polling and
-  redemption, reminders, the daily calendar post and the update news. It posts to Discord
+  redemption, reminders, the daily calendar post, alliance notices and the update news. It posts to Discord
   over HTTP and starts after the bot. On `docker stop` (40 s grace period) gift-code
   progress is saved and the lease is given up, so the next worker starts at once.
 - `web` runs the web site and its API from the same image on `127.0.0.1:8100`
@@ -452,7 +457,8 @@ Additional commands are provided by translation, event, player info, KVK, and da
 
 - `/settings` is the server managers' settings panel: the server's kingdom, gift-code
   announcement channel, event calendar channel, reminder timezone, bot manager role (only
-  members with Manage Server can change it), where update news is posted and AI replies. While setup is incomplete it
+  members with Manage Server can change it), where update news and the alliance's in-game
+  notices are posted, and AI replies. While setup is incomplete it
   opens as a three-step checklist (kingdom, gift-code channel and gift-code panel, daily
   calendar channel) that marks what is done and says what to press next; **Post the
   gift-code panel** posts the gift-code panel in the gift-code channel. The menus show the
@@ -614,7 +620,7 @@ alembic/     Database migrations
 images/      Game artwork for rendered cards (heroes, gear, event icons)
 assets/      Fonts for rendered cards
 main.py      The bot: the Discord connection and commands
-worker.py    The worker: gift codes, reminders, the daily calendar, update news
+worker.py    The worker: gift codes, reminders, the daily calendar, alliance notices, update news
 ```
 
 Gift codes are one handler, `GiftCodeHandler`, written as five modules in `handlers/`:

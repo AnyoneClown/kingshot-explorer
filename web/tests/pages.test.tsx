@@ -6,7 +6,7 @@ import { asked, channel, later, me, overview, pause, player, players, refuse, si
 const channels = [channel("10", "old-channel"), channel("11", "new-channel")];
 const choice = (slot: string, title: string) => ({ slot, title, category: "WAR", nextStart: null });
 const settings = (kingdom: number) => ({
-  settings: { kingdom, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: [], timeZone: "UTC", managerRoleId: null, aiReplies: false },
+  settings: { kingdom, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: [], timeZone: "UTC", managerRoleId: null, aiReplies: false, allianceNoticeAid: null as string | null, allianceNoticeName: null as string | null, allianceNoticeChannelId: null as string | null },
   canChangeManagerRole: true, channels, roles: [], languages: [], maxLanguages: 3, timeZones: ["UTC"],
 });
 const pings = (more: object) => ({
@@ -43,6 +43,35 @@ test("a form opened again shows what is saved now, not the answer kept from befo
   fireEvent.change(select("When"), { target: { value: "5" } });
   fireEvent.click(screen.getByRole("button", { name: "Save pings" }));
   await waitFor(() => expect(asked.find((request) => request.method === "PUT")?.body).toMatchObject({ channelId: "11", leadMinutes: 5, events: ["ev-a", "ev-b"] }));
+});
+
+test("an alliance for the notices is chosen from its kingdom's list and goes with a new kingdom", async () => {
+  const saved = settings(830);
+  Object.assign(saved.settings, { allianceNoticeAid: "5", allianceNoticeName: "[OLD] Small", allianceNoticeChannelId: "10" });
+  const list = (kingdom: number) => ({ kingdom, alliances: [{ aid: String(kingdom * 10), tag: "KOR", name: `Best of ${kingdom}`, power: 1, rank: 1, memberCount: 90, label: "" }] });
+  const { container } = site("/s/1/settings", (path, method, body) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/alliances/lookup")) return { id: "7", kind: "alliances.list", status: "done", result: list(body.kingdom), error: null, message: null, progress: null };
+    if (path.endsWith("/settings")) return method === "PATCH" ? refuse(503) : saved;
+  });
+  // The saved alliance is named without asking the game.
+  await waitFor(() => expect(select("Alliance").selectedOptions[0]?.textContent).toBe("[OLD] Small"));
+  const kingdom = container.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
+
+  fireEvent.change(kingdom, { target: { value: "831" } });
+  expect(select("Alliance").value).toBe("");
+  screen.getByText(/\[OLD\] Small is in kingdom 830/);
+  fireEvent.change(kingdom, { target: { value: "830" } });
+  expect(select("Alliance").value).toBe("5");
+
+  fireEvent.change(kingdom, { target: { value: "831" } });
+  fireEvent.click(screen.getByRole("button", { name: "Show the alliances of kingdom 831" }));
+  await screen.findByRole("option", { name: "[KOR] Best of 831" });
+  fireEvent.change(select("Alliance"), { target: { value: "8310" } });
+  fireEvent.change(select("Channel for the notices"), { target: { value: "11" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(asked.find((request) => request.method === "PATCH")?.body).toEqual({ kingdom: 831, allianceNoticeAid: "8310", allianceNoticeChannelId: "11" }));
 });
 
 test("a deleted role or channel is named as such and must be replaced before saving", async () => {

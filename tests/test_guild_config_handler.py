@@ -344,6 +344,7 @@ def test_setup_checklist_marks_done_steps_and_the_next_one():
         "Bot manager role: Not set\nReminder timezone: **UTC**\n"
         "Chat translation: **Off** · pick the server's languages in the **Chat translation** menu\n"
         "Update news: the server's general channel\n"
+        "Alliance notice: **Off** · press **News & notices** to pick your alliance\n"
         "AI replies: **Off**"
     ) in description
 
@@ -359,7 +360,7 @@ def test_finished_setup_reads_as_plain_settings():
         return (await view.build_embed()).description.splitlines(), view
 
     lines, view = asyncio.run(run_test())
-    assert lines[:9] == [
+    assert lines[:10] == [
         "Server: **Test Guild**",
         "Kingdom: **795**",
         "Gift-code announcements: <#444>",
@@ -368,6 +369,7 @@ def test_finished_setup_reads_as_plain_settings():
         "Reminder timezone: **Europe/Kyiv**",
         "Chat translation: **English ↔ Ukrainian**",
         "Update news: the server's general channel",
+        "Alliance notice: **Off** · press **News & notices** to pick your alliance",
         "AI replies: **Off**",
     ]
     assert not any("Setup:" in line or "**1. " in line for line in lines)
@@ -377,7 +379,7 @@ def test_finished_setup_reads_as_plain_settings():
     assert lines[-1] == f"Also on the web: [this server's settings]({site_url('/s/999/settings')})."
     # Refresh is gone; without a gift handler there is no panel button either.
     assert [item.label for item in view.children if hasattr(item, "label")] == [
-        "Kingdom: 795", "Timezone: Europe/Kyiv", "AI replies: off", "Update news",
+        "Kingdom: 795", "Timezone: Europe/Kyiv", "AI replies: off", "News & notices",
     ]
     assert [item.placeholder for item in view.children if hasattr(item, "placeholder")] == [
         "Gift-code channel (new codes, results and the gift-code panel)",
@@ -607,7 +609,7 @@ def test_gift_code_panel_button_needs_a_gift_handler_and_a_gift_channel():
 
     view, embed = asyncio.run(run_test(FakeGiftHandler()))
     assert _button_labels(view) == [
-        "Set kingdom", "Post the gift-code panel", "Timezone: UTC", "AI replies: off", "Update news",
+        "Set kingdom", "Post the gift-code panel", "Timezone: UTC", "AI replies: off", "News & notices",
     ]
     assert view.post_panel_button.disabled
     assert _step(embed, 2).endswith("menu, then post the gift-code panel there.")
@@ -817,7 +819,7 @@ class NewsInteraction(ModalInteraction):
 
     def __init__(self):
         super().__init__()
-        self.original = SimpleNamespace(edits=[])
+        self.original = PanelMessage()
 
     async def original_response(self):
         return self.original
@@ -838,7 +840,7 @@ async def _open_news_panel(service):
     view.message = PanelMessage()
     await view.build_embed()
     interaction = NewsInteraction()
-    await view.update_news_button.callback(interaction)
+    await view.news_button.callback(interaction)
     return view, interaction, interaction.response.sent_view
 
 
@@ -853,7 +855,7 @@ def test_update_news_goes_to_the_general_channel_until_a_manager_decides():
     assert interaction.response.sent_message == (None, True)
     assert news.author_id == 111 and news.message is interaction.original
     assert "Posted in: the server's general channel" in interaction.response.sent_embed.description
-    assert news.toggle_button.label == "Turn off" and news.channel_select.default_values == []
+    assert news.toggle_button.label == "Turn off update news" and news.channel_select.default_values == []
 
     description, interaction, news = asyncio.run(run_test(update_news_channel_id=777))
     assert "Update news: <#777>" in description
@@ -862,7 +864,7 @@ def test_update_news_goes_to_the_general_channel_until_a_manager_decides():
     description, interaction, news = asyncio.run(run_test(update_news_enabled=False, update_news_channel_id=777))
     assert "Update news: **Off**" in description
     assert "Posted in: **Off**" in interaction.response.sent_embed.description
-    assert news.toggle_button.label == "Turn on"
+    assert news.toggle_button.label == "Turn on update news"
 
 
 def test_update_news_channel_and_switch_are_saved_and_shown_in_both_panels():
@@ -907,3 +909,121 @@ def test_update_news_panel_is_only_for_the_manager_who_opened_settings():
 
     assert allowed is False
     assert stranger.response.sent_message == ("Only the person who opened this panel can use its buttons.", True)
+
+
+# ---------------------------------------------------------- alliance notices
+
+ALLIANCES = [
+    {"aid": "83900004", "abbr": "KOR", "name": "Serendipity", "member_count": 92},
+    {"aid": "83900001", "abbr": "AAO", "name": "Against_All_Odds", "member_count": None},
+    {"aid": "broken", "abbr": "BAD", "name": "No Id", "member_count": 1},
+]
+
+
+class FakeGift:
+    def __init__(self, alliances=ALLIANCES, error=None):
+        self.alliances, self.error, self.asked = alliances, error, []
+
+    async def look_up_alliances(self, kingdom):
+        self.asked.append(kingdom)
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(alliances=list(self.alliances))
+
+
+async def _open_notices(service, gift):
+    view = GuildConfigView(
+        guild_id=999, author_id=111, guild_name="Test Guild", guild_config_service=service, gift=gift,
+    )
+    view.message = PanelMessage()
+    interaction = NewsInteraction()
+    await view.news_button.callback(interaction)
+    return view, interaction, interaction.response.sent_view
+
+
+async def _pick(news, select, values):
+    interaction = NewsInteraction()
+    interaction.original = news.message
+    select._values = values
+    await select.callback(interaction)
+    return interaction
+
+
+def test_an_alliance_and_a_channel_switch_its_notices_on_and_clearing_it_switches_them_off():
+    service = CalendarConfigService(kingdom_id=830)
+    gift = FakeGift()
+
+    async def run_test():
+        view, opened, news = await _open_notices(service, gift)
+        # The panel answers at once and gets the alliances a moment later.
+        assert opened.response.sent_embed is not None and len(news.message.edits) == 1
+        offered = [(option.label, option.value, option.description) for option in news.alliance_select.options]
+        await _pick(news, news.alliance_select, ["83900001"])
+        half = (await view.build_embed()).description
+        both = await _pick(news, news.notice_channel_select, [SimpleNamespace(id=777)])
+        on = (await view.build_embed()).description
+        chosen = [option.value for option in news.alliance_select.options if option.default]
+        await _pick(news, news.alliance_select, [])
+        return offered, half, both.edited_original_embed.description, on, chosen, (await view.build_embed()).description
+
+    offered, half, both, on, chosen, off = asyncio.run(run_test())
+
+    assert gift.asked == [830]
+    assert offered == [("[KOR] Serendipity", "83900004", "92 members"), ("[AAO] Against_All_Odds", "83900001", None)]
+    assert service.updates == [
+        {"alliance_notice_aid": 83900001, "alliance_notice_name": "[AAO] Against_All_Odds", "alliance_notice_last": None},
+        {"alliance_notice_channel_id": 777, "alliance_notice_last": None},
+        {"alliance_notice_aid": None, "alliance_notice_name": None, "alliance_notice_last": None},
+    ]
+    assert "not posted yet: pick a channel in **News & notices**" in half
+    assert "✅ The alliance's current notice appears in <#777> in a few minutes" in both
+    assert "→ <#777>" in on and chosen == ["83900001"]
+    assert "Alliance notice: **Off**" in off
+
+
+def test_the_alliance_menu_says_why_it_is_empty_and_still_lets_a_saved_alliance_be_cleared():
+    async def run_test(gift, **values):
+        _, _, news = await _open_notices(CalendarConfigService(**values), gift)
+        menu = news.alliance_select
+        return menu.disabled, menu.placeholder, [(option.label, option.default) for option in menu.options]
+
+    disabled, placeholder, options = asyncio.run(run_test(FakeGift()))
+    assert disabled and "set the server's kingdom first" in placeholder and options == [("—", False)]
+
+    broken = FakeGift(error=RuntimeError("down"))
+    disabled, placeholder, _ = asyncio.run(run_test(broken, kingdom_id=830))
+    assert disabled and "did not load" in placeholder
+
+    disabled, _, options = asyncio.run(
+        run_test(broken, kingdom_id=830, alliance_notice_aid=5, alliance_notice_name="[OLD] Small")
+    )
+    assert not disabled and options == [("[OLD] Small", True)]
+
+
+def test_an_alliance_of_the_kingdom_before_is_not_saved():
+    service = CalendarConfigService(kingdom_id=830)
+    gift = FakeGift()
+
+    async def run_test():
+        _, _, news = await _open_notices(service, gift)
+        service.guild_config.kingdom_id = 555  # changed in the panel behind it, or on the site
+        await _pick(news, news.alliance_select, ["83900004"])
+
+    asyncio.run(run_test())
+
+    assert service.updates == [] and gift.asked == [830, 555]
+
+
+def test_a_new_kingdom_switches_the_old_kingdoms_alliance_off():
+    service = CalendarConfigService(kingdom_id=830, alliance_notice_aid=83900004, alliance_notice_name="[KOR] Serendipity")
+
+    async def run_test(kingdom):
+        view = _calendar_view(service)
+        interaction = ModalInteraction()
+        await view.apply_kingdom(interaction, kingdom)
+        return interaction.edited_original_embed.description
+
+    assert "Alliance notices are off" not in asyncio.run(run_test("830"))
+    assert service.guild_config.alliance_notice_aid == 83900004
+    assert "⚠️ Alliance notices are off: the alliance was in the old kingdom." in asyncio.run(run_test("555"))
+    assert service.guild_config.alliance_notice_aid is None and service.guild_config.kingdom_id == 555

@@ -3,8 +3,8 @@
     uv run python worker.py
 
 What it runs: the gift-code polling and redemption runs, the reminders, the daily
-calendar post and the update news after a deploy, with the same handlers the bot used to
-run them in. It posts to Discord over the REST API with the bot's token
+calendar post, the alliances' notices and the update news after a deploy. It posts to
+Discord over the REST API with the bot's token
 (``services/discord_rest.py``) and never opens a gateway connection: the bot holds the
 only one. It also takes the jobs that reach the gift-code runs (``handlers/gift_runs.py``)
 from Redis: those the site queues and those the bot asks.
@@ -32,6 +32,7 @@ from openai import AsyncOpenAI
 from config import BotConfig
 from config.logging_config import setup_logging
 from db import init_db
+from handlers.alliance_notices import AllianceNoticeHandler
 from handlers.calendar_handler import CalendarHandler
 from handlers.event_handler import EventHandler
 from handlers.gift_code_handler import GiftCodeHandler
@@ -189,6 +190,9 @@ class Worker:
         self.update_news_handler = UpdateNewsHandler(
             discord_client, self.guild_configuration_service, self.translation_service
         )
+        self.alliance_notice_handler = AllianceNoticeHandler(
+            discord_client, self.guild_configuration_service, self.kingshot_data_service, self.translation_service
+        )
         WorkerGiftJobs(self.gift_code_handler).register(self.runner)
         self.heartbeat = WorkerHeartbeat(
             self.redis,
@@ -246,12 +250,16 @@ class Worker:
         self.calendar_handler.start_daily_task()
         # What changed since the last deploy, told once to every server.
         self.update_news_handler.start()
+        self.alliance_notice_handler.start()
         self._every(JOB_POLL_SECONDS, self.runner.run_once, "worker-jobs")
         self._every(BEAT_SECONDS, self.heartbeat.beat, "worker-status")
         if self.config.gift_proxy_list_url:
             self._every(PROXY_LIST_SECONDS, self._refresh_proxy_list, "worker-proxies")
         self._every(KVK_PASS_SECONDS, self.kvk_tracker.run_once, "worker-kvk")
-        logger.info("Worker started: reminders, gift codes, daily calendar, update news, KvK details and their jobs")
+        logger.info(
+            "Worker started: reminders, gift codes, daily calendar, update news, alliance notices, KvK details "
+            "and their jobs"
+        )
 
     async def _lost_lease(self) -> None:
         # Another worker may be running the same loops now: stop at once, and let the
@@ -269,6 +277,7 @@ class Worker:
             self.event_handler.shutdown_scheduler(),
             self.calendar_handler.shutdown(),
             self.update_news_handler.stop(),
+            self.alliance_notice_handler.stop(),
         )
         await self.event_scheduler_service.close()
         # Registered on the client by the handlers: the gift-code runs, their API clients.

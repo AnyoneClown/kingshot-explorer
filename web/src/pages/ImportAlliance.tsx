@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "rea
 import type { AllianceChoice, AllianceImportResult, AllianceList, JobProgress, JobView, ServerSettings } from "../types";
 import { send, useApi } from "../api";
 import { Button, Modal, Spinner, TextField, useToast } from "../components/ui";
-import { num, plural } from "../format";
+import { allianceName, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { useScope } from "../me";
@@ -57,9 +57,6 @@ interface Props {
   /** An import is with the bot (true) or not any more (false), also while the dialog is closed. */
   onRunning?: (running: boolean) => void;
 }
-
-const allianceName = (alliance: { tag: string | null; name: string | null; aid: string }): string =>
-  `${alliance.tag ? `[${alliance.tag}] ` : ""}${alliance.name ?? t(`Alliance ${alliance.aid}`, `Альянс ${alliance.aid}`)}`;
 
 export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunning }: Props) {
   const toast = useToast();

@@ -444,6 +444,14 @@ class GuildConfiguration(Base):
     update_news_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Id of the newest update note this guild was given (see ``services.update_news``).
     update_news_last_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The alliance of the server's kingdom whose in-game notice is posted here, translated
+    # (``handlers.alliance_notices``), as the game numbers it and as managers see it.
+    alliance_notice_aid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    alliance_notice_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Where it is posted; without a channel or an alliance nothing is.
+    alliance_notice_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Which notice was posted last (``AllianceNotice.marker``); unset: the current one is due.
+    alliance_notice_last: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

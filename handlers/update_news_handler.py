@@ -21,7 +21,7 @@ import discord
 from config.logging_config import describe_error
 from handlers.i18n import tr
 from handlers.setup_prompts import bot_can_post
-from handlers.ui import EmbedColors, send_nonce
+from handlers.ui import EmbedColors, fit_messages, send_nonce
 from services.translation_languages import ENGLISH, Language, languages_from_setting
 from services.update_news import (
     UPDATE_NEWS_PICTURES,
@@ -40,8 +40,7 @@ NO_MENTIONS = discord.AllowedMentions.none()
 NEWS_FOOTER_SOURCE = "Update news from the bot · server managers can change the channel or turn it off in `/settings`"
 NEWS_FOOTER = NEWS_FOOTER_SOURCE.replace("`", "")
 GENERAL_CHANNEL_NAME = "general"
-# Discord's limits: all embeds of one message together, and the parts of one embed.
-MESSAGE_EMBED_CHARS = 5800
+# Discord's limits for the parts of one embed.
 EMBED_TITLE_CHARS = 256
 EMBED_TEXT_CHARS = 4096
 EMBED_FOOTER_CHARS = 2048
@@ -90,8 +89,8 @@ def describe_destination(guild, settings, locale=None) -> str:
     if channel is None:
         return tr(
             locale,
-            "no general channel I can post in · press **Update news** to pick a channel",
-            "немає загального каналу, де я можу писати · натисніть **Новини оновлень**, щоб вибрати канал",
+            "no general channel I can post in · press **News & notices** to pick a channel",
+            "немає загального каналу, де я можу писати · натисніть **Новини й оголошення**, щоб вибрати канал",
         )
     return tr(locale, f"<#{channel.id}> · the general channel", f"<#{channel.id}> · загальний канал")
 
@@ -250,12 +249,7 @@ class UpdateNewsHandler:
             if index == len(versions) - 1:
                 embed.set_footer(text=footer[:EMBED_FOOTER_CHARS])
             embeds.append(embed)
-        groups: list[list[discord.Embed]] = [[]]
-        for embed in embeds:
-            if groups[-1] and sum(len(item) for item in groups[-1]) + len(embed) > MESSAGE_EMBED_CHARS:
-                groups.append([])
-            groups[-1].append(embed)
-        return groups
+        return fit_messages(embeds)
 
     async def _localized(self, note: UpdateNote, language: Language) -> tuple[str, str, str]:
         """Title, text and footer of ``note`` in ``language``; English for whatever cannot be translated."""

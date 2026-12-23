@@ -436,7 +436,7 @@ and the site, the bot and the worker meet in one place: this project's Redis.
 | Work | Runs in |
 |---|---|
 | Slash commands, buttons, forms, translation and chat; the members and roles pass and the pictures; the site's jobs that need the gateway (all kinds but `codes.catch_up`) | The bot (`main.py`), the only gateway connection |
-| Gift-code polling and redemption runs; a code entered in Discord (the test redemption); a code run again; the active codes for accounts added just now; reminders; the daily calendar post; the update news after a deploy; the gift-code proxy list; the KvK details of the servers' kingdoms (`services/kvk_tracker.py`) | The worker (`worker.py`) |
+| Gift-code polling and redemption runs; a code entered in Discord (the test redemption); a code run again; the active codes for accounts added just now; reminders; the daily calendar post; the update news after a deploy; the alliances' in-game notices (`handlers/alliance_notices.py`); the gift-code proxy list; the KvK details of the servers' kingdoms (`services/kvk_tracker.py`) | The worker (`worker.py`) |
 | The site and its API | `web` |
 
 **How they talk.** Only through Redis; neither calls the other.
@@ -479,7 +479,7 @@ renewal for the whole 60 s because Redis was away) stops at once with exit code 
 Docker starts it again to wait. A worker that stops normally gives the lease up, so the
 next one starts at once. The database stays the source of truth for everything that
 resumes (pending codes, each account's result, when a reminder or the daily calendar was
-last posted, which update news was told), so a new worker continues where the last one
+last posted, which update news was told, which alliance notice was posted), so a new worker continues where the last one
 stopped, as a restarted bot did.
 
 **Why a thin queue on redis-py, not a task library.** The site's job contract is specific

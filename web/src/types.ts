@@ -413,13 +413,17 @@ export interface SettingsValues {
   calendarChannelId: string | null; // the daily event calendar; needs a kingdom
   updateNewsChannelId: string | null; // null: the server's general channel
   updateNewsEnabled: boolean;
+  allianceNoticeAid: string | null; // the alliance whose in-game notice is posted; of the server's kingdom
+  allianceNoticeName: string | null; // "[TAG] Name" when it was picked; read only
+  allianceNoticeChannelId: string | null; // nothing is posted without both
   translationLanguages: string[]; // language codes, at most maxLanguages; []: translation is off
   timeZone: string; // IANA name; reminder times are entered in it
   managerRoleId: string | null; // null: only members with Manage Server manage the bot
   aiReplies: boolean;
 }
 
-export type SettingName = keyof SettingsValues;
+/** A setting the form can change. */
+export type SettingName = Exclude<keyof SettingsValues, "allianceNoticeName">;
 
 export interface RoleChoice extends RoleRow {
   assignable: boolean; // may be chosen as the manager role (not a bot's or an integration's)

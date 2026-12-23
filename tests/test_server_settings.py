@@ -1,5 +1,6 @@
 """The rules of a settings change that ``/settings`` and the web site share."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -34,7 +35,8 @@ def plan(requested, current=CURRENT, facts=FACTS):
 
 def test_every_setting_has_a_name_on_the_site():
     assert set(SETTING_FIELDS) == SETTING_NAMES
-    assert set(settings_values(CURRENT)) == set(SETTING_FIELDS.values())
+    # The alliance's name is shown, not sent: the bot looks it up.
+    assert set(settings_values(CURRENT)) == set(SETTING_FIELDS.values()) | {"allianceNoticeName"}
 
 
 def test_a_whole_form_sent_unchanged_is_no_change_at_all():
@@ -127,6 +129,77 @@ async def test_a_plan_with_problems_touches_nothing_and_one_without_a_calendar_i
         GUILD, kingdom_id=831, calendar_last_posted_on=None, use_random_replies=True
     )
     assert (saved.saved, saved.changed, saved.calendar_posted, saved.warnings) == (True, ["ai_replies", "kingdom"], None, [])
+
+
+@pytest.mark.asyncio
+async def test_a_new_kingdom_switches_the_alliance_notices_off_and_says_so():
+    chosen = replace(CURRENT, alliance_notice_aid=83900004, alliance_notice_name="[KOR] Serendipity",
+                     alliance_notice_channel_id=1, alliance_notice_last="1:abc")
+    service = SimpleNamespace(update_for_guild=AsyncMock(return_value=CURRENT))
+
+    moved = plan({"kingdom": 831}, current=chosen)
+    outcome = await apply_settings_change(GUILD, moved, service=service, calendar=None)
+
+    # The channel stays: only an alliance of the new kingdom has to be picked.
+    service.update_for_guild.assert_awaited_once_with(
+        GUILD, kingdom_id=831, calendar_last_posted_on=None,
+        alliance_notice_aid=None, alliance_notice_name=None, alliance_notice_last=None,
+    )
+    assert outcome.changed == ["alliance_notice_aid", "kingdom"] and [code for code, _ in outcome.warnings] == ["alliance_notice_off"]
+    # Another setting, or the same kingdom again, leaves the alliance alone.
+    assert plan({"kingdom": 830, "ai_replies": True}, current=chosen).changes == {"use_random_replies": True}
+    # A page that sends its whole form did not choose the old alliance for the new kingdom.
+    whole = plan({"kingdom": 831, "alliance_notice_aid": 83900004}, current=chosen)
+    assert whole.changes == moved.changes and whole.alliance_dropped and whole.alliance_to_check is None
+
+
+@pytest.mark.asyncio
+async def test_an_alliance_is_looked_up_in_its_kingdom_before_it_is_saved():
+    service = SimpleNamespace(update_for_guild=AsyncMock(return_value=CURRENT))
+    names = {(831, 84000001): "[SUN] Sunfire"}
+
+    async def find_alliance(kingdom, aid):
+        if kingdom == 555:
+            raise LookupError("loading")
+        return names.get((kingdom, aid))
+
+    async def apply(requested, finder=find_alliance, current=CURRENT):
+        return await apply_settings_change(
+            GUILD, plan(requested, current=current), service=service, calendar=None, find_alliance=finder
+        )
+
+    # Not in the list, no list, or nobody to ask: nothing of the form is saved.
+    for requested, finder, code in (
+        ({"alliance_notice_aid": 84000001, "ai_replies": True}, find_alliance, "unknown_alliance"),
+        ({"kingdom": 555, "alliance_notice_aid": 84000001}, find_alliance, "alliances_unavailable"),
+        ({"kingdom": 831, "alliance_notice_aid": 84000001}, None, "alliances_unavailable"),
+    ):
+        refused = await apply(requested, finder)
+        assert not refused.saved and [(p.field, p.code) for p in refused.problems] == [("alliance_notice_aid", code)]
+    service.update_for_guild.assert_not_awaited()
+
+    # A new kingdom with one of its alliances and a channel, all in one form.
+    chosen = replace(CURRENT, alliance_notice_aid=83900004, alliance_notice_last="1:abc")
+    saved = await apply(
+        {"kingdom": 831, "alliance_notice_aid": 84000001, "alliance_notice_channel_id": 2}, current=chosen
+    )
+    service.update_for_guild.assert_awaited_once_with(
+        GUILD, kingdom_id=831, calendar_last_posted_on=None, alliance_notice_aid=84000001,
+        alliance_notice_name="[SUN] Sunfire", alliance_notice_channel_id=2, alliance_notice_last=None,
+    )
+    assert saved.warnings == [] and saved.changed == ["alliance_notice_aid", "alliance_notice_channel_id", "kingdom"]
+
+
+def test_what_an_alliance_choice_may_be():
+    assert [(p.field, p.code) for p in plan({"alliance_notice_aid": -1, "alliance_notice_channel_id": 99}).problems] == [
+        ("alliance_notice_aid", "unknown_alliance"), ("alliance_notice_channel_id", "unknown_channel"),
+    ]
+    nowhere = plan({"alliance_notice_aid": 5}, current=GuildSettings(guild_id=GUILD))
+    assert [problem.code for problem in nowhere.problems] == ["kingdom_required"]
+    chosen = replace(CURRENT, alliance_notice_aid=5, alliance_notice_channel_id=1)
+    assert plan({"alliance_notice_aid": 5, "alliance_notice_channel_id": 1}, current=chosen).changes == {}
+    off = plan({"kingdom": 831, "alliance_notice_aid": None}, current=chosen)
+    assert off.changes["alliance_notice_aid"] is None and not off.alliance_dropped
 
 
 def test_the_timezones_a_form_offers_are_the_ones_the_bot_accepts():

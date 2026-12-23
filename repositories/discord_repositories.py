@@ -199,14 +199,14 @@ class GuildConfigurationRepository:
         await self._session.flush()
         return guild_config
 
-    async def move_update_news_marker(self, guild_id: int, seen_id: str | None, new_id: str | None) -> bool:
-        """Set the guild's update-news marker to ``new_id`` if it still is ``seen_id``."""
-        marker = GuildConfiguration.update_news_last_id
+    async def move_marker(self, guild_id: int, name: str, seen: str | None, new: str | None) -> bool:
+        """Set the guild's marker ``name`` (what was posted last) to ``new`` if it still is ``seen``."""
+        marker = getattr(GuildConfiguration, name)
         result = await self._session.execute(
             update(GuildConfiguration)
             .where(GuildConfiguration.guild_id == guild_id)
-            .where(marker.is_(None) if seen_id is None else marker == seen_id)
-            .values(update_news_last_id=new_id)
+            .where(marker.is_(None) if seen is None else marker == seen)
+            .values({name: new})
         )
         return result.rowcount == 1
 

@@ -8,7 +8,7 @@
 # - Never change the id of an entry that was deployed: it is how the bot knows what a
 #   server has seen. Fixing a typo in the text is fine; it is not posted again.
 # - Write for players, in plain English: what they can do now, not how it was built.
-#   Put command names and button labels in backticks (`/settings`, `Update news`): what
+#   Put command names and button labels in backticks (`/settings`, `News & notices`): what
 #   is in backticks is posted as written in every language, and the bot's buttons are
 #   in English.
 # - title: up to 80 characters. text: up to 900 characters, Discord markdown allowed.
@@ -86,3 +86,13 @@ text = """
 - **Anyone can now get every gift code redeemed automatically**, without joining a Discord server with the bot. Send your friends and alliance mates to https://kingshot.anyoneclown.com: they sign in with Discord, open `My accounts`, press `Add accounts` and enter their Governor ID.
 - Up to 3 game accounts per person, a Discord account at least 30 days old, and a Town Center of level 10 or higher.
 - Nothing changes for this server: your accounts stay on its list, and codes are still redeemed for them first."""
+
+[[update]]
+id = "2026-12-alliance-notices"
+title = "Your alliance's in-game notice, here and in your language"
+text = """
+- **When an R4 or R5 writes a new alliance notice in the game, the bot posts it in this server**, translated into the server's languages, with the original text, who wrote it and when.
+- It appears within about 10 minutes of the change in the game. Nobody has to join anything or link an account.
+- **Server managers switch it on:** run `/settings`, press `News & notices`, then pick your alliance and a channel. The current notice is posted there within a few minutes, so you see that it works.
+- The menu shows the 15 strongest alliances of the kingdom set in `/settings`.
+- The settings for these update notes are now behind the same `News & notices` button."""

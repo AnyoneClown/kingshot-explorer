@@ -6,14 +6,17 @@ language (``handlers.i18n``); what it posts in channels stays English.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import discord
 from discord.ext import commands
 
+from handlers.alliance_notices import alliance_label
 from handlers.calendar_handler import DAILY_POST_TIME
 from handlers.i18n import is_ukrainian, locale_of, tr
 from handlers.permissions import AccessPolicy, manager_only_command, send_denied
@@ -22,13 +25,17 @@ from handlers.update_news_handler import describe_destination
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, GuildConfigurationService, canonical_time_zone
 from services.server_settings import (
     ROLE_NOT_ASSIGNABLE,
+    alliance_notice_changes,
+    alliance_notice_channel_changes,
     check_kingdom,
+    kingdom_changes,
     may_change_manager_role,
     parse_kingdom,
     post_calendar_now,
     role_is_assignable,
     update_news_channel_changes,
 )
+from services.text_utils import positive_int
 from services.translation_languages import (
     MAX_SERVER_LANGUAGES,
     SERVER_LANGUAGES,
@@ -88,6 +95,26 @@ def _translation_note(languages: tuple[Language, ...], locale=None) -> str:
         f"Тепер чат перекладається між **{names}**: кожне повідомлення отримує відповідь "
         f"{'іншими мовами' if len(languages) > 2 else 'іншою мовою'}. Ролі не потрібні.",
     )
+
+
+def _alliance_notice_summary(settings, locale=None) -> str:
+    """Whose notices are posted and where, for the settings list."""
+    aid = getattr(settings, "alliance_notice_aid", None)
+    channel_id = getattr(settings, "alliance_notice_channel_id", None)
+    if not aid:
+        return tr(
+            locale,
+            "**Off** · press **News & notices** to pick your alliance",
+            "**Вимкнено** · натисніть **Новини й оголошення**, щоб вибрати свій альянс",
+        )
+    name = f"**{discord.utils.escape_markdown(getattr(settings, 'alliance_notice_name', None) or str(aid))}**"
+    if not channel_id:
+        return name + tr(
+            locale,
+            " · not posted yet: pick a channel in **News & notices**",
+            " · ще не публікуються: виберіть канал у **Новини й оголошення**",
+        )
+    return f"{name} → <#{channel_id}>"
 
 
 # Messages the shared settings code (``services.server_settings``, the calendar) writes in
@@ -220,7 +247,7 @@ class GuildConfigView(OwnedView):
         if not self._can_post_panel:
             self.remove_item(self.post_panel_button)
         self.post_panel_button.label = tr(locale, "Post the gift-code panel", "Опублікувати панель подарункових кодів")
-        self.update_news_button.label = tr(locale, "Update news", "Новини оновлень")
+        self.news_button.label = tr(locale, "News & notices", "Новини й оголошення")
         self.gift_channel_select.placeholder = tr(
             locale,
             "Gift-code channel (new codes, results and the gift-code panel)",
@@ -331,11 +358,13 @@ class GuildConfigView(OwnedView):
         gift_label = tr(locale, "Gift-code announcements", "Оголошення подарункових кодів")
         calendar_label = tr(locale, "Event calendar", "Календар подій")
         news_label = tr(locale, "Update news", "Новини оновлень")
+        notice_label = tr(locale, "Alliance notice", "Оголошення альянсу")
         other_settings = [
             tr(locale, "Bot manager role", "Роль менеджера бота") + f": {_mention_role(manager_role, locale)}",
             tr(locale, "Reminder timezone", "Часовий пояс нагадувань") + f": **{time_zone}**",
             tr(locale, "Chat translation", "Переклад чату") + f": {_translation_summary(languages, locale)}",
             f"{news_label}: {describe_destination(self._guild, guild_config, locale)}",
+            f"{notice_label}: {_alliance_notice_summary(guild_config, locale)}",
             tr(locale, "AI replies", "Відповіді ШІ") + f": **{ai_replies_status}**",
             # Event pings have no room among these controls: say whether they are on and where
             # they are set.
@@ -367,6 +396,12 @@ class GuildConfigView(OwnedView):
                     if getattr(guild_config, "update_news_enabled", True)
                     else None,
                     news_label,
+                ),
+                self._channel_warning(
+                    getattr(guild_config, "alliance_notice_channel_id", None)
+                    if getattr(guild_config, "alliance_notice_aid", None)
+                    else None,
+                    notice_label,
                 ),
             )
             if warning
@@ -634,13 +669,15 @@ class GuildConfigView(OwnedView):
         self._sync_random_replies_button(updated.use_random_replies)
         await self._show(interaction)
 
-    @discord.ui.button(label="Update news", emoji="📰", style=discord.ButtonStyle.secondary, row=0)
-    async def update_news_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        """Open the small panel that says where this server gets the bot's update news."""
+    @discord.ui.button(label="News & notices", emoji="📰", style=discord.ButtonStyle.secondary, row=0)
+    async def news_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        """Open the small panel for the bot's update news and the alliance's notices."""
         del button
-        view = UpdateNewsView(self)
+        view = NewsView(self)
         await interaction.response.send_message(embed=await view.build_embed(), view=view, ephemeral=True)
         view.message = await interaction.original_response()
+        # The list of alliances can take longer than Discord waits for an answer.
+        await view.load_alliances()
 
     async def apply_kingdom(
         self, interaction: discord.Interaction, raw_kingdom: str, pending_channel_id: int | None = None
@@ -674,7 +711,16 @@ class GuildConfigView(OwnedView):
             return
         if warning:
             self._warnings.append(warning)
-        changes = {"kingdom_id": kingdom, "calendar_last_posted_on": None}
+        changes = kingdom_changes(kingdom, await self._settings())
+        if "alliance_notice_aid" in changes:
+            self._warnings.append(
+                tr(
+                    self.locale,
+                    "Alliance notices are off: the alliance was in the old kingdom. Press **News & notices** to pick a new one.",
+                    "Оголошення альянсу вимкнено: альянс був зі старого королівства. "
+                    "Натисніть **Новини й оголошення**, щоб вибрати новий.",
+                )
+            )
         if pending_channel_id:
             changes["calendar_channel_id"] = pending_channel_id
         await self._guild_config_service.update_for_guild(self._guild_id, **changes)
@@ -815,61 +861,177 @@ class GuildConfigView(OwnedView):
         await self._update(interaction, translation_languages=setting)
 
 
-class UpdateNewsView(OwnedView):
-    """Where a server gets the bot's update news: a channel, the general channel, or nowhere.
+class NewsView(OwnedView):
+    """What the bot tells a server by itself: its own update news, and the notices of the
+    server's alliance in the game.
 
     Opened from the settings panel, whose five rows are taken; every change here is
     shown there too.
     """
 
+    ALLIANCE_LIST_SECONDS = 25.0
+    # Discord's limit for one menu.
+    MAX_ALLIANCES = 25
+
     def __init__(self, parent: GuildConfigView, timeout: float = 300.0):
         super().__init__(parent.author_id, timeout=timeout)
         self._parent = parent
+        # The alliances the menu offers, of which kingdom, and whether they are still coming.
+        self._alliances: list[dict[str, Any]] = []
+        self._alliances_of: int | None = None
+        self._loading = True
+        self._note: str | None = None
+        locale = parent.locale
         self.channel_select.placeholder = tr(
-            parent.locale,
+            locale,
             "Update news channel (none = the server's general channel)",
             "Канал новин оновлень (жодного — загальний канал сервера)",
+        )
+        self.notice_channel_select.placeholder = tr(
+            locale, "Channel for the alliance's notices", "Канал для оголошень альянсу"
         )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await self._parent.interaction_check(interaction)
 
+    async def load_alliances(self) -> None:
+        """Fill the menu with the strongest alliances of the server's kingdom, then show it."""
+        look_up = getattr(self._parent._gift, "look_up_alliances", None)
+        kingdom = getattr(await self._parent._settings(), "kingdom_id", None)
+        found: list[dict[str, Any]] = []
+        if kingdom and callable(look_up):
+            try:
+                found = (await asyncio.wait_for(look_up(kingdom), self.ALLIANCE_LIST_SECONDS)).alliances
+            except Exception:
+                logger.warning("Could not list the alliances of kingdom %s", kingdom, exc_info=True)
+        self._alliances = [alliance for alliance in found if positive_int(alliance.get("aid")) is not None]
+        self._alliances_of = kingdom
+        self._loading = False
+        if self.message is None:
+            return
+        try:
+            await edit_panel_message(self.message, embed=await self.build_embed(), view=self)
+        except discord.HTTPException:
+            logger.debug("Could not show the alliances in the news panel", exc_info=True)
+
+    def _sync_alliance_menu(self, settings) -> None:
+        locale = self._parent.locale
+        chosen = getattr(settings, "alliance_notice_aid", None)
+        options = [
+            discord.SelectOption(
+                label=alliance_label(alliance.get("abbr"), alliance.get("name"), alliance["aid"])[:100],
+                value=str(alliance["aid"]),
+                description=(
+                    tr(locale, f"{alliance['member_count']} members", f"Учасників: {alliance['member_count']}")
+                    if alliance.get("member_count")
+                    else None
+                ),
+                default=str(alliance["aid"]) == str(chosen),
+            )
+            for alliance in self._alliances[: self.MAX_ALLIANCES]
+        ]
+        if chosen and not any(option.default for option in options):
+            # Not among the strongest now, or the list did not come: it can still be cleared.
+            name = getattr(settings, "alliance_notice_name", None) or f"Alliance {chosen}"
+            options = [
+                discord.SelectOption(label=name[:100], value=str(chosen), default=True),
+                *options[: self.MAX_ALLIANCES - 1],
+            ]
+        if not getattr(settings, "kingdom_id", None):
+            placeholder = tr(locale, "Alliance: set the server's kingdom first", "Альянс: спершу виберіть королівство сервера")
+        elif self._loading:
+            placeholder = tr(locale, "Loading the kingdom's alliances…", "Завантажую альянси королівства…")
+        elif not options:
+            placeholder = tr(
+                locale,
+                "The list of alliances did not load: open this again later",
+                "Список альянсів не завантажився: відкрийте це ще раз пізніше",
+            )
+        else:
+            placeholder = tr(
+                locale, "Alliance whose notices are posted (none = off)", "Альянс, чиї оголошення публікувати (жодного — вимкнено)"
+            )
+        self.alliance_select.placeholder = placeholder
+        self.alliance_select.disabled = not options
+        # A menu cannot be sent without options, even one that is switched off.
+        self.alliance_select.options = options or [discord.SelectOption(label="—", value="none")]
+
     async def build_embed(self) -> discord.Embed:
         settings = await self._parent._settings()
         enabled = getattr(settings, "update_news_enabled", True)
-        chosen = self._parent._selectable_channel(getattr(settings, "update_news_channel_id", None))
         locale = self._parent.locale
-        self.toggle_button.label = tr(locale, "Turn off", "Вимкнути") if enabled else tr(locale, "Turn on", "Увімкнути")
+        self.toggle_button.label = (
+            tr(locale, "Turn off update news", "Вимкнути новини оновлень") if enabled
+            else tr(locale, "Turn on update news", "Увімкнути новини оновлень")
+        )
         self.toggle_button.style = discord.ButtonStyle.secondary if enabled else discord.ButtonStyle.success
-        self.channel_select.default_values = GuildConfigView._defaults(chosen, discord.SelectDefaultValueType.channel)
-        return build_status_embed(
-            title=tr(locale, "Update news", "Новини оновлень"),
-            description="\n".join(
-                [
-                    tr(
-                        locale,
-                        "When the bot learns something new, it posts a short note about it, "
-                        "written in the server's chat languages.",
-                        "Коли бот навчається чогось нового, він публікує коротку замітку про це "
-                        "мовами чату сервера.",
-                    ),
-                    "",
-                    tr(locale, "Posted in", "Де публікується")
-                    + f": {describe_destination(self._parent._guild, settings, locale)}",
-                    "",
-                    tr(
-                        locale,
-                        "Pick a channel in the menu, or clear the menu to use the server's general channel.",
-                        "Виберіть канал у меню або очистіть меню, щоб публікувати в загальному каналі сервера.",
-                    ),
-                ]
+        notice_channel = getattr(settings, "alliance_notice_channel_id", None)
+        for select, channel_id in (
+            (self.channel_select, getattr(settings, "update_news_channel_id", None)),
+            (self.notice_channel_select, notice_channel),
+        ):
+            select.default_values = GuildConfigView._defaults(
+                self._parent._selectable_channel(channel_id), discord.SelectDefaultValueType.channel
+            )
+        self._sync_alliance_menu(settings)
+        posted_in = tr(locale, "Posted in", "Де публікується")
+        alliance = getattr(settings, "alliance_notice_name", None)
+        notice_label = tr(locale, "Alliance notice", "Оголошення альянсу")
+        lines = [
+            "**" + tr(locale, "Update news", "Новини оновлень") + "**",
+            tr(
+                locale,
+                "When the bot learns something new, it posts a short note about it, "
+                "written in the server's chat languages.",
+                "Коли бот навчається чогось нового, він публікує коротку замітку про це "
+                "мовами чату сервера.",
             ),
+            f"{posted_in}: {describe_destination(self._parent._guild, settings, locale)}",
+            "",
+            f"**{notice_label}**",
+            tr(
+                locale,
+                "When an R4 or R5 writes a new notice in the game, the bot posts it in this server, "
+                "translated into the server's chat languages.",
+                "Коли R4 або R5 пише в грі нове оголошення, бот публікує його на цьому сервері "
+                "із перекладом мовами чату сервера.",
+            ),
+            tr(locale, "Alliance", "Альянс")
+            + f": {'**' + discord.utils.escape_markdown(alliance) + '**' if alliance else tr(locale, 'Not set', 'Не вибрано')}",
+            f"{posted_in}: {_mention_channel(notice_channel, locale)}",
+            "",
+            tr(
+                locale,
+                "Pick from the menus below. Clear the update news channel to use the server's general "
+                "channel; clear the alliance to stop its notices.",
+                "Вибирайте в меню нижче. Очистіть канал новин оновлень, щоб публікувати їх у загальному "
+                "каналі сервера; очистіть альянс, щоб зупинити його оголошення.",
+            ),
+        ]
+        if self._note:
+            lines += ["", f"✅ {self._note}"]
+        warning = self._parent._channel_warning(notice_channel, notice_label)
+        if warning:
+            lines += ["", f"⚠️ {warning}"]
+        self._note = None
+        return build_status_embed(
+            title=tr(locale, "News & notices", "Новини й оголошення"),
+            description="\n".join(lines),
             color=EmbedColors.NEUTRAL,
         )
 
     async def _save(self, interaction: discord.Interaction, **changes) -> None:
-        await interaction.response.defer()
-        await self._parent._guild_config_service.update_for_guild(self._parent._guild_id, **changes)
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        settings = await self._parent._guild_config_service.update_for_guild(self._parent._guild_id, **changes)
+        channel_id = getattr(settings, "alliance_notice_channel_id", None)
+        if "alliance_notice_last" in changes and channel_id and getattr(settings, "alliance_notice_aid", None):
+            locale = self._parent.locale
+            self._note = tr(
+                locale,
+                f"The alliance's current notice appears in <#{channel_id}> in a few minutes, then every new one.",
+                f"Поточне оголошення альянсу з'явиться в <#{channel_id}> за кілька хвилин, а далі — кожне нове.",
+            )
         self.message = await interaction.edit_original_response(embed=await self.build_embed(), view=self)
         await self._parent.redraw()
 
@@ -885,7 +1047,40 @@ class UpdateNewsView(OwnedView):
         channel_id = select.values[0].id if select.values else None
         await self._save(interaction, **update_news_channel_changes(channel_id))
 
-    @discord.ui.button(label="Turn off", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.select(
+        placeholder="Alliance whose notices are posted (none = off)",
+        min_values=0,
+        max_values=1,
+        options=[discord.SelectOption(label="—", value="none")],
+        row=1,
+    )
+    async def alliance_select(self, interaction: discord.Interaction, select: discord.ui.Select):
+        aid = positive_int(select.values[0]) if select.values else None
+        if aid is None:
+            await self._save(interaction, **alliance_notice_changes(None, None))
+            return
+        await interaction.response.defer()
+        settings = await self._parent._settings()
+        if self._alliances_of is not None and getattr(settings, "kingdom_id", None) != self._alliances_of:
+            # The kingdom was changed while this panel was open: offer that one's alliances.
+            await self.load_alliances()
+            return
+        name = next((option.label for option in select.options if option.value == str(aid)), f"Alliance {aid}")
+        await self._save(interaction, **alliance_notice_changes(aid, name))
+
+    @discord.ui.select(
+        cls=discord.ui.ChannelSelect,
+        channel_types=_TEXT_CHANNEL_TYPES,
+        placeholder="Channel for the alliance's notices",
+        min_values=0,
+        max_values=1,
+        row=2,
+    )
+    async def notice_channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
+        channel_id = select.values[0].id if select.values else None
+        await self._save(interaction, **alliance_notice_channel_changes(channel_id))
+
+    @discord.ui.button(label="Turn off update news", style=discord.ButtonStyle.secondary, row=3)
     async def toggle_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         del button
         settings = await self._parent._settings()

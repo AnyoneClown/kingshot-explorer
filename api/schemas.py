@@ -711,6 +711,11 @@ class SettingsValues(ApiModel):
     # Where update news goes; null: the server's general channel.
     update_news_channel_id: str | None
     update_news_enabled: bool
+    # The alliance whose in-game notice is posted, translated: its id in the game and its
+    # name when it was picked. Nothing is posted without both an alliance and a channel.
+    alliance_notice_aid: str | None
+    alliance_notice_name: str | None
+    alliance_notice_channel_id: str | None
     # Codes of the languages chat is translated between; empty: translation is off.
     translation_languages: list[str]
     time_zone: str
@@ -748,6 +753,8 @@ class SettingsChange(ApiModel):
     calendar_channel_id: str | None = None
     update_news_channel_id: str | None = None
     update_news_enabled: bool | None = None
+    alliance_notice_aid: str | None = None
+    alliance_notice_channel_id: str | None = None
     translation_languages: Annotated[list[Annotated[str, Field(max_length=10)]], Field(max_length=30)] | None = None
     time_zone: Annotated[str, Field(max_length=64)] | None = None
     manager_role_id: str | None = None

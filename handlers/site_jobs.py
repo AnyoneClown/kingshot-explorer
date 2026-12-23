@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 import discord
 
 from handlers import gift_alliances as alliances
+from handlers.alliance_notices import alliance_label
 from handlers.gift_members import RERUN_QUEUED, RERUN_TOO_SOON, RERUN_UNKNOWN
 from handlers.setup_prompts import bot_can_post
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
@@ -82,7 +83,12 @@ PROGRESS_EVERY_SECONDS = 1.0
 MAX_ALLIANCES_LISTED = 300
 
 # The settings that name a channel the bot posts in.
-CHANNEL_SETTINGS = ("gift_code_channel_id", "calendar_channel_id", "update_news_channel_id")
+CHANNEL_SETTINGS = (
+    "gift_code_channel_id", "calendar_channel_id", "update_news_channel_id", "alliance_notice_channel_id",
+)
+
+# As long as the column that keeps the name.
+ALLIANCE_NAME_CHARS = 100
 
 # Why a kingdom's alliances could not be shown or one of them picked, in words for the page.
 ALLIANCE_REFUSALS = {
@@ -345,13 +351,24 @@ class SiteJobs:
             )
         except ValueError:
             raise JobFailed("invalid", "The request is not valid.") from None
-        outcome = await apply_settings_change(job.guild_id, plan, service=self._settings, calendar=self._calendar)
+        outcome = await apply_settings_change(
+            job.guild_id, plan, service=self._settings, calendar=self._calendar, find_alliance=self._alliance_name
+        )
         if outcome.saved and outcome.changed:
             logger.info(
                 "User %s changed settings of guild %s from the web site: %s",
                 job.requested_by_user_id, job.guild_id, ", ".join(outcome.changed),
             )
         return self._settings_result(outcome, guild, current)
+
+    async def _alliance_name(self, kingdom: int, aid: int) -> str | None:
+        """An alliance of the kingdom's list as managers see it (``find_alliance`` of a settings change)."""
+        lookup = await self._gift.look_up_alliances(kingdom, str(aid))
+        if lookup.selected is not None:
+            return alliance_label(lookup.selected.get("abbr"), lookup.selected.get("name"), aid)[:ALLIANCE_NAME_CHARS]
+        if lookup.status in (alliances.ALLIANCE_NOT_IN_LIST, alliances.ALLIANCES_NONE):
+            return None
+        raise LookupError(lookup.status)
 
     @staticmethod
     def _settings_result(outcome: SettingsOutcome, guild: Any, before: Any) -> dict[str, Any]:

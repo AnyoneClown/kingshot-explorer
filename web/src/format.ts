@@ -57,6 +57,10 @@ export function relative(iso: string): string {
   return t("just now", "щойно");
 }
 
+/** "[TAG] Name", or the alliance's number while the game gives no name. */
+export const allianceName = (alliance: { tag: string | null; name: string | null; aid: string }): string =>
+  `${alliance.tag ? `[${alliance.tag}] ` : ""}${alliance.name ?? t(`Alliance ${alliance.aid}`, `Альянс ${alliance.aid}`)}`;
+
 /** A count with its noun: plural(3, ["player", "players"], ["гравець", "гравці", "гравців"]) → "3 players" or "3 гравці". */
 export function plural(count: number, en: [string, string], uk: [string, string, string]): string {
   if (LANG === "en") return `${num(count)} ${count === 1 ? en[0] : en[1]}`;

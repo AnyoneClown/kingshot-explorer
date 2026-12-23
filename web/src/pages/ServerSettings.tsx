@@ -3,11 +3,11 @@
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
-import type { ChannelRow, ServerSettings, SettingName, SettingsProblem, SettingsResult, SettingsValues } from "../types";
+import type { AllianceList, ChannelRow, ServerSettings, SettingName, SettingsProblem, SettingsResult, SettingsValues } from "../types";
 import { ApiError, send, useApi } from "../api";
 import { Failure, Loading } from "../components/bits";
 import { Button, Checkbox, SelectField, TextField, useBottomBarSpace } from "../components/ui";
-import { channelLabel, num, plural } from "../format";
+import { allianceName, channelLabel, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { serverLabel, useScope } from "../me";
@@ -20,6 +20,8 @@ interface Form {
   calendarChannelId: string;
   updateNewsChannelId: string;
   updateNewsEnabled: boolean;
+  allianceNoticeAid: string;
+  allianceNoticeChannelId: string;
   translationLanguages: string[];
   timeZone: string;
   managerRoleId: string;
@@ -32,6 +34,8 @@ const toForm = (settings: SettingsValues): Form => ({
   calendarChannelId: settings.calendarChannelId ?? "",
   updateNewsChannelId: settings.updateNewsChannelId ?? "",
   updateNewsEnabled: settings.updateNewsEnabled,
+  allianceNoticeAid: settings.allianceNoticeAid ?? "",
+  allianceNoticeChannelId: settings.allianceNoticeChannelId ?? "",
   translationLanguages: settings.translationLanguages,
   timeZone: settings.timeZone,
   managerRoleId: settings.managerRoleId ?? "",
@@ -44,6 +48,8 @@ const FIELD_LABELS: Record<SettingName, string> = {
   calendarChannelId: t("calendar channel", "канал календаря"),
   updateNewsChannelId: t("bot news channel", "канал новин бота"),
   updateNewsEnabled: t("bot news", "новини бота"),
+  allianceNoticeAid: t("alliance for notices", "альянс для оголошень"),
+  allianceNoticeChannelId: t("alliance notice channel", "канал оголошень альянсу"),
   translationLanguages: t("translation languages", "мови перекладу"),
   timeZone: t("time zone", "часовий пояс"),
   managerRoleId: t("manager role", "роль менеджера"),
@@ -71,7 +77,18 @@ function problemText(problem: SettingsProblem, max: number): string {
         "Це вже не текстовий канал і не канал оголошень цього сервера. Оберіть інший.",
       );
     case "kingdom_required":
+      if (problem.field === "allianceNoticeAid") return t("Enter the server's kingdom first, then choose its alliance.", "Спершу введіть королівство сервера, а потім оберіть його альянс.");
       return t("The daily calendar needs a kingdom: enter the kingdom too.", "Щоденному календарю потрібне королівство: введіть і його.");
+    case "unknown_alliance":
+      return t(
+        "This alliance is not among the strongest of the server's kingdom now. Load the list again and choose one from it.",
+        "Цього альянсу зараз немає серед найсильніших у королівстві сервера. Завантажте список ще раз і оберіть альянс із нього.",
+      );
+    case "alliances_unavailable":
+      return t(
+        "The bot could not load the kingdom's alliances to check this one. Save again in a minute.",
+        "Бот не зміг завантажити альянси королівства, щоб перевірити цей. Збережіть ще раз за хвилину.",
+      );
     case "unknown_language":
       return t("Choose languages from the list.", "Оберіть мови зі списку.");
     case "too_many_languages": {
@@ -129,7 +146,7 @@ function planOf(
     changes.kingdom = Number(kingdom);
   }
 
-  for (const name of ["giftCodeChannelId", "calendarChannelId", "updateNewsChannelId"] as const) {
+  for (const name of ["giftCodeChannelId", "calendarChannelId", "updateNewsChannelId", "allianceNoticeAid", "allianceNoticeChannelId"] as const) {
     const value = form[name] || null;
     if (value !== saved[name]) changes[name] = value;
   }
@@ -297,6 +314,12 @@ export function ServerSettingsPage() {
     const channel = data.channels.find((entry) => entry.id === id);
     return channel ? channelLabel(channel.name, channel.kind) : t("the chosen channel", "обраному каналі");
   };
+  const typedKingdom = kingdomNumber(form.kingdom);
+  const setKingdom = (value: string) => {
+    set("kingdom", value);
+    // An alliance belongs to its kingdom: another number takes it out of the form, the saved one brings it back.
+    if (kingdomNumber(value) !== typedKingdom) set("allianceNoticeAid", kingdomNumber(value) === saved.kingdom ? (saved.allianceNoticeAid ?? "") : "");
+  };
   const role = data.roles.find((entry) => entry.id === (saved.managerRoleId ?? ""));
   const zoneKnown = data.timeZones.includes(form.timeZone.trim());
 
@@ -349,7 +372,7 @@ export function ServerSettingsPage() {
               autoComplete="off"
               placeholder={t("for example 830", "наприклад 830")}
               value={form.kingdom}
-              onChange={(event) => set("kingdom", event.target.value)}
+              onChange={(event) => setKingdom(event.target.value)}
               error={whyNot.kingdom}
               hint={
                 saved.kingdom === null
@@ -408,6 +431,36 @@ export function ServerSettingsPage() {
               hint={whyNot.updateNewsEnabled}
               checked={form.updateNewsEnabled}
               onChange={(on) => set("updateNewsEnabled", on)}
+            />
+          </Panel>
+
+          <Panel
+            title={t("Alliance notices", "Оголошення альянсу")}
+            text={t(
+              "When an R4 or R5 writes a new notice in the game, the bot posts it in this server within about ten minutes, translated into the chat languages chosen below.",
+              "Коли R4 або R5 пише в грі нове оголошення, бот приблизно за десять хвилин публікує його на цьому сервері з перекладом мовами чату, обраними нижче.",
+            )}
+          >
+            <AllianceSelect
+              api={scope.api}
+              kingdom={typedKingdom}
+              saved={saved}
+              value={form.allianceNoticeAid}
+              onChange={(value) => set("allianceNoticeAid", value)}
+              error={whyNot.allianceNoticeAid}
+            />
+            <ChannelSelect
+              label={t("Channel for the notices", "Канал для оголошень")}
+              hint={
+                form.allianceNoticeAid && !form.allianceNoticeChannelId
+                  ? t("Choose a channel too: without one nothing is posted.", "Оберіть і канал: без нього нічого не публікується.")
+                  : t("After a new choice is saved, the alliance's current notice appears here in a few minutes.", "Після збереження нового вибору поточне оголошення альянсу з'явиться тут за кілька хвилин.")
+              }
+              none={t("No channel: notices are not posted", "Без каналу: оголошення не публікуються")}
+              channels={data.channels}
+              value={form.allianceNoticeChannelId}
+              onChange={(value) => set("allianceNoticeChannelId", value)}
+              error={whyNot.allianceNoticeChannelId}
             />
           </Panel>
 
@@ -561,7 +614,7 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
       )}
       {result.warnings.map((warning) => (
         <div className="outcome-group warn" key={`${warning.code}:${warning.field ?? ""}`}>
-          <strong>{warning.code === "bot_cannot_post" ? t("The bot can't post in a chosen channel", "Бот не може писати в обраному каналі") : warning.code === "kingdom_unchecked" ? t("The kingdom was not checked", "Королівство не перевірено") : t("Worth a look", "Варто глянути")}</strong>
+          <strong>{warning.code === "bot_cannot_post" ? t("The bot can't post in a chosen channel", "Бот не може писати в обраному каналі") : warning.code === "kingdom_unchecked" ? t("The kingdom was not checked", "Королівство не перевірено") : warning.code === "alliance_notice_off" ? t("Alliance notices are off", "Оголошення альянсу вимкнено") : t("Worth a look", "Варто глянути")}</strong>
           <p>
             {warning.code === "bot_cannot_post"
               ? t(
@@ -573,7 +626,12 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
                     "The event calendar (kingshot.net) didn't answer, so the bot could not check the kingdom's number. It is saved as you entered it.",
                     "Календар подій (kingshot.net) не відповів, тож бот не зміг перевірити номер королівства. Його збережено так, як ви ввели.",
                   )
-                : warning.message}
+                : warning.code === "alliance_notice_off"
+                  ? t(
+                      "The alliance was in the old kingdom. Choose one of the new kingdom under Alliance notices.",
+                      "Альянс був зі старого королівства. Оберіть альянс нового королівства в розділі «Оголошення альянсу».",
+                    )
+                  : warning.message}
           </p>
         </div>
       ))}
@@ -669,6 +727,103 @@ function ChannelSelect({ label, hint, more, none, channels, value, onChange, err
     <div className="form-field">
       {field}
       <span className="form-hint">{more}</span>
+    </div>
+  );
+}
+
+/** The kingdom in what is typed, or null while it is not a number the bot takes. */
+const kingdomNumber = (typed: string): number | null => (/^\d{1,5}$/.test(typed.trim()) && Number(typed) >= 1 ? Number(typed) : null);
+
+interface AllianceSelectProps {
+  api: string;
+  /** The kingdom in the form, saved or not: the alliances offered are its own. */
+  kingdom: number | null;
+  saved: SettingsValues;
+  value: string;
+  onChange: (value: string) => void;
+  error?: string;
+}
+
+/** The alliance whose notices are posted. Its kingdom's list comes from the game through the bot, so only when asked for. */
+function AllianceSelect({ api, kingdom, saved, value, onChange, error }: AllianceSelectProps) {
+  const lookup = useBotJob<AllianceList>(api);
+  // Which kingdom was asked about: an answer for another one is not shown.
+  const [asked, setAsked] = useState<number | null>(null);
+  const about = asked !== null && asked === kingdom;
+  const list = about ? lookup.result : null;
+  const found = plural(list?.alliances.length ?? 0, ["alliance", "alliances"], ["альянс", "альянси", "альянсів"]);
+  const looking = lookup.phase === "sending" || lookup.phase === "waiting" || lookup.phase === "running";
+  const refusal = about ? lookup.refusal : undefined;
+  const why =
+    refusal !== undefined
+      ? (tooManyJobs(refusal) ?? (refusal instanceof Error ? refusal.message : String(refusal)))
+      : about && lookup.failure
+        ? failureText(lookup.failure, {
+            lookup_failed: t("The bot could not load the kingdom's alliances. Try again in a minute.", "Бот не зміг завантажити альянси королівства. Спробуйте ще раз за хвилину."),
+            loading: t("The list was still loading. Ask for it again in a few seconds.", "Список ще завантажувався. Запросіть його ще раз за кілька секунд."),
+            not_configured: t("This bot has no game data service to read alliances from.", "Цей бот не має сервісу даних гри, звідки читати альянси."),
+            timeout: t("The bot didn't load the alliances in time. Try again.", "Бот не встиг завантажити альянси. Спробуйте ще раз."),
+          })
+        : undefined;
+  const left = saved.allianceNoticeAid !== null && kingdom !== null && kingdom !== saved.kingdom && value === "";
+  return (
+    <div className="form-field">
+      <SelectField
+        label={t("Alliance", "Альянс")}
+        value={value}
+        disabled={!list && value === ""}
+        onChange={(event) => onChange(event.target.value)}
+        error={error}
+        warning={
+          left
+            ? t(
+                `${saved.allianceNoticeName ?? "The alliance"} is in kingdom ${saved.kingdom}: choose one of kingdom ${kingdom}, or its notices stop.`,
+                `${saved.allianceNoticeName ?? "Альянс"} — з королівства ${saved.kingdom}: оберіть альянс королівства ${kingdom}, інакше оголошення припиняться.`,
+              )
+            : undefined
+        }
+        hint={
+          kingdom === null
+            ? t("Enter the server's kingdom above first.", "Спершу введіть вище королівство сервера.")
+            : t("One of the kingdom's 15 strongest alliances.", "Один із 15 найсильніших альянсів королівства.")
+        }
+      >
+        <option value="">{t("No alliance: notices are off", "Без альянсу: оголошення вимкнено")}</option>
+        {value !== "" && !list?.alliances.some((alliance) => alliance.aid === value) && (
+          <option value={value}>{(value === saved.allianceNoticeAid && saved.allianceNoticeName) || t(`Alliance ${value}`, `Альянс ${value}`)}</option>
+        )}
+        {list?.alliances.map((alliance) => (
+          <option key={alliance.aid} value={alliance.aid}>
+            {allianceName(alliance)}
+          </option>
+        ))}
+      </SelectField>
+      {why && (
+        <span className="form-error" role="alert">
+          {why}
+        </span>
+      )}
+      {list ? (
+        <span className="form-hint" role="status">
+          {list.alliances.length > 0
+            ? t(`${found} of kingdom ${kingdom} to choose from.`, `На вибір ${found} королівства ${kingdom}.`)
+            : t("No alliances were found in this kingdom. Check the number.", "У цьому королівстві альянсів не знайдено. Перевірте номер.")}
+        </span>
+      ) : (
+        <span>
+          <Button
+            small
+            busy={looking}
+            disabled={kingdom === null}
+            onClick={() => {
+              setAsked(kingdom);
+              lookup.start(() => send("POST", `${api}/alliances/lookup`, { kingdom }));
+            }}
+          >
+            {kingdom === null ? t("Show the alliances", "Показати альянси") : t(`Show the alliances of kingdom ${kingdom}`, `Показати альянси королівства ${kingdom}`)}
+          </Button>
+        </span>
+      )}
     </div>
   );
 }

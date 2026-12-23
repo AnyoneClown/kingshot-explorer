@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, GuildSettings, canonical_time_zone
 from services.kingshot_calendar_service import MAX_KINGDOM_NUMBER, CalendarError, KingdomNotTrackedError
@@ -43,6 +43,8 @@ SETTING_NAMES = frozenset(
         "calendar_channel_id",
         "update_news_channel_id",
         "update_news_enabled",
+        "alliance_notice_aid",
+        "alliance_notice_channel_id",
         "translation_languages",
         "time_zone",
         "manager_role_id",
@@ -57,6 +59,8 @@ SETTING_FIELDS = {
     "calendar_channel_id": "calendarChannelId",
     "update_news_channel_id": "updateNewsChannelId",
     "update_news_enabled": "updateNewsEnabled",
+    "alliance_notice_aid": "allianceNoticeAid",
+    "alliance_notice_channel_id": "allianceNoticeChannelId",
     "translation_languages": "translationLanguages",
     "time_zone": "timeZone",
     "manager_role_id": "managerRoleId",
@@ -65,6 +69,11 @@ SETTING_FIELDS = {
 
 MANAGER_ROLE_DENIED = "Only members with Manage Server can change the bot manager role."
 ROLE_NOT_ASSIGNABLE = "Pick a regular role (not @everyone or a bot/integration role)."
+ALLIANCE_UNKNOWN = "Pick an alliance from the list of this server's kingdom."
+ALLIANCES_UNAVAILABLE = "The kingdom's alliances could not be loaded, so the choice was not checked. Try again in a minute."
+ALLIANCE_NOTICE_OFF = (
+    "Alliance notices are off: the alliance was in the old kingdom. Pick one of the new kingdom."
+)
 
 
 @dataclass(frozen=True)
@@ -100,6 +109,11 @@ class SettingsPlan:
     kingdom_to_check: int | None = None
     # The daily calendar's kingdom or channel changed: post today's calendar afterwards.
     post_calendar: bool = False
+    # (kingdom, alliance) picked for its notices: looked up in the game's list before
+    # saving, which also gives its name.
+    alliance_to_check: tuple[int, int] | None = None
+    # The new kingdom took the chosen alliance away, and no other one was picked.
+    alliance_dropped: bool = False
 
 
 @dataclass
@@ -132,6 +146,10 @@ def settings_values(settings: Any) -> dict[str, Any]:
         "calendarChannelId": text(getattr(settings, "calendar_channel_id", None)),
         "updateNewsChannelId": text(getattr(settings, "update_news_channel_id", None)),
         "updateNewsEnabled": bool(getattr(settings, "update_news_enabled", True)),
+        "allianceNoticeAid": text(getattr(settings, "alliance_notice_aid", None)),
+        # Read only: "[TAG] Name" as it was when the alliance was picked.
+        "allianceNoticeName": getattr(settings, "alliance_notice_name", None),
+        "allianceNoticeChannelId": text(getattr(settings, "alliance_notice_channel_id", None)),
         "translationLanguages": [
             language.code for language in languages_from_setting(getattr(settings, "translation_languages", None))
         ],
@@ -170,6 +188,25 @@ def update_news_channel_changes(channel_id: int | None) -> dict[str, Any]:
     return changes
 
 
+def kingdom_changes(kingdom: int, current: Any) -> dict[str, Any]:
+    """What saving a server's kingdom changes. The daily calendar is due again; the alliance
+    whose notices are posted belongs to the old kingdom, so a new one has to be picked."""
+    changes: dict[str, Any] = {"kingdom_id": kingdom, "calendar_last_posted_on": None}
+    if kingdom != getattr(current, "kingdom_id", None) and getattr(current, "alliance_notice_aid", None):
+        changes.update(alliance_notice_changes(None, None))
+    return changes
+
+
+def alliance_notice_changes(aid: int | None, name: str | None) -> dict[str, Any]:
+    """Picking the alliance whose notices are posted (None: no alliance, nothing is posted)."""
+    return {"alliance_notice_aid": aid, "alliance_notice_name": name, "alliance_notice_last": None}
+
+
+def alliance_notice_channel_changes(channel_id: int | None) -> dict[str, Any]:
+    """The current notice is due in a new channel at once: it shows that it works."""
+    return {"alliance_notice_channel_id": channel_id, "alliance_notice_last": None}
+
+
 def _channel(plan: SettingsPlan, name: str, value: Any, facts: ServerFacts) -> tuple[bool, int | None]:
     """(acceptable, channel id) for a channel setting; a problem is noted when it is not."""
     if value is None:
@@ -201,9 +238,10 @@ def plan_settings_change(requested: dict[str, Any], *, current: GuildSettings, f
             plan.problems.append(Problem("kingdom", "invalid_kingdom", "Enter the kingdom number, for example 795."))
         elif parsed != current.kingdom_id:
             kingdom = parsed
-            plan.changes.update(kingdom_id=parsed, calendar_last_posted_on=None)
+            plan.changes.update(kingdom_changes(parsed, current))
             plan.kingdom_to_check = parsed
             plan.post_calendar = True
+            plan.alliance_dropped = "alliance_notice_aid" in plan.changes
 
     if "gift_code_channel_id" in requested:
         accepted, channel_id = _channel(plan, "gift_code_channel_id", requested["gift_code_channel_id"], facts)
@@ -237,6 +275,28 @@ def plan_settings_change(requested: dict[str, Any], *, current: GuildSettings, f
         plan.changes["update_news_enabled"] = requested["update_news_enabled"] is True
     if plan.changes.get("update_news_enabled") == current.update_news_enabled:
         del plan.changes["update_news_enabled"]
+
+    # The alliance that is stored, sent again with a new kingdom, is no choice: it goes with the old one.
+    if "alliance_notice_aid" in requested and requested["alliance_notice_aid"] != current.alliance_notice_aid:
+        aid = requested["alliance_notice_aid"]
+        plan.alliance_dropped = False
+        if aid is None:
+            plan.changes.update(alliance_notice_changes(None, None))
+        elif isinstance(aid, bool) or not isinstance(aid, int) or aid <= 0:
+            plan.problems.append(Problem("alliance_notice_aid", "unknown_alliance", ALLIANCE_UNKNOWN))
+        elif not kingdom:
+            plan.problems.append(
+                Problem("alliance_notice_aid", "kingdom_required", "Set the server's kingdom first, then pick its alliance.")
+            )
+        else:
+            plan.changes.update(alliance_notice_changes(aid, None))
+            plan.alliance_to_check = (kingdom, aid)
+    if "alliance_notice_channel_id" in requested:
+        accepted, channel_id = _channel(
+            plan, "alliance_notice_channel_id", requested["alliance_notice_channel_id"], facts
+        )
+        if accepted and channel_id != current.alliance_notice_channel_id:
+            plan.changes.update(alliance_notice_channel_changes(channel_id))
 
     if "translation_languages" in requested:
         codes = _codes(requested["translation_languages"])
@@ -292,6 +352,7 @@ def plan_settings_change(requested: dict[str, Any], *, current: GuildSettings, f
     if plan.problems:
         # All or nothing: a form with one wrong field saves none of the others.
         plan.changes, plan.kingdom_to_check, plan.post_calendar = {}, None, False
+        plan.alliance_to_check, plan.alliance_dropped = None, False
     return plan
 
 
@@ -341,8 +402,19 @@ async def post_calendar_now(calendar: Any, service: Any, guild_id: int) -> tuple
         return False, "Could not post the calendar right now. I will retry shortly."
 
 
-async def apply_settings_change(guild_id: int, plan: SettingsPlan, *, service: Any, calendar: Any) -> SettingsOutcome:
-    """Save a checked change and do what follows it. Runs in the bot."""
+async def apply_settings_change(
+    guild_id: int,
+    plan: SettingsPlan,
+    *,
+    service: Any,
+    calendar: Any,
+    find_alliance: Callable[[int, int], Awaitable[str | None]] | None = None,
+) -> SettingsOutcome:
+    """Save a checked change and do what follows it. Runs in the bot.
+
+    ``find_alliance(kingdom, aid)`` gives an alliance's name as managers see it, None when it
+    is not in the kingdom's list; it raises ``LookupError`` when the list could not be read.
+    """
     if plan.problems:
         return SettingsOutcome(saved=False, problems=list(plan.problems))
     outcome = SettingsOutcome(saved=True)
@@ -362,13 +434,25 @@ async def apply_settings_change(guild_id: int, plan: SettingsPlan, *, service: A
             )
         if warning:
             outcome.warnings.append(("kingdom_unchecked", warning))
+    if plan.alliance_to_check is not None:
+        try:
+            if find_alliance is None:
+                raise LookupError("no list of alliances")
+            name = await find_alliance(*plan.alliance_to_check)
+        except LookupError:
+            refusal = Problem("alliance_notice_aid", "alliances_unavailable", ALLIANCES_UNAVAILABLE)
+            return SettingsOutcome(saved=False, problems=[refusal])
+        if name is None:
+            refusal = Problem("alliance_notice_aid", "unknown_alliance", ALLIANCE_UNKNOWN)
+            return SettingsOutcome(saved=False, problems=[refusal])
+        plan.changes["alliance_notice_name"] = name
     if plan.changes:
         outcome.settings = await service.update_for_guild(guild_id, **plan.changes)
     else:
         outcome.settings = await service.get_or_create_for_guild(guild_id)
-    outcome.changed = sorted(
-        {_COLUMN_NAMES.get(name, name) for name in plan.changes if name != "calendar_last_posted_on"}
-    )
+    outcome.changed = sorted({_COLUMN_NAMES.get(name, name) for name in plan.changes} & SETTING_NAMES)
+    if plan.alliance_dropped:
+        outcome.warnings.append(("alliance_notice_off", ALLIANCE_NOTICE_OFF))
     if plan.post_calendar:
         posted = await post_calendar_now(calendar, service, guild_id)
         if posted is not None:
