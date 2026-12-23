@@ -211,9 +211,10 @@ async def test_an_import_that_only_switches_accounts_on_queues_the_active_codes(
     add_code(db, 1, "LIVE")
     await handler._process_pending_codes()
     asked(handler)
-    members = [{"fid": "971", "uid": "1"}, {"fid": "972", "uid": "2"}]
+    members = [{"id": player_id, "name": "", "power": 0, "town_hall_level": 0, "rank": 1} for player_id in ("971", "972")]
+    answer = {"id": 5, "abbr": "AAA", "name": "A", "kingdom": 830, "members": members}
     handler._kingshot_data_service = SimpleNamespace(
-        get_alliance=AsyncMock(return_value={"success": True, "data": {"aid": 5, "name": "A", "members": members}})
+        configured=True, get_alliance=AsyncMock(return_value={"success": True, "status_code": 200, "data": answer})
     )
 
     done = await handler.import_alliance("5", 830, user_id=MANAGER, guild_id=GUILD)

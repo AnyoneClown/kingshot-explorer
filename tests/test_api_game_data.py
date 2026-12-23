@@ -18,6 +18,7 @@ from tests.test_api_manager import A_ROLE, B_ROLE, jobs_of, site  # noqa: F401  
 from tests.test_api_servers import (  # noqa: F401  (db is the fixture site builds on)
     A,
     A_CHANNEL,
+    ADA,
     ALMA,
     ARNO,
     B,
@@ -29,6 +30,7 @@ from tests.test_api_servers import (  # noqa: F401  (db is the fixture site buil
     browser,
     db,
     get,
+    player,
     send,
 )
 
@@ -93,7 +95,8 @@ async def test_a_source_that_just_failed_is_not_asked_again_at_once(site):  # no
     await save_copy(site, "leaderboard:3:830", None, error="unavailable")
     page = await get(site, ARNO, f"/servers/{A}/leaderboard")
     assert (page["error"], page["refreshing"], page["data"]) == ("unavailable", False, None)
-    assert {board["type"] for board in page["boards"]} >= {1, 3, 5}
+    types = {board["type"] for board in page["boards"]}
+    assert types >= {1, 3, 5, 9, 13, 14, 15, 19} and 2 not in types
     assert await game_jobs(site) == []
 
 
@@ -121,17 +124,20 @@ async def test_a_refused_request_is_busy_and_a_queue_that_does_not_answer_is_not
 
 
 @pytest.mark.asyncio
-async def test_rankings_of_all_kingdoms_and_a_comparison_are_checked_here_first(site):  # noqa: F811
+async def test_a_ranking_and_a_comparison_are_checked_here_first(site):  # noqa: F811
+    # A copy of all kingdoms' ranking may still be there: an old link shows the server's kingdom.
+    await save_copy(site, "leaderboard:1:all", {"board": 1, "kingdom": None, "entries": []})
     page = await get(site, BRUNO, f"/servers/{B}/leaderboard", board=1, scope="all")
+    assert page["data"] is None
     assert page["kingdom"] == 795 and page["refreshing"] is True
     await get(site, BRUNO, f"/servers/{B}/kvk/830")
     assert [payload for *_, payload in await game_jobs(site)] == [
-        {"what": "leaderboard", "board": 1, "kingdom": None},
+        {"what": "leaderboard", "board": 1, "kingdom": 795},
         {"what": "kvk-compare", "kingdom": 795, "opponent": 830},
     ]
     for path, code in (
         (f"/servers/{B}/leaderboard?board=999", "invalid_board"),
-        (f"/servers/{B}/leaderboard?scope=world", "invalid_board"),
+        (f"/servers/{B}/leaderboard?board=2", "invalid_board"),
         (f"/servers/{B}/kvk/abc", "invalid_kingdom"),
         (f"/servers/{B}/kvk/0", "invalid_kingdom"),
         (f"/servers/{B}/kvk/\u00b2", "invalid_kingdom"),
@@ -144,10 +150,25 @@ async def test_rankings_of_all_kingdoms_and_a_comparison_are_checked_here_first(
 
 
 @pytest.mark.asyncio
+async def test_the_rankings_of_events_come_with_the_rankings_to_choose_from(site):  # noqa: F811
+    page = GameData.model_validate(await get(site, ARNO, f"/servers/{A}/event-boards"))
+    assert (page.kingdom, page.data, page.refreshing) == (830, None, True)
+    # A link to an event may be the first thing opened: its menu offers the other rankings as well.
+    assert {option.type for option in page.boards} >= {1, 3, 19}
+    assert await game_jobs(site) == [(GAME_REFRESH, ARNO, A, {"what": "event-boards", "kingdom": 830})]
+
+    # A copy is good for three hours.
+    await save_copy(site, "event-boards:795", {"kingdom": 795, "events": []}, age=timedelta(hours=2, minutes=50))
+    page = await get(site, BRUNO, f"/servers/{B}/event-boards")
+    assert (page["data"], page["refreshing"], page["error"]) == ({"kingdom": 795, "events": []}, False, None)
+    assert len(await game_jobs(site)) == 1
+
+
+@pytest.mark.asyncio
 async def test_game_pages_are_for_the_servers_people_only(site):  # noqa: F811
     for who in (OUTSIDER, BRUNO, BELA):
         async with browser(site, who) as client:
-            for path in ("/calendar", "/kvk", "/kvk/795", "/leaderboard"):
+            for path in ("/calendar", "/kvk", "/kvk/795", "/leaderboard", "/event-boards"):
                 assert (await client.get(f"/api/servers/{A}{path}")).status_code == 404, (who, path)
     async with browser(site, None) as client:
         assert (await client.get(f"/api/servers/{A}/calendar")).status_code == 401
@@ -158,11 +179,10 @@ async def test_game_pages_are_for_the_servers_people_only(site):  # noqa: F811
 async def test_a_server_without_a_kingdom_has_no_game_data_to_ask_for(site):  # noqa: F811
     async with site.session() as session:
         await session.execute(delete(GuildConfiguration).where(GuildConfiguration.guild_id == B))
-    page = await get(site, BRUNO, f"/servers/{B}/calendar")
-    assert (page["kingdom"], page["data"], page["refreshing"]) == (None, None, False)
-    # The rankings of all kingdoms need none.
-    assert (await get(site, BRUNO, f"/servers/{B}/leaderboard", scope="all"))["refreshing"] is True
-    assert [payload["what"] for *_, payload in await game_jobs(site)] == ["leaderboard"]
+    for path in ("calendar", "leaderboard", "event-boards"):
+        page = await get(site, BRUNO, f"/servers/{B}/{path}")
+        assert (page["kingdom"], page["data"], page["refreshing"]) == (None, None, False), path
+    assert await game_jobs(site) == []
 
 
 # --- event pings ---------------------------------------------------------------------------
@@ -316,3 +336,41 @@ async def test_a_large_answer_is_compressed(site):  # noqa: F811
         answer = await client.get(f"/api/servers/{A}/kvk", headers={"Accept-Encoding": "gzip"})
     assert answer.headers["content-encoding"] == "gzip"
     assert answer.json()["data"]["wins"] == 60
+
+
+# --- a player over time --------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_players_history_is_for_the_people_of_the_server_that_has_the_account(site):  # noqa: F811
+    async with site.session() as session:
+        session.add_all([player("1001", "Arno Main", ARNO, A), player("1002", "Bruno Main", BRUNO, B), player("1003", "Free", ARNO, None)])
+    asked = {"what": "player-history", "player": "1001"}
+
+    page = GameData.model_validate(await get(site, ADA, f"/servers/{A}/players/1001/history"))
+    assert (page.data, page.refreshing, page.error) == (None, True, None)
+    assert await game_jobs(site) == [(GAME_REFRESH, ADA, A, asked)]
+
+    # Another server's account, one of no server (the visitor's own even), and one nobody added.
+    for player_id in ("1002", "1003", "125276803", "a1", "1001:2"):
+        async with browser(site, ARNO) as client:
+            answer = await client.get(f"/api/servers/{A}/players/{player_id}/history")
+        assert answer.status_code == 404, player_id
+    for who in (OUTSIDER, BRUNO):
+        async with browser(site, who) as client:
+            assert (await client.get(f"/api/servers/{A}/players/1001/history")).status_code == 404
+    assert [payload for *_, payload in await game_jobs(site)] == [asked]
+
+
+@pytest.mark.asyncio
+async def test_a_players_history_needs_no_kingdom_and_nothing_stored_is_no_404(site):  # noqa: F811
+    async with site.session() as session:
+        session.add_all([player("1002", "Bruno Main", BRUNO, B), player("1004", "Bela Main", BELA, B)])
+        await session.execute(delete(GuildConfiguration).where(GuildConfiguration.guild_id == B))
+    await save_copy(site, "player-history:1002", {"readings": []}, age=timedelta(hours=23))
+    await save_copy(site, "player-history:1004", None, error="empty")
+    page = await get(site, BRUNO, f"/servers/{B}/players/1002/history")
+    assert (page["kingdom"], page["data"], page["refreshing"]) == (None, {"readings": []}, False)
+    page = await get(site, BRUNO, f"/servers/{B}/players/1004/history")
+    assert (page["data"], page["refreshing"], page["error"]) == (None, False, "empty")
+    assert await game_jobs(site) == []

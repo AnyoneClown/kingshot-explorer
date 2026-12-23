@@ -111,3 +111,11 @@ text = """
 - **Server managers switch it on:** run `/settings`, press `News & notices`, then pick your alliance and a channel. The current notice is posted there within a few minutes, so you see that it works.
 - The menu shows the 15 strongest alliances of the kingdom set in `/settings`.
 - The settings for these update notes are now behind the same `News & notices` button."""
+
+[[update]]
+id = "2026-12-next-kvk-and-events"
+title = "Next KvK and transfer, rankings of events"
+text = """
+`/kvk` now shows when the next KvK is drawn and which kingdoms the opponent may come from. `/calendar` shows your group for the next transfer and its power limit. `/leaderboard` has a second menu with the top 100 of the events that run now or ended lately.
+
+On the site, open a player to see how their power and kills changed over the last 90 days."""

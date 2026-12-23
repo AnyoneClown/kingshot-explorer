@@ -72,6 +72,12 @@ export function plural(count: number, en: [string, string], uk: [string, string,
   return `${num(count)} ${rule === "one" ? uk[0] : rule === "few" ? uk[1] : uk[2]}`;
 }
 
+const ENDINGS: Partial<Record<Intl.LDMLPluralRule, string>> = { one: "st", two: "nd", few: "rd" };
+const ordinals = new Intl.PluralRules("en", { type: "ordinal" });
+
+/** "1st", "2nd", "3rd", "11th": for the English texts only. */
+export const ordinal = (place: number): string => `${num(place)}${ENDINGS[ordinals.select(place)] ?? "th"}`;
+
 export function percent(part: number, whole: number): string {
   if (whole === 0) return "0%";
   return `${Math.round((part / whole) * 100)}%`;

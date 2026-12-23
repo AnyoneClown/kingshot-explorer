@@ -1,5 +1,6 @@
 """Member-facing gift-code features and the automatic run's reliability rules."""
 
+import time
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -637,36 +638,51 @@ async def test_an_entered_code_is_checked_with_up_to_three_accounts(db):  # noqa
 # ------------------------------------------------------- second review fixes
 
 
+def _failed(status, code):
+    return {"success": False, "status_code": status, "error_code": code, "error_message": code}
+
+
 @pytest.mark.asyncio
-async def test_only_a_lookup_outage_is_temporary_not_an_unknown_player():
+@pytest.mark.parametrize(
+    "answer, temporary",
+    [
+        # About the account: no such player, or an ID the API refuses.
+        (_failed(404, "NOT_FOUND"), False),
+        (_failed(400, "BAD_REQUEST"), False),
+        # About the service, however long it lasts.
+        (_failed(None, "MISSING_API_KEY"), True),
+        (_failed(401, "AUTH_ERROR"), True),
+        (_failed(402, "PREMIUM_REQUIRED"), True),
+        (_failed(403, "FORBIDDEN"), True),
+        (_failed(429, "RATE_LIMITED"), True),
+        (_failed(429, "DAILY_LIMIT"), True),
+        (_failed(503, "GATEWAY_ERROR"), True),
+        (_failed(None, "NETWORK_ERROR"), True),
+        (_failed(200, "BAD_ANSWER"), True),
+        # The player exists, but the kingdom was not collected yet.
+        ({"success": True, "status_code": 200, "data": {"id": "1", "name": "Gov", "kingdom": 0}}, True),
+    ],
+    ids=lambda value: (value.get("error_code") or "NO_KINGDOM") if isinstance(value, dict) else "",
+)
+async def test_only_an_unknown_player_is_final_when_the_kingdom_is_looked_up(answer, temporary):
     from services.gift_redemption_service import GiftRedemptionService
 
-    player = SimpleNamespace(player_id="1", player_name="Gov", kingdom="830", player_uid=None, castle_level=None)
+    gift = SimpleNamespace(redeem_gift_code_remote=AsyncMock(return_value=dict(MISMATCH)))
+    service = GiftRedemptionService(gift, SimpleNamespace(), SimpleNamespace(get_player=AsyncMock(return_value=answer)))
 
-    async def run(lookup_response):
-        gift = SimpleNamespace(redeem_gift_code_remote=AsyncMock(return_value=dict(MISMATCH)))
-        data = SimpleNamespace(get_player_by_fid=AsyncMock(return_value=lookup_response))
-        service = GiftRedemptionService(gift, SimpleNamespace(), data)
+    async def redeem(kingdom):
+        player = SimpleNamespace(
+            player_id="1", player_name="Gov", kingdom=kingdom, player_uid="30679898", castle_level=None
+        )
+        return await service._redeem_player(player, 1, "CODE", rate_limit_wait=AsyncMock(), stop_event=None)
 
-        async def no_wait(player_id, delay):
-            return None
+    moved, new = await redeem("830"), await redeem(None)
 
-        return await service._redeem_player(player, 1, "CODE", rate_limit_wait=no_wait, stop_event=None)
-
-    # Not found, a bad key: the mismatch stays final, so the run moves on to the next player.
-    for response in (
-        {"success": False, "status_code": 404, "error_code": "HTTP_ERROR", "error_message": "not found"},
-        {"success": False, "status_code": None, "error_code": "MISSING_API_KEY"},
-    ):
-        result = await run(response)
-        assert result["error_code"] == "KINGDOM_MISMATCH" and not is_retryable_result(result)
-    # The lookup service itself is down: retried later.
-    for response in (
-        {"success": False, "status_code": None, "error_code": "NETWORK_ERROR"},
-        {"success": False, "status_code": 503, "error_code": "HTTP_ERROR"},
-    ):
-        result = await run(response)
-        assert result["error_code"] == "KINGDOM_REFRESH_UNAVAILABLE" and is_retryable_result(result)
+    assert moved["error_code"] == ("KINGDOM_REFRESH_UNAVAILABLE" if temporary else "KINGDOM_MISMATCH")
+    assert new["error_code"] == ("PLAYER_LOOKUP_UNAVAILABLE" if temporary else "PLAYER_LOOKUP_FAILED")
+    assert is_retryable_result(moved) is is_retryable_result(new) is temporary
+    # Asked by Governor ID, whatever uid is stored.
+    assert {call.args for call in service._kingshot_data_service.get_player.await_args_list} == {("1",)}
 
 
 @pytest.mark.asyncio
@@ -685,6 +701,28 @@ async def test_outage_passes_never_complete_a_code_that_has_not_expired(db):  # 
         assert await handler._run_auto_redemption(code_row) is False
     # Still valid for three days: neither the pass limit nor the 72-hour limit ends it.
     assert pending_codes(db) == ["WEEKLONG"]
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_cannot_be_looked_up_does_not_hold_a_code_for_a_day(db):  # noqa: F811
+    refused = {"success": False, "error_code": "PLAYER_LOOKUP_UNAVAILABLE", "message": "The token was refused."}
+    handler = no_retry_delays(make_handler(db, responses={992: refused}))
+    await register(handler, GUILD, MEMBER, "991", "992")
+    with Session(db.engine) as session, session.begin():
+        session.add(GiftCode(
+            id=9, code="WEEKLONG", created_at_api=datetime.now(UTC), discovered_at=datetime.now(UTC),
+            expires_at=datetime.now(UTC) + timedelta(days=3), auto_redeem_status="pending",
+        ))
+    finished = []
+    while pending_codes(db):
+        code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]
+        finished.append(await handler._run_auto_redemption(code_row))
+        # Except the first pass, which settled the other account, each waits the longest time.
+        if len(finished) == 2:
+            (retry_at,) = handler._auto_retry_after.values()
+            wait = retry_at - time.monotonic()
+            assert wait > handler.AUTO_RETRY_DELAYS_AFTER_TRANSIENT_SECONDS[-1] - 5
+    assert finished == [False] * (handler.MAX_AUTO_TRANSIENT_PASSES - 1) + [True]
 
 
 def test_an_interrupted_pass_never_reads_as_finished():

@@ -129,7 +129,7 @@ class RegisteredPlayer(Base):
     player_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     kingdom: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     castle_level: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    # The photo the player uploaded in the game (KingShot Data API ``avatar_url``); None for
+    # The photo the player uploaded in the game (``avatar_url`` of the profile on Jeabslist); None for
     # the game's own portraits. ``avatar_checked_at`` is when the bot last asked.
     avatar_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     avatar_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -381,32 +381,35 @@ class GameDataSnapshot(Base):
 
 
 class KvkSeason(Base):
-    """One KvK of a kingdom some server plays in, with the details kingshot.net lacks.
+    """One KvK of a kingdom some server plays in, with the details its KvK record lacks.
 
-    The worker fills it from the KingShot Data API (``services/kvk_tracker.py``): the
-    pairing and its stage times, the preparation points per day, and the personal top of
-    each preparation day, which the API itself never keeps. kingshot.net stays the source
-    of the full history and the results; a row is matched to its season there by the day
-    of the castle battle.
+    The worker fills it from Jeabslist (``services/kvk_tracker.py``): the pairing and its
+    stage times, the preparation points per day, the personal top of each preparation day
+    and the winner of the castle battle. The record of every KvK comes from
+    ``services/kvk_service.py``; a row is matched to it by the day of the castle battle.
     """
 
     __tablename__ = "kvk_seasons"
 
     kingdom: Mapped[int] = mapped_column(Integer, primary_key=True)
-    # The API's season number (kingshot.net numbers the same KvK three lower).
+    # The game's own season number, as the API has it (kingshot.net's is three lower).
     season: Mapped[int] = mapped_column(Integer, primary_key=True)
     opponent: Mapped[int | None] = mapped_column(Integer, nullable=True)
     group_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The kingdom that attacks in the castle battle (it won the preparation), and who won it.
     attack_side: Mapped[int | None] = mapped_column(Integer, nullable=True)
     winner: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Unix seconds of the seven stage boundaries, as the API sends them (JSON list).
     stage_times: Mapped[str | None] = mapped_column(Text, nullable=True)
     battle_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # JSON: both sides' points in total and per day (``kvk_tracker.parse_prep``).
+    # JSON: both sides' points in total and per day (``kvk_tracker.parse_prep``), and when
+    # they were read.
     prep: Mapped[str | None] = mapped_column(Text, nullable=True)
     prep_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # JSON: ``{"<day>": {"capturedAt", "final", "entries": [...]}}``, the top of each prep day.
+    # JSON: ``{"<day>": {"capturedAt", "final", "entries": [...]}}``, the first ten of each side
+    # on each prep day. An entry has ``rank, playerId, kingdom, score, name, tag``; tops kept
+    # before December 2026 have the game's internal ``uid`` in place of ``playerId``.
     boards: Mapped[str | None] = mapped_column(Text, nullable=True)
     # When the API last saw the pairing (its ``observed_at``).
     observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -492,8 +492,8 @@ export interface ReminderResult {
 
 export interface AllianceChoice {
   aid: string; // send this as "alliance" to import it
-  tag: string | null;
-  name: string | null;
+  tag: string | null; // KOR, kor and Kor are three alliances; two may even have the same tag
+  name: string | null; // tag and name null: only in a kingdom where no alliance was read yet
   power: number | null;
   rank: number | null;
   memberCount: number | null;
@@ -502,7 +502,7 @@ export interface AllianceChoice {
 
 export interface AllianceList {
   kingdom: number;
-  alliances: AllianceChoice[]; // strongest first; [] when the kingdom has none
+  alliances: AllianceChoice[]; // strongest first, up to 100; [] when the kingdom has none
 }
 
 export interface AllianceImportResult {
@@ -512,10 +512,10 @@ export interface AllianceImportResult {
   alreadyElsewhere: string[];
   reenabled: string[]; // of alreadyHere: were switched off, on again
   overServerLimit: string[];
-  skipped: string[]; // in-game names of members no source gave a Governor ID for
+  unlinked: number; // members without a Governor ID yet
+  skipped: string[]; // always empty: read by pages opened before 2026-12-23
   serverLimit: number | null;
   catchingUp: boolean;
-  sources: { cache: number; lookup: number; rosterSource: number };
 }
 
 // --- a server's managers: running a code again ----------------------------------------------
@@ -555,7 +555,7 @@ export interface GameData<Data> {
   refreshing: boolean; // the bot is fetching a new copy: ask again in a few seconds
   // busy: too many requests wait for the bot; queue_down: the bot can't be asked at all.
   error: "unavailable" | "not_tracked" | "empty" | "busy" | "queue_down" | null;
-  boards?: { type: number; name: string; alliance: boolean }[] | null; // /leaderboard only
+  boards?: { type: number; name: string; alliance: boolean }[] | null; // /leaderboard and /event-boards only
 }
 
 export interface CalendarStatus {
@@ -585,7 +585,20 @@ export interface KingdomCalendar {
   includesNextWeek: boolean;
   kvk: CalendarStatus | null;
   transfer: CalendarStatus | null;
+  transferGroup?: TransferGroup | null; // of the transfer counted down to; missing in older copies
   events: CalendarEventRow[];
+}
+
+/** The kingdom's group in the next transfer: who may move where. null: not known. */
+export interface TransferGroup {
+  firstKingdom: number;
+  lastKingdom: number | null; // null: every newer kingdom too
+  kingdomsExpected: boolean; // worked out by the source, not published by the game
+  powerLimit: number | null;
+  powerLimitExpected: boolean;
+  place: number | null; // by Transfer Score, of `places`
+  places: number | null;
+  leadingChance: number | null; // 0 to 1, only for a kingdom with a forecast
 }
 
 export interface KvkMatch {
@@ -597,7 +610,7 @@ export interface KvkMatch {
   prep: string; // win, loss, unknown
   castle: string;
   castleCaptured: boolean;
-  // Both sides' preparation points, where the KingShot Data API knew them.
+  // Both sides' preparation points, where Jeabslist knew them.
   prepPoints?: number | null;
   opponentPrepPoints?: number | null;
 }
@@ -611,14 +624,14 @@ export interface KvkPrepDay {
 
 export interface KvkBoardEntry {
   rank: number;
-  uid: number;
+  playerId?: string; // the Governor ID; absent when unknown, and on tops kept before December 2026
   kingdom: number | null;
   score: number | null;
   name?: string;
   tag?: string;
 }
 
-/** The newest KvK of the kingdom from the KingShot Data API (services/kvk_tracker.py). */
+/** The newest KvK of the kingdom from Jeabslist (services/kvk_tracker.py). */
 export interface KvkDetails {
   kingdom: number;
   season: number;
@@ -633,6 +646,17 @@ export interface KvkDetails {
   prepObservedAt: string | null;
   // The top of each preparation day ("1" to "5"); "final" once the day is over.
   boards: Record<string, { capturedAt: string | null; final: boolean; entries: KvkBoardEntry[] }>;
+}
+
+/** The next KvK before its opponent is drawn (services/kvk_forecast_service.py). The times are expected ones. */
+export interface KvkForecast {
+  drawAt: string;
+  prepStart: string;
+  battleAt: string;
+  // The kingdoms the opponent comes from, both included, and those closest in strength.
+  lowest: number;
+  highest: number;
+  closest: number[];
 }
 
 export interface KvkRecord {
@@ -652,6 +676,7 @@ export interface KvkRecord {
   currentStreak: string;
   history: KvkMatch[];
   details?: KvkDetails | null;
+  forecast?: KvkForecast | null; // absent on a copy saved before the bot read forecasts
 }
 
 export interface KvkComparison {
@@ -667,8 +692,50 @@ export interface Ranking {
   name: string;
   unit: string;
   alliance: boolean;
-  kingdom: number | null;
-  entries: { rank: number; name: string; tag: string; text: string; value: number | null }[];
+  kingdom: number;
+  fetchedAt?: string | null; // when Jeabslist read it in the game; null when it does not say
+  // playerId: a player's Governor ID, "" when unknown; absent on alliances and on copies saved before it was kept.
+  entries: { rank: number; name: string; tag: string; text: string; value: number | null; playerId?: string }[];
+}
+
+/** The rankings of special events that run now or ended lately (services/event_boards_service.py). */
+export interface EventRankings {
+  kingdom: number;
+  events: EventRanking[]; // the running ones first; [] when no event has a ranking
+}
+
+export interface EventRanking {
+  key: string; // one run of the event: the same event comes back under another key
+  name: string; // in English, as the game writes it
+  start: string;
+  end: string; // exclusive: an event of the 23rd and 24th ends when the 25th begins (UTC)
+  capturedAt: string | null; // when Jeabslist read it in the game
+  final: boolean; // read after the end; without it an ended event's places may still have changed
+  top200: number | null; // the score of the 200th place, where it is known
+  ownPlayersOnly: boolean; // the game ranks several kingdoms here: these are our players, their places counted anew
+  entries: Ranking["entries"];
+}
+
+/** An account over time (services/player_history_service.py). A null is unknown, never 0. */
+export interface PlayerHistory {
+  since: string; // the 90 days the readings are of
+  until: string;
+  // The oldest first, hours to weeks apart: place them by `at`, never by their number.
+  readings: { at: string; power: number | null; kills: number | null }[];
+  // Over about a month up to the last reading, and how many days that was; null when it can't be told.
+  powerChange: { by: number; days: number } | null;
+  killsChange: { by: number; days: number } | null;
+  preparations: PlayerPreparation[]; // of the last KvKs, the newest first
+}
+
+export interface PlayerPreparation {
+  season: number; // the API's own number, 3 above kingshot.net's: tell a KvK by its day and opponent
+  battleDay: string | null; // YYYY-MM-DD
+  kingdom: number | null; // the player's kingdom then
+  opponent: number | null;
+  points: number;
+  atLeast: boolean; // not all points are known: these are the fewest
+  rank: number | null; // in that kingdom
 }
 
 export interface CalendarPings {

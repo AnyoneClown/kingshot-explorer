@@ -61,7 +61,7 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 |---|---|---|---|
 | Their servers (`/api/me`) | The servers they and the bot are both in | The same | Every server the bot is in |
 | A server's overview | Its accounts (all, enabled, the visitor's own), the two limits and how much of each is used, redemptions for its accounts per day for 30 days, the newest codes with its accounts' results | The same | The same |
-| A server's accounts | List, search by name or Governor ID, kingdom and state filters, detail with the redemption history; `mine` marks the visitor's own; **not** who added the others | Also who added each account (Discord name and avatar), and search by that person | The same |
+| A server's accounts | List, search by name or Governor ID, kingdom and state filters, detail with the redemption history and, on request, the player's power, kills and KvK preparations over time; `mine` marks the visitor's own; **not** who added the others | Also who added each account (Discord name and avatar), and search by that person | The same |
 | Changing accounts | Add by Governor ID (up to `MAX_SELF_REGISTERED_PLAYERS` over all servers); switch on/off and remove the ones they added | Add without a personal limit; switch and remove any account of the server | The same, in every server; move accounts between servers |
 | "My accounts" (`/api/me/players`) | Everything the visitor added, in any server or none. A member of a server adds from there with **Add to {server}** (that server's `players?add=1`); **Add without a server** (the public sign-up) is a second button, shown only while the sign-up is open | The same | The same; an owner adds there with no limit, even while it is closed |
 | Codes | The game's codes (they are the same for everyone) with the results of this server's accounts, counted per account ("Gift-code results on the site"), and its failures by reason | Also the channels of this server where the bot announced the code | Also in the global view: every channel |
@@ -69,7 +69,7 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 | Search | This server's accounts and the codes | The same | Global search also finds Discord users and servers |
 | The server's settings (what `/settings` changes) | Nothing (403) | Read them with the server's channels and roles to choose from; change them. The manager role only with Discord's **Manage Server** or **Administrator** | The same, the manager role included |
 | The server's reminders | Nothing (403) | List and detail of every channel's reminders; create, edit, cancel | The same |
-| The server's game data: event calendar, KvK record and comparison, rankings (what `/calendar`, `/kvk`, `/leaderboard` show) | Read, for the server's kingdom (rankings also of all kingdoms, a comparison with any kingdom) | The same | The same |
+| The server's game data: event calendar, KvK record and comparison, rankings (what `/calendar`, `/kvk`, `/leaderboard` show) | Read, for the server's kingdom (a comparison with any kingdom) | The same | The same |
 | The server's event pings (`/reminders` or `/calendar` → **Event pings**; on the site, the Reminders page, section `#event-pings`) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
 | Alliance import (`/giftadmin import`) | Nothing (403) | A kingdom's alliances, and the import of one onto the server's list | The same |
 | Running a known code again | Nothing (403) | Once an hour per code and server; for this server's accounts. A server's hour is its own: it neither waits for another server nor sees when another ran the code | Any time; for every server's accounts |
@@ -177,7 +177,7 @@ and the API serves them from there at the site's own address.
 | Roles (not `@everyone`): name, position, colour, mentionable, managed by an integration | `discord_roles` | The same pass, plus `on_guild_role_create`/`update`/`delete` |
 | Who is in each server (bots left out), whether they manage the bot there (`is_manager`) and whether they have Discord's **Manage Server** or **Administrator** themselves (`manages_server`: only they may change the manager role) | `discord_members` | The same pass, plus `on_member_join`, `on_raw_member_remove`, `on_member_update` (roles changed), a role's permissions changed or a role deleted, the server's owner changed, `on_guild_available` once the bot is running (a server back after an outage on Discord's side; at start the full pass saves every server, so it is not saved twice), and at once when a manager picks another manager role in `/settings` |
 | A user's avatar hash | `users.avatar_hash` | The same pass for users in `users` the bot can see, plus `on_user_update` |
-| A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at`, `avatar_wanted_at` | Every profile the bot fetches (adding a player, `/player`, alliance imports, a redemption lookup), and `services/player_avatar_service.py`: every minute up to 20 players opened on the site (see "Fresh photos on demand"), and every 30 minutes 40 players never checked or checked over 7 days ago; one request each, 1.5 s apart, stopping at the first 429/5xx |
+| A player's uploaded photo | `registered_players.avatar_url`, `avatar_checked_at`, `avatar_wanted_at` | Every profile the bot fetches (adding a player, `/player`, a redemption lookup), and `services/player_avatar_service.py`: every minute up to 20 players opened on the site (see "Fresh photos on demand"), and every 30 minutes 10 players never checked or checked over 7 days ago; one request each, 1.5 s apart, stopping at a failure that would be the same for everyone, after three unreadable players in a row, and when the day's requests run low ([the request budget](game-data-api.md#the-request-budget)) |
 
 - A server the bot leaves keeps its row (`bot_present` false) so old logs keep a name; its
   channels are dropped. Servers are listed when the bot is in them, even before any setting
@@ -218,12 +218,12 @@ and the API serves them from there at the site's own address.
   that reports zero servers has more likely lost its view of Discord (a pass during a
   reconnect) than left every server, and forgetting everyone would lock all visitors out.
   Such a pass marks nothing as left and logs a warning.
-- The KingShot Data API's profile has `avatar_url` (on `got-global-avatar.akamaized.net`)
-  only for a player who uploaded a photo. Everyone else has the game's own portrait, given
-  only as a number (`image`, 1001 and up); neither the Data API nor the game's gift-code
-  page serves pictures for those numbers (the gift-code page shows one default portrait
-  too). The site shows the game's default portrait for every player without an uploaded
-  photo (`web/src/assets/default-player.webp`, built into the page with a hashed name).
+- A player's photo comes from the profile on Jeabslist: `avatar_url` is an address under
+  `/avatars/` for a photo the player uploaded and under `/assets/preset_avatars/` for one of
+  the game's portraits ([Photos](game-data-api.md#photos)). A portrait counts as no photo:
+  the site shows the game's default portrait for every such player
+  (`web/src/assets/default-player.webp`, built into the page with a hashed name). An empty
+  address means "not known", and the photo saved before stays.
 - **A picture not downloaded yet** is a 404: the page shows the default portrait (a
   player) or the first letter of the name (a Discord account or a server) and asks again
   after 15, 30, 60, 120 and 240 seconds (`Avatar` in `web/src/components/bits.tsx`, with
@@ -245,9 +245,9 @@ pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
 - **When the bot downloads.** Avatars and icons: with each full pass (every 6 hours, which
   also fetches whatever is missing) and right after an avatar, icon or server change.
   Players' photos: at once after `/player` for a player on the list, after each check of
-  a player with the Data API (the 5-minute queue and the 30-minute batch), and in every
+  a player with Jeabslist (the one-minute queue and the 30-minute batch), and in every
   30-minute run, which makes the folder match `registered_players.avatar_url`, so a photo
-  saved by an import appears within half an hour. Downloads go one at a time,
+  saved anywhere else appears within half an hour. Downloads go one at a time,
   0.2 s apart; an address without a usable picture (404, not an image, over 2 MB) is tried
   again a day later, one whose server did not answer after 10 minutes.
 - **A new version replaces the old file**; a user back to Discord's default avatar, a
@@ -255,7 +255,11 @@ pictures/players/{governor id}/{photo version}.{png|jpg|webp|gif}
   A file is written under a temporary name and renamed, so the site never serves half of
   one.
 - **Addresses come only from the database**: a Discord hash that must look like one, a
-  photo URL on the game's host over https. Folder and file names must be letters, digits,
+  photo address over https on `jeabslist.com` under `/avatars/`, or on the game's own host
+  (`got-global-avatar.akamaized.net`), which addresses saved before 2026-12-23 name
+  (`PLAYER_PHOTO_HOSTS`; the bot, the worker and the site must run the same version of it).
+  A photo's version is a hash of its address, so each of those is downloaded once more when
+  the player is next checked. Folder and file names must be letters, digits,
   `_` or `-`.
 - **The site asks no one.** `/api/users/{id}/avatar?v={hash}`, `/api/servers/{id}/icon?v=`
   and `/api/players/{id}/photo?v=` name a file; the API answers from disk with no outgoing
@@ -288,28 +292,28 @@ show the old one for days. So a player someone looks at is checked sooner:
   `registered_players.avatar_wanted_at`, and only when the player was not checked in the
   last day and is not queued already; it answers `{"queued": true|false}` and 404 for a
   player not on the list. The bot's one-minute job checks up to 20 queued players with
-  the Data API, oldest request first, stores the photo, downloads it and clears the flag.
+  Jeabslist, oldest request first, stores the photo, downloads it and clears the flag.
   The open drawer reads the player again 30, 70, 120 and 180 seconds after a `true`, and
   when the photo changed it reloads the list behind it too, so the new photo shows
   without a reload of the page.
 - Anyone who sees the account may ask (a member of its server, whoever added it, an
-  owner): it changes no data anyone sees, and the one-day rule keeps it to one Data API
-  request per player a day however often the page is opened. Like every change, it needs
+  owner): it changes no data anyone sees, and the one-day rule keeps it to one request to
+  Jeabslist per player a day however often the page is opened. Like every change, it needs
   the site's own `Origin`.
 
 Names and pictures appear only after the bot runs with migration `20261206120000`
 applied (the photo queue needs `20261206150000`; members, roles, `bot_can_post` and jobs
 need `20261206180000`): deploying only the `web` service shows
 the old ids (and its new queries fail until the migration runs). The first full pass downloads every avatar and icon; photos of
-existing players fill in over hours (about 1,900 players a day are checked with the Data
-API).
+existing players fill in over days (at most 480 players a day are checked with Jeabslist, and
+at once each one somebody opens).
 
 ## Work the bot does for the site
 
 Adding an account means looking the Governor ID up in the game; a settings change must
 reach the running bot; a reminder is saved only where its author may post; an alliance
-import talks to three services. The site does none of that itself. It queues a job in
-Redis, and the bot, which is connected to Discord and the game anyway, does the work
+import reads the game's data and may take minutes. The site does none of that itself. It queues a
+job in Redis, and the bot, which is connected to Discord and the game anyway, does the work
 through the same service code as its slash commands. The one kind that reaches the
 gift-code runs (`codes.catch_up`) is taken by the worker instead ("Background work: the
 worker and Redis"):
@@ -337,8 +341,8 @@ Rules:
 
   | Kind | Asked by | Runs | May take |
   |---|---|---|---|
-  | `players.add` | Server people: **Add my ID** | `services/player_enrollment_service.py::add_players_by_id`, as the Discord button | 5 min |
-  | `players.add_public` | Anyone signed in: **Add accounts** on "My accounts" (the public sign-up) | `add_players_by_id` with no server and the public rules, after the bot checks the switch and the Discord account's age again | 5 min |
+  | `players.add` | Server people: **Add my ID** | `services/player_enrollment_service.py::add_players_by_id`, as the Discord button | 10 min |
+  | `players.add_public` | Anyone signed in: **Add accounts** on "My accounts" (the public sign-up) | `add_players_by_id` with no server and the public rules, after the bot checks the switch and the Discord account's age again | 10 min |
   | `codes.catch_up` | The site itself, after it switched accounts on or moved them, or an owner switched the public accounts' codes back on | The worker: `catch_up_new_accounts`, the codes active now for those accounts, as after the same change in Discord | 1 min |
   | `settings.update` | Managers | `services/server_settings.py` (`plan_settings_change`, `apply_settings_change`), the rules `/settings` uses | 90 s |
   | `reminders.save` | Managers | `services/reminder_rules.py` and `EventSchedulerService`, as the `/reminders` form and its preview | 30 s |
@@ -346,7 +350,7 @@ Rules:
   | `alliances.list` | Managers | `GiftAlliancesMixin.look_up_alliances`: the alliance list behind the autocomplete of `/giftadmin import` | 90 s |
   | `alliances.import` | Managers | `GiftAlliancesMixin.import_alliance`, the import of `/giftadmin import` | 10 min |
   | `codes.rerun` | Managers | `GiftMembersMixin.request_rerun`: a manager's `/giftadmin redeem` with a code the bot has. The bot checks the manager and asks the worker to run the code (`gift.rerun`) | 1 min |
-  | `game.refresh` | Server people, by opening a game page whose copy is missing or old ("Game data on the site") | `handlers/game_site_jobs.py`: the calls of `/calendar`, `/kvk` and `/leaderboard` (`KingshotCalendarService`, `KVKService`, `LeaderboardService`), saved by `services/game_snapshots.py` | 1 min |
+  | `game.refresh` | Server people, by opening a game page or a player's history whose copy is missing or old ("Game data on the site") | `handlers/game_site_jobs.py`: the calls of `/calendar`, `/kvk` and `/leaderboard` (`KingshotCalendarService`, `TransferService`, `KVKService`, `KvkDetails`, `KvkForecastService`, `LeaderboardService`, `EventBoardsService`) and `PlayerHistoryService`, saved by `services/game_snapshots.py` | 1 min |
   | `calendar_pings.save` | Managers | `services/calendar_ping_service.py` (`check_ping_settings`, `CalendarPingService.save`), as **Save** and **Turn off** in `/calendar` → Event pings | 1 min |
 
   The bot also queues two kinds for the worker that no page sees: `gift.check_code` (a code
@@ -368,16 +372,19 @@ Rules:
   bot wrote down (the server's channels and roles, its timezone) and answers a wrong field
   at once with a 422, without a job. The bot then checks the same form with the same
   functions against Discord itself, so nothing rests on the site's copy.
-- **A long job says how far it is.** `alliances.import` writes the job's `progress` (the
-  step, and how many members' Governor IDs are found) at most once a second; the page
-  reads it with the job. Progress that cannot be written never stops the job.
+- **A long job says how far it is.** `alliances.import` writes the job's `progress`: the
+  step, and how many members have a Governor ID. A new step is written at once, counts within
+  a step at most once a second; the page reads it with the job. Progress that cannot be written
+  never stops the job.
 - **Limits.** One visitor may have 3 jobs waiting or running, all visitors together 20
   (`MAX_OPEN_PER_VISITOR`, `MAX_OPEN`); more are refused with 429 before anything is
   queued. The count and the addition are one Redis transaction that watches the sets it
   counts and is tried again when another post changed them, so posts sent at the same
-  moment cannot each count "one place left". The bot runs 3 at a time, and so does the
-  worker. `players.add` takes the first 50 Governor IDs of a request (as the Discord form
-  does) and may run 5 minutes.
+  moment cannot each count "one place left". The bot runs 12 at a time, because most of a job
+  is waiting (an import may wait 5 minutes for Governor IDs), and the worker 3. `players.add`
+  takes the first 50 Governor IDs of a request (as the Discord form does) and may run
+  10 minutes: lists share 25 lookups a minute. After 7 minutes it adds those looked up so far
+  and says which were not checked.
 - **Nothing is left hanging.** A job still `pending` 2 minutes after it was asked for
   fails with `bot_unavailable` (the bot or the worker is down or restarting); one
   `running` longer than it may (its own limit, at most 10 minutes) fails with `timeout`.
@@ -514,19 +521,23 @@ game:
 
 - The bot saves each copy as JSON in `game_data_snapshots` (`services/game_snapshots.py`),
   one row per key: `calendar:<kingdom>`, `kvk:<kingdom>`, `kvk-compare:<kingdom>:<opponent>`,
-  `leaderboard:<board>:<kingdom>|all`.
+  `leaderboard:<board>:<kingdom>`, `event-boards:<kingdom>`, `player-history:<Governor ID>`.
 - `GET …/calendar` (and the others) answers with the copy there is. When there is none, or
-  it is older than its time (calendar 10 minutes, KvK and a comparison 30, a ranking 5), the
-  API queues a `game.refresh` job and answers `refreshing: true`; the page shows the old copy
-  meanwhile and asks again every 3 seconds, for a minute at most. While a job for the same
-  copy is open, no second one is queued, so many visitors cost one request to the game.
+  it is older than its time (calendar 10 minutes, KvK and a comparison 30, a ranking an hour,
+  the rankings of events 3 hours, a player's history a day), the API queues a `game.refresh` job and answers `refreshing: true`;
+  the page shows the old copy meanwhile and asks again every 3 seconds, for a minute at most.
+  While a job for the same copy is open, no second one is queued, so many visitors cost one
+  request to the game.
 - A failed fetch is saved too (`error`: `unavailable`, `not_tracked`, `empty`) and keeps the
   last good copy. A fetch that takes longer than 50 seconds is such a failure. For 60 seconds after a failure the API serves that answer without asking
   the bot again, so a source that is down is not hammered.
 - The bot's job checks the visitor again (still a member of the server) and that the
-  kingdom is the server's own (`other_kingdom`); a ranking of all kingdoms and a comparison
-  with any other kingdom are allowed.
-- A copy that nobody asked for in 7 days is deleted when the bot saves another.
+  kingdom is the server's own (`other_kingdom`); only a comparison may be with any other
+  kingdom. A player's history has no kingdom: the API and the bot each check that the account
+  is on this server's list (`not_on_list`).
+- A copy that nobody asked for in 7 days is deleted when the bot saves another. Copies of the
+  rankings that are gone since 2026-12-23 (of all kingdoms, and Alliance Kills) are never
+  served again.
 - These jobs count against a visitor's 3 open jobs and the 20 in all; when one is refused
   the answer carries `error: "busy"` and the page offers to try again. When the job queue
   (Redis) cannot be reached at all, the answer carries `error: "queue_down"` instead
@@ -539,7 +550,10 @@ game:
   the server's clock than its game day shows that weekday; the KvK and transfer times name
   the zone and add the visitor's own time (`zoneLabel`, `yourTime`, `sameClockDay` in
   `web/src/format.ts`).
-  The page is one timeline with no tabs: the KvK and the transfer ahead; **On now**, the
+  The page is one timeline with no tabs: the KvK and the transfer ahead; under the transfer,
+  also while it runs, the kingdoms of the group, the power limit and the kingdom's place in the
+  group ([Transfers](game-data-api.md#transfers)), which travel in the `calendar:<kingdom>`
+  copy; **On now**, the
   running events ending soonest first, each with the time left (a countdown that moves every
   half minute), how far it has gone and a *Last day* or *Started today* mark (the heading
   counts how many end today), then the packs on sale;
@@ -561,19 +575,36 @@ game:
   full, with the alliance tag above the name, then the rest as rows with the alliance tag apart from the name, a quiet bar for the size of the
   score (wide screens) and how far each is behind the one above (not for Town Center levels,
   which are steps, not amounts). The visitor's own accounts are marked "you" and a line above
-  the list says where the best one stands: the page asks `…/players?mine=true&kingdom=<the
-  server's kingdom>&limit=200` and matches by name, on players' rankings of the server's
-  kingdom only (a ranking of all kingdoms has no kingdom per entry, so a name could be
-  someone else's). A name changed in the game since the account was added is not matched.
-  A name the game does not give is "name unknown".
+  the list says where the best one stands: on players' rankings the page asks
+  `…/players?mine=true&limit=200` and matches by Governor ID, so an account renamed in the game
+  is still found. A copy saved before Governor IDs were kept in it is matched by name, among the
+  accounts of the server's kingdom. A player whose name the game does not give is "No name".
+  "Updated … ago" is the age of the numbers, not of the copy: Jeabslist reads a ranking once a
+  day at most. Alliance Power has no such time, so there it is the copy's.
   Board names and score words are translated in the page; the trials' and towers' names stay
   as the game writes them. Scores use the page's number format (`3 019` in Ukrainian,
   `3,019` in English), the same as every other number of the site.
+- Above the rankings its list has the **events** that run now or ended lately
+  (`services/event_boards_service.py`; `?event=<event id>-<start>` in the address, so a link means
+  one run of the event). One copy holds them all. Whether an event still runs is worked out in the
+  page from its end. "Final results" is said only when the ranking was read after the end; before
+  that the page says when it was read. Where the game ranks several kingdoms together, only the
+  kingdom's own players are listed, with places counted among themselves, and the page says so. The
+  score of the 200th place is shown where it is known. Event names stay in English.
 
 **KvK details.** The `kvk:<kingdom>` copy also carries `details`: the newest KvK the worker kept
-for the kingdom from the KingShot Data API. It holds the sides, the stage times, the preparation
-points by day and each preparation day's top. History rows carry `prepPoints` and
-`opponentPrepPoints` where known.
+for the kingdom from Jeabslist or, for a kingdom the worker does not follow yet, what the API
+answers now. It holds the sides, the stage times, the preparation points by day and each
+preparation day's top, the first ten of each side with their Governor IDs (tops kept before
+2026-12-23 may lack names and IDs). Who attacks is known only when the preparation is over. History
+rows carry `prepPoints` and `opponentPrepPoints` where known. What is asked and when:
+[KvK details](game-data-api.md#kvk-details).
+
+**The next KvK.** The same copy carries `forecast`: the expected draw, start of the preparation and
+battle, the range of kingdoms the opponent comes from and the five closest in strength. The page
+shows it as a "Next KvK" block above the last match while the draw is ahead and no KvK is drawn or
+running. The browser checks both, so an older copy is safe. Chances are not shown, because even
+the best is about 2% ([The next KvK](game-data-api.md#the-next-kvk)).
 
 The KvK page leads with a "This KvK" / "Next KvK" / "Last KvK" scoreboard: the server's
 kingdom on the left, the opponent on the right, and between them the preparation score while it
@@ -588,7 +619,17 @@ kingdom, switched by day, beside the match only on a wide page. When the API has
 winner yet, kingshot.net's row of the same KvK gives it. Then the record over every KvK (castle
 results as a row of marks, the win counts, the history table, whose date column is the battle
 day) and the comparison with another kingdom. The castle-battle marks can be tapped (not only
-hovered) to name the battle. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
+hovered) to name the battle.
+
+**A player over time.** The drawer of a player has a section "Power, kills and KvK" with a **Show
+history** button (`web/src/pages/PlayerHistory.tsx`): the power and kills of the last 90 days as two
+small charts, how much each changed in about a month, and the points and the place in the last five
+KvK preparations. It is a button because most drawers are opened for the codes switch, and each
+history costs two requests and one of the visitor's three open jobs. The section is in a server's
+list; in "My accounts" and the owners' list only when the visitor can open the account's own
+server. The copy (`player-history:<Governor ID>`) is one for all servers. A KvK is named by its
+battle day and opponent, as on the KvK page, not by a number. What the numbers are and are not:
+[A player over time](game-data-api.md#a-player-over-time).
 
 **The comparison's score matches its rows** (decided with the owner on 2026-12-13: the score
 of `services/kvk_service.py` was not changed, the page was). `kvk_service` scores eight
@@ -748,7 +789,9 @@ What the pages do since that day, briefly:
 - **Alliance import.** The dialog opens with the alliances of the server's own kingdom,
   asked for once by itself and not again after a failure; "Another kingdom" asks for a
   number. Only an alliance visible in the list can be imported; a whole tag of three
-  characters that is not in the list can be asked for. The button names the alliance.
+  characters, as typed, or an alliance ID that is not in the list can be asked for (tags are
+  case-sensitive). The button names the alliance. Members without a Governor ID yet are told as
+  a count, with the advice to import again in a few minutes.
 - **The Players list.** Columns: Name, Codes, Last code, Kingdom, Town Center, then the
   rest; a member's view of a server has no "Updated". The Codes tag reads "Paused" for a
   public account while the owners pause the public accounts' codes. A sort "Lowest Town
@@ -758,10 +801,12 @@ What the pages do since that day, briefly:
 - **Removing.** Removing an account of the public sign-up while it is closed warns that it
   cannot be added back and offers "Switch codes off instead"; removing the last account of
   someone in no server adds that they could not sign in again.
-- **A player's drawer** has the ID under the name, then the codes switch, the facts, and
-  **Move** and **Remove** (owners also see the UID). It says where the account belongs ("no
-  server": its codes come after every server's accounts), and "Showing the latest 60" when the
-  list is full. Owners get **Move to a server**; the move dialog names each server's kingdom.
+- **A player's drawer** has the ID under the name, then the codes switch, the facts,
+  **Move** and **Remove**, the history behind its button, and the latest redemptions (owners also
+  see the UID when one is stored; accounts added since 2026-12-23 have none). It says where the
+  account belongs ("no server": its codes come after every server's accounts), and "Showing the
+  latest 60" when the list is full. Owners get **Move to a server**; the move dialog names each
+  server's kingdom.
 - **A server's overview.** While the visitor has added nothing there, **Add my account**
   (members) or **Add accounts** (managers) is at the top. Managers see one sentence that names
   what the bot has nowhere to post (gift codes, the calendar; from `ServerOverview.setup`, which
@@ -890,6 +935,8 @@ and the **Translate** context menu appears as «Перекласти».
 | time zone | часовий пояс | Two words in English |
 | Other | Інше | The event category `SPECIAL` |
 | bot owners | власники бота | `ADMIN_USER_IDS`; the site's owners |
+| Transfer Score | очки переселення | The ranking, and the place in the transfer group |
+| Leading kingdom | провідне королівство (Leading) | Of a transfer group; the game's own word stays in brackets |
 
 `tests/test_i18n.py` fails when a name the bot no longer uses returns to `handlers/`
 (`RETIRED_NAMES`).
@@ -919,8 +966,10 @@ The "FKA" brand is not renamed (decided 2026-12-13).
 | `services/server_settings.py` | Changing a server's settings: one set of rules for `/settings` and the site |
 | `services/reminder_rules.py` | What a reminder may be and who may save it where: for `/reminders` and the site |
 | `services/game_snapshots.py`, `handlers/game_site_jobs.py` | Copies of game data for the site, and the `game.refresh` and `calendar_pings.save` jobs |
+| `services/kvk_tracker.py`, `services/kvk_forecast_service.py`, `services/transfer_service.py`, `services/player_history_service.py` | What Jeabslist adds to those copies: the details of a KvK, the next one, the transfer group, a player over time ([game-data-api.md](game-data-api.md)) |
 | `services/calendar_ping_service.py`, `handlers/calendar_pings.py` | Event pings: the rules and the feeder of the reminder scheduler; the Discord panel |
 | `web/src/game.tsx` | The game pages' shared part: asking again while the bot fetches, the status line, the empty states (`GameUnavailable`, the one block for missing game data) |
+| `web/src/pages/PlayerHistory.tsx` | The history section of a player's drawer |
 | `web/src/types.ts` | The same shapes for the page; change both files together |
 | `web/src/i18n.ts` | The two languages of the page: which one is active (the stored choice, else the browser's languages), `t(en, uk)`, the switch |
 | `web/src/main.tsx` | The data router (`createBrowserRouter`, one `*` route around `App`'s `<Routes>`), `ScrollRestoration` and the unsaved-changes guard |
@@ -1455,21 +1504,22 @@ A schema change in `db/models.py` that renames or drops a column the site reads 
   a code is being redeemed right now (`status: "pending"`, `canRerun: false`, a job result
   `running`) is one state for all servers, as on the Codes page: a manager can see that
   the code is running, not who started it or for whom.
-- An account is "already listed" by its Governor ID or by its game uid (the same player
-  under an older ID). Adding or importing it from another server reports it as
-  `alreadyElsewhere` and changes nothing of the row: no name, kingdom or Town Center
+- An account is "already listed" by its Governor ID. (It was also found by its game uid, but
+  since 2026-12-23 no source gives the bot one.) Adding or importing it from another server
+  reports it as `alreadyElsewhere` and changes nothing of the row: no name, kingdom or Town Center
   level is refreshed and it is not switched on. Only who may manage the row (an owner,
   who added it, a manager of its server) refreshes it by adding it again.
 - After a failed write of members or roles the bot saves the server again within about
   6 minutes at the latest (three tries); if the database is away for longer than that,
   what the site reads of that server can be stale until the next full pass (6 hours) or
   the next event that saves the whole server.
-- A job's progress is written at most once a second and only by the alliance import.
+- A job's progress is written only by the alliance import.
 - Members do not see reminders on the site (in Discord they see a channel's with
   `/reminders`), nor the event pings' settings (in Discord they see them read-only under
   `/reminders` or `/calendar` → Event pings).
-- Game pages show copies: up to 10 minutes old for the calendar, 30 for KvK, 5 for a
-  ranking, and older while the source is down. A first visit waits for the bot (seconds;
+- Game pages show copies: up to 10 minutes old for the calendar, 30 for KvK, an hour for a
+  ranking (whose numbers may themselves be a day old), 3 for the rankings of events, a day for a player's history, and older
+  while the source is down. A first visit waits for the bot (seconds;
   the page gives up after a minute and offers to try again).
 - An event ping edited in Discord's `/reminders` form is rewritten by the next sync (at most
   5 minutes); on the site the edit is refused. Two roles with the same name are ambiguous

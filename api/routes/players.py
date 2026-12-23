@@ -23,6 +23,7 @@ from api.deps import (
     signed_in,
     visitor_router,
 )
+from api.game_data import game_data, server_game_facts
 from api.jobs import ask_bot, catch_up, job_queue, job_view, not_queued
 from api.reads import id_or_404, page_offset, page_size, read
 from api.schemas import (
@@ -31,6 +32,7 @@ from api.schemas import (
     AllianceLookup,
     BulkChange,
     BulkResult,
+    GameData,
     JobView,
     MovePlayers,
     MoveResult,
@@ -39,6 +41,7 @@ from api.schemas import (
     PlayerList,
     PlayerRow,
 )
+from services import game_snapshots
 from services.player_registry_service import PlayerRegistryService
 from services.site_jobs import IMPORT_ALLIANCE, LIST_ALLIANCES, JobRefused
 
@@ -171,6 +174,21 @@ async def change_server_players(body: BulkChange, request: Request):
 async def server_player(player_id: str, request: Request):
     view = server_view(request)
     return await read(request, lambda session: queries.get_player(session, view, player_id))
+
+
+@member_routes.get("/players/{player_id}/history", response_model=GameData)
+async def server_player_history(player_id: str, request: Request):
+    """An account of this server over time: power and kills, and its last KvK preparations.
+
+    The copy is one for every server, so the account is looked up on this server's list first.
+    An account with nothing stored is ``error: "empty"``, not a 404: a 404 says it is not here.
+    """
+    view = server_view(request)
+    if not game_snapshots.valid_player(player_id):
+        raise HTTPException(status_code=404, detail="Not found")
+    await read(request, lambda session: queries.get_player_row(session, view, player_id))
+    kingdom, time_zone = await server_game_facts(request)
+    return await game_data(request, game_snapshots.player_history_key(player_id), kingdom=kingdom, time_zone=time_zone)
 
 
 @member_routes.patch("/players/{player_id}", response_model=PlayerRow)

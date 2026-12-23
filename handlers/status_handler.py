@@ -12,6 +12,15 @@ from handlers.ui import EmbedColors, build_status_embed, status_value
 from services.database_health_service import DatabaseHealthService
 
 DATA_API_SECONDS = 5
+# What the owners read when it is not simply away (services/jeabslist_service.py).
+_DATA_API_FAILURES = {
+    "RATE_LIMITED": "Busy",
+    "DAILY_LIMIT": "Daily limit used up",
+    "MISSING_API_KEY": "No token",
+    "AUTH_ERROR": "Token refused",
+    "PREMIUM_REQUIRED": "Plan does not cover it",
+    "FORBIDDEN": "Refused",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +161,7 @@ class StatusHandler:
             data_api_value = self._component_value("disabled")
         else:
             data_api_value = status_value(data_api_health[0], "Reachable", data_api_health[1])
-        embed.add_field(name="KingShot Data API", value=data_api_value, inline=True)
+        embed.add_field(name="Game data API", value=data_api_value, inline=True)
         scheduler_value = self._component_value(scheduler_state)
         summary = self._scheduler_summary(scheduler_health)
         if summary and scheduler_state == "running":
@@ -302,22 +311,15 @@ class StatusHandler:
         try:
             result = await asyncio.wait_for(self._kingshot_data_service.get_health(), DATA_API_SECONDS)
         except TimeoutError:
-            logger.warning("KingShot Data API health check took longer than %s s", DATA_API_SECONDS)
+            logger.warning("Game data API health check took longer than %s s", DATA_API_SECONDS)
             return False, "Unavailable"
         except Exception:
-            logger.exception("KingShot Data API health check failed")
+            logger.exception("Game data API health check failed")
             return False, "Unavailable"
 
         if not isinstance(result, dict) or result.get("success") is not True:
-            return False, "Unavailable"
-
-        data = result.get("data")
-        if isinstance(data, dict):
-            status = str(data.get("status", "")).strip().lower()
-            if status in {"degraded", "down", "error", "failed", "unhealthy"} or data.get(
-                "connected"
-            ) is False:
-                return False, "Degraded"
+            code = result.get("error_code") if isinstance(result, dict) else None
+            return False, _DATA_API_FAILURES.get(code, "Unavailable")
         return True, "Reachable"
 
     @staticmethod

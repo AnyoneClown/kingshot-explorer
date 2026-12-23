@@ -1,10 +1,10 @@
 /*
   The KvK page (pages/Kvk.tsx). Every rule hangs under .kvk-page so nothing reaches another page.
 
-  The latest match leads, as one scoreboard: our kingdom at the left edge, theirs at the right,
-  and between them the outcome or the score. The preparation's days go on under it on the same
-  three columns, so every number stands under the kingdom that made it. Then the record over
-  every KvK, then the comparison.
+  Between two KvKs a few lines say when the next one is. The latest match leads the rest, as one
+  scoreboard: our kingdom at the left edge, theirs at the right, and between them the outcome or
+  the score. The preparation's days go on under it on the same three columns, so every number
+  stands under the kingdom that made it. Then the record over every KvK, then the comparison.
 */
 
 .page.kvk-page {
@@ -22,6 +22,28 @@
 
 .kvk-page .kvk-note.bad {
   color: var(--bad);
+}
+
+/* --- the next KvK, until its draw -------------------------------------------------- */
+
+/* Labels and dates of two or three words: at reading width they stay side by side. */
+.kvk-page .kvk-next {
+  max-width: 760px;
+  margin-bottom: 44px;
+}
+
+.kvk-page .kvk-next .kvk-stats {
+  margin: 10px 0 0;
+}
+
+/* The label keeps its line; the visitor's own hour goes under the date where both do not fit. */
+.kvk-page .kvk-next .kvk-stats dd {
+  flex: 1;
+  text-align: right;
+}
+
+.kvk-page .kvk-next dd > * {
+  white-space: nowrap;
 }
 
 /* --- the latest match ------------------------------------------------------------- */

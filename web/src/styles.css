@@ -4236,11 +4236,6 @@ p + .form {
     min-width: 0;
   }
 
-  /* Two choices beside each other, each as wide as its words. */
-  .rankings-choice select.field {
-    flex-basis: auto;
-  }
-
   /* A phone reads the count over the list itself (Table's `count`). */
   .toolbar > .count,
   .page-head > .count {

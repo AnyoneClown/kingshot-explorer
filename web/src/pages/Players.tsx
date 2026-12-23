@@ -16,6 +16,7 @@ import { serverLabel, useMe, useRoleCheck, useScope } from "../me";
 import { usePageTitle } from "../pageTitle";
 import { AddAccounts, CleanupLink, PublicSignupNote } from "./AddAccounts";
 import { ImportAlliance } from "./ImportAlliance";
+import { HistorySection } from "./PlayerHistory";
 import defaultPortrait from "../assets/default-player.webp";
 
 // After the bot is asked to check a photo (it looks every minute), the open player is read again at these moments.
@@ -906,6 +907,13 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
           : me.isOwner
             ? ""
             : null;
+  // Game data comes under a server's address: this one's, or the account's own if the visitor can open it.
+  const historyApi =
+    mode === "server"
+      ? scope.api
+      : player?.serverId && me.servers.some((server) => server.id === player.serverId)
+        ? `/servers/${player.serverId}`
+        : null;
 
   return (
     <Drawer
@@ -1035,6 +1043,8 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
               </Button>
             </div>
           )}
+
+          {historyApi !== null && <HistorySection key={player.playerId} api={historyApi} player={player} />}
 
           <h3>{t("Latest redemptions", "Останні активації")}</h3>
           {data.redemptions.length === 0 ? (

@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import type { AllianceChoice, AllianceImportResult, AllianceList, JobProgress, JobView, ServerSettings } from "../types";
 import { send, useApi } from "../api";
-import { PlayerName } from "../components/bits";
+import { PlayerName, Tag } from "../components/bits";
 import { AS_TYPED, Button, Modal, Spinner, TextField, useToast } from "../components/ui";
 import { allianceName, compact, num, plural } from "../format";
 import { t } from "../i18n";
@@ -25,13 +25,13 @@ const FAILURES: Record<string, string> = {
   lookup_failed: t("Couldn't get the alliances from the game. Try again in a minute.", "Не вдалося отримати альянси з гри. Спробуйте за хвилину."),
   none_found: t("There are no alliances in this kingdom. Check the number.", "У цьому королівстві немає альянсів. Перевірте номер."),
   loading: t("The alliances are still loading. Try again in a few seconds.", "Альянси ще завантажуються. Спробуйте за кілька секунд."),
-  invalid_alliance: t("There is no such alliance in this kingdom. Choose one from the list, or check the tag.", "У цьому королівстві немає такого альянсу. Оберіть його зі списку або перевірте тег."),
+  invalid_alliance: t("There is no such alliance in this kingdom, or several have this tag. Choose one from the list, or enter its alliance ID.", "У цьому королівстві немає такого альянсу або такий тег мають кілька. Оберіть його зі списку чи введіть ID альянсу."),
   invalid_alliance_id: t("This alliance can't be imported. Add its players by Governor ID.", "Цей альянс імпортувати не можна. Додайте гравців за ID правителя."),
   fetch_failed: t("Couldn't get the alliance's members from the game. Nobody was added; try again in a minute.", "Не вдалося отримати учасників альянсу з гри. Нікого не додано, спробуйте за хвилину."),
-  wrong_alliance: t("The game answered with another alliance. Nobody was added; try again in a minute.", "Гра відповіла про інший альянс. Нікого не додано, спробуйте за хвилину."),
-  no_members: t("The game shows no members of this alliance, so there is nobody to add.", "Гра не показує учасників цього альянсу, тож додавати нікого."),
+  wrong_alliance: t("Jeabslist answered with another alliance. Nobody was added; try again in a minute.", "Jeabslist відповів про інший альянс. Нікого не додано, спробуйте за хвилину."),
+  no_members: t("Jeabslist has no member list of this alliance yet. Nobody was added; try again in a few minutes.", "Jeabslist ще не має списку учасників цього альянсу. Нікого не додано, спробуйте за кілька хвилин."),
 };
-/** The list is written in one step: after a timeout either everyone was handled or nobody. */
+/** Members are put on the list as their IDs come in: after a timeout some may be there already. */
 const IMPORT_TIMEOUT = t("Check the list before importing again.", "Перевірте список, перш ніж імпортувати ще раз.");
 const LIST_TIMEOUT = t("Nothing was changed; try again.", "Нічого не змінено, спробуйте ще раз.");
 
@@ -69,7 +69,7 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
 
   const [list, setList] = useState<AllianceList | null>(null);
   const [filter, setFilter] = useState("");
-  /** The chosen alliance: an id from the list, or a tag typed exactly. */
+  /** The chosen alliance: an id from the list, or a tag or an id typed exactly. */
   const [choice, setChoice] = useState("");
   const openNow = useRef(open);
   openNow.current = open;
@@ -121,13 +121,17 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
   const kingdomOk = /^\d{1,9}$/.test(number) && Number(number) >= 1;
 
   const term = filter.trim().toLowerCase();
-  const shown = !list ? [] : list.alliances.filter((alliance) => (alliance.tag ?? "").toLowerCase().includes(term) || (alliance.name ?? "").toLowerCase().includes(term));
-  const tag = filter.trim();
-  // A tag typed whole that the list doesn't show: the bot can still be asked for it, as in Discord.
-  const offerTag = list !== null && tag.length === 3 && !list.alliances.some((alliance) => (alliance.tag ?? "").toLowerCase() === tag.toLowerCase());
+  const shown = !list ? [] : list.alliances.filter((alliance) => alliance.aid === term || (alliance.tag ?? "").toLowerCase().includes(term) || (alliance.name ?? "").toLowerCase().includes(term));
+  const typedText = filter.trim();
+  // A tag typed whole, or an alliance ID, that the list doesn't show: the bot can still be asked for
+  // it, as in Discord. The list leaves out the alliances without a name, which only an ID finds.
+  // With the tag in another case on the list (KOR for "kor") nothing is offered: that is another
+  // alliance, and the bot, which knows the same list, takes the exact tag only.
+  const offer = list !== null && (/^\d{4,}$/.test(typedText) ? shown.length === 0 : typedText.length === 3 && !list.alliances.some((alliance) => (alliance.tag ?? "").toLowerCase() === term));
   // Only what is on the screen counts as chosen: a filter typed later may have taken it away.
   const picked: AllianceChoice | undefined = shown.find((alliance) => alliance.aid === choice);
-  const byTag = offerTag && choice === `tag:${tag}` ? tag : null;
+  const asTyped = offer && choice === `typed:${typedText}` ? typedText : null;
+  const chosenTag = picked ? picked.tag : asTyped?.length === 3 ? asTyped : null;
 
   const ask = () => {
     typed.current = true;
@@ -148,8 +152,8 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
   const deciding = untouched && !typed.current && (settings.data ? Boolean(own) : !settings.error);
 
   const bring = () => {
-    if (!list || (!picked && !byTag)) return;
-    bringing.start(() => send("POST", `${api}/alliances/import`, { kingdom: list.kingdom, alliance: picked ? picked.aid : byTag }));
+    if (!list || (!picked && !asTyped)) return;
+    bringing.start(() => send("POST", `${api}/alliances/import`, { kingdom: list.kingdom, alliance: picked ? picked.aid : asTyped }));
   };
   /** To the kingdom's number, forgetting the list. */
   const startOver = () => {
@@ -180,7 +184,7 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
 
   if (importing) {
     // After a reload the choice is gone, the job is not: it is then just "the alliance".
-    const name = picked ? allianceName(picked) : byTag ? `[${byTag.toUpperCase()}]` : t("the alliance", "альянс");
+    const name = picked ? allianceName(picked) : chosenTag ? `[${chosenTag}]` : t("the alliance", "альянс");
     const working = t(`The bot is importing ${name}…`, `Бот імпортує ${name}…`);
     body =
       bringing.phase === "running" ? (
@@ -237,13 +241,13 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
             type="search"
             {...AS_TYPED}
             aria-label={t("Find an alliance", "Пошук альянсу")}
-            placeholder={t("Name or tag", "Назва або тег")}
+            placeholder={t("Name, tag or alliance ID", "Назва, тег або ID альянсу")}
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             data-autofocus={touch ? undefined : ""}
           />
         </div>
-        <Choices alliances={shown} tag={offerTag ? tag : null} value={choice} onChange={setChoice} />
+        <Choices alliances={shown} typed={offer ? typedText : null} value={choice} onChange={setChoice} />
       </>
     );
     footer = (
@@ -261,10 +265,10 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
           </span>
         )}
         <Button onClick={startOver}>{t("Another kingdom", "Інше королівство")}</Button>
-        <Button variant="primary" disabled={!picked && !byTag} onClick={bring}>
-          {picked?.tag || byTag
-            ? t(`Import [${picked?.tag ?? byTag?.toUpperCase()}]`, `Імпорт [${picked?.tag ?? byTag?.toUpperCase()}]`)
-            : picked
+        <Button variant="primary" disabled={!picked && !asTyped} onClick={bring}>
+          {chosenTag
+            ? t(`Import [${chosenTag}]`, `Імпорт [${chosenTag}]`)
+            : picked || asTyped
               ? t("Import the alliance", "Імпортувати альянс")
               : t("Choose an alliance", "Оберіть альянс")}
         </Button>
@@ -277,7 +281,7 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
         waited={lookup.waited}
         working={number ? t(`The bot is loading the alliances of kingdom ${number}…`, `Бот завантажує альянси королівства ${number}…`) : t("The bot is loading the alliances…", "Бот завантажує альянси…")}
       >
-        {t("From a few seconds to twenty.", "Від кількох секунд до двадцяти.")}
+        {t("Usually a few seconds.", "Зазвичай кілька секунд.")}
       </JobWaiting>
     );
     footer = (
@@ -346,13 +350,13 @@ export function ImportAlliance({ api, open, onOpen, onClose, onChanged, onRunnin
   );
 }
 
-const TAKES_MINUTES = `${t("A large alliance takes several minutes, ten at most.", "Великий альянс займає кілька хвилин, щонайбільше десять.")} ${MAY_CLOSE}`;
+const TAKES_MINUTES = `${t("Usually a few seconds. An alliance nobody has looked up before takes about five minutes.", "Зазвичай кілька секунд. Альянс, якого ще ніхто не шукав, займає близько п'яти хвилин.")} ${MAY_CLOSE}`;
 
-/** The alliances to choose from: one of them, or the tag typed exactly. */
-function Choices({ alliances, tag, value, onChange }: { alliances: AllianceChoice[]; tag: string | null; value: string; onChange: (value: string) => void }) {
+/** The alliances to choose from: one of them, or the tag (as typed: KOR and kor are two alliances) or the ID. */
+function Choices({ alliances, typed, value, onChange }: { alliances: AllianceChoice[]; typed: string | null; value: string; onChange: (value: string) => void }) {
   const name = useId();
-  if (alliances.length === 0 && !tag) {
-    return <p className="alliances-none">{t("No such alliance in this list. Type its whole tag, 3 characters, and the bot will look for it.", "У цьому списку такого немає. Введіть увесь тег, 3 символи, і бот його пошукає.")}</p>;
+  if (alliances.length === 0 && !typed) {
+    return <p className="alliances-none">{t("No such alliance in this list. Type its whole tag, 3 characters, or its alliance ID, and the bot will look for it.", "У цьому списку такого немає. Введіть увесь тег, 3 символи, або ID альянсу, і бот його пошукає.")}</p>;
   }
   return (
     <div className="alliances" role="radiogroup" aria-label={t("Alliances", "Альянси")}>
@@ -361,18 +365,22 @@ function Choices({ alliances, tag, value, onChange }: { alliances: AllianceChoic
           <input type="radio" name={name} checked={value === alliance.aid} onChange={() => onChange(alliance.aid)} />
           <span className="alliance-tag">{alliance.tag}</span>
           <span className="alliance-name">
-            <PlayerName name={alliance.name} none={t("No name yet", "Назви ще немає")} />
+            <PlayerName name={alliance.name} none={alliance.tag ? t("No name yet", "Назви ще немає") : t(`Alliance ${alliance.aid}`, `Альянс ${alliance.aid}`)} />
           </span>
           <span className="alliance-facts">
             {[alliance.memberCount !== null && members(alliance.memberCount), alliance.power !== null && t(`power ${compact(alliance.power)}`, `сила ${compact(alliance.power)}`)].filter(Boolean).join(", ")}
           </span>
         </label>
       ))}
-      {tag && (
-        <label className={value === `tag:${tag}` ? "alliance-row picked" : "alliance-row"}>
-          <input type="radio" name={name} checked={value === `tag:${tag}`} onChange={() => onChange(`tag:${tag}`)} />
-          <span className="alliance-tag">{tag.toUpperCase()}</span>
-          <span className="alliance-name">{t("Not in the list, the bot will look for it", "Немає у списку, бот його пошукає")}</span>
+      {typed && (
+        <label className={value === `typed:${typed}` ? "alliance-row picked" : "alliance-row"}>
+          <input type="radio" name={name} checked={value === `typed:${typed}`} onChange={() => onChange(`typed:${typed}`)} />
+          <span className="alliance-tag">{typed.length === 3 ? typed : null}</span>
+          <span className="alliance-name">
+            {typed.length === 3
+              ? t("Not in the list, the bot will look for it", "Немає у списку, бот його пошукає")
+              : t(`Alliance ${typed}: not in the list, the bot will look for it`, `Альянс ${typed}: немає у списку, бот його пошукає`)}
+          </span>
         </label>
       )}
     </div>
@@ -415,7 +423,9 @@ function Progress({ title, progress }: { title: string; progress: JobProgress | 
 function Result({ result }: { result: AllianceImportResult }) {
   const reenabled = new Set(result.reenabled);
   const added = result.added.length;
-  const total = added + result.alreadyHere.length + result.alreadyElsewhere.length + result.overServerLimit.length + result.skipped.length;
+  // The tab keeps results for days: one from before 2026-12-23 has no such number.
+  const unlinked = result.unlinked ?? 0;
+  const total = added + result.alreadyHere.length + result.alreadyElsewhere.length + result.overServerLimit.length + unlinked;
   return (
     <>
       <p className="outcome-lead">
@@ -425,9 +435,14 @@ function Result({ result }: { result: AllianceImportResult }) {
         {added > 0 ? t(`: ${num(added)} of ${ofMembers(total)} added`, `: додано ${num(added)} з ${ofMembers(total)}`) : t(": nobody new to add", ": нових учасників немає")}
       </p>
       <ul className="outcome">
-        <Answer ids={result.skipped} tone="bad" label={t("Governor ID not found", "ID не знайдено")}>
-          {t("Add them by Governor ID.", "Додайте за ID правителя.")}
-        </Answer>
+        {/* A count: what has no ID yet has no name either. */}
+        {unlinked > 0 && (
+          <li>
+            <div className="outcome-who">{members(unlinked)}</div>
+            <Tag tone="bad">{t("No Governor ID yet", "Ще без ID правителя")}</Tag>
+            <p>{t("Import the alliance again in a few minutes to add them.", "Щоб додати їх, імпортуйте альянс ще раз за кілька хвилин.")}</p>
+          </li>
+        )}
         <NoRoom ids={result.overServerLimit} limit={result.serverLimit} />
         <Elsewhere ids={result.alreadyElsewhere} />
         <Added people={result.added}>{codesNote(result.catchingUp)}</Added>

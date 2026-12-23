@@ -29,8 +29,8 @@
 
 .calendar-page .cal-milestone {
   display: grid;
-  grid-template-columns: var(--cal-art) auto;
-  align-items: center;
+  grid-template-columns: var(--cal-art) minmax(0, auto);
+  align-items: start;
   gap: 14px;
 }
 
@@ -51,6 +51,14 @@
 .calendar-page .cal-milestone-when {
   font: var(--heading) 22px/1.2 var(--font-ui);
   letter-spacing: -0.005em;
+}
+
+/* The kingdom's group in the transfer: a line for the group, one for the kingdom's place. */
+.calendar-page .cal-group {
+  max-width: 56ch;
+  margin-top: 8px;
+  font-size: 15px;
+  text-wrap: pretty;
 }
 
 /* --- section heads ------------------------------------------------------------------- */

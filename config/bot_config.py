@@ -59,11 +59,14 @@ class BotConfig:
     random_reply_cooldown_seconds: int = 180
     chat_history_limit: int = 25
     max_chat_response_chars: int = 500
+    # Game data: players, alliances, kingdoms, rankings, KvK (docs/game-data-api.md).
+    jeabslist_api_token: str | None = None
+    jeabslist_base_url: str = "https://jeabslist.com"
+    jeabslist_timeout_seconds: int = 30
+    # The old game-data API. Only the alliance notices still come from it.
     ks_data_api_key: str | None = None
     ks_data_base_url: str = "https://ks.jeab.dev"
     ks_data_timeout_seconds: int = 30
-    mightpulse_api_key: str | None = None
-    mightpulse_base_url: str = "https://api.mightpulse.com"
     admin_user_ids: set = None
     # Discord user IDs that the bot ignores (slash commands, translation, chat).
     banned_players: set = None
@@ -227,13 +230,14 @@ class BotConfig:
             ),
             chat_history_limit=_env_int("CHAT_HISTORY_LIMIT", 25),
             max_chat_response_chars=_env_int("MAX_CHAT_RESPONSE_CHARS", 500),
+            # A token has no white space: a line break pasted into it would end up in an error text.
+            jeabslist_api_token="".join((os.getenv("JEABSLIST_API_TOKEN") or "").split()) or None,
+            jeabslist_base_url=(os.getenv("JEABSLIST_API_BASE_URL") or "").strip()
+            or "https://jeabslist.com",
+            jeabslist_timeout_seconds=_env_int("JEABSLIST_TIMEOUT_SECONDS", 30),
             ks_data_api_key=os.getenv("KS_DATA_API_KEY"),
             ks_data_base_url=os.getenv("KS_DATA_API_BASE_URL", "https://ks.jeab.dev"),
             ks_data_timeout_seconds=_env_int("KS_DATA_TIMEOUT_SECONDS", 30),
-            mightpulse_api_key=os.getenv("MIGHTPULSE_API_KEY"),
-            mightpulse_base_url=os.getenv(
-                "MIGHTPULSE_API_BASE_URL", "https://api.mightpulse.com"
-            ),
             admin_user_ids=admin_user_ids,
             banned_players=banned_players,
             auto_redeem_channels=auto_redeem_channels,

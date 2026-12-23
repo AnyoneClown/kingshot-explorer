@@ -61,14 +61,14 @@ class FakeGiftCodeService(GiftCodeService):
 
 
 class FakePlayerInfo:
-    def __init__(self, missing=(), outage_from=None):
+    def __init__(self, missing=(), unreadable=()):
         self.missing = set(missing)
-        self.outage_from = outage_from
+        self.unreadable = set(unreadable)
         self.calls = []
 
-    async def get_player_info(self, player_id):
+    async def get_player_info(self, player_id, *, bulk=False):
         self.calls.append(player_id)
-        if self.outage_from is not None and player_id == self.outage_from:
+        if player_id in self.unreadable:
             raise PlayerLookupUnavailable("down")
         if player_id in self.missing:
             return None
@@ -325,20 +325,20 @@ async def test_account_someone_else_added_is_already_on_the_list_and_keeps_its_o
 
 @pytest.mark.asyncio
 async def test_lookup_outage_is_reported_as_retry_later_not_as_not_found(db):
-    info = FakePlayerInfo(outage_from="202")
+    info = FakePlayerInfo(unreadable={"205", "206", "207", "208"})
     handler = make_handler(db, info=info)
     action = interaction(MANAGER, manage=True)
 
-    await handler._handle_add_player_slash(action, "201,202,203,204,205,206")
+    await handler._handle_add_player_slash(action, "201,202,203,204,205,206,207,208,209")
 
     embed = action.followup.sent[0]["embed"]
-    # Four are asked for at a time; the rest of the list is not tried once the service is down.
-    assert info.calls == ["201", "202", "203", "204"]
+    # Four are asked for at a time; the rest of the list is not tried once nobody of them is answered.
+    assert info.calls == ["201", "202", "203", "204", "205", "206", "207", "208"]
     assert not any(f.name.startswith("Not found") for f in embed.fields)
-    unchecked = field(embed, "Not checked (3)").value
+    unchecked = field(embed, "Not checked (5)").value
     assert "Try again in a few minutes" in unchecked
-    assert all(f"`{player_id}`" in unchecked for player_id in ("202", "205", "206"))
-    assert await enabled_ids(handler) == ["201", "203", "204"]
+    assert all(f"`{player_id}`" in unchecked for player_id in ("205", "208", "209"))
+    assert await enabled_ids(handler) == ["201", "202", "203", "204"]
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,8 @@
 # Integration Guide — KingShot Data Service
 
+> **The old game-data API** (`https://ks.jeab.dev`), replaced on 2026-12-23 by the Jeabslist API:
+> see [game-data-api.md](game-data-api.md). Kept for reference; only alliance notices still use it.
+
 How a sibling service consumes this API. The data service is a thin **live
 pull-through**: it authenticates to the game gateway and serves normalized JSON.
 **Your service owns digestion, storage, scheduling, and history** — the data service

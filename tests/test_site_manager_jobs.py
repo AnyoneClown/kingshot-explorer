@@ -149,35 +149,36 @@ class Calendar:
 
 
 class GameData:
-    """The game's data service: an alliance's roster and its members' profiles."""
+    """The game data service (services/jeabslist_service.py): an alliance with its members."""
+
+    configured = True
 
     def __init__(self):
-        self.alliance = {"aid": 83900009, "name": "Frost Knights", "members": [
-            {"uid": 1, "name": "One"}, {"uid": 2, "name": "Two"}, {"uid": 3, "name": "Three"}, {"uid": 4, "name": "Lost"},
-        ]}
-        self.profiles = {str(uid): {"uid": uid, "fid": 1000 + uid, "name": f"Gov {uid}", "kid": KINGDOM, "stove_lv": 30}
-                         for uid in (1, 2, 3)}
+        self.members = [{"id": str(1000 + n), "name": name, "power": 1, "town_hall_level": 30, "rank": 1}
+                        for n, name in enumerate(("One", "Two", "Three"), start=1)]
+        # Two more have no Governor ID yet: the name is missing with it.
+        self.members += [{"id": "", "name": "", "power": 0, "town_hall_level": 0, "rank": 1}] * 2
+        self.changed = {}
         self.failing = False
 
-    async def get_alliance(self, aid, kid):
+    async def get_alliance(self, aid, kid=None):
         if self.failing:
-            return {"success": False, "error_message": "upstream is down"}
-        return {"success": True, "data": self.alliance}
+            return {"success": False, "status_code": None, "error_code": "NETWORK_ERROR", "error_message": "upstream is down"}
+        return {"success": True, "status_code": 200, "data": {
+            "id": 83900009, "abbr": "FKN", "name": "Frost Knights", "kingdom": KINGDOM, "members": self.members,
+            "member_count": len(self.members), "updated_at": "2026-12-23T20:07:32Z", **self.changed,
+        }}
 
-    async def get_alliance_full(self, aid, kid):
-        return {"success": True, "data": self.alliance}
-
-    async def resolve_players(self, uids):
-        return {uid: self.profiles.get(uid, {"uid": uid, "fid": None}) for uid in uids}
-
-    async def get_ranked_alliances(self, kid, limit=25, *, exhaustive=False):
-        return {"success": True, "data": [], "resolution_complete": True}
+    async def get_ranked_alliances(self, kid):
+        return {"success": False, "status_code": 404, "error_code": "NOT_FOUND", "error_message": "not_found"}
 
 
 ALLIANCES = [
     {"aid": "83900009", "abbr": "FKN", "name": "Frost Knights", "power": 900, "rank": 1, "member_count": 4},
     {"aid": "83900010", "abbr": "SUN", "name": "Sunfire", "power": 500, "rank": 2, "member_count": 80},
     {"aid": "broken", "abbr": "BAD", "name": "No Id", "power": 1, "rank": 3, "member_count": 1},
+    # Never read by the API: only its ID and its power are known.
+    {"aid": "83900155", "abbr": None, "name": None, "power": 1, "rank": 4, "member_count": None},
 ]
 
 
@@ -215,7 +216,8 @@ class World:
             kingshot_data_service=self.game,
         )
         self.gift._ensure_pending_worker = lambda: None
-        self.gift._alliance_cache[KINGDOM] = (time.monotonic(), [dict(alliance) for alliance in ALLIANCES], True)
+        self.gift._alliance_cache[KINGDOM] = (time.monotonic(), [dict(alliance) for alliance in ALLIANCES])
+        self.gift.ALLIANCE_IDS_RETRY_SECONDS, self.gift.ALLIANCE_IDS_WAIT_SECONDS = 0.05, 0.2
         self.queue = SiteJobQueue(fakeredis.FakeAsyncRedis(decode_responses=True))
         self.jobs = SiteJobs(
             self.bot,
@@ -479,11 +481,17 @@ async def test_an_alliance_for_its_notices_is_picked_from_the_kingdoms_list(worl
     assert (saved.settings.alliance_notice_aid, saved.settings.alliance_notice_name) == ("83900010", "[SUN] Sunfire")
     assert [(warning.code, warning.field) for warning in saved.warnings] == [("bot_cannot_post", "allianceNoticeChannelId")]
 
+    # One the list leaves out for want of a name can be chosen too: the notices bring their own.
+    unread = SettingsResult.model_validate((await world.ask(UPDATE_SETTINGS, ADMIN, {"changes": {
+        "alliance_notice_aid": 83900155,
+    }})).result)
+    assert (unread.settings.alliance_notice_aid, unread.settings.alliance_notice_name) == ("83900155", "Alliance 83900155")
+
     unknown = SettingsResult.model_validate((await world.ask(UPDATE_SETTINGS, ADMIN, {"changes": {
         "alliance_notice_aid": 83999999,
     }})).result)
     assert not unknown.saved and [(p.field, p.code) for p in unknown.problems] == [("allianceNoticeAid", "unknown_alliance")]
-    assert unknown.settings.alliance_notice_aid == "83900010"
+    assert unknown.settings.alliance_notice_aid == "83900155"
 
 
 # --- reminders --------------------------------------------------------------------------
@@ -696,6 +704,8 @@ async def test_a_kingdoms_alliances_are_listed_for_the_page_to_choose_from(world
     assert [(row.aid, row.tag, row.name, row.power, row.rank, row.member_count) for row in result.alliances][:2] == [
         ("83900009", "FKN", "Frost Knights", 900, 1, 4), ("83900010", "SUN", "Sunfire", 500, 2, 80),
     ]
+    # A bare number would be nothing to choose by: that one is asked for by its ID.
+    assert "83900155" not in [row.aid for row in result.alliances]
     # One line per alliance, as Discord's autocomplete shows it.
     assert result.alliances[0].label == "[FKN] Frost Knights - 4 members"
 
@@ -729,22 +739,28 @@ async def test_an_alliance_is_imported_onto_the_servers_list_with_the_result_per
 
     world.queue.report = watch
 
-    done = await world.ask(IMPORT_ALLIANCE, ADMIN, {"kingdom": KINGDOM, "alliance": "fkn"})
+    done = await world.ask(IMPORT_ALLIANCE, ADMIN, {"kingdom": KINGDOM, "alliance": "FKN"})
 
     assert done.status == DONE
     result = AllianceImportResult.model_validate(done.result)
     assert result.alliance.model_dump() == {"aid": "83900009", "tag": "FKN", "name": "Frost Knights", "kingdom": KINGDOM}
     assert [(player.player_id, player.name) for player in result.added] == [("1001", "One")]
     assert (result.already_here, result.reenabled, result.already_elsewhere) == (["1002"], ["1002"], ["1003"])
-    assert (result.skipped, result.over_server_limit, result.server_limit) == (["Lost"], [], None)
+    # Members without a Governor ID are a number: nothing else is known of them.
+    assert (result.unlinked, result.skipped, result.over_server_limit, result.server_limit) == (2, [], [], None)
     assert world.listed() == {
         "1001": (ADMIN, GUILD, True), "1002": (MEMBER, GUILD, True), "1003": (STRANGER, OTHER_GUILD, True),
     }
     # Nothing of the other server is in what the page gets.
     assert str(OTHER_GUILD) not in str(done.result) and "Three" not in str(done.result)
-    # The page could follow it: the roster, the Governor IDs, the saving.
+    # The page could follow it: the roster, how many Governor IDs are there, the saving.
     assert [step.step for step in reports][0] == "roster" and reports[-1].step == "saving"
-    assert any(step.step == "ids" and step.total == 2 for step in reports)
+    assert [(step.done, step.total) for step in reports if step.step == "ids"] == [(3, 5)]
+    # Both accounts keep the uid they were stored with.
+    with Session(world.db.engine) as session:
+        assert dict(session.execute(select(RegisteredPlayer.player_id, RegisteredPlayer.player_uid)).all()) == {
+            "1001": None, "1002": "2", "1003": "3",
+        }
     # The manager's row was written before the accounts pointed at it.
     with Session(world.db.engine) as session:
         assert session.get(User, ADMIN).username == f"user{ADMIN}"
@@ -778,9 +794,9 @@ async def test_an_import_is_refused_for_the_same_reasons_as_the_discord_command(
     world.game.failing = True
     assert await ask("FKN") == (FAILED, "fetch_failed")
     world.game.failing = False
-    world.game.alliance = {"aid": 83900010, "members": [{"uid": 1}]}
+    world.game.changed = {"id": 83900010}
     assert await ask("FKN") == (FAILED, "wrong_alliance")
-    world.game.alliance = {"aid": 83900009, "members": []}
+    world.game.changed = {"members": [], "updated_at": "0001-01-01T00:00:00Z"}
     assert await ask("FKN") == (FAILED, "no_members")
     assert world.listed() == {}
 
@@ -877,7 +893,7 @@ async def test_a_re_run_that_is_not_needed_or_not_possible_says_so(world):
 
 def test_each_kind_has_its_own_time_to_finish_within_the_queues_limit(world):
     assert {kind: timeout for kind, (_, timeout) in world.runner._kinds.items()} == {
-        "players.add": 300, "players.add_public": 300,
+        "players.add": 600, "players.add_public": 600,
         UPDATE_SETTINGS: 90, SAVE_REMINDER: 30, CANCEL_REMINDER: 30, LIST_ALLIANCES: 90, IMPORT_ALLIANCE: 600,
         RERUN_CODE: 60,
     }

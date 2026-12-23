@@ -17,6 +17,7 @@ from api.auth import AuthSettings, DiscordAuth
 from db.models import DiscordGuild, DiscordMember, RegisteredPlayer, User
 from handlers.site_jobs import SiteJobs
 from services import public_signup
+from services.player_info_service import PlayerLookupUnavailable
 from services.player_registry_service import PlayerRegistryService
 from services.public_signup import (
     DISCORD_EPOCH_MS,
@@ -69,7 +70,8 @@ def test_a_stored_town_center_level_is_read_as_a_number(stored, number):
 
 def test_an_unknown_level_passes_and_a_low_one_does_not():
     assert RULES.castle_level_ok("10") and RULES.castle_level_ok("TG1") and RULES.castle_level_ok(None)
-    assert not RULES.castle_level_ok("9")
+    # A level that was not collected yet is no reason to refuse a real account.
+    assert RULES.castle_level_ok(0) and not RULES.castle_level_ok("9")
 
 
 def test_the_rules_come_from_the_environment_with_defaults():
@@ -256,8 +258,18 @@ class Lookups:
 
     def __init__(self, levels: dict[str, str]):
         self.levels = levels
+        self.asked: list[str] = []
+        self.spare = True
+        self.unreadable: set[str] = set()
 
-    async def get_player_info(self, player_id):
+    def has_spare_budget(self):
+        return self.spare
+
+    async def get_player_info(self, player_id, *, bulk=False):
+        assert bulk  # Never in the line of people's commands.
+        self.asked.append(player_id)
+        if player_id in self.unreadable:
+            raise PlayerLookupUnavailable("busy")
         level = self.levels.get(player_id)
         if level is None:
             return None
@@ -301,6 +313,36 @@ def job(who, ids) -> Job:
         payload={"playerIds": ids, "visitorName": PEOPLE.get(who, "?")}, status="running", result=None,
         error=None, message=None, created_at=NOW, started_at=NOW, finished_at=None,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_stranger_cannot_spend_the_bots_requests_on_numbers_that_do_not_exist(db):
+    jobs, _ = site_jobs(db, {})
+    wrong = [str(9000 + number) for number in range(50)]
+
+    # Room for two, five more in case some are mistyped, and the rest is left unasked.
+    result = await jobs.add_public_players(job(made(200, 9), wrong))
+    assert jobs._player_info.asked == result["notFound"] == wrong[:7]
+    assert (result["unchecked"], result["overLimit"]) == (wrong[7:], [])
+
+    # The last requests of a day are for commands.
+    jobs._player_info.spare = False
+    result = await jobs.add_public_players(job(made(200, 9), wrong[:3]))
+    assert len(jobs._player_info.asked) == 7 and result["unchecked"] == wrong[:3]
+
+
+@pytest.mark.asyncio
+async def test_one_unreadable_id_does_not_stop_somebody_with_one_place_left(db):
+    jobs, _ = site_jobs(db, {"7001": "35", "7003": "35"})
+    who = made(200, 9)
+    await jobs.add_public_players(job(who, ["7001"]))
+    jobs._player_info.unreadable = {"6661", "6662", "6663"}
+
+    # One place left, so the IDs are looked up one by one: two failures in a row are an outage.
+    result = await jobs.add_public_players(job(who, ["6661", "6662", "7003"]))
+    assert (result["added"], result["unchecked"]) == ([], ["6661", "6662", "7003"])
+    result = await jobs.add_public_players(job(who, ["6661", "7003"]))
+    assert [added["playerId"] for added in result["added"]] == ["7003"] and result["unchecked"] == ["6661"]
 
 
 @pytest.mark.asyncio

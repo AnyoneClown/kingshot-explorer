@@ -3,8 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, test, vi } from "vitest";
 
 import { ReminderState } from "../src/components/domain";
+import { marks } from "../src/pages/PlayerHistory";
 import type { ReminderRow } from "../src/types";
-import { me, overview, player, players, refuse, site } from "./site";
+import { asked, me, overview, player, players, refuse, site } from "./site";
 
 const attempt = (more: object) => ({
   id: "1", code: "ABC", playerId: "1001", playerName: "Player1", userId: null, guildId: null, success: false,
@@ -100,6 +101,111 @@ test("a player's drawer has the ID once, the codes switch first, and the UID for
     expect(codes.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     cleanup();
   }
+});
+
+// --- an account over time, in the drawer ---------------------------------------------------
+
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+const over90Days = (more: object = {}) => ({
+  since: daysAgo(90), until: daysAgo(0),
+  readings: [{ at: daysAgo(80), power: 780e6, kills: null }, { at: daysAgo(33), power: 806.9e6, kills: 151.38e6 }, { at: daysAgo(1), power: 821.1e6, kills: 157.38e6 }],
+  powerChange: { by: 14.2e6, days: 32 }, killsChange: { by: 6e6, days: 32 },
+  preparations: [
+    { season: 24, battleDay: "2026-12-05", kingdom: 830, opponent: 914, points: 6243680, atLeast: true, rank: null },
+    { season: 23, battleDay: "2026-11-07", kingdom: 830, opponent: 782, points: 74268594, atLeast: false, rank: 1 },
+    { season: 22, battleDay: null, kingdom: 650, opponent: null, points: 61268594, atLeast: false, rank: 12 },
+  ],
+  ...more,
+});
+const copy = (data: object | null, more: object = {}) => ({ kingdom: 830, timeZone: "UTC", data, fetchedAt: daysAgo(0), refreshing: false, error: null, ...more });
+/** The drawer of Player1 at `address`, whose history is answered with `answer`. */
+const drawerWith = (address: string, answer: unknown, more: object = {}) =>
+  site(address, (path) => {
+    if (path === "/me") return me("member");
+    if (path.endsWith("/overview")) return overview("member");
+    if (path.endsWith("/history")) return answer;
+    if (path.endsWith("/players/1001")) return { player: player(1, more), ok: 1, already: 0, failed: 0, redemptions: [] };
+    if (path.includes("/players")) return players(path, 1);
+  });
+const openHistory = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "Show history" }));
+  return screen.getByRole("region", { name: "Power, kills and KvK" });
+};
+const historyAsked = () => asked.filter((request) => request.path.endsWith("/history")).map((request) => request.path);
+
+test("a player's history is asked for with a button and told in plain facts", async () => {
+  const { container } = drawerWith("/s/1/players/1001", copy(over90Days()));
+  await screen.findByRole("button", { name: "Show history" });
+  expect(historyAsked()).toEqual([]);
+  const section = await openHistory();
+  await within(section).findByText("Up 14.2M in 32 days.");
+  expect(historyAsked()).toEqual(["/servers/1/players/1001/history"]);
+  within(section).getByText("821.1M", { selector: "strong" });
+  within(section).getByText("Up 6M in 32 days.");
+  expect([...section.querySelectorAll(".mini .line")].map((line) => line.textContent)).toEqual([
+    "At least 6.24M points5 Dec", "74.3M points, 1st in the kingdom7 Nov", "61.3M points, 12th in kingdom #650",
+  ]);
+  within(section).getByText("against #782");
+  // The API's own number of a KvK is not the one kingshot.net and /kvk use.
+  expect(section.textContent).not.toMatch(/KvK 2\d|#2[234]\b/);
+  // After what can be done to the account, before its codes.
+  const remove = screen.getByRole("button", { name: "Remove from the list" });
+  expect(remove.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(section.compareDocumentPosition(screen.getByRole("heading", { name: "Latest redemptions" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(container.querySelector(".drawer h3")).toBe(document.activeElement);
+});
+
+test("the line stands on a true time axis, and an unknown number is left out of it", async () => {
+  drawerWith("/s/1/players/1001", copy(over90Days()));
+  const section = await openHistory();
+  const power = await within(section).findByRole("img", { name: "Power over the last 90 days: between 780M and 821.1M." });
+  const across = power.querySelector("polyline")!.getAttribute("points")!.split(" ").map((point) => Math.round(Number(point.split(",")[0])));
+  // 80, 33 and 1 days ago of 90: not three points an equal way apart.
+  expect(across).toEqual([11, 63, 99]);
+  const kills = within(section).getByRole("img", { name: /^Kills over/ });
+  expect(kills.querySelector("polyline")!.getAttribute("points")!.split(" ")).toHaveLength(2);
+  const rows = within(section).getByRole("table", { hidden: true }).querySelectorAll("tbody tr");
+  expect(rows).toHaveLength(3);
+  expect(rows[2].textContent).toMatch(/780Munknown$/);
+});
+
+test("the drawer keeps everything else when there is no history to show", async () => {
+  const says = async (answer: unknown, words: string | RegExp) => {
+    drawerWith("/s/1/players/1001", answer);
+    const section = await openHistory();
+    await within(section).findByText(words);
+    screen.getByRole("switch", { name: "Redeem gift codes" });
+    screen.getByRole("heading", { name: "Latest redemptions" });
+    cleanup();
+  };
+  await says(copy(null, { error: "empty" }), "Nothing is stored about this player for the last 90 days.");
+  await says(copy(null, { error: "unavailable" }), /The game's data service didn't answer\./);
+  await says(copy(null, { refreshing: true }), "The bot is fetching it from the game…");
+  await says(refuse(500), /Something went wrong on the site\./);
+  await says(copy(over90Days({ readings: [], powerChange: null, killsChange: null })), "No power or kills are stored for the last 90 days.");
+  await says(copy(over90Days({ preparations: [] })), "None are stored.");
+  // One reading makes no line.
+  await says(copy(over90Days({ readings: [{ at: daysAgo(19), power: 5e6, kills: null }], powerChange: null, killsChange: null })), "5M");
+});
+
+test("among My accounts the history comes from the account's own server, where the visitor can open it", async () => {
+  drawerWith("/me/players/1001", copy(over90Days()));
+  await openHistory();
+  await waitFor(() => expect(historyAsked()).toEqual(["/servers/1/players/1001/history"]));
+  for (const serverId of ["2", null]) {
+    cleanup();
+    drawerWith("/me/players/1001", copy(over90Days()), { serverId });
+    await screen.findByRole("heading", { name: "Latest redemptions" });
+    expect(screen.queryByRole("button", { name: "Show history" })).toBeNull();
+  }
+});
+
+test("the lines across a plot stand at round numbers around its values", () => {
+  expect(marks([780e6, 806.9e6, 821.1e6])).toEqual([780e6, 800e6, 820e6, 840e6]);
+  expect(marks([602.8e6, 821.1e6])).toEqual([600e6, 700e6, 800e6, 900e6]);
+  expect(marks([100e6])).toEqual([99e6, 100e6, 101e6]);
+  // Never closer than what two decimals can tell apart.
+  expect(marks([157_381_000, 157_383_000])).toEqual([157.38e6, 157.39e6]);
 });
 
 test("the game's own words show only for a failure the site has no words for", async () => {

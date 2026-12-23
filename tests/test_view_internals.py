@@ -65,7 +65,7 @@ def test_panels_do_not_replace_library_internals(name):
 @pytest.mark.asyncio
 async def test_an_edited_leaderboard_message_refreshes_its_view_like_any_other():
     handler = LeaderboardHandler(object(), object())
-    view = LeaderboardView(handler, 1, board=BOARDS_BY_TYPE[3], kingdom=830, global_scope=False)
+    view = LeaderboardView(handler, 1, board=BOARDS_BY_TYPE[3], kingdom=830)
 
     assert LeaderboardView._refresh is discord.ui.View._refresh
     # What discord.py does on MESSAGE_UPDATE for a message that carries this view.

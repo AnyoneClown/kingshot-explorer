@@ -1,15 +1,16 @@
 // The kingdom's event calendar, as /calendar shows it in Discord, read as one timeline: the
-// KvK and the transfer ahead, what runs now and how long it has left, then each coming day
-// with what starts on it. Game days start at 00:00 UTC, so the days are UTC days; the times
-// are on the server's clock. Read-only, for every member (docs/web.md, "Game data").
-import { useEffect, useMemo, useState } from "react";
+// KvK and the transfer ahead (with the kingdom's group in it), what runs now and how long it
+// has left, then each coming day with what starts on it. Game days start at 00:00 UTC, so the
+// days are UTC days; the times are on the server's clock. Read-only, for every member
+// (docs/web.md, "Game data").
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 
 import { EventArt } from "../eventArt";
 
-import type { CalendarEventRow, CalendarStatus, KingdomCalendar } from "../types";
+import type { CalendarEventRow, CalendarStatus, KingdomCalendar, TransferGroup } from "../types";
 import { Failure, Loading, Tag } from "../components/bits";
-import { onClock, plural, relative, sameClockDay, yourTime, zoneLabel } from "../format";
+import { compact, num, onClock, ordinal, plural, relative, sameClockDay, yourTime, zoneLabel } from "../format";
 import { GameStatus, NoGameData, NoKingdom, useGameData } from "../game";
 import { LOCALE, t } from "../i18n";
 import { useScope } from "../me";
@@ -133,7 +134,11 @@ function Content({ calendar, zone }: { calendar: KingdomCalendar; zone: string }
       {(calendar.kvk || calendar.transfer) && (
         <section className="cal-ahead" aria-label={t("KvK and transfer", "KvK і переселення")}>
           {calendar.kvk && <Milestone status={calendar.kvk} zone={zone} />}
-          {calendar.transfer && <Milestone status={calendar.transfer} zone={zone} />}
+          {calendar.transfer && (
+            <Milestone status={calendar.transfer} zone={zone}>
+              {calendar.transferGroup && <GroupLines kingdom={calendar.kingdom} group={calendar.transferGroup} />}
+            </Milestone>
+          )}
         </section>
       )}
       <Now running={running} shop={shop} now={now} zone={zone} next={days.flatMap((day) => day.events).find((event) => !isPack(event))} />
@@ -143,7 +148,7 @@ function Content({ calendar, zone }: { calendar: KingdomCalendar; zone: string }
 }
 
 /** The KvK or the transfer: which one, and when its next step comes, in a sentence. */
-function Milestone({ status, zone }: { status: CalendarStatus; zone: string }) {
+function Milestone({ status, zone, children }: { status: CalendarStatus; zone: string; children?: ReactNode }) {
   const { kvk, name, counting, phase, when } = milestone(status);
   return (
     <div className="cal-milestone">
@@ -162,7 +167,41 @@ function Milestone({ status, zone }: { status: CalendarStatus; zone: string }) {
             {yourTime(status.target, zone)}
           </p>
         )}
+        {children}
       </div>
+    </div>
+  );
+}
+
+/** The kingdom's group in the next transfer: who is in it and the power limit, then where the kingdom stands. */
+function GroupLines({ kingdom, group }: { kingdom: number; group: TransferGroup }) {
+  const { firstKingdom: first, lastKingdom: last, powerLimit, place, places, leadingChance } = group;
+  // Worked out by the source and not published by the game: nobody should spend passes on it.
+  const expected = (guess: boolean): string => (guess ? t(" (expected)", " (орієнтовно)") : "");
+  const kingdoms = last === null ? t(`Kingdoms from ${first} on`, `Королівства від ${first}`) : t(`Kingdoms ${first} to ${last}`, `Королівства ${first}–${last}`);
+  const chance = leadingChance ? Math.round(leadingChance * 100) : 0;
+  const ranked = place !== null && places !== null;
+  return (
+    <div className="cal-group">
+      <p>
+        {kingdoms}
+        {expected(group.kingdomsExpected)}.
+        {powerLimit !== null && ` ${t("Power\u00a0limit", "Ліміт\u00a0сили")}\u00a0${compact(powerLimit)}${expected(group.powerLimitExpected)}.`}
+      </p>
+      {(ranked || chance > 0) && (
+        <p>
+          {ranked &&
+            t(
+              `Kingdom ${kingdom} is ${ordinal(place)} of\u00a0${num(places)} by Transfer Score.`,
+              `За очками переселення королівство ${kingdom} на\u00a0${num(place)}\u2011му місці із\u00a0${num(places)}.`,
+            )}
+          {ranked && chance > 0 && " "}
+          {chance > 0 &&
+            (ranked
+              ? t(`It may be a Leading kingdom (${chance}% chance).`, `Воно може стати провідним (Leading), шанс ${chance}%.`)
+              : t(`Kingdom ${kingdom} may be a Leading kingdom (${chance}% chance).`, `Королівство ${kingdom} може стати провідним (Leading), шанс ${chance}%.`))}
+        </p>
+      )}
     </div>
   );
 }

@@ -77,11 +77,10 @@ class PublicReply:
             await self._interaction.followup.send(embed=embed)
 
 
-def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool, *, extra_en="", extra_uk=""):
+def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool):
     """The private "Which kingdom?" answer of a command that needs a kingdom number.
 
-    ``example`` is the command with a number; ``extra_*`` is another way out, such as
-    ``scope: All kingdoms`` of ``/leaderboard``, already worded as ", or ...".
+    ``example`` is the command with a number.
     """
     hint = (
         tr(
@@ -96,8 +95,8 @@ def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool,
         title=tr(interaction, "Which kingdom?", "Яке королівство?"),
         description=tr(
             interaction,
-            f"Add the kingdom number: {example}{extra_en}.{hint}",
-            f"Додайте номер королівства: {example}{extra_uk}.{hint}",
+            f"Add the kingdom number: {example}.{hint}",
+            f"Додайте номер королівства: {example}.{hint}",
         ),
         color=EmbedColors.INFO,
     )

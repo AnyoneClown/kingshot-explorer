@@ -20,12 +20,12 @@ from zoneinfo import ZoneInfo
 import discord
 from discord.ext import commands
 
-from handlers.alliance_notices import alliance_label
 from handlers.calendar_handler import DAILY_POST_TIME
 from handlers.i18n import is_ukrainian, locale_of, tr
 from handlers.permissions import AccessPolicy, manager_only_command, send_denied
 from handlers.ui import OwnedLayout, edit_panel_message, send_ui_error, site_button
 from handlers.update_news_handler import describe_destination
+from services.alliances import alliance_label
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, GuildConfigurationService, canonical_time_zone
 from services.server_settings import (
     ROLE_NOT_ASSIGNABLE,

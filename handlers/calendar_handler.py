@@ -12,6 +12,10 @@ Servers that picked a calendar channel and a kingdom in ``/settings`` get the To
 view posted every day at ``DAILY_POST_TIME``. The buttons under that post are
 persistent: they keep working after restarts and open a private copy of the panel for
 whoever presses them.
+
+Under the countdown to the next transfer an answer also says which kingdoms are in the
+group, the power limit and the kingdom's place (``services/transfer_service.py``). The
+daily post leaves that out: it would say the same for weeks.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
 from handlers.setup_prompts import bot_can_attach
 from handlers.ui import EmbedColors, OwnedView, card_file, send_nonce, send_ui_error, site_button
 from services import calendar_card_renderer as card_renderer
+from services.card_drawing import compact_number
 from services.kingshot_calendar_service import (
     CATEGORIES,
     CATEGORY_ALLIANCE,
@@ -53,6 +58,7 @@ from services.kingshot_calendar_service import (
     start_of_day,
     start_of_week,
 )
+from services.transfer_service import NextTransfer
 
 logger = logging.getLogger(__name__)
 
@@ -153,8 +159,35 @@ def _status_line(status: CalendarStatus | None) -> str | None:
     return f"**{name}**: {phase_name}, ends {when}"
 
 
-def _status_lines(calendar: KingdomCalendar) -> list[str]:
-    return [line for line in (_status_line(calendar.kvk), _status_line(calendar.transfer)) if line]
+def _ordinal(number: int) -> str:
+    """1st, 2nd, 3rd, 11th, 84th."""
+    suffix = "th" if number % 100 in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
+
+
+def _transfer_lines(kingdom: int, transfer: NextTransfer | None) -> list[str]:
+    """The kingdom's group in the next transfer: who is in it, then where the kingdom stands."""
+    if transfer is None:
+        return []
+    kingdoms = (
+        f"Kingdoms {transfer.first_kingdom} to {transfer.last_kingdom}"
+        if transfer.last_kingdom is not None
+        else f"Kingdoms from {transfer.first_kingdom} on"
+    )
+    group = f"{kingdoms}{' (expected)' if transfer.kingdoms_expected else ''}."
+    if transfer.power_limit is not None:
+        expected = " (expected)" if transfer.power_limit_expected else ""
+        group += f" Power limit {compact_number(transfer.power_limit)}{expected}."
+    leading = f"may be a Leading kingdom ({transfer.leading_chance:.0%} chance)." if transfer.leading_chance else ""
+    if transfer.place is not None and transfer.places is not None:
+        standing = f"Kingdom {kingdom} is {_ordinal(transfer.place)} of {transfer.places} by Transfer Score."
+        return [group, f"{standing} It {leading}" if leading else standing]
+    return [group, f"Kingdom {kingdom} {leading}"] if leading else [group]
+
+
+def _status_lines(calendar: KingdomCalendar, transfer: NextTransfer | None = None) -> list[str]:
+    lines = [line for line in (_status_line(calendar.kvk), _status_line(calendar.transfer)) if line]
+    return lines + _transfer_lines(calendar.kingdom, transfer)
 
 
 def _today_line(event: CalendarEvent, now: datetime) -> str:
@@ -217,6 +250,7 @@ def build_today_embed(
     *,
     daily: bool = False,
     pictures: bool = False,
+    transfer: NextTransfer | None = None,
 ) -> discord.Embed:
     """What is on in the kingdom on the game day of ``now``.
 
@@ -231,7 +265,7 @@ def build_today_embed(
         title=f"Kingdom {calendar.kingdom} · {today:%A}, {today:%b} {today.day}",
         color=CALENDAR_GOLD if has_main_start else EmbedColors.NEUTRAL,
     )
-    lines = _status_lines(calendar)
+    lines = _status_lines(calendar, transfer)
     if digest.is_empty:
         lines.append(
             "\nNothing is scheduled for this kingdom right now."
@@ -314,6 +348,7 @@ def build_week_embed(
     categories: Iterable[str] | None = None,
     *,
     pictures: bool = False,
+    transfer: NextTransfer | None = None,
 ) -> discord.Embed:
     """A day-by-day agenda of the game week that starts on ``week_start``.
 
@@ -329,7 +364,7 @@ def build_week_embed(
         ),
         color=EmbedColors.NEUTRAL,
     )
-    lines = _status_lines(calendar)
+    lines = _status_lines(calendar, transfer)
     # Events from earlier weeks that are already over would only add noise.
     carried = [event for event in week.carried_over if not event.is_pack and not event.has_ended(now)]
     if carried and not pictures:
@@ -382,12 +417,12 @@ def build_calendar_embed(
     *,
     daily: bool = False,
     pictures: bool = False,
+    transfer: NextTransfer | None = None,
 ) -> discord.Embed:
-    if tab == TAB_WEEK:
-        return build_week_embed(calendar, start_of_week(now), now, categories, pictures=pictures)
-    if tab == TAB_NEXT:
-        return build_week_embed(calendar, start_of_week(now) + timedelta(days=7), now, categories, pictures=pictures)
-    return build_today_embed(calendar, now, categories, daily=daily, pictures=pictures)
+    if tab in (TAB_WEEK, TAB_NEXT):
+        week_start = start_of_week(now) + timedelta(days=7 if tab == TAB_NEXT else 0)
+        return build_week_embed(calendar, week_start, now, categories, pictures=pictures, transfer=transfer)
+    return build_today_embed(calendar, now, categories, daily=daily, pictures=pictures, transfer=transfer)
 
 
 def render_calendar_cards(
@@ -623,8 +658,11 @@ class CalendarHandler:
         access_policy: AccessPolicy | None = None,
         now_provider=None,
         ping_service=None,
+        transfer_service=None,
     ):
         self.service = calendar_service
+        # The groups of the next transfer (services/transfer_service.py); None: only the countdown.
+        self._transfers = transfer_service
         # Pings before calendar events (services/calendar_ping_service.py); None: no button.
         self.ping_service = ping_service
         self._bot = bot
@@ -693,7 +731,12 @@ class CalendarHandler:
         """Embeds and attachments for a view: picture cards, or text when there are none."""
         now = now or self.now()
         cards = await self.render_cards(calendar, tab, now, categories) if pictures else []
-        embed = build_calendar_embed(calendar, tab, now, categories, daily=daily, pictures=bool(cards))
+        transfer = None
+        if self._transfers is not None and not daily:
+            transfer = await self._transfers.beside(calendar.kingdom, calendar.transfer)
+        embed = build_calendar_embed(
+            calendar, tab, now, categories, daily=daily, pictures=bool(cards), transfer=transfer
+        )
         filenames = card_filenames(tab, len(cards))
         files = [
             card_file(png, name, f"{embed.title}, picture {number}")

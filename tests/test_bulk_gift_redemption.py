@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from handlers.gift_code_handler import GiftCodeHandler
+from handlers.gift_members import CHECK_ACCEPTED, CHECK_UNREACHABLE
 from services.gift_redemption_service import (
     STATUS_ALREADY_REDEEMED,
     STATUS_API_REJECTED,
@@ -33,16 +34,19 @@ class FakeKingshotDataService:
     def __init__(self):
         self.player_calls = []
 
-    async def get_player_by_fid(self, player_id):
+    async def get_player(self, player_id, *, refresh=False):
+        assert refresh  # The stored profile may be from before a transfer.
         self.player_calls.append(str(player_id))
         return {
             "success": True,
+            "status_code": 200,
             "data": {
-                "fid": int(player_id),
-                "uid": f"uid-{player_id}",
+                "id": str(player_id),
                 "name": f"Player {player_id}",
-                "kid": 830,
-                "stove_lv": 30,
+                "avatar_url": "https://jeabslist.com/avatars/10a7bd51e48d3513e4767fc2fe964af5.png",
+                "kingdom": 830,
+                "town_hall_level": 55,
+                "level": 1,
             },
         }
 
@@ -308,10 +312,10 @@ async def test_global_code_error_stops_after_probe_and_skips_remaining_players()
 
 
 @pytest.mark.asyncio
-async def test_cached_kingdom_does_not_call_jeab():
+async def test_a_stored_kingdom_needs_no_player_lookup():
     class UnexpectedKingshotDataService:
-        async def get_player_by_fid(self, player_id):
-            raise AssertionError(f"Jeab should not be called for cached player {player_id}")
+        async def get_player(self, player_id, *, refresh=False):
+            raise AssertionError(f"No lookup is needed for player {player_id}")
 
     gift_service = FakeGiftCodeService()
     handler = make_handler(
@@ -340,7 +344,7 @@ async def test_cached_kingdom_does_not_call_jeab():
 
 
 @pytest.mark.asyncio
-async def test_missing_cached_kingdom_is_resolved_through_jeab():
+async def test_a_missing_kingdom_is_looked_up_by_governor_id():
     gift_service = FakeGiftCodeService()
     kingshot = FakeKingshotDataService()
     handler = make_handler(gift_code_service=gift_service, kingshot_data_service=kingshot)
@@ -360,7 +364,7 @@ async def test_missing_cached_kingdom_is_resolved_through_jeab():
 
 
 @pytest.mark.asyncio
-async def test_cached_kingdom_mismatch_refreshes_jeab_and_retries_once():
+async def test_a_rejected_stored_kingdom_is_looked_up_and_tried_once_more():
     class TransferredPlayerGiftCodeService(FakeGiftCodeService):
         async def get_redeemed_players(self, session, gift_code):
             del session, gift_code
@@ -404,11 +408,14 @@ async def test_cached_kingdom_mismatch_refreshes_jeab_and_retries_once():
     assert results[0]["status_category"] == STATUS_SUCCESS
     assert results[0]["attempts"] == 2
     assert tracking.metadata_rows[0]["kingdom"] == "830"
-    assert tracking.metadata_rows[0]["player_uid"] == "uid-222"
+    # The lookup knows no internal uid: None leaves the stored one as it is.
+    assert tracking.metadata_rows[0]["player_uid"] is None
+    assert tracking.metadata_rows[0]["castle_level"] == "55"
+    assert tracking.metadata_rows[0]["avatar_url"].startswith("https://jeabslist.com/avatars/")
 
 
 @pytest.mark.asyncio
-async def test_cached_kingdom_mismatch_does_not_retry_when_jeab_returns_same_kingdom():
+async def test_a_rejected_kingdom_is_final_when_the_game_gives_the_same_one_now():
     class MismatchGiftCodeService(FakeGiftCodeService):
         async def get_redeemed_players(self, session, gift_code):
             del session, gift_code
@@ -438,7 +445,49 @@ async def test_cached_kingdom_mismatch_does_not_retry_when_jeab_returns_same_kin
 
     assert gift_service.remote_calls == [(222, "CODE", "830")]
     assert kingshot.player_calls == ["222"]
+    # Final and counted: after three such codes the account is paused and its owner told.
     assert results[0]["status_category"] == STATUS_INVALID_ID
+    assert results[0]["error_code"] == "KINGDOM_MISMATCH"
+
+
+@pytest.mark.asyncio
+async def test_accounts_whose_lookup_fails_never_hold_up_the_code_for_the_others():
+    """A refused token can last for days: the accounts that need a lookup wait, the rest do not."""
+
+    class MovedPlayersGiftCodeService(FakeGiftCodeService):
+        async def get_recorded_outcomes(self, gift_code, error_codes):
+            del gift_code, error_codes
+            return []
+
+        async def redeem_gift_code_remote(self, player_id, gift_code, kingdom_id=None):
+            self.remote_calls.append((player_id, gift_code, kingdom_id))
+            if kingdom_id == "829":
+                return {"success": False, "message": "Rejected", "error_code": "KINGDOM_MISMATCH"}
+            return {"success": True, "message": "OK"}
+
+    class RefusedKingshotDataService:
+        async def get_player(self, player_id, *, refresh=False):
+            return {"success": False, "status_code": 401, "error_code": "AUTH_ERROR", "error_message": "bad token"}
+
+    gift_service = MovedPlayersGiftCodeService()
+    handler = make_handler(gift_code_service=gift_service, kingshot_data_service=RefusedKingshotDataService())
+    # The first one tried has moved, and more of them in a row than end a pass come between the two that are fine.
+    kingdoms = ["829", "830", *[None] * 8, "829", "830"]
+    players = [
+        SimpleNamespace(player_id=str(number), player_name="Gov", kingdom=kingdom, enabled=True)
+        for number, kingdom in enumerate(kingdoms, 1)
+    ]
+
+    results = await handler._redemption.run_bulk(
+        gift_code="CODE", players=players, actor_user_id=1, guild_id=None, channel_id=None,
+        use_recorded_outcomes=True, stop_on_transient_probe=True,
+    )
+
+    assert len(results) == len(players)
+    assert [result["player_id"] for result in results if result["status_category"] == STATUS_SUCCESS] == ["2", "12"]
+    assert {result.get("error_code") for result in results} == {
+        None, "KINGDOM_REFRESH_UNAVAILABLE", "PLAYER_LOOKUP_UNAVAILABLE",
+    }
 
 
 @pytest.mark.asyncio
@@ -540,3 +589,53 @@ async def test_non_rate_limit_transient_failures_keep_standard_budget(monkeypatc
     assert result["attempts"] == 3
     assert result["retries"] == 2
     assert gift_service.remote_calls == [(222, "CODE", "830")] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own_kingdom", [None, "829"], ids=["no kingdom stored", "moved since"])
+async def test_a_new_code_is_checked_with_the_next_account_when_the_first_cannot_be_looked_up(own_kingdom):
+    """The submitter's own account goes first. A refused token says nothing about the code."""
+
+    class Refused:
+        async def get_player(self, player_id, *, refresh=False):
+            return {"success": False, "status_code": 401, "error_code": "AUTH_ERROR", "error_message": "no"}
+
+    class Codes(FakeGiftCodeService):
+        def __init__(self, everyone=None):
+            super().__init__()
+            self.everyone = everyone
+
+        async def redeem_gift_code_remote(self, player_id, gift_code, kingdom_id=None):
+            self.remote_calls.append((player_id, kingdom_id))
+            if kingdom_id == "829":
+                return {"success": False, "message": "Another kingdom.", "error_code": "KINGDOM_MISMATCH"}
+            return self.everyone or {"success": True, "message": "OK"}
+
+        async def add_submitted_gift_code(self, code):
+            return True, None
+
+    def account(player_id, kingdom):
+        return SimpleNamespace(
+            player_id=player_id, player_name="Gov", kingdom=kingdom, enabled=True, added_in_guild_id=1
+        )
+
+    own = account("1", own_kingdom)
+
+    class Registry:
+        async def get_auto_redeem_targets(self, **kwargs):
+            return [own, account("2", "830"), account("3", "830")]
+
+        async def list_owned_entries(self, user_id):
+            return [own]
+
+    async def check(codes):
+        handler = make_handler(codes, kingshot_data_service=Refused(), player_registry_service=Registry())
+        handler._ensure_pending_worker = lambda: None
+        return (await handler.check_new_code("NEWCODE", guild_id=1, requester_id=7))["status"]
+
+    codes = Codes()
+    assert await check(codes) == CHECK_ACCEPTED and codes.remote_calls[-1] == (2, "830")
+
+    # An outage of the gift-code server itself still ends the check: the third is not asked.
+    down = Codes({"success": False, "message": "HTTP error 503", "error_code": "503"})
+    assert await check(down) == CHECK_UNREACHABLE and (3, "830") not in down.remote_calls

@@ -1,7 +1,7 @@
 import asyncio
 import logging
-from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import discord
@@ -10,17 +10,18 @@ from discord.ext import commands
 
 from services import player_card_renderer as card_renderer
 from services import scout_card_renderer
-from services.card_drawing import as_number, compact_number
-from services.leaderboard_service import town_center_label, town_center_name
-from services.player_info_service import (
-    IPlayerInfoService,
-    PlayerInfoUnavailableError,
-    is_null_profile,
-    uploaded_photo,
+from services.card_drawing import compact_number
+from services.leaderboard_service import (
+    BOARDS_BY_TYPE,
+    BoardEntry,
+    LeaderboardService,
+    town_center_label,
+    town_center_name,
 )
+from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError, uploaded_photo
 from services.interaction_tracking_service import InteractionTrackingService
-from services.kingshot_data_service import KingshotDataService
-from services.hero_lineup import lineup_from_arena
+from services.jeabslist_service import JeabslistService
+from services.hero_lineup import lineup_from_heroes
 from services.text_utils import positive_int
 from handlers.i18n import tr
 from handlers.kingdom_default import PublicReply, defer_for_kingdom
@@ -30,6 +31,8 @@ from config.logging_config import describe_error
 logger = logging.getLogger(__name__)
 
 MAX_KINGDOM_NUMBER = 99999
+# The ranking behind /scout, and behind the player's place on /player.
+MYSTIC_TRIAL = BOARDS_BY_TYPE[20]
 # /scout shows this many players unless the command asks for another number.
 SCOUT_DEFAULT_PLAYERS = scout_card_renderer.DEFAULT_SCOUT_PLAYERS
 SCOUT_MAX_PLAYERS = scout_card_renderer.MAX_SCOUT_PLAYERS
@@ -47,6 +50,26 @@ def _facts(*facts: str | None) -> str:
     return " · ".join(fact for fact in facts if fact)
 
 
+def _part(profile: Any, name: str) -> dict[str, Any]:
+    """A block of a profile (``alliance``, ``hero_gear``, its ``extras``), empty when there is none."""
+    value = profile.get(name) if isinstance(profile, dict) else None
+    return value if isinstance(value, dict) else {}
+
+
+def _heroes_stored_at(profile: dict[str, Any] | None) -> datetime | None:
+    """When the heroes of a profile were read in the game; None when they never were."""
+    try:
+        moment = datetime.fromisoformat(_part(profile, "hero_gear").get("fetched_at"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
+
+
+def _day(moment: datetime) -> str:
+    """The date as Discord writes it in each reader's own language."""
+    return f"<t:{int(moment.timestamp())}:D>"
+
+
 @dataclass
 class PlayerCard:
     """The ``/player`` message of one player, and what was looked up for it."""
@@ -55,36 +78,33 @@ class PlayerCard:
     file: discord.File | None
     player_name: str
     player_data: dict[str, Any]
-    ks_data: dict[str, Any] | None
 
 
 class PlayerInfoHandler:
     """Handles player info Discord commands."""
-
-    # The Data API gateway intermittently returns a null-filled profile.
-    EMPTY_PROFILE_ATTEMPTS = 3
-    EMPTY_PROFILE_RETRY_SECONDS = 0.5
 
     # Static artwork used by the player card; tests point this at temporary folders.
     ASSET_DIRS = card_renderer.AssetDirs()
     PLAYER_CARD_FILENAME = "player_card.png"
     # Drawing takes a processor core in a worker thread; keep it from piling up.
     RENDER_CONCURRENCY = 2
-    MYSTIC_TRIAL_BOARD_TYPE = 20
-    SCOUT_BOARD_TYPE = MYSTIC_TRIAL_BOARD_TYPE
     SCOUT_DEFAULT_PLAYERS = SCOUT_DEFAULT_PLAYERS
     SCOUT_MAX_PLAYERS = SCOUT_MAX_PLAYERS
-    # The report is posted after this long, with or without the players' profiles and lineups.
+    # The report is posted after this long, with or without the players' profiles. The client
+    # starts five requests a second, so ten profiles take two seconds before the last one leaves.
     SCOUT_LOOKUP_SECONDS = 8.0
+    # A player card waits this long for the kingdom's ranking, then goes without the place in it.
+    RANKING_SECONDS = 8.0
 
     def __init__(
         self,
         player_info_service: IPlayerInfoService,
         bot: commands.Bot,
         interaction_tracking_service: InteractionTrackingService | None = None,
-        kingshot_data_service: KingshotDataService | None = None,
+        kingshot_data_service: JeabslistService | None = None,
         guild_configuration_service=None,
         player_avatar_service=None,
+        leaderboard_service: LeaderboardService | None = None,
     ):
         """
         Initialize player info handler.
@@ -94,6 +114,7 @@ class PlayerInfoHandler:
             bot: Discord bot instance
             guild_configuration_service: Server settings; gives ``/scout`` the
                 server's kingdom when the command names none.
+            leaderboard_service: Rankings; gives ``/player`` the place in the Mystic Trial.
         """
         self._player_info_service = player_info_service
         self._bot = bot
@@ -102,21 +123,22 @@ class PlayerInfoHandler:
         self._guild_configuration_service = guild_configuration_service
         # Downloads the photo of a listed player at once, for the web site.
         self._player_avatar_service = player_avatar_service
+        self._leaderboard_service = leaderboard_service
         self._render_semaphore = asyncio.Semaphore(self.RENDER_CONCURRENCY)
         logger.info("PlayerInfoHandler initialized")
 
     def register_commands(self):
         """Register all player info commands with the bot."""
 
-        @self._bot.tree.command(name="player", description="Player profile: stats, heroes and governor gear")
-        @app_commands.describe(player_id="Governor ID or internal player UID to look up")
+        @self._bot.tree.command(name="player", description="Player profile: power, kills, Mystic Trial and heroes")
+        @app_commands.describe(player_id="Governor ID, from the in-game profile")
         async def get_player_stats(interaction: discord.Interaction, player_id: str):
             """Fetch and display player statistics."""
             await self._handle_player_stats_slash(interaction, player_id)
 
         @self._bot.tree.command(
             name="scout",
-            description="Top Mystic Trial players of a kingdom: power, Arena heroes and their gear",
+            description="Top Mystic Trial players of a kingdom: power, heroes and their gear",
         )
         @app_commands.describe(
             kingdom="Kingdom number. Leave empty to use this server's kingdom",
@@ -167,8 +189,7 @@ class PlayerInfoHandler:
         logger.info(f"Stats command for player {player_id} requested by {user_info} in {guild_info}")
 
         try:
-            # Governor IDs first, then internal player UIDs. Outages raise
-            # PlayerInfoUnavailableError, handled below without "not found" tracking.
+            # An outage raises PlayerInfoUnavailableError, handled below without "not found" tracking.
             card = await self.build_player_card(player_id)
 
             if card is None:
@@ -226,39 +247,23 @@ class PlayerInfoHandler:
             )
 
     async def build_player_card(self, player_id: str) -> "PlayerCard | None":
-        """The ``/player`` message of a Governor ID or player UID; ``None`` when nobody has it.
+        """The ``/player`` message of a Governor ID; ``None`` when nobody has it.
 
         Raises ``PlayerInfoUnavailableError`` when the lookup service is down.
         """
-        player_data = await self._get_stats_player_data(player_id)
+        player_data = await self._player_info_service.get_player_info(player_id)
         if player_data is None:
             return None
         player_name = player_data.get("name") or f"Player {player_id}"
-        uid = self._extract_player_uid(player_data, None)
-        # The lookup already returns the full profile (gear included); only fetch it
-        # again when a lookup source did not provide it.
-        known_profile = player_data.get("_profile")
-        profile_lookup = (
-            self._return_profile(known_profile)
-            if isinstance(known_profile, dict)
-            else self._get_kingshot_data_player(player_id, uid=uid)
-        )
-        # The profile (gear), Mystic Trial rank and Arena team are independent lookups.
-        ks_data, mystic_trial, heroes = await asyncio.gather(
-            profile_lookup,
-            self._get_mystic_trial(player_data, None),
-            self._fetch_arena_heroes(uid),
-        )
+        # The lookup's profile has everything but the place in the kingdom's Mystic Trial.
+        profile = player_data.get("_profile") or {}
         embed = self._build_stats_embed(
-            player_id=player_id,
             player_name=player_name,
             player_data=player_data,
-            ks_data=ks_data,
-            mystic_trial=mystic_trial,
-            not_loaded=self._not_loaded(player_data, ks_data, mystic_trial, heroes),
+            mystic_trial=await self._get_mystic_trial(player_data),
         )
-        file = await self._attach_player_card(embed, player_name, heroes, ks_data)
-        return PlayerCard(embed, file, player_name, player_data, ks_data)
+        file = await self._attach_player_card(embed, player_name, profile)
+        return PlayerCard(embed, file, player_name, player_data)
 
     async def track_player_card(self, user: Any, player_id: str, card: "PlayerCard | None") -> None:
         """Record a lookup by ``user`` (``card`` is ``None`` when the player was not found).
@@ -277,23 +282,16 @@ class PlayerInfoHandler:
                     player_id=player_id, success=False, **identity
                 )
                 return
-            player_data, ks_data = card.player_data, card.ks_data
+            player_data = card.player_data
             resolved_player_id = str(player_data.get("playerId") or player_id)
-            resolved_kingdom = str(player_data.get("kingdom")) if player_data.get("kingdom") is not None else None
-            resolved_castle_level = (
-                str(player_data.get("levelRenderedDetailed") or player_data.get("level"))
-                if (player_data.get("levelRenderedDetailed") or player_data.get("level") is not None)
-                else None
-            )
-
+            kingdom, level = player_data.get("kingdom"), player_data.get("level")
             photo = uploaded_photo(player_data.get("_profile"))
             listed = await self._interaction_tracking_service.track_player_lookup(
                 player_id=resolved_player_id,
-                player_uid=self._extract_player_uid(player_data, ks_data),
                 # Not the "Player 123" shown for a player whose name is not known.
                 player_name=player_data.get("name"),
-                kingdom=resolved_kingdom,
-                castle_level=resolved_castle_level,
+                kingdom=str(kingdom) if kingdom is not None else None,
+                castle_level=str(level) if level is not None else None,
                 avatar_url=photo,
                 success=True,
                 **identity,
@@ -302,15 +300,6 @@ class PlayerInfoHandler:
             # Only a listed player has a photo on the site.
             if listed is not None and self._player_avatar_service is not None:
                 await self._player_avatar_service.save_photo(resolved_player_id, photo)
-
-            # Update legacy non-canonical records only if they already exist.
-            if resolved_player_id != str(player_id):
-                await self._interaction_tracking_service.sync_player_metadata(
-                    player_id=str(player_id),
-                    player_name=player_data.get("name"),
-                    kingdom=resolved_kingdom,
-                    castle_level=resolved_castle_level,
-                )
 
             logger.debug(f"Tracked player stats request by user {user.id}")
         except Exception as db_error:
@@ -359,8 +348,8 @@ class PlayerInfoHandler:
                     title=tr(interaction, "Scout unavailable", "Розвідка недоступна"),
                     description=tr(
                         interaction,
-                        "Scout needs the KingShot Data API, which this bot does not have set up.",
-                        "Розвідці потрібен KingShot Data API, а цей бот його не має.",
+                        "Scout needs the game data of Jeabslist, which this bot does not have set up.",
+                        "Розвідці потрібні дані гри від Jeabslist, а цей бот їх не має.",
                     ),
                     color=EmbedColors.ERROR,
                 ),
@@ -387,30 +376,35 @@ class PlayerInfoHandler:
         )
 
         try:
-            board_result = await self._kingshot_data_service.get_kingdom_board(
-                self.SCOUT_BOARD_TYPE,
-                kingdom_number,
-                limit=top,
-                resolve=True,
-            )
-            if not board_result.get("success"):
-                embed = discord.Embed(
-                    title=tr(
-                        interaction,
-                        f"Could not scout kingdom {kingdom_number}",
-                        f"Не вдалося розвідати королівство {kingdom_number}",
-                    ),
-                    description=tr(
-                        interaction,
-                        "The game's data service did not answer. Check the kingdom number and try again in a minute.",
-                        "Сервіс даних гри не відповів. Перевірте номер королівства й спробуйте ще раз за хвилину.",
-                    ),
-                    color=EmbedColors.ERROR,
+            board = await self._kingshot_data_service.get_kingdom_board(MYSTIC_TRIAL.type, kingdom_number)
+            rows = _part(board, "data").get("entries")
+            if not board.get("success") or not isinstance(rows, list):
+                unknown = board.get("error_code") == "NOT_FOUND"
+                await reply.fail(
+                    discord.Embed(
+                        title=tr(
+                            interaction,
+                            f"Could not scout kingdom {kingdom_number}",
+                            f"Не вдалося розвідати королівство {kingdom_number}",
+                        ),
+                        description=tr(
+                            interaction,
+                            f"There is no data about kingdom {kingdom_number}. Check the kingdom number.",
+                            f"Про королівство {kingdom_number} немає даних. Перевірте номер королівства.",
+                        )
+                        if unknown
+                        else tr(
+                            interaction,
+                            "The ranking could not be loaded from the game data service. Try again in a minute.",
+                            "Не вдалося завантажити рейтинг із сервісу даних гри. Спробуйте ще раз за хвилину.",
+                        ),
+                        color=EmbedColors.ERROR,
+                    )
                 )
-                await reply.fail(embed)
                 return
 
-            entries = self._extract_leaderboard_entries(board_result.get("data"))[:top]
+            # The ranking is always the whole top 100.
+            entries = [row for row in rows if isinstance(row, dict)][:top]
             if not entries:
                 await reply.fail(
                     discord.Embed(
@@ -429,10 +423,10 @@ class PlayerInfoHandler:
                 )
                 return
 
-            profiles, lineups = await self._scout_lookups(entries)
+            profiles = await self._scout_profiles(entries)
             players = [
-                self._scout_player(entry, profile, index, kingdom_number, heroes)
-                for index, (entry, profile, heroes) in enumerate(zip(entries, profiles, lineups))
+                self._scout_player(entry, profile, index)
+                for index, (entry, profile) in enumerate(zip(entries, profiles, strict=True))
             ]
             cards = await self._render_scout_cards([player["row"] for player in players])
             embeds = self._build_scout_embeds(kingdom_number, players, pictures=len(cards))
@@ -459,60 +453,41 @@ class PlayerInfoHandler:
                 )
             )
 
-    async def _scout_lookups(
-        self, entries: list[dict[str, Any]]
-    ) -> tuple[list[dict[str, Any] | None], list[list[Any] | None]]:
-        """The profile and the Arena lineup of each board entry; None where one did not load in time.
+    async def _scout_profiles(self, entries: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
+        """The profile of each row of the ranking; None where one did not load in time.
 
-        The board names the players and their alliances but not their Town Center level,
-        power or heroes, so each player needs a profile request and an Arena request.
-        They all run together, and the report is not held up by a slow one: that
-        player is then drawn without the columns or the lineup it would have filled.
+        A row names the player, the alliance and the power, but not the Town Center level or
+        the heroes, so each player costs one request. They all start together, and the report
+        is not held up by a slow one: that player is then drawn from the row alone.
         """
-        profile_tasks = [asyncio.create_task(self._scout_profile(entry)) for entry in entries]
-        lineup_tasks = [
-            asyncio.create_task(self._scout_heroes(entry, profile_task))
-            for entry, profile_task in zip(entries, profile_tasks)
-        ]
-        tasks = [*profile_tasks, *lineup_tasks]
+        tasks = [asyncio.create_task(self._scout_profile(entry)) for entry in entries]
         if not tasks:
-            return [], []
-        _, unfinished = await asyncio.wait(tasks, timeout=self.SCOUT_LOOKUP_SECONDS)
-        results: list[Any] = []
-        for task in tasks:
-            if task in unfinished:
-                task.cancel()
-                results.append(None)
-            elif task.cancelled():
-                results.append(None)
-            elif task.exception() is not None:
-                logger.warning("Scout lookup failed", exc_info=task.exception())
-                results.append(None)
-            else:
-                results.append(task.result())
-        return results[: len(entries)], results[len(entries) :]
+            return []
+        try:
+            await asyncio.wait(tasks, timeout=self.SCOUT_LOOKUP_SECONDS)
+            return [task.result() if task.done() else None for task in tasks]
+        finally:
+            for task in tasks:
+                task.cancel()  # does nothing to one that is done
 
     async def _scout_profile(self, entry: dict[str, Any]) -> dict[str, Any] | None:
-        profile = entry.get("player")
-        if isinstance(profile, dict) and profile and not profile.get("error"):
-            return profile
-        uid = self._extract_player_uid(entry, None)
-        fid = self._extract_entry_fid(entry)
-        return await self._get_kingshot_data_player(str(fid) if fid is not None else None, uid=uid)
-
-    async def _scout_heroes(self, entry: dict[str, Any], profile_lookup: "asyncio.Task") -> list[Any] | None:
-        """The Arena defense of a board entry. The Arena is keyed by the internal UID:
-        the board normally has it, otherwise it is taken from the player's profile."""
-        embedded = entry.get("player") if isinstance(entry.get("player"), dict) else None
-        uid = self._extract_player_uid(entry, embedded)
-        if uid is None:
-            try:
-                profile = await profile_lookup
-            except Exception:
-                # The profile lookup reports its own failure.
-                return None
-            uid = self._extract_player_uid({}, profile)
-        return await self._fetch_arena_heroes(uid)
+        player_id = self._entry_player_id(entry)
+        # A row without a Governor ID still has an internal ``uid``. It may be the Governor ID of
+        # somebody else, so nothing is asked by it.
+        if player_id is None:
+            return None
+        try:
+            result = await self._kingshot_data_service.get_player(player_id)
+        except Exception:
+            logger.warning("Scout lookup of player %s failed", player_id, exc_info=True)
+            return None
+        profile = result.get("data") if result.get("success") else None
+        if not isinstance(profile, dict):
+            logger.warning(
+                "Scout lookup of player %s failed: %s", player_id, result.get("error_message") or result.get("error_code")
+            )
+            return None
+        return profile
 
     async def _render_scout_cards(self, rows: list[scout_card_renderer.ScoutPlayer]) -> list[bytes]:
         """The report's pictures, or none at all when one of them cannot be drawn."""
@@ -529,56 +504,58 @@ class PlayerInfoHandler:
             cards.append(card)
         return cards
 
-    @classmethod
-    def _scout_player(
-        cls,
-        entry: dict[str, Any],
-        profile: dict[str, Any] | None,
-        index: int,
-        kingdom_number: int,
-        heroes: list[Any] | None = None,
-    ) -> dict[str, Any]:
-        """One player of the report: the card row and the Governor ID.
+    @staticmethod
+    def _entry_player_id(entry: dict[str, Any]) -> str | None:
+        """The Governor ID of a row; None for a player the source has not linked to one."""
+        player_id = positive_int(entry.get("player_id"))
+        return str(player_id) if player_id is not None else None
 
-        Rank and score are the board's; a profile only adds what the board lacks, and
-        ``heroes`` is the Arena lineup as the Data API returned it.
+    @classmethod
+    def _scout_player(cls, entry: dict[str, Any], profile: dict[str, Any] | None, index: int) -> dict[str, Any]:
+        """One player of the report: the card row, the Governor ID and when the heroes were stored.
+
+        Rank and score are the ranking's. The rest comes from the profile, which is newer than
+        the ranking (that is read once a day), or from the row when the profile did not load.
         """
-        profile = profile or {}
-        data = cls._build_player_data_from_kingshot(profile, entry, kingdom_number)
-        alliance = next(
-            (source["alliance"] for source in (profile, entry) if isinstance(source.get("alliance"), dict)),
-            {},
-        )
-        rank = entry.get("rank")
-        level = as_number(data.get("level"))
-        power = as_number(profile.get("power"))
-        player_id = data["playerId"] if data["playerId"] != "Unavailable" else None
+        known = profile or {}
+        # A player who left the alliance has none in the profile, and the old tag in the ranking.
+        left = profile is not None and profile.get("alliance") is None
+        tag = "" if left else _part(profile, "alliance").get("abbr") or entry.get("alliance")
+        level = positive_int(known.get("town_hall_level"))
+        power = positive_int(known.get("power")) or positive_int(entry.get("power"))
+        score = positive_int(entry.get("score"))
+        player_id = cls._entry_player_id(entry)
+        heroes = lineup_from_heroes(_part(profile, "hero_gear").get("heroes")) or ()
         row = scout_card_renderer.ScoutPlayer(
-            name=str(data.get("name") or "Unknown player"),
-            rank=rank if isinstance(rank, int) and not isinstance(rank, bool) else index + 1,
-            tag=str(alliance.get("abbr") or ""),
-            town_center=town_center_label(int(level)) if level is not None and level > 0 else "",
-            power=compact_number(power) if power is not None and power > 0 else "",
-            score=cls._format_number(entry["score"]) if entry.get("score") is not None else "",
-            heroes=lineup_from_arena(heroes),
+            name=str(known.get("name") or entry.get("name") or "Unknown player"),
+            rank=positive_int(entry.get("rank")) or index + 1,
+            tag=str(tag or ""),
+            town_center=town_center_label(level) if level else "",
+            power=compact_number(power) if power else "",
+            score=f"{score:,}" if score else "",
+            heroes=heroes if profile is not None else None,
             # For a name in a script the card cannot draw.
             stand_in=f"ID {player_id}" if player_id else "",
         )
-        return {"row": row, "player_id": player_id}
+        return {"row": row, "player_id": player_id, "stored_at": _heroes_stored_at(profile) if heroes else None}
 
     @staticmethod
     def _build_scout_embeds(kingdom_number: int, players: list[dict[str, Any]], *, pictures: int) -> list[discord.Embed]:
         """The report's embeds: one per picture, or a single one that lists the players as text.
 
-        The first embed carries the title and the Governor IDs.
+        The first embed carries the title and the Governor IDs. The heroes are stored
+        snapshots of different days, so it also says how old the oldest of them is.
         """
         embed = discord.Embed(
             title=f"Scout report for kingdom {kingdom_number}",
-            description=f"Top {len(players)} of the Mystic Trial" + (", with their Arena defense." if pictures else "."),
+            description=f"Top {len(players)} of the Mystic Trial.",
             color=EmbedColors.INFO,
         )
         embeds = [embed]
         if pictures:
+            stored = [player["stored_at"] for player in players if player["stored_at"]]
+            if stored:
+                embed.description += f" Heroes as of {_day(min(stored))}" + (" or later." if len(stored) > 1 else ".")
             embed.description += f"\n{SCOUT_CARD_LEGEND}"
             embed.set_image(url=f"attachment://{scout_card_renderer.card_filename(0)}")
             for index in range(1, pictures):
@@ -602,154 +579,57 @@ class PlayerInfoHandler:
             embed.add_field(name="Governor IDs, for /player", value=", ".join(ids)[:1024], inline=False)
         return embeds
 
-    @staticmethod
-    async def _return_profile(profile: dict[str, Any]) -> dict[str, Any]:
-        return profile
+    async def _get_mystic_trial(self, player_data: dict[str, Any]) -> BoardEntry | None:
+        """The player's row in the kingdom's Mystic Trial ranking.
 
-    async def _get_stats_player_data(self, player_id: str) -> dict[str, Any] | None:
-        """Resolve Governor IDs first, then accept internal UIDs for stats."""
-        player_data = await self._player_info_service.get_player_info(player_id)
-        if player_data is not None or self._kingshot_data_service is None:
-            return player_data
-
-        profile: Any = None
-        for attempt in range(self.EMPTY_PROFILE_ATTEMPTS):
-            result = await self._kingshot_data_service.get_player(player_id)
-            if not result.get("success"):
-                raise PlayerInfoUnavailableError(
-                    result.get("error_message") or "KingShot Data API UID lookup failed"
-                )
-
-            profile = result.get("data")
-            if not isinstance(profile, dict):
-                raise PlayerInfoUnavailableError("KingShot Data API returned an invalid player profile")
-            if profile.get("error") == "uid not found":
-                return None
-            if profile.get("error"):
-                raise PlayerInfoUnavailableError(str(profile["error"]))
-            if profile.get("fid"):
-                break
-            # The gateway sometimes answers a valid UID with a null-filled profile, which
-            # looks the same as an unknown UID: ask again before saying "not found".
-            if attempt + 1 < self.EMPTY_PROFILE_ATTEMPTS:
-                await asyncio.sleep(self.EMPTY_PROFILE_RETRY_SECONDS)
-        if not profile.get("fid"):
+        None when the player is not in its top 100, and also when it could not be read: the
+        stages passed are in the profile, so only the place is missing then.
+        """
+        kingdom = positive_int(player_data.get("kingdom"))
+        if self._leaderboard_service is None or kingdom is None:
             return None
-        if not profile.get("uid"):
-            raise PlayerInfoUnavailableError("KingShot Data API returned an incomplete player profile")
-
-        player_data = self._build_player_data_from_kingshot(profile, {}, profile.get("kid"))
-        avatar = profile.get("avatar_image") or profile.get("avatar_url")
-        player_data["profilePhoto"] = (
-            avatar if isinstance(avatar, str) and avatar.startswith(("https://", "http://")) else None
-        )
-        player_data["_profile"] = profile
-        logger.info("Resolved internal UID %s to Governor ID %s", player_id, player_data["playerId"])
-        return player_data
-
-    async def _get_kingshot_data_player(
-        self, player_id: str | None = None, *, uid: str | None = None,
-    ) -> dict[str, Any] | None:
-        if self._kingshot_data_service is None or not (uid or player_id):
-            return None
-
-        for attempt in range(self.EMPTY_PROFILE_ATTEMPTS):
-            try:
-                result = (
-                    await self._kingshot_data_service.get_player(uid)
-                    if uid else await self._kingshot_data_service.get_player_by_fid(player_id)
-                )
-            except Exception:
-                logger.warning("KingShot Data enrichment failed for player %s", uid or player_id, exc_info=True)
-                return None
-            if not result.get("success"):
-                logger.warning(
-                    "KingShot Data enrichment failed for player %s: %s",
-                    uid or player_id,
-                    result.get("error_message") or result.get("error_code"),
-                )
-                return None
-
-            data = result.get("data")
-            if not isinstance(data, dict) or data.get("error"):
-                return None
-            if not is_null_profile(data):
-                return data
-            # The gateway's intermittent null-filled answer (only the uid is set). It would
-            # pass for a profile that hides everything, so retry and otherwise report no
-            # profile; callers then fall back to what they already know.
-            if attempt + 1 < self.EMPTY_PROFILE_ATTEMPTS:
-                await asyncio.sleep(self.EMPTY_PROFILE_RETRY_SECONDS)
-        logger.warning("KingShot Data returned an empty profile for player %s", uid or player_id)
-        return None
-
-    async def _get_mystic_trial(
-        self,
-        player_data: dict[str, Any],
-        ks_data: dict[str, Any] | None,
-    ) -> dict[str, Any] | None:
-        if self._kingshot_data_service is None:
-            return None
-
-        uid = self._extract_player_uid(player_data, ks_data)
-        kid = self._extract_player_kingdom(player_data, ks_data)
-        if uid is None or kid is None:
-            return None
-
         try:
-            result = await self._kingshot_data_service.search_leaderboard(self.MYSTIC_TRIAL_BOARD_TYPE, uid, kid)
-        except Exception:
-            logger.warning("Mystic Trial enrichment failed for uid %s kid %s", uid, kid, exc_info=True)
+            async with asyncio.timeout(self.RANKING_SECONDS):
+                snapshot = await self._leaderboard_service.get_board(MYSTIC_TRIAL, kingdom)
+        except Exception as error:
+            logger.warning("No Mystic Trial ranking of kingdom %s for a player card: %s", kingdom, describe_error(error))
             return None
-        if not result.get("success"):
-            logger.warning(
-                "Mystic Trial enrichment failed for uid %s kid %s: %s",
-                uid,
-                kid,
-                result.get("error_message") or result.get("error_code"),
-            )
-            return None
-
-        data = result.get("data")
-        return data if isinstance(data, dict) else None
+        return next((entry for entry in snapshot.entries if entry.player_id == player_data["playerId"]), None)
 
     @classmethod
     def _build_stats_embed(
         cls,
         *,
-        player_id: str,
         player_name: str,
         player_data: dict[str, Any],
-        ks_data: dict[str, Any] | None,
-        mystic_trial: dict[str, Any] | None = None,
-        not_loaded: Sequence[str] = (),
+        mystic_trial: BoardEntry | None = None,
     ) -> discord.Embed:
         """What is known about the player, in a few lines above the picture.
 
-        A value nobody knows (a hidden VIP level, no alliance) is left out. What a source
-        did not answer for (``not_loaded``) is said once, in the last line.
+        A value nobody knows (a hidden VIP level, no alliance) is left out. The heroes are not
+        read when the card is made: the line about them says when they were, or that they never were.
         """
-        alliance = cls._format_alliance(ks_data) or (
-            f"[{_plain(player_data['allianceTag'])}]" if player_data.get("allianceTag") else None
-        )
-        kingdom = player_data.get("kingdom")
-        power = cls._power(ks_data)
-        if power is None:
-            power = player_data.get("power")
-        town_center = player_data.get("levelRenderedDetailed") or town_center_name(player_data.get("level"))
-        vip = cls._vip_level(ks_data)
+        profile = player_data.get("_profile") or {}
+        kingdom, power = player_data.get("kingdom"), player_data.get("power")
+        kills, vip = positive_int(profile.get("kills")), positive_int(profile.get("vip"))
+        town_center = town_center_name(player_data.get("level"))
+        stored_at = _heroes_stored_at(profile)
+        if not _part(profile, "hero_gear").get("heroes"):
+            heroes = "The heroes of this player have not been collected yet."
+        else:
+            heroes = f"Heroes as of {_day(stored_at)}" if stored_at else ""
         lines = [
-            _facts(alliance, f"Kingdom {kingdom}" if kingdom is not None else None),
-            f"Power **{cls._format_number(power)}**" if power is not None else "",
+            _facts(cls._format_alliance(profile), f"Kingdom {kingdom}" if kingdom is not None else None),
+            _facts(f"Power **{power:,}**" if power is not None else None, f"Kills {kills:,}" if kills else None),
             _facts(f"Town Center {town_center}" if town_center else None, f"VIP {vip}" if vip else None),
-            cls._format_mystic_trial(mystic_trial),
-            f"Governor ID `{player_data.get('playerId') or player_id}`",
-            # An empty list is a player who hides the gear; no list is a profile that came without it.
-            "Governor gear is hidden in the game." if cls._extract_gear(ks_data) == [] else "",
+            cls._format_mystic_trial(mystic_trial, positive_int(profile.get("mystic_trial_score"))),
+            f"Governor ID `{player_data['playerId']}`",
+            heroes,
+            # Said only for a player who hides it: most profiles come without the gear, which is no choice of theirs.
+            "Governor gear is hidden in the game."
+            if _part(_part(profile, "hero_gear"), "extras").get("lords_equip_show") is False
+            else "",
         ]
-        if not_loaded:
-            what = " and ".join(filter(None, (", ".join(not_loaded[:-1]), not_loaded[-1])))
-            lines.append(f"\n{what} could not be loaded. Try again in a few minutes.")
         embed = discord.Embed(
             title=_plain(player_name)[:256],
             description="\n".join(line for line in lines if line),
@@ -761,54 +641,6 @@ class PlayerInfoHandler:
         if isinstance(photo, str) and photo.startswith(("https://", "http://")):
             embed.set_thumbnail(url=photo)
         return embed
-
-    def _not_loaded(
-        self,
-        player_data: dict[str, Any],
-        ks_data: dict[str, Any] | None,
-        mystic_trial: dict[str, Any] | None,
-        heroes: list[Any] | None,
-    ) -> list[str]:
-        """What the data service was asked for and did not give, as the start of a sentence.
-
-        Governor gear is not among it: the service does not send it at all
-        (docs/kingshot-data-api.md), so trying again would not bring it.
-        """
-        if self._kingshot_data_service is None:
-            return []
-        missing = []
-        if ks_data is None and player_data.get("power") is None:
-            missing.append("power")
-        if ks_data is None and not player_data.get("allianceTag"):
-            missing.append("alliance")
-        if mystic_trial is None:
-            missing.append("Mystic Trial")
-        if heroes is None:
-            missing.append("Arena heroes")
-        return [missing[0][0].upper() + missing[0][1:], *missing[1:]] if missing else []
-
-    async def _fetch_arena_heroes(self, uid: str | None) -> list[Any] | None:
-        """Arena defense heroes for ``uid``; ``None`` when unavailable."""
-        if self._kingshot_data_service is None or uid is None:
-            return None
-
-        try:
-            result = await self._kingshot_data_service.get_arena(uid)
-        except Exception:
-            logger.warning("KingShot arena enrichment failed for uid %s", uid, exc_info=True)
-            return None
-        if not result.get("success"):
-            logger.warning(
-                "KingShot arena enrichment failed for uid %s: %s",
-                uid,
-                result.get("error_message") or result.get("error_code"),
-            )
-            return None
-
-        arena_data = result.get("data")
-        if not isinstance(arena_data, dict) or not isinstance(arena_data.get("heroes"), list):
-            return None
-        return arena_data["heroes"]
 
     async def _render_player_card(
         self,
@@ -837,11 +669,11 @@ class PlayerInfoHandler:
         self,
         embed: discord.Embed,
         name: str,
-        heroes: list[Any] | None,
-        ks_data: dict[str, Any] | None,
+        profile: dict[str, Any],
     ) -> discord.File | None:
         """Put the picture of the heroes and the gear under the text; its attachment, if any."""
-        card = await self._render_player_card(heroes, self._extract_gear(ks_data))
+        stored = _part(profile, "hero_gear")
+        card = await self._render_player_card(stored.get("heroes"), card_renderer.worn_gear(stored.get("extras")))
         if card is None:
             embed.description = f"{embed.description}\n\nThe picture of the heroes and gear could not be drawn."
             return None
@@ -851,117 +683,21 @@ class PlayerInfoHandler:
         return card_file(card.png, self.PLAYER_CARD_FILENAME, f"Heroes and gear of {name}")
 
     @staticmethod
-    def _extract_gear(ks_data: dict[str, Any] | None) -> list[Any] | None:
-        if not isinstance(ks_data, dict) or not isinstance(ks_data.get("gear"), list):
-            return None
-        return ks_data["gear"]
-
-    @staticmethod
-    def _extract_player_uid(player_data: dict[str, Any], ks_data: dict[str, Any] | None) -> str | None:
-        for source in (ks_data, player_data):
-            if not isinstance(source, dict):
-                continue
-            for key in ("uid", "playerUid", "player_uid"):
-                value = source.get(key)
-                if value not in (None, ""):
-                    return str(value)
-        return None
-
-    @staticmethod
-    def _extract_player_kingdom(player_data: dict[str, Any], ks_data: dict[str, Any] | None) -> str | None:
-        for source in (ks_data, player_data):
-            if not isinstance(source, dict):
-                continue
-            for key in ("kid", "kingdom", "kingdomId", "kingdom_id"):
-                value = source.get(key)
-                if value not in (None, ""):
-                    return str(value)
-        return None
-
-    @staticmethod
-    def _extract_leaderboard_entries(board_data: Any) -> list[dict[str, Any]]:
-        if isinstance(board_data, dict) and isinstance(board_data.get("entries"), list):
-            return [entry for entry in board_data["entries"] if isinstance(entry, dict)]
-        if isinstance(board_data, list):
-            return [entry for entry in board_data if isinstance(entry, dict)]
-        return []
-
-    @staticmethod
-    def _extract_entry_fid(entry: dict[str, Any]) -> Any:
-        for key in ("fid", "player_fid", "playerId", "player_id"):
-            if entry.get(key) not in (None, ""):
-                return entry[key]
-        player = entry.get("player")
-        if isinstance(player, dict):
-            for key in ("fid", "playerId", "player_id"):
-                if player.get(key) not in (None, ""):
-                    return player[key]
-        return None
-
-    @staticmethod
-    def _build_player_data_from_kingshot(
-        data: dict[str, Any],
-        entry: dict[str, Any],
-        kingdom_number: int,
-    ) -> dict[str, Any]:
-        fid = data.get("fid") or PlayerInfoHandler._extract_entry_fid(entry)
-        uid = data.get("uid") or entry.get("uid")
-        player = entry.get("player")
-        if uid is None and isinstance(player, dict):
-            uid = player.get("uid")
-        return {
-            "name": data.get("name") or entry.get("name"),
-            "playerId": str(fid) if fid is not None else "Unavailable",
-            "playerUid": str(uid) if uid is not None else None,
-            "level": next((data[key] for key in ("stove_lv", "castle_level", "lv") if data.get(key) is not None), None),
-            "kingdom": data.get("kid") or entry.get("kid") or kingdom_number,
-        }
-
-    @staticmethod
-    def _power(ks_data: dict[str, Any] | None) -> Any:
-        if not ks_data:
-            return None
-        power = ks_data.get("power")
-        if power is None and isinstance(ks_data.get("stats"), dict):
-            power = ks_data["stats"].get("8")
-        return power
-
-    @staticmethod
-    def _vip_level(ks_data: dict[str, Any] | None) -> int | None:
-        """The VIP level, or None when it is unknown or hidden (the game then sends 0)."""
-        return positive_int((ks_data or {}).get("vip"))
-
-    @staticmethod
-    def _format_alliance(ks_data: dict[str, Any] | None) -> str | None:
+    def _format_alliance(profile: dict[str, Any]) -> str | None:
         """``[FKA] FateKillsAll``. An alliance known only by its internal number is left out:
         nobody can look that number up."""
-        alliance = (ks_data or {}).get("alliance")
-        if not isinstance(alliance, dict):
-            return None
+        alliance = _part(profile, "alliance")
         tag = f"[{_plain(alliance['abbr'])}]" if alliance.get("abbr") else ""
         name = _plain(alliance["name"]) if alliance.get("name") else ""
         return f"{tag} {name}".strip() or None
 
-    @classmethod
-    def _format_mystic_trial(cls, mystic_trial: dict[str, Any] | None) -> str:
-        """The player's place in the kingdom's Mystic Trial and the stages passed; empty when not ranked."""
-        entry = (mystic_trial or {}).get("entry")
-        if not isinstance(entry, dict):
-            entry = {}
-        rank = entry.get("rank") or (mystic_trial or {}).get("rank")
-        score = entry.get("score") if entry.get("score") is not None else (mystic_trial or {}).get("score")
-        facts = _facts(
-            f"#{cls._format_number(rank)}" if rank else None,
-            f"{cls._format_number(score)} stages" if score is not None else None,
-        )
-        return f"Mystic Trial {facts}" if facts else ""
-
     @staticmethod
-    def _format_number(value: Any) -> str:
-        try:
-            number = float(str(value).replace(",", ""))
-        except (TypeError, ValueError):
-            return str(value)
-        if number.is_integer():
-            return f"{int(number):,}"
-        return f"{number:,.2f}"
+    def _format_mystic_trial(entry: BoardEntry | None, score: int | None) -> str:
+        """The player's place in the kingdom's Mystic Trial and the stages passed.
+
+        Without a place, the stages alone (``score``, from the profile). Both numbers are taken
+        from the ranking when it has the player, so that they agree.
+        """
+        if entry is not None:
+            return f"Mystic Trial #{entry.rank} · {entry.text} stages"
+        return f"Mystic Trial {score:,} stages" if score else ""

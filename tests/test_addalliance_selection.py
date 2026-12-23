@@ -1,3 +1,5 @@
+"""The alliances ``/giftadmin import`` offers, and which one a typed ID or tag means."""
+
 from __future__ import annotations
 
 import asyncio
@@ -6,16 +8,27 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import discord
+import httpx
 import pytest
 from discord.ext import commands
 
+from handlers.gift_alliances import (
+    ALLIANCE_NOT_IN_LIST,
+    ALLIANCES_FOUND,
+    ALLIANCES_NONE,
+    ALLIANCES_NOT_CONFIGURED,
+    ALLIANCES_UNAVAILABLE,
+)
 from handlers.gift_code_handler import GiftCodeHandler
 from handlers.gift_common import ALLIANCE_LOADING_VALUE, ALLIANCE_NO_KINGDOM_VALUE
-from services.kingshot_data_service import KingshotDataService
-from services.mightpulse_service import MightPulseUnavailableError
+from services.jeabslist_service import JeabslistService
 
 LOADING = discord.app_commands.Choice(
     name="The alliances are still loading, type again in a few seconds",
+    value=ALLIANCE_LOADING_VALUE,
+)
+NOT_LOADED = discord.app_commands.Choice(
+    name="The alliances could not be loaded, try again in a minute",
     value=ALLIANCE_LOADING_VALUE,
 )
 
@@ -64,14 +77,14 @@ class FakeInteraction:
 
 
 class FakeRankedAllianceService:
+    configured = True
+
     def __init__(self, result):
         self.result = result
         self.calls = []
 
-    async def get_ranked_alliances(self, kid, limit=25, *, exhaustive=False):
-        self.calls.append((kid, limit, exhaustive))
-        if isinstance(self.result, dict) and isinstance(self.result.get("data"), list):
-            return {**self.result, "data": self.result["data"][:limit]}
+    async def get_ranked_alliances(self, kid):
+        self.calls.append(kid)
         return self.result
 
 
@@ -81,66 +94,36 @@ class BlockingRankedAllianceService(FakeRankedAllianceService):
         self.started = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def get_ranked_alliances(self, kid, limit=25, *, exhaustive=False):
-        self.calls.append((kid, limit, exhaustive))
+    async def get_ranked_alliances(self, kid):
+        self.calls.append(kid)
         self.started.set()
         await self.release.wait()
-        if isinstance(self.result, dict) and isinstance(self.result.get("data"), list):
-            return {**self.result, "data": self.result["data"][:limit]}
         return self.result
 
 
-class ProgressiveRankedAllianceService:
-    def __init__(self, partial_result, complete_result):
-        self.partial_result = partial_result
-        self.complete_result = complete_result
-        self.calls = []
-        self.completion_started = asyncio.Event()
-        self.release_completion = asyncio.Event()
-
-    async def get_ranked_alliances(self, kid, limit=25, *, exhaustive=False):
-        self.calls.append((kid, limit, exhaustive))
-        if not exhaustive:
-            return {
-                **self.partial_result,
-                "data": self.partial_result.get("data", [])[:limit],
-            }
-
-        self.completion_started.set()
-        await self.release_completion.wait()
-        return {
-            **self.complete_result,
-            "data": self.complete_result.get("data", [])[:limit],
-        }
+def _row(aid, abbr=None, name=None, *, power=100, rank=1, member_count=None):
+    """A row of ``JeabslistService.get_ranked_alliances``: None is what was not read yet."""
+    return {"aid": aid, "abbr": abbr, "name": name, "power": power, "rank": rank, "member_count": member_count}
 
 
-def _result(*alliances, resolution_complete=True):
-    return {
-        "success": True,
-        "data": list(alliances),
-        "resolution_complete": resolution_complete,
-    }
+def _result(*alliances):
+    return {"success": True, "status_code": 200, "data": {"alliances": list(alliances)}}
+
+
+def _failure(error_code, status_code=None):
+    return {"success": False, "status_code": status_code, "error_code": error_code, "error_message": "no"}
+
+
+def _cache(handler, *alliances, stale=False):
+    age = handler.ALLIANCE_CACHE_TTL_SECONDS + 1 if stale else 0
+    handler._alliance_cache[830] = (time.monotonic() - age, handler._directory_rows(list(alliances)))
 
 
 def _label(tag, name="Unknown Alliance", member_count="?"):
     return f"[{tag}] {name} - {member_count} members"
 
 
-def _alliances(count):
-    return [
-        {
-            "aid": 83900000 + index,
-            "abbr": f"A{index:02d}",
-            "name": f"Alliance {index}",
-            "member_count": 90 - index,
-            "power": 10_000 - index,
-            "rank": index + 1,
-        }
-        for index in range(count)
-    ]
-
-
-def _build_handler(service, *, bot=None, directory=None):
+def _build_handler(service, *, bot=None):
     return GiftCodeHandler(
         gift_code_service=SimpleNamespace(),
         player_info_service=SimpleNamespace(),
@@ -149,24 +132,12 @@ def _build_handler(service, *, bot=None, directory=None):
         interaction_tracking_service=SimpleNamespace(),
         player_registry_service=SimpleNamespace(),
         kingshot_data_service=service,
-        alliance_directory_service=directory,
     )
 
 
 @pytest.mark.asyncio
 async def test_command_autocompletes_kingdom_and_alliance_and_prefetches_selected_kingdom():
-    service = FakeRankedAllianceService(
-        _result(
-            {
-                "aid": 83900009,
-                "abbr": "FKA",
-                "name": "Fate Kills All",
-                "member_count": 88,
-                "power": 200,
-                "rank": 1,
-            }
-        )
-    )
+    service = FakeRankedAllianceService(_result(_row(83900009, "FKA", "Fate Kills All", member_count=88)))
     bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
     handler = _build_handler(service, bot=bot)
     handler.ALLIANCE_KID_PREWARM_DEBOUNCE_SECONDS = 0
@@ -202,7 +173,7 @@ async def test_command_autocompletes_kingdom_and_alliance_and_prefetches_selecte
         assert [(choice.name, choice.value) for choice in choices] == [
             (_label("FKA", "Fate Kills All", 88), "83900009")
         ]
-        assert service.calls == [(830, 15, False)]
+        assert service.calls == [830]
     finally:
         await bot.close()
 
@@ -210,7 +181,7 @@ async def test_command_autocompletes_kingdom_and_alliance_and_prefetches_selecte
 @pytest.mark.asyncio
 async def test_kid_autocomplete_debounces_intermediate_kingdoms_per_user():
     service = BlockingRankedAllianceService(
-        _result({"aid": 83900009, "abbr": "FKA", "power": 200, "rank": 1})
+        _result(_row(83900009, "FKA"))
     )
     handler = _build_handler(service)
     handler.ALLIANCE_KID_PREWARM_DEBOUNCE_SECONDS = 0.01
@@ -221,7 +192,7 @@ async def test_kid_autocomplete_debounces_intermediate_kingdoms_per_user():
         assert choices[0].value == current
 
     await asyncio.wait_for(service.started.wait(), timeout=0.5)
-    assert service.calls == [(830, 15, False)]
+    assert service.calls == [830]
 
     service.release.set()
     refresh = handler._alliance_refresh_tasks[830]
@@ -239,212 +210,122 @@ async def test_autocomplete_requires_positive_kingdom_without_api_call():
 
 
 @pytest.mark.asyncio
-async def test_autocomplete_orders_by_power_filters_case_insensitively_and_hides_aids():
-    service = FakeRankedAllianceService(
-        _result(
-            {
-                "aid": "83900003",
-                "abbr": "car",
-                "name": "Carpathian Guard",
-                "member_count": 73,
-                "power": 100,
-                "rank": 3,
-            },
-            {
-                "aid": 83900001,
-                "abbr": "FKA",
-                "name": "Fate Kills All",
-                "member_count": 88,
-                "power": 900,
-                "rank": 1,
-            },
-            {
-                "aid": 83900002,
-                "abbr": "aBc",
-                "name": "Alpha Beta Coalition",
-                "member_count": 64,
-                "power": 500,
-                "rank": 2,
-            },
-            {"aid": 0, "abbr": "BAD", "power": 1000, "rank": 0},
-            {"aid": 83900004, "abbr": "NO", "power": 800, "rank": 4},
-        )
-    )
-    handler = _build_handler(service)
+async def test_autocomplete_keeps_the_strongest_first_filters_and_hides_the_ids():
+    handler = _build_handler(FakeRankedAllianceService(_result(
+        _row(83900001, "FKA", "Fate Kills All", power=900, rank=1, member_count=88),
+        _row(83900002, "aBc", "Alpha Beta Coalition", power=500, rank=2, member_count=64),
+        _row(83900003, "car", "Carpathian Guard", power=100, rank=3, member_count=73),
+    )))
 
     choices = await handler._get_alliance_autocomplete_choices(830, "")
     assert [(choice.name, choice.value) for choice in choices] == [
         (_label("FKA", "Fate Kills All", 88), "83900001"),
-        ("Alliance 83900004 - ? members", "83900004"),
         (_label("aBc", "Alpha Beta Coalition", 64), "83900002"),
         (_label("car", "Carpathian Guard", 73), "83900003"),
     ]
-    assert all(choice.value not in choice.name for choice in choices if choice.value != "83900004")
+    assert all(choice.value not in choice.name for choice in choices)
 
-    by_name = await handler._get_alliance_autocomplete_choices(830, "KILLS")
-    assert [(choice.name, choice.value) for choice in by_name] == [
-        (_label("FKA", "Fate Kills All", 88), "83900001")
-    ]
-
-    by_tag = await handler._get_alliance_autocomplete_choices(830, "ABC")
-    assert [(choice.name, choice.value) for choice in by_tag] == [
-        (_label("aBc", "Alpha Beta Coalition", 64), "83900002")
-    ]
+    for typed in ("KILLS", "ABC"):
+        (found,) = await handler._get_alliance_autocomplete_choices(830, typed)
+        assert found.value == {"KILLS": "83900001", "ABC": "83900002"}[typed]
 
 
 @pytest.mark.asyncio
-async def test_named_directory_populates_alliance_choices_without_a_jeab_name():
-    directory = SimpleNamespace(get_ranked_alliances=AsyncMock(return_value=_result(
-        {"aid": 83900004, "abbr": "KOR", "name": "Serendipity",
-         "member_count": 98, "power": 300, "rank": 1},
-        {"aid": 83900009, "abbr": "FKA", "name": "FateKillsAll",
-         "member_count": 93, "power": 200, "rank": 2},
+async def test_the_tag_exactly_as_typed_comes_first():
+    handler = _build_handler(FakeRankedAllianceService(_result(
+        _row(83900004, "KOR", "Serendipity", power=900),
+        _row(83900060, "kor", "Quiet", power=500),
+        _row(83900031, "Kor", "Small Folk", power=100),
+        _row(83900077, "BHU", "Bear Hunters", power=50),
     )))
-    service = FakeRankedAllianceService(_result())
-    handler = _build_handler(service, directory=directory)
 
-    choices = await handler._get_alliance_autocomplete_choices(830, "")
+    async def offered(typed):
+        return [choice.value for choice in await handler._get_alliance_autocomplete_choices(830, typed)]
 
-    assert [(choice.name, choice.value) for choice in choices] == [
-        ("[KOR] Serendipity - 98 members", "83900004"),
-        ("[FKA] FateKillsAll - 93 members", "83900009"),
-    ]
-    assert handler._alliance_cache[830][2] is True
-    assert service.calls == []
-    directory.get_ranked_alliances.assert_awaited_once_with(830, limit=15)
-
-    handler._handle_add_alliance_slash = AsyncMock()
-    interaction = FakeInteraction()
-    await handler._handle_add_alliance_choice_slash(interaction, 830, choices[1].value)
-    handler._handle_add_alliance_slash.assert_awaited_once_with(
-        interaction,
-        aid="83900009",
-        kid=830,
-        defer_response=False,
-        alliance_label="FKA",
-    )
+    assert await offered("KOR") == ["83900004", "83900060", "83900031"]
+    assert await offered("Kor") == ["83900031", "83900004", "83900060"]
+    assert await offered("ko") == ["83900004", "83900060", "83900031"]
 
 
 @pytest.mark.asyncio
-async def test_named_directory_failure_falls_back_to_kingshot_leaderboard():
-    directory = SimpleNamespace(get_ranked_alliances=AsyncMock(
-        side_effect=MightPulseUnavailableError("offline")
-    ))
+async def test_an_alliance_nobody_has_read_is_left_out_but_found_by_its_id():
     service = FakeRankedAllianceService(_result(
-        {"aid": 83900004, "abbr": None, "name": None, "power": 300, "rank": 1}
+        _row(83900004, "KOR", "Serendipity", power=900, member_count=92),
+        _row(83900155, power=500),
+        # Only one of the two is known: it is shown with what there is.
+        _row(83900160, "WPN", power=400),
+        _row(83900161, None, "Nameless Tag", power=300),
     ))
-    handler = _build_handler(service, directory=directory)
-
-    choices = await handler._get_alliance_autocomplete_choices(830, "")
-
-    assert [(choice.name, choice.value) for choice in choices] == [
-        ("Alliance 83900004 - ? members", "83900004")
-    ]
-    assert service.calls == [(830, 15, False)]
-
-
-@pytest.mark.asyncio
-async def test_autocomplete_and_selection_work_with_aid_only_alliances():
-    service = FakeRankedAllianceService(_result(*[
-        {
-            "aid": 83900000 + index,
-            "abbr": None,
-            "name": None,
-            "member_count": 90 - index,
-            "power": 1000 - index,
-            "rank": index,
-        }
-        for index in range(1, 16)
-    ]))
     handler = _build_handler(service)
 
-    choices = await handler._get_alliance_autocomplete_choices(830, "")
-    assert len(choices) == 15
-    assert choices[0].name == "Alliance 83900001 - 89 members"
-    assert choices[0].value == "83900001"
-    assert [choice.value for choice in await handler._get_alliance_autocomplete_choices(830, "83900015")] == ["83900015"]
+    named = await handler._get_alliance_autocomplete_choices(830, "")
+    assert [choice.name for choice in named] == [
+        "[KOR] Serendipity - 92 members", _label("WPN"), "Nameless Tag (AID 83900161) - ? members",
+    ]
+    assert [alliance["aid"] for alliance in (await handler.look_up_alliances(830)).alliances] == [
+        "83900004", "83900160", "83900161",
+    ]
 
+    (found,) = await handler._get_alliance_autocomplete_choices(830, "900155")
+    assert (found.name, found.value) == ("Alliance 83900155 - ? members", "83900155")
+    lookup = await handler.look_up_alliances(830, "83900155")
+    assert lookup.status == ALLIANCES_FOUND and lookup.selected["aid"] == "83900155"
     handler._handle_add_alliance_slash = AsyncMock()
     interaction = FakeInteraction()
-    await handler._handle_add_alliance_choice_slash(interaction, 830, choices[0].value)
+    await handler._handle_add_alliance_choice_slash(interaction, 830, "83900155")
     handler._handle_add_alliance_slash.assert_awaited_once_with(
-        interaction,
-        aid="83900001",
-        kid=830,
-        defer_response=False,
-        alliance_label="Alliance 83900001",
+        interaction, aid="83900155", kid=830, defer_response=False, alliance_label="Alliance 83900155",
     )
+    assert service.calls == [830]
 
 
 @pytest.mark.asyncio
-async def test_autocomplete_returns_aids_before_slow_metadata_exceeds_discord_budget():
-    class SlowMetadataService(KingshotDataService):
-        def __init__(self):
-            super().__init__(api_key="test")
-            self.release = asyncio.Event()
+async def test_a_kingdom_where_no_alliance_was_read_offers_their_ids_not_an_empty_list():
+    handler = _build_handler(FakeRankedAllianceService(_result(_row(121000021, power=9), _row(121000807, power=5))))
 
-        async def get_kingdom_board(self, board_type, kid, limit=100, resolve=False):
-            await asyncio.sleep(0.02)
-            return {"success": True, "data": {"entries": [
-                {"rank": rank, "uid": 83900000 + rank, "score": 1000 - rank}
-                for rank in range(1, 16)
-            ]}}
+    choices = await handler._get_alliance_autocomplete_choices(830, "")
+    assert [choice.name for choice in choices] == ["Alliance 121000021 - ? members", "Alliance 121000807 - ? members"]
+    lookup = await handler.look_up_alliances(830)
+    assert lookup.status == ALLIANCES_FOUND and len(lookup.alliances) == 2
 
-        async def _resolve_ranked_alliance(self, candidate, kid):
-            await self.release.wait()
-            return self._ranked_alliance(candidate, "FKA", "Later", 90)
 
-    service = SlowMetadataService()
+@pytest.mark.asyncio
+async def test_the_directory_is_one_request_for_the_kingdom():
+    """With the API's own answer: ids are numbers, "" and 0 are what was not read yet."""
+    requests = []
+
+    def answer(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"kid": 1201, "tracked_players": 966, "alliances": [
+            {"abbr": "EGE", "id": 121000100, "member_count": 98, "name": "EastGloryEmpire", "power": 29323458716},
+            {"abbr": "LGD", "id": 121000011, "member_count": 0, "name": "LEGENDS", "power": 760582079},
+            {"abbr": "", "id": 121000021, "member_count": 0, "name": "", "power": 441370124},
+        ]})
+
+    service = JeabslistService(api_token="t", transport=httpx.MockTransport(answer))
     handler = _build_handler(service)
-    handler.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS = 0.5
-
     try:
-        choices = await asyncio.wait_for(
-            handler._get_alliance_autocomplete_choices(830, ""),
-            timeout=0.2,
-        )
-        assert len(choices) == 15
-        assert choices[0].name.startswith("Alliance 83900001")
-        assert handler._alliance_cache[830][2] is False
+        choices = await handler._get_alliance_autocomplete_choices(1201, "")
+        lookup = await handler.look_up_alliances(1201, "121000021")
     finally:
-        service.release.set()
-        completion = handler._alliance_completion_tasks.get(830)
-        if completion is not None:
-            await completion
         await service.close()
+
+    assert [(choice.name, choice.value) for choice in choices] == [
+        ("[EGE] EastGloryEmpire - 98 members", "121000100"), ("[LGD] LEGENDS - ? members", "121000011"),
+    ]
+    assert lookup.selected == {
+        "aid": "121000021", "abbr": None, "name": None, "power": 441370124, "rank": 3, "member_count": None,
+    }
+    assert requests == ["/api/v1/kingdoms/1201"]
 
 
 @pytest.mark.asyncio
 async def test_choice_labels_sanitize_metadata_use_fallbacks_and_cap_at_100_chars():
-    service = FakeRankedAllianceService(
-        _result(
-            {
-                "aid": 83900001,
-                "abbr": "FKA",
-                "name": "  Fate\n\x00Kills\tAll  ",
-                "member_count": "88",
-                "power": 300,
-                "rank": 1,
-            },
-            {
-                "aid": 83900002,
-                "abbr": "LNG",
-                "name": "A" * 200,
-                "member_count": 83,
-                "power": 200,
-                "rank": 2,
-            },
-            {
-                "aid": 83900003,
-                "abbr": "UNK",
-                "name": " \n\t ",
-                "member_count": -1,
-                "power": 100,
-                "rank": 3,
-            },
-        )
-    )
-    handler = _build_handler(service)
+    handler = _build_handler(FakeRankedAllianceService(_result(
+        _row(83900001, "FKA", "  Fate\n\x00Kills\tAll  ", member_count=88),
+        _row(83900002, "LNG", "A" * 200, member_count=83),
+        _row(83900003, "UNK", " \n\t "),
+    )))
 
     choices = await handler._get_alliance_autocomplete_choices(830, "")
 
@@ -456,137 +337,27 @@ async def test_choice_labels_sanitize_metadata_use_fallbacks_and_cap_at_100_char
 
 
 @pytest.mark.asyncio
-async def test_autocomplete_returns_top_15_and_reuses_fresh_cache():
-    service = FakeRankedAllianceService(
-        _result(
-            *(
-                {
-                    "aid": 83900000 + index,
-                    "abbr": f"A{index:02d}",
-                    "power": 10_000 - index,
-                    "rank": index + 1,
-                }
-                for index in range(30)
-            )
-        )
-    )
+async def test_autocomplete_offers_fifteen_but_finds_any_and_reuses_the_fresh_list():
+    service = FakeRankedAllianceService(_result(*(
+        _row(83900000 + index, f"A{index:02d}", power=10_000 - index, rank=index + 1) for index in range(100)
+    )))
     handler = _build_handler(service)
 
     first = await handler._get_alliance_autocomplete_choices(830, "")
-    second = await handler._get_alliance_autocomplete_choices(830, "")
-    assert len(first) == 15
-    assert [(c.name, c.value) for c in second] == [
-        (c.name, c.value) for c in first
-    ]
-    assert service.calls == [(830, 15, False)]
-
-
-@pytest.mark.asyncio
-async def test_partial_preview_is_served_then_single_completion_upgrades_cache():
-    complete_rows = _alliances(15)
-    service = ProgressiveRankedAllianceService(
-        _result(*complete_rows[:4], resolution_complete=False),
-        _result(*complete_rows),
-    )
-    handler = _build_handler(service)
-    handler.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS = 0.01
-
-    preview = await handler._get_alliance_autocomplete_choices(830, "")
-    assert [choice.value for choice in preview] == [
-        str(alliance["aid"]) for alliance in complete_rows[:4]
-    ]
-    assert handler._alliance_cache[830][2] is False
-    await asyncio.wait_for(service.completion_started.wait(), timeout=0.5)
-
-    repeated = await handler._get_alliance_autocomplete_choices(830, "")
-    assert [choice.value for choice in repeated] == [choice.value for choice in preview]
-    assert service.calls == [(830, 15, False), (830, 15, True)]
-
-    service.release_completion.set()
-    completion = handler._alliance_completion_tasks[830]
-    await completion
-
-    completed = await handler._get_alliance_autocomplete_choices(830, "")
-    assert len(completed) == 15
-    assert [choice.value for choice in completed] == [
-        str(alliance["aid"]) for alliance in complete_rows
-    ]
-    assert handler._alliance_cache[830][2] is True
-    assert service.calls == [(830, 15, False), (830, 15, True)]
-
-
-@pytest.mark.asyncio
-async def test_empty_partial_preview_uses_existing_completion_without_new_preview():
-    complete_rows = _alliances(15)
-    service = ProgressiveRankedAllianceService(
-        _result(resolution_complete=False),
-        _result(*complete_rows),
-    )
-    handler = _build_handler(service)
-    handler.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS = 0.01
-
-    assert await handler._get_alliance_autocomplete_choices(830, "") == [LOADING]
-    await asyncio.wait_for(service.completion_started.wait(), timeout=0.5)
-    assert await handler._get_alliance_autocomplete_choices(830, "") == [LOADING]
-    assert service.calls == [(830, 15, False), (830, 15, True)]
-
-    service.release_completion.set()
-    await handler._alliance_completion_tasks[830]
-    assert len(await handler._get_alliance_autocomplete_choices(830, "")) == 15
-
-
-@pytest.mark.asyncio
-async def test_complete_short_snapshot_does_not_trigger_exhaustive_retry():
-    result = {
-        **_result(*_alliances(4)),
-        "partial": True,
-        "candidate_count": 15,
-        "resolved_count": 4,
-    }
-    service = FakeRankedAllianceService(result)
-    handler = _build_handler(service)
-
-    choices = await handler._get_alliance_autocomplete_choices(830, "")
-
-    assert len(choices) == 4
-    assert handler._alliance_cache[830][2] is True
-    assert 830 not in handler._alliance_completion_tasks
-    assert service.calls == [(830, 15, False)]
-
-
-@pytest.mark.asyncio
-async def test_failed_exhaustive_completion_is_cooled_down_while_partial_is_served():
-    service = ProgressiveRankedAllianceService(
-        _result(*_alliances(4), resolution_complete=False),
-        {
-            "success": False,
-            "error_message": "temporary failure",
-        },
-    )
-    service.release_completion.set()
-    handler = _build_handler(service)
-
-    first = await handler._get_alliance_autocomplete_choices(830, "")
-    await asyncio.sleep(0)
-    second = await handler._get_alliance_autocomplete_choices(830, "")
-
-    assert len(first) == len(second) == 4
-    assert handler._alliance_cache[830][2] is False
-    assert handler._alliance_completion_retry_after[830] > time.monotonic()
-    assert service.calls == [(830, 15, False), (830, 15, True)]
+    assert [choice.value for choice in first] == [str(83900000 + index) for index in range(15)]
+    # The weakest of the hundred is not in the menu, but typing finds it.
+    assert [choice.value for choice in await handler._get_alliance_autocomplete_choices(830, "A99")] == ["83900099"]
+    assert len((await handler.look_up_alliances(830)).alliances) == 100
+    assert service.calls == [830]
 
 
 @pytest.mark.asyncio
 async def test_stale_cache_is_served_while_single_refresh_runs():
     service = BlockingRankedAllianceService(
-        _result({"aid": 83900002, "abbr": "NEW", "power": 200, "rank": 1})
+        _result(_row(83900002, "NEW"))
     )
     handler = _build_handler(service)
-    handler._alliance_cache[830] = (
-        time.monotonic() - handler.ALLIANCE_CACHE_TTL_SECONDS - 1,
-        [{"aid": "83900001", "abbr": "OLD", "power": 100, "rank": 1}],
-        True,
-    )
+    _cache(handler, _row(83900001, "OLD"), stale=True)
 
     stale = await handler._get_alliance_autocomplete_choices(830, "")
     again = await handler._get_alliance_autocomplete_choices(830, "")
@@ -597,9 +368,9 @@ async def test_stale_cache_is_served_while_single_refresh_runs():
         (_label("OLD"), "83900001")
     ]
     await service.started.wait()
-    assert service.calls == [(830, 15, True)]
+    assert service.calls == [830]
 
-    refresh = handler._alliance_completion_tasks[830]
+    refresh = handler._alliance_refresh_tasks[830]
     service.release.set()
     await refresh
     fresh = await handler._get_alliance_autocomplete_choices(830, "")
@@ -611,7 +382,7 @@ async def test_stale_cache_is_served_while_single_refresh_runs():
 @pytest.mark.asyncio
 async def test_concurrent_cold_autocomplete_requests_are_single_flight():
     service = BlockingRankedAllianceService(
-        _result({"aid": 83900009, "abbr": "FKA", "power": 200, "rank": 1})
+        _result(_row(83900009, "FKA"))
     )
     handler = _build_handler(service)
 
@@ -628,13 +399,13 @@ async def test_concurrent_cold_autocomplete_requests_are_single_flight():
     assert [(c.name, c.value) for c in second_choices] == [
         (_label("FKA"), "83900009")
     ]
-    assert service.calls == [(830, 15, False)]
+    assert service.calls == [830]
 
 
 @pytest.mark.asyncio
 async def test_autocomplete_timeout_does_not_cancel_shared_lookup(caplog):
     service = BlockingRankedAllianceService(
-        _result({"aid": 83900009, "abbr": "FKA", "power": 200, "rank": 1})
+        _result(_row(83900009, "FKA"))
     )
     handler = _build_handler(service)
     handler.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS = 0.01
@@ -653,30 +424,85 @@ async def test_autocomplete_timeout_does_not_cancel_shared_lookup(caplog):
     assert [(c.name, c.value) for c in cached] == [
         (_label("FKA"), "83900009")
     ]
-    assert service.calls == [(830, 15, False)]
+    assert service.calls == [830]
 
 
 @pytest.mark.asyncio
-async def test_successful_empty_alliance_result_is_not_cached():
-    service = FakeRankedAllianceService(_result())
+@pytest.mark.parametrize(
+    ("result", "choices", "status"),
+    [
+        (_failure("NOT_FOUND", 404), [], ALLIANCES_NONE),
+        (_result(), [], ALLIANCES_NONE),
+        # Anything but a 404 says nothing about the kingdom, so it is not shown as an empty one.
+        (_failure("NETWORK_ERROR"), [NOT_LOADED], ALLIANCES_UNAVAILABLE),
+        (_failure("DAILY_LIMIT", 429), [NOT_LOADED], ALLIANCES_UNAVAILABLE),
+        (_failure("PREMIUM_REQUIRED", 402), [NOT_LOADED], ALLIANCES_UNAVAILABLE),
+        ({"success": True, "status_code": 200, "data": None}, [NOT_LOADED], ALLIANCES_UNAVAILABLE),
+    ],
+)
+async def test_a_list_that_did_not_load_rests_before_it_is_asked_for_again(result, choices, status):
+    service = FakeRankedAllianceService(result)
     handler = _build_handler(service)
 
-    assert await handler._get_alliance_autocomplete_choices(830, "") == []
-    assert 830 not in handler._alliance_cache
-    assert await handler._get_alliance_autocomplete_choices(830, "") == []
-    assert service.calls == [(830, 15, False), (830, 15, False)]
+    # Each key typed asks for the list; only the first of them is a request.
+    for typed in ("", "k", "ko", "kor"):
+        assert await handler._get_alliance_autocomplete_choices(830, typed) == choices
+    assert (await handler.look_up_alliances(830, "KOR")).status == status
+    assert (await handler.look_up_alliances(830)).status == status
+    assert service.calls == [830] and 830 not in handler._alliance_cache
+    # Another kingdom does not wait for this one.
+    await handler._get_alliance_autocomplete_choices(831, "")
+    assert service.calls == [830, 831]
+
+    handler._alliance_retry_at[830] = time.monotonic() - 1
+    service.result = _result(_row(83900009, "FKA"))
+    assert [choice.value for choice in await handler._get_alliance_autocomplete_choices(830, "")] == ["83900009"]
+    assert service.calls == [830, 831, 830] and GiftCodeHandler.ALLIANCE_RETRY_SECONDS == 30.0
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("selection", ["83900009", "fka"])
+async def test_an_old_list_stays_in_use_while_a_new_one_does_not_load():
+    service = FakeRankedAllianceService(_failure("GATEWAY_ERROR", 503))
+    handler = _build_handler(service)
+    _cache(handler, _row(83900001, "OLD"), stale=True)
+
+    for _ in range(3):
+        assert [choice.value for choice in await handler._get_alliance_autocomplete_choices(830, "")] == ["83900001"]
+        await asyncio.sleep(0)
+    assert (await handler.look_up_alliances(830, "OLD")).selected["aid"] == "83900001"
+    assert (await handler.look_up_alliances(830, "NEW")).status == ALLIANCE_NOT_IN_LIST
+    assert service.calls == [830]
+
+
+@pytest.mark.asyncio
+async def test_someone_who_stops_waiting_does_not_stop_the_shared_read():
+    service = BlockingRankedAllianceService(_result(_row(83900009, "FKA")))
+    handler = _build_handler(service)
+    patient = asyncio.create_task(handler.look_up_alliances(830))
+
+    # The settings panel waits only so long for the menu (handlers/guild_config_handler.py).
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(handler.look_up_alliances(830), 0.01)
+    service.release.set()
+
+    assert (await patient).status == ALLIANCES_FOUND and service.calls == [830]
+
+
+@pytest.mark.asyncio
+async def test_without_a_token_the_list_is_off_and_asks_nothing():
+    service = FakeRankedAllianceService(_result(_row(83900009, "FKA")))
+    service.configured = False
+    assert (await _build_handler(service).look_up_alliances(830)).status == ALLIANCES_NOT_CONFIGURED
+    assert (await _build_handler(None).look_up_alliances(830)).status == ALLIANCES_NOT_CONFIGURED
+    assert service.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", ["83900009", "FKA"])
 async def test_submission_accepts_hidden_aid_or_exact_manual_tag(selection):
     service = FakeRankedAllianceService(_result())
     handler = _build_handler(service)
-    handler._alliance_cache[830] = (
-        time.monotonic(),
-        [{"aid": "83900009", "abbr": "FKA", "power": 200, "rank": 1}],
-        True,
-    )
+    _cache(handler, _row(83900009, "FKA"))
     handler._handle_add_alliance_slash = AsyncMock()
     interaction = FakeInteraction()
 
@@ -710,14 +536,10 @@ async def test_submission_of_loading_choice_asks_user_to_reopen_list():
 @pytest.mark.asyncio
 async def test_submission_refreshes_stale_cache_for_new_exact_tag():
     service = FakeRankedAllianceService(
-        _result({"aid": 83900002, "abbr": "NEW", "power": 200, "rank": 1})
+        _result(_row(83900002, "NEW"))
     )
     handler = _build_handler(service)
-    handler._alliance_cache[830] = (
-        time.monotonic() - handler.ALLIANCE_CACHE_TTL_SECONDS - 1,
-        [{"aid": "83900001", "abbr": "OLD", "power": 100, "rank": 1}],
-        True,
-    )
+    _cache(handler, _row(83900001, "OLD"), stale=True)
     handler._handle_add_alliance_slash = AsyncMock()
     interaction = FakeInteraction()
 
@@ -729,39 +551,28 @@ async def test_submission_refreshes_stale_cache_for_new_exact_tag():
         defer_response=False,
         alliance_label="NEW",
     )
-    assert service.calls == [(830, 15, True)]
+    assert service.calls == [830]
 
 
-@pytest.mark.asyncio
-async def test_submission_waits_for_partial_cache_completion_when_tag_is_missing():
-    complete_rows = [
-        {"aid": 83900001, "abbr": "OLD", "power": 100, "rank": 2},
-        {"aid": 83900002, "abbr": "NEW", "power": 200, "rank": 1},
-    ]
-    service = ProgressiveRankedAllianceService(
-        _result(*complete_rows[:1], resolution_complete=False),
-        _result(*complete_rows),
-    )
-    service.release_completion.set()
-    handler = _build_handler(service)
-    handler._alliance_cache[830] = (
-        time.monotonic(),
-        complete_rows[:1],
-        False,
-    )
-    handler._handle_add_alliance_slash = AsyncMock()
-    interaction = FakeInteraction()
-
-    await handler._handle_add_alliance_choice_slash(interaction, 830, "NEW")
-
-    handler._handle_add_alliance_slash.assert_awaited_once_with(
-        interaction,
-        aid="83900002",
-        kid=830,
-        defer_response=False,
-        alliance_label="NEW",
-    )
-    assert service.calls == [(830, 15, True)]
+@pytest.mark.parametrize(
+    ("selection", "aid"),
+    [
+        ("KOR", "83900004"), ("kor", "83900060"), ("Kor", "83900031"),
+        ("kOr", None),  # none is written so, and three might be meant
+        ("fka", None),  # FKA is another alliance, and fka may be too weak for the list or not read yet
+        ("830", "83900012"),  # a tag, not an ID
+        ("LGD", None),  # two alliances have exactly this tag (seen in kingdom 1201)
+        ("83900004", "83900004"), (" KOR ", "83900004"),
+        ("8390000", None), ("FateKillsAll", None), ("", None), ("0", None),
+    ],
+)
+def test_a_typed_tag_means_the_alliance_with_exactly_that_tag(selection, aid):
+    rows = GiftCodeHandler._directory_rows([
+        _row(83900004, "KOR"), _row(83900060, "kor"), _row(83900031, "Kor"), _row(83900009, "FKA"),
+        _row(83900012, "830"), _row(83900013, "LGD", "LEGENDS"), _row(83900014, "LGD", "Legends"), _row(83900155),
+    ])
+    found = GiftCodeHandler._find_alliance_selection(rows, selection)
+    assert (found and found["aid"]) == aid
 
 
 @pytest.mark.asyncio
@@ -769,11 +580,7 @@ async def test_submission_waits_for_partial_cache_completion_when_tag_is_missing
 async def test_submission_rejects_values_outside_kingdom_snapshot(selection):
     service = FakeRankedAllianceService(_result())
     handler = _build_handler(service)
-    handler._alliance_cache[830] = (
-        time.monotonic(),
-        [{"aid": "83900009", "abbr": "FKA", "power": 200, "rank": 1}],
-        True,
-    )
+    _cache(handler, _row(83900009, "FKA"))
     handler._handle_add_alliance_slash = AsyncMock()
     interaction = FakeInteraction()
 
@@ -810,8 +617,7 @@ def _in_server_of(kingdom, *alliances):
 
 @pytest.mark.asyncio
 async def test_an_import_without_a_kingdom_uses_the_servers():
-    alliance = {"aid": 83900009, "abbr": "FKA", "name": "Fate Kills All", "member_count": 88, "power": 200, "rank": 1}
-    handler = _in_server_of(830, alliance)
+    handler = _in_server_of(830, _row(83900009, "FKA", "Fate Kills All", member_count=88))
 
     choices = await handler._suggest_alliances(FakeInteraction(), None, "")
     assert [choice.value for choice in choices] == ["83900009"]

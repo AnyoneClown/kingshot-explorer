@@ -36,6 +36,7 @@ from services.kingshot_calendar_service import (
     KingdomCalendar,
     KingdomNotTrackedError,
 )
+from services.transfer_service import NextTransfer
 
 GUILD_ID = 999
 CHANNEL_ID = 555
@@ -139,7 +140,19 @@ def settings(guild_id=GUILD_ID, channel_id=CHANNEL_ID, kingdom=KINGDOM, posted_o
     )
 
 
-def make_handler(*rows, service=None, now=NOW, guild_ids=(GUILD_ID,), channel_guild_id=GUILD_ID):
+class FakeTransfers:
+    """``TransferService``: always knows the kingdom's group in the next transfer."""
+
+    def __init__(self, found):
+        self.found = found
+        self.asked = []
+
+    async def beside(self, kingdom, status, *, wait=None):
+        self.asked.append((kingdom, status))
+        return self.found
+
+
+def make_handler(*rows, service=None, now=NOW, guild_ids=(GUILD_ID,), channel_guild_id=GUILD_ID, transfers=None):
     channel = SimpleNamespace(id=CHANNEL_ID, guild=SimpleNamespace(id=channel_guild_id), send=AsyncMock())
     bot = SimpleNamespace(
         guilds=[SimpleNamespace(id=guild_id) for guild_id in guild_ids],
@@ -152,6 +165,7 @@ def make_handler(*rows, service=None, now=NOW, guild_ids=(GUILD_ID,), channel_gu
         bot,
         guild_configuration_service=config,
         now_provider=lambda: now,
+        transfer_service=transfers,
     )
     return handler, config, channel
 
@@ -267,6 +281,35 @@ def test_status_lines_follow_the_phase():
     )
     assert describe(phase="battle", phase_name="KvK battle") == "**KvK #21**: KvK battle"
     assert describe(phase="countdown", phase_name="Next KvK") == "**KvK #21** is next"
+
+
+def transfer_lines(**facts):
+    """What stands under the KvK and transfer lines for a group of the next transfer."""
+    transfer = NextTransfer(**{"first_kingdom": 759, "last_kingdom": 927, **facts})
+    return build_today_embed(make_calendar(), NOW, transfer=transfer).description.splitlines()[2:]
+
+
+def test_the_next_transfer_names_the_kingdoms_the_limit_and_the_kingdoms_place():
+    limit = {"power_limit": 585_000_000, "power_limit_expected": True}
+
+    assert transfer_lines(**limit, place=84, places=169) == [
+        "Kingdoms 759 to 927. Power limit 585M (expected).",
+        "Kingdom 795 is 84th of 169 by Transfer Score.",
+    ]
+    # Only a kingdom with a forecast hears of a Leading kingdom.
+    assert transfer_lines(**limit, place=1, places=169, leading_chance=0.95)[1] == (
+        "Kingdom 795 is 1st of 169 by Transfer Score. It may be a Leading kingdom (95% chance)."
+    )
+    assert transfer_lines(**limit, leading_chance=0.21)[1] == "Kingdom 795 may be a Leading kingdom (21% chance)."
+
+
+def test_what_is_not_known_about_the_next_transfer_is_left_out():
+    assert transfer_lines(last_kingdom=None) == ["Kingdoms from 759 on."]
+    assert transfer_lines(kingdoms_expected=True, power_limit=97_500_000) == [
+        "Kingdoms 759 to 927 (expected). Power limit 97.5M."
+    ]
+    places = [transfer_lines(place=place, places=169)[1].split()[3] for place in (2, 3, 11, 12, 13, 21, 102, 111)]
+    assert places == ["2nd", "3rd", "11th", "12th", "13th", "21st", "102nd", "111th"]
 
 
 def test_week_embed_is_a_day_by_day_agenda():
@@ -522,6 +565,38 @@ def test_calendar_command_posts_the_servers_kingdom_publicly():
         assert isinstance(sent["view"], CalendarView) and sent["view"].message is not None
         assert "ephemeral" not in sent
         interaction.delete_original_response.assert_awaited_once()
+
+    asyncio.run(check())
+
+
+def test_every_view_somebody_opens_has_the_kingdoms_group_in_the_next_transfer():
+    async def check():
+        transfers = FakeTransfers(NextTransfer(759, 927, power_limit=585_000_000))
+        handler, _, _ = make_handler(settings(), transfers=transfers)
+        interaction = make_interaction()
+
+        await handler._handle_calendar(interaction)
+
+        embed = interaction.followup.send.call_args.kwargs["embeds"][0]
+        assert embed.description.splitlines()[2] == "Kingdoms 759 to 927. Power limit 585M."
+        assert transfers.asked == [(KINGDOM, handler.service.calendar.transfer)]
+        for tab in (TAB_WEEK, TAB_NEXT):
+            embeds, _ = await handler.build_message(handler.service.calendar, tab)
+            assert "Kingdoms 759 to 927. Power limit 585M." in embeds[0].description
+
+    asyncio.run(check())
+
+
+def test_the_daily_post_keeps_to_the_countdown_and_asks_nothing_about_the_transfer():
+    async def check():
+        transfers = FakeTransfers(NextTransfer(759, 927))
+        handler, _, channel = make_handler(settings(), transfers=transfers)
+
+        assert await handler.post_due_digests(utc(11, 8)) == 1
+
+        description = channel.send.call_args.kwargs["embeds"][0].description
+        assert "**Transfer #9**" in description and "Kingdoms" not in description
+        assert transfers.asked == []
 
     asyncio.run(check())
 

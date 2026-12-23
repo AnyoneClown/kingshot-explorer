@@ -2,7 +2,8 @@
 
 The bot shows a kingdom's in-game event calendar with `/calendar`, posts a daily summary to
 servers that asked for it, and lets the chat model answer calendar questions. The data comes
-from the public kingshot.net API, the same source as <https://kingshot.net/calendar>.
+from the public kingshot.net API, the same source as <https://kingshot.net/calendar>. Only the
+[transfer group](#the-transfer-group) comes from Jeabslist.
 
 ## Source API
 
@@ -80,6 +81,27 @@ Tabs (`handlers/calendar_handler.py`). Each is an embed with the KvK and transfe
   colors that are on the picture. Striped bars are estimated dates, dim bars are over, and
   hours are written only when an event does not run reset to reset. Packs get a timeline of
   their own.
+
+### The transfer group
+
+kingshot.net only counts down to the transfer. Under its line, on every tab, `/calendar` adds what
+Jeabslist knows about the same transfer (`services/transfer_service.py`): the kingdoms of the
+group, the power limit, the kingdom's place in the group by Transfer Score, and the chance that it
+becomes a Leading kingdom, when there is a forecast. For example: "Kingdoms 759 to 927. Power limit
+585M (expected)." and "Kingdom 830 is 84th of 169 by Transfer Score." The newest group is open-ended
+("Kingdoms from 2429 on.") and has no limit. "Expected" marks a number that is worked out, not
+published by the game.
+
+- While the transfer is counted down, the lines appear only when the dates of the two sources are at
+  most one day apart, so the group of another transfer is never shown. While it runs, they are
+  those of the transfer that started last, within the last 14 days.
+- `/calendar` waits at most 5 seconds for them and is posted without them otherwise.
+- They are English, like the rest of the panel, in private copies too. The site's Calendar page
+  shows them in the visitor's language.
+- The daily post leaves them out: it would repeat the same two lines for weeks.
+
+What is asked, how often, and what the answers mean:
+[game-data-api.md, "Transfers"](game-data-api.md#transfers).
 
 ## Pictures
 
@@ -317,6 +339,9 @@ given in the question.
 
 ## Verification
 
+- The transfer group: `tests/test_transfer_service.py`, `tests/test_calendar_handler.py` and
+  `web/tests/calendar.test.tsx`, over answers like the live ones of 2026-12-23. Not seen yet: the
+  lines in a real Discord server, and the API's answer while a transfer runs.
 - `tests/test_kingshot_calendar_service.py`, `tests/test_calendar_card_renderer.py`,
   `tests/test_calendar_handler.py`, and the calendar cases in
   `tests/test_guild_config_handler.py` and `tests/test_chat_tools.py`.

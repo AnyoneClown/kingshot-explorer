@@ -13,7 +13,7 @@ import { LanguageButton } from "../components/bits";
 import { BrandMark, Drift } from "../components/Winter";
 
 import { CONTACT, LegalLinks } from "../components/LegalLinks";
-const UPDATED = { en: "9 December 2026", uk: "9 грудня 2026" };
+const UPDATED = { en: "23 December 2026", uk: "23 грудня 2026" };
 
 type Doc = "terms" | "privacy";
 
@@ -270,9 +270,9 @@ const PRIVACY_EN: Section[] = [
           player uploaded one, who added it and in which server, and the result of every redemption attempt.
         </li>
         <li>
-          <b>Game data copies</b>: the kingdom's event calendar, KvK results and the game's rankings, as the game and
-          kingshot.net publish them, so the site can show them without asking the game on every visit. A copy no one
-          has asked for in 7 days is deleted.
+          <b>Game data copies</b>: the kingdom's event calendar, KvK results, the game's rankings, and how the power and
+          kills of a game account in the list changed, as jeabslist.com and kingshot.net publish them, so the site can
+          show them without asking again on every visit. A copy no one has asked for in 7 days is deleted.
         </li>
         <li>
           <b>Gift codes</b>: the codes are the game's own and the same for everyone. When a server manager runs a code
@@ -319,8 +319,8 @@ const PRIVACY_EN: Section[] = [
           They process it to return the answer.
         </li>
         <li>
-          <b>The game's gift-code page</b> (Century Games) and KingShot data services receive player IDs, to redeem codes
-          and look up profiles.
+          <b>The game's gift-code page</b> (Century Games) and the game data service jeabslist.com receive player IDs, to
+          redeem codes and look up profiles. They are not told who asked or in which Discord server.
         </li>
         <li>
           <b>Hosting</b>: the database is on CockroachDB Cloud, the site goes through Cloudflare, and the bot runs on a
@@ -423,9 +423,9 @@ const PRIVACY_UK: Section[] = [
           якщо гравець його завантажив, хто й на якому сервері його додав, і результат кожної спроби активації.
         </li>
         <li>
-          <b>Копії ігрових даних</b>: календар подій королівства, результати KvK і рейтинги гри, як їх публікують гра й
-          kingshot.net, щоб сайт міг показувати їх, не звертаючись до гри щоразу. Копію, яку ніхто не відкривав 7 днів,
-          видаляють.
+          <b>Копії ігрових даних</b>: календар подій королівства, результати KvK, рейтинги гри й те, як змінювалися сила
+          та вбивства ігрового акаунта зі списку, як їх публікують jeabslist.com і kingshot.net, щоб сайт міг показувати
+          їх без нового запиту щоразу. Копію, яку ніхто не відкривав 7 днів, видаляють.
         </li>
         <li>
           <b>Подарункові коди</b>: самі коди належать грі й однакові для всіх. Коли менеджер сервера запускає код ще
@@ -473,8 +473,8 @@ const PRIVACY_UK: Section[] = [
           перекладу чи відповіді й обробляють його, щоб повернути результат.
         </li>
         <li>
-          <b>Сторінка подарункових кодів гри</b> (Century Games) і сервіси даних KingShot отримують ID гравців, щоб
-          активувати коди й знайти профілі.
+          <b>Сторінка подарункових кодів гри</b> (Century Games) і сервіс ігрових даних jeabslist.com отримують ID
+          гравців, щоб активувати коди й знайти профілі. Хто й на якому Discord-сервері запитав, їм не повідомляють.
         </li>
         <li>
           <b>Хостинг</b>: база даних — у CockroachDB Cloud, сайт працює через Cloudflare, бот — на приватному сервері

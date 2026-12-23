@@ -209,7 +209,7 @@ def player_handler(card=None, *, error=None):
 def a_card():
     embed = discord.Embed(title="Moonberry")
     data = {"name": "Moonberry", "playerId": "277720981", "kingdom": 7, "power": 940162, "allianceTag": "AQM"}
-    return PlayerCard(embed, SimpleNamespace(filename="player_card.png"), "Moonberry", data, None)
+    return PlayerCard(embed, SimpleNamespace(filename="player_card.png"), "Moonberry", data)
 
 
 def test_the_player_card_is_posted_and_the_lookup_recorded_for_the_member():

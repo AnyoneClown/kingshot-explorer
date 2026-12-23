@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any
 from collections.abc import Iterable
 
@@ -81,6 +81,11 @@ class RegistrationOutcome:
     # The rest are on another list (another server's, or no server's), which is all the
     # person adding them is told.
     already_here: list[str] = field(default_factory=list)
+
+    def add(self, more: RegistrationOutcome) -> None:
+        """Join the result of another part of the same list."""
+        for part in fields(self):
+            getattr(self, part.name).extend(getattr(more, part.name))
 
 
 @dataclass
@@ -209,14 +214,6 @@ class PlayerRegistryService:
         )
 
     # ------------------------------------------------------------------ profiles
-
-    async def get_registered_player_by_uid(self, player_uid: str, session: Any | None = None):
-        async with self._session(session) as db_session:
-            return await RegisteredPlayerRepository(db_session).get_by_uid(player_uid)
-
-    async def get_registered_players_by_uids(self, player_uids: list[str], session: Any | None = None):
-        async with self._session(session) as db_session:
-            return await RegisteredPlayerRepository(db_session).list_by_uids(player_uids)
 
     async def get_registered_players(self, enabled_only: bool = True, session: Any | None = None) -> list:
         """Every profile of the list (operator/diagnostic use)."""

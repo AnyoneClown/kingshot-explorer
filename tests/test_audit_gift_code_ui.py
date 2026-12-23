@@ -221,7 +221,7 @@ def test_a_typed_numeric_three_character_tag_selects_that_alliance():
         {"aid": "83900004", "abbr": "FKA", "power": 100, "rank": 2},
     ]
     assert GiftCodeHandler._find_alliance_selection(alliances, "777")["aid"] == "83900009"
-    assert GiftCodeHandler._find_alliance_selection(alliances, "fka")["aid"] == "83900004"
+    assert GiftCodeHandler._find_alliance_selection(alliances, "FKA")["aid"] == "83900004"
     # Hidden autocomplete values (alliance IDs) still resolve by ID.
     assert GiftCodeHandler._find_alliance_selection(alliances, "83900004")["abbr"] == "FKA"
     assert GiftCodeHandler._find_alliance_selection(alliances, "123") is None

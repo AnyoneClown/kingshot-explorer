@@ -104,7 +104,9 @@ COMMAND_TEXTS_UK: dict[str, str] = {
         "Подарунковий код точно так, як його опублікували (наприклад, KINGSHOTXMAS)"
     ),
     "Import an alliance into the gift-code list": "Імпортувати альянс у список подарункових кодів",
-    "Top-15 alliance by power (may take a moment to load)": "Альянс із топ-15 за силою (список може вантажитися кілька секунд)",
+    "Pick an alliance, or type its name, tag or ID to find it (may take a moment to load)": (
+        "Оберіть альянс або введіть його назву, тег чи ID (список може вантажитися кілька секунд)"
+    ),
     "Manage the accounts added to the gift-code list in this server": (
         "Акаунти, додані до списку подарункових кодів на цьому сервері"
     ),
@@ -112,10 +114,10 @@ COMMAND_TEXTS_UK: dict[str, str] = {
         "Лише для власників бота: усі акаунти королівства з будь-якого сервера"
     ),
     # /player, /scout
-    "Player profile: stats, heroes and governor gear": "Профіль гравця: показники, герої та спорядження правителя",
-    "Governor ID or internal player UID to look up": "ID правителя або внутрішній UID гравця",
-    "Top Mystic Trial players of a kingdom: power, Arena heroes and their gear": (
-        "Найкращі гравці Mystic Trial королівства: сила, герої Арени та їхнє спорядження"
+    "Player profile: power, kills, Mystic Trial and heroes": "Профіль гравця: сила, убивства, Mystic Trial і герої",
+    "Governor ID, from the in-game profile": "ID правителя з профілю в грі",
+    "Top Mystic Trial players of a kingdom: power, heroes and their gear": (
+        "Найкращі гравці Mystic Trial королівства: сила, герої та їхнє спорядження"
     ),
     "Kingdom number. Leave empty to use this server's kingdom": (
         "Номер королівства. Залиште порожнім, щоб узяти королівство цього сервера"
@@ -127,22 +129,23 @@ COMMAND_TEXTS_UK: dict[str, str] = {
         "Друге королівство: замість історії порівняти обидва"
     ),
     # /leaderboard; the event towers and trials keep the game's own names, as on the site
-    "Rankings of a kingdom or of all kingdoms: power, kills, alliances, trials": (
-        "Рейтинги королівства або всіх королівств: сила, убивства, альянси, випробування"
+    "Rankings of a kingdom: power, kills, alliances, gear, trials": (
+        "Рейтинги королівства: сила, убивства, альянси, спорядження, випробування"
     ),
     "Which ranking to show. Personal Power when left empty": "Який рейтинг показати. Типово особиста сила",
-    "One kingdom or all kingdoms together": "Одне королівство або всі разом",
     "Personal Power": "Особиста сила",
     "Kill Count": "Убивства",
     "Alliance Power": "Сила альянсу",
-    "Alliance Kills": "Убивства альянсу",
     "Town Center Level": "Рівень Ратуші",
+    "Transfer Score": "Очки переселення",
+    "Troops Power": "Сила військ",
     "Heroes' Total Power": "Сила всіх героїв",
     "Hero Power": "Сила героя",
+    "Hero Gear Power": "Сила спорядження героїв",
+    "Governor Gear Power": "Сила спорядження правителя",
+    "Governor Charm Power": "Сила амулетів правителя",
     "Total Pet Power": "Сила улюбленців",
     "Island Prosperity": "Процвітання острова",
-    "Kingdom": "Королівство",
-    "All kingdoms": "Усі королівства",
     # /calendar
     "Kingdom event calendar: what is on today, this week and next week": (
         "Календар подій королівства: що сьогодні, цього тижня і наступного"

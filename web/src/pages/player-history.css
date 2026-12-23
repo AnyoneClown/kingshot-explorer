@@ -1,0 +1,118 @@
+/* An account over time in the player drawer (pages/PlayerHistory.tsx). */
+
+/* Focus goes to the heading when its button is gone; it is not a field, so it wears no ring. */
+.player-history h3:focus {
+  outline: none;
+}
+
+.player-history h4 {
+  margin: 20px 0 4px;
+  font: 600 15px/1.3 var(--font-ui);
+}
+
+.player-history-failed .button {
+  margin-top: 4px;
+}
+
+/* The status line stands over the first line's own space. */
+.player-history .game-status {
+  margin-bottom: 0;
+}
+
+/* --- one number over time --------------------------------------------------------- */
+
+.trend {
+  display: flow-root;
+}
+
+.trend-now strong {
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.trend-now span,
+.trend-change {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+/* The numbers of the lines stand at the left of it, the months under it. */
+.trend-plot {
+  position: relative;
+  height: 104px;
+  margin: 14px 6px 26px 56px;
+  /* A finger moves along the line; up and down it still scrolls the drawer. */
+  touch-action: pan-y;
+}
+
+.trend-plot svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.trend-plot polyline {
+  fill: none;
+  stroke: var(--series-ok);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.trend-level,
+.trend-month {
+  position: absolute;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.trend-level {
+  inset-inline: 0;
+  border-top: 1px solid var(--line);
+}
+
+.trend-level > span {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 8px);
+  transform: translateY(-50%);
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-month {
+  top: calc(100% + 9px);
+  transform: translateX(-50%);
+}
+
+/* A reading: the ring in the ground's colour keeps it apart from the line it lies on. */
+.trend-plot > i {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  margin: 0 0 -4px -4px;
+  background: var(--series-ok);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--ground);
+}
+
+.trend-aim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px solid var(--line-strong);
+}
+
+.trend-plot .chart-tip {
+  min-width: 0;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.trend-plot .chart-tip strong {
+  margin: 0;
+  color: var(--text);
+}

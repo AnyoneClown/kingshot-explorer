@@ -14,7 +14,6 @@ from discord.ext import commands
 from handlers.event_handler import EventHandler, SchedulerHealth
 from handlers.guild_config_handler import GuildConfigView
 from handlers.permissions import AccessPolicy
-from handlers.player_info_handler import PlayerInfoHandler
 from handlers.status_handler import StatusHandler
 from handlers.translation_handler import TranslationHandler, language_for_locale
 from services.guild_configuration_service import GuildConfigurationService, GuildSettings
@@ -550,30 +549,6 @@ def test_scheduler_shutdown_waits_for_the_running_pass():
         await running
         await stopping
         assert cancelled == [False]  # cancelled only after the pass had finished
-
-    asyncio.run(check())
-
-
-# ------------------------------------------------------------- player lookups
-
-
-def test_null_filled_profiles_are_retried_and_never_shown_or_cached():
-    async def check():
-        empty = {"success": True, "data": {"uid": 200, "name": None, "fid": None, "power": None, "kid": None}}
-        full = {"success": True, "data": {"uid": 200, "fid": 100, "name": "Player", "power": 5, "kid": 830}}
-        service = SimpleNamespace(get_player=AsyncMock(side_effect=[empty, full]), get_player_by_fid=AsyncMock())
-        handler = PlayerInfoHandler(object(), object(), object(), service)
-        handler.EMPTY_PROFILE_RETRY_SECONDS = 0
-        assert (await handler._get_kingshot_data_player(None, uid="200"))["name"] == "Player"
-        assert service.get_player.await_count == 2
-
-        service.get_player = AsyncMock(return_value=empty)
-        entry = {"uid": 200, "rank": 1, "score": 7}
-        assert await handler._scout_profile(entry) is None
-        assert service.get_player.await_count == handler.EMPTY_PROFILE_ATTEMPTS
-        # The scout row is then drawn from the board entry alone.
-        row = handler._scout_player(entry, None, 0, 830)["row"]
-        assert (row.rank, row.score, row.town_center, row.power) == (1, "7", "", "")
 
     asyncio.run(check())
 

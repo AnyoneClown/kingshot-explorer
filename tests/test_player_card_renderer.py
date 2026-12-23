@@ -71,7 +71,6 @@ GEAR = [{"slot": slot, "equipid": slot * 1000 + 8, "charms": [201, 201, 212]} fo
 
 
 def test_documented_gear_and_charm_ids_map_to_shipped_artwork():
-    # docs/SCHEMAS.md example: { "slot": 1, "equipid": 1005, "charms": [201, 201, 201] }
     assert (IMAGES / "gear" / "1005.png").is_file()
     assert (IMAGES / "charms" / "201.png").is_file()
     for slot in range(1, 7):
@@ -129,7 +128,8 @@ def test_a_hero_level_is_told_only_when_it_is_not_the_maximum(drawn):
     assert levels(lv=64) == ["Lv 64"]
     # A hero in the training camp reports lv 1 and its real level in training_lev.
     assert levels(lv=1, training_lev=80) == []
-    assert levels(lv=1) == ["Lv 1"]
+    # An older snapshot has the 1 without it: the level is not known, and is not "1".
+    assert levels(lv=1) == [] and levels(lv=1, training_lev=1) == ["Lv 1"]
 
 
 def test_missing_gear_leaves_its_place_and_rows_nobody_has_are_left_out(drawn):
@@ -151,6 +151,27 @@ def test_hidden_or_empty_gear_draws_nothing(tmp_path):
     assert renderer.render_player_card(None, None, assets).png is None
 
 
+def test_governor_gear_is_read_from_the_extras_of_a_profile():
+    def item(slot, equipid, *gems):
+        return {
+            "decoded": {"slot": slot, "level": 16, "rarity": "gold", "tier": 0, "stars": 1},
+            "e_pid": slot, "lords_equipment": {"equipid": equipid, "gems": list(gems)},
+        }  # fmt: skip
+
+    listed = [item(1, 1016, {"k": 3, "v": 204}, {"k": 1, "v": 205}, {"k": 2, "v": 206}), item(2, 2017), "junk", {}]
+    gear = renderer.worn_gear({"lords_equip_show": True, "lord_equipment": listed})
+
+    # The charms stand in the order of their sockets.
+    assert gear == [
+        {"slot": 1, "equipid": 1016, "charms": [205, 206, 204]}, {"slot": 2, "equipid": 2017, "charms": []},
+    ]
+    # There is no picture of level 16, so the row is left out instead of showing empty slots.
+    assert renderer.governor_items(gear, renderer.AssetDirs()) == []
+    # Hidden, not read, and no snapshot at all.
+    assert renderer.worn_gear({"lords_equip_show": False, "lord_equipment": listed}) == []
+    assert renderer.worn_gear({"gear_read": False}) == [] and renderer.worn_gear(None) == []
+
+
 def test_unknown_gear_and_charm_ids_are_skipped_gracefully(tmp_path):
     assets = _assets(tmp_path)
     _png(assets.governor_gear / "1005.png", (10, 200, 10, 255))
@@ -158,7 +179,7 @@ def test_unknown_gear_and_charm_ids_are_skipped_gracefully(tmp_path):
     _png(assets.charms / "201.png", (10, 10, 200, 255))
     gear = [
         {"slot": 1, "equipid": 1005, "charms": [201, 999, "bad"]},
-        {"slot": 3, "equipid": 3999, "charms": [201]},  # unknown item -> silhouette, charm still shown
+        {"slot": 3, "equipid": 0, "charms": [201]},  # nothing worn -> silhouette, charm still shown
         {"slot": 7, "equipid": 1005},  # invalid slot
         {"slot": None, "equipid": 1005},
         "bad-row",
@@ -171,8 +192,8 @@ def test_unknown_gear_and_charm_ids_are_skipped_gracefully(tmp_path):
     assert items[0].charms == (201, 999, None) and items[2].charms == (201, None, None)
     assert card.gear_drawn == 1
     assert {(10, 200, 10), (90, 90, 90), (10, 10, 200)} <= colors(opened(card))
-    # Nothing known is worn: no row of empty slots.
-    assert renderer.governor_items([{"slot": 2, "equipid": 2999, "charms": [777]}], assets) == []
+    # One item without a picture leaves the row out: its empty slot would say that nothing is worn.
+    assert renderer.governor_items([*gear, {"slot": 2, "equipid": 2999, "charms": [777]}], assets) == []
 
 
 def test_render_is_pure_and_reuses_decoded_artwork(tmp_path, monkeypatch):

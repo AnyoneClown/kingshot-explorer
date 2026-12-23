@@ -1,28 +1,69 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from services.kvk_dossier_service import KvKDossierService
 
-CASTLE_555 = {
-    "kid": 555, "owner_kid": 555, "foreign_owner": False, "castle_name": "MAFIA",
-    "king": {"uid": 21473081, "name": "Nyan", "abbr": "TMN", "aname": "555MAFIA", "home_kid": 555},
-    "count": 22,
-    "history": [
-        {"uid": 1, "name": "Old", "abbr": "OLD", "home_kid": 555, "ts": 1700000000},
-        {"uid": 21242190, "name": "Zero", "abbr": "J4F", "home_kid": 556, "ts": 1762626159,
-         "is_cross_mode": True, "is_invader": True},
-        {"uid": 2, "name": "Mid", "abbr": "MID", "home_kid": 555, "ts": 1750000000},
-        {"uid": 21473081, "name": "Nyan", "abbr": "TMN", "home_kid": 555, "ts": 1780759657},
+# Kingdom 830 as Jeabslist answered on 2026-12-23, shortened.
+KINGDOM_830 = {
+    "kid": 830, "tracked_players": 2084, "grade": "C", "grade_score": 49.4,
+    "top_players": [
+        {"id": "125276803", "name": "Chii", "power": 821099488, "town_hall_level": 70, "alliance_abbr": "KOR"},
+        {"id": "117248174", "name": "어신짱", "power": 802722734, "town_hall_level": 70, "alliance_abbr": "KOR"},
     ],
-    "kings": [
-        {"uid": 18635742, "name": "Bunny", "home_kid": 481, "king_terms": 1, "high_king_terms": 1, "invader_terms": 1},
-        {"uid": 21473081, "name": "Nyan", "abbr": "TMN", "home_kid": 555, "king_terms": 18, "high_king_terms": 3,
-         "power": 1230074433},
+    "alliances": [
+        {"id": 83900004, "abbr": "KOR", "name": "Serendipity", "power": 38997933893, "member_count": 92, "member_ids": []},
+        {"id": 83900064, "abbr": "kor", "name": "kor", "power": 12100296648, "member_count": 55, "member_ids": []},
+        {"id": 83900575, "abbr": "", "name": "", "power": 259903843, "member_count": 0, "member_ids": []},
+        *({"id": 83900100 + rank, "abbr": f"A{rank}", "name": f"Alliance {rank}", "power": 1000 - rank} for rank in range(20)),
     ],
-    "kvk": {"aid": 56400075, "victories": 5, "opponents": [
-        {"opponent_kid": 565, "ts": 1779549621}, {"opponent_kid": 552, "ts": 1760205601},
-    ]},
+    "stats": [{"key": "kills", "label": "Total Kills", "board_type": 4, "rank": 513, "out_of": 2687, "total": 4961275765}],
 }
+
+
+def board_row(rank, player_id, name, alliance, score):
+    row = {"kingdom_id": 830, "rank": rank, "player_id": player_id, "uid": 30712051, "name": name,
+           "alliance": alliance, "power": 802722734, "score": score, "fetched_at": "2026-12-23T20:05:52Z"}
+    return row | ({"alliance_name": "Serendipity"} if alliance else {})
+
+
+KILLS_830 = {
+    "kingdom_id": 830, "board_type": 4, "label": "Kill Count", "fetched_at": "2026-12-23T20:05:52Z", "refreshed": True,
+    "count": 100,
+    "entries": [
+        board_row(2, "117248174", "어신짱", "", 150_000_000),
+        board_row(1, "125276803", "Chii", "KOR", 157_383_615),
+        # Not linked to a player yet, and a value nobody has collected.
+        board_row(3, "", "", "", 0),
+        *(board_row(rank, "1", "x", "KOR", 5) for rank in range(4, 101)),
+    ],
+}
+
+
+def match(date, opponent, outcome, **more):
+    return {"ts": 1, "date": date, "opponent_kingdom_id": opponent, "decided": True, "outcome": outcome, **more}
+
+
+def king(name):
+    return {"player_id": "121737694", "name": name, "uid": 30701378}
+
+
+RECORD_830 = {
+    "kingdom_id": 830, "mode": "KvK", "sovereign": True,
+    "record": {"engagements": 15, "battle_wins": 11, "battle_losses": 4, "castles_taken": 8, "castles_lost": 3,
+               "opponents": 15, "pending": 0},
+    "count": 15,
+    "matches": [
+        match("2026-12-05T10:00:00Z", 914, "defended", source="community"),
+        match("2026-06-20T18:45:33Z", 921, "lost", castle_taken_from=830, conquering_king=king("RubyRaptor"), source="gateway"),
+        match("2026-10-10T17:00:34Z", 669, "conquered", castle_taken_from=669, conquering_king=king("북 곰"), source="gateway"),
+    ],
+}
+
+
+def failure(status, code):
+    return {"success": False, "status_code": status, "error_code": code, "error_message": "x"}
 
 
 class FakeClock:
@@ -34,34 +75,31 @@ class FakeClock:
 
 
 class FakeData:
-    def __init__(self):
+    """The three reads of ``JeabslistService``; a failure or another answer goes in ``answers``."""
+
+    def __init__(self, **answers):
         self.calls = []
-        self.castle_results = {}
+        self.answers = answers
 
-    async def get_kingdom_castle(self, kid, **kwargs):
-        self.calls.append(("castle", kid, kwargs))
-        result = self.castle_results.get(kid)
-        if isinstance(result, list):
-            return result.pop(0)
-        if result is not None:
-            return result
-        payload = dict(CASTLE_555, kid=kid)
-        if kid == 831:
-            payload.update(owner_kid=845, foreign_owner=True)
-        return {"success": True, "data": payload}
+    def _answer(self, name, payload):
+        found = self.answers.get(name)
+        if isinstance(found, Exception):
+            raise found
+        if isinstance(found, dict) and "success" in found:
+            return found
+        return {"success": True, "status_code": 200, "data": payload if found is None else found}
 
-    async def get_ranked_alliances(self, kid, limit, *, exhaustive=False):
-        self.calls.append(("alliances", kid, limit, exhaustive))
-        return {"success": True, "data": [
-            {"aid": 7, "abbr": "TOP", "name": "Top Alliance", "power": 12_300_000_000, "member_count": 100, "rank": 1},
-        ]}
+    async def get_kingdom(self, kid):
+        self.calls.append(("kingdom", kid))
+        return self._answer("kingdom", KINGDOM_830)
 
-    async def get_kingdom_board(self, board_type, kid, limit=100, resolve=False):
-        self.calls.append(("board", board_type, kid, limit, resolve))
-        return {"success": True, "data": {"entries": [
-            {"rank": 2, "uid": 9, "score": 50, "name": "Second", "alliance": {"abbr": "TOP"}},
-            {"rank": 1, "uid": 8, "score": 90, "name": "First"},
-        ]}}
+    async def get_kingdom_board(self, board_type, kid):
+        self.calls.append(("board", board_type, kid))
+        return self._answer("board", KILLS_830)
+
+    async def get_kvk_record(self, kid):
+        self.calls.append(("record", kid))
+        return self._answer("record", RECORD_830)
 
 
 def _kvk(history_ok=True):
@@ -84,31 +122,57 @@ def _kvk(history_ok=True):
     return SimpleNamespace(get_kingdom_stats=get_kingdom_stats, get_head_to_head=get_head_to_head, calls=calls)
 
 
+def intel_of(kid=830, **answers):
+    return asyncio.run(KvKDossierService(FakeData(**answers), _kvk(), clock=FakeClock()).get_kingdom_intel(kid))
+
+
 def test_dossier_assembles_both_kingdoms_and_head_to_head():
     data, kvk = FakeData(), _kvk()
     service = KvKDossierService(data, kvk, clock=FakeClock())
 
     dossier = asyncio.run(service.build_dossier(830, 831))
 
-    a, b = dossier["kingdom_a"], dossier["kingdom_b"]
-    castle = a["castle"]["data"]
-    assert a["kid"] == 830 and castle["foreign_owner"] is False and castle["owner_kid"] == 555
-    assert castle["king"] == {"name": "Nyan", "abbr": "TMN", "alliance_name": "555MAFIA", "home_kid": 555,
-                              "is_foreign": True}
-    assert [reign["name"] for reign in castle["recent_reigns"]] == ["Nyan", "Zero", "Mid"]
-    assert castle["recent_reigns"][1]["is_cross_mode"] and castle["recent_reigns"][1]["is_invader"]
-    assert [king["name"] for king in castle["top_kings"]] == ["Nyan", "Bunny"]
-    assert castle["kvk"] == {"victories": 5, "last_opponent_kid": 565, "last_ts": 1779549621}
-    assert b["castle"]["data"]["foreign_owner"] is True and b["castle"]["data"]["owner_kid"] == 845
-    assert a["alliances"]["data"][0]["abbr"] == "TOP"
-    assert [row["name"] for row in a["top_power"]["data"]] == ["First", "Second"]
-    assert a["top_power"]["data"][1]["abbr"] == "TOP"
+    a = dossier["kingdom_a"]
+    assert (a["kid"], dossier["kingdom_b"]["kid"], a["grade"]) == (830, 831, "C")
+    assert a["top_power"]["data"][0] == {
+        "rank": 1, "name": "Chii", "abbr": "KOR", "player_id": "125276803", "score": 821099488,
+    }
+    assert [(row["rank"], row["name"], row["abbr"]) for row in a["top_kills"]["data"][:2]] == [
+        (1, "Chii", "KOR"), (2, "어신짱", None),
+    ]
     assert a["kvk_history"]["data"]["wins"] == 2 and len(a["kvk_history"]["data"]["recent"]) == 1
-    assert dossier["head_to_head"]["data"]["match_count"] == 1
-    assert ("castle", 830, {"kvk": True, "resolve": True}) in data.calls
-    assert ("alliances", 830, 5, True) in data.calls
-    assert ("board", 3, 830, 5, True) in data.calls and ("board", 4, 831, 5, True) in data.calls
-    assert ("h2h", 830, 831) in kvk.calls
+    assert dossier["head_to_head"]["data"]["match_count"] == 1 and ("h2h", 830, 831) in kvk.calls
+
+
+def test_a_kingdom_costs_three_requests():
+    data = FakeData()
+    asyncio.run(KvKDossierService(data, _kvk(), clock=FakeClock()).get_kingdom_intel(830))
+    assert sorted(data.calls) == [("board", 4, 830), ("kingdom", 830), ("record", 830)]
+
+
+def test_rankings_are_the_first_five_and_a_value_not_collected_is_unknown():
+    intel = intel_of()
+    alliances, kills = intel["alliances"]["data"], intel["top_kills"]["data"]
+    assert len(alliances) == len(kills) == 5
+    # Tags differ by case alone, and an alliance may have neither a tag nor a name.
+    assert [row["abbr"] for row in alliances[:3]] == ["KOR", "kor", None] and alliances[2]["name"] is None
+    assert kills[2] == {"rank": 3, "name": None, "abbr": None, "player_id": None, "score": None}
+    # The internal uid of a row is not carried on: people would read it as a Governor ID.
+    assert "uid" not in kills[0]
+
+
+def test_the_castle_part_is_the_last_time_one_changed_hands():
+    castle = intel_of()["castle"]["data"]
+    assert castle == {"taken": 8, "lost": 3, "last": {
+        "taken": True, "opponent": 669, "date": "2026-10-10", "king": "북 곰", "latest_kvk": False,
+    }}
+    lost = {**RECORD_830, "matches": [RECORD_830["matches"][1]]}
+    assert intel_of(record=lost)["castle"]["data"]["last"] == {
+        "taken": False, "opponent": 921, "date": "2026-06-20", "king": "RubyRaptor", "latest_kvk": True,
+    }
+    # A defended castle never changed hands.
+    held = {**RECORD_830, "record": {"castles_taken": 0, "castles_lost": 0}, "matches": RECORD_830["matches"][:1]}
+    assert intel_of(record=held)["castle"]["data"] == {"taken": 0, "lost": 0, "last": None}
 
 
 def test_full_dossier_is_cached_for_ten_minutes():
@@ -116,69 +180,86 @@ def test_full_dossier_is_cached_for_ten_minutes():
     service = KvKDossierService(data, kvk, clock=clock)
 
     asyncio.run(service.build_dossier(830, 831))
-    assert (len(data.calls), len(kvk.calls)) == (8, 3)  # 4 Data API reads per kingdom; 2 stats + 1 h2h
+    assert (len(data.calls), len(kvk.calls)) == (6, 3)  # 3 reads per kingdom; 2 stats + 1 h2h
     clock.now += 599
     asyncio.run(service.build_dossier(830, 831))
-    assert (len(data.calls), len(kvk.calls)) == (8, 3)
+    assert (len(data.calls), len(kvk.calls)) == (6, 3)
     asyncio.run(service.build_dossier(831, 830))  # kingdoms cached; only the new ordered pair is fetched
-    assert (len(data.calls), len(kvk.calls)) == (8, 4)
+    assert (len(data.calls), len(kvk.calls)) == (6, 4)
     clock.now += 2
     asyncio.run(service.build_dossier(830, 831))
-    assert (len(data.calls), len(kvk.calls)) == (16, 7)
+    assert (len(data.calls), len(kvk.calls)) == (12, 7)
 
 
 def test_partial_failures_become_unavailable_sections_and_retry_sooner():
-    clock, data, kvk = FakeClock(), FakeData(), _kvk(history_ok=False)
-    data.castle_results[830] = {"success": False, "status_code": 503, "error_code": "GATEWAY_ERROR"}
-
-    async def broken_alliances(kid, limit, *, exhaustive=False):
-        raise RuntimeError("boom")
-
-    data.get_ranked_alliances = broken_alliances
+    clock, kvk = FakeClock(), _kvk(history_ok=False)
+    data = FakeData(kingdom=RuntimeError("boom"), record=failure(503, "GATEWAY_ERROR"))
     service = KvKDossierService(data, kvk, clock=clock)
 
     intel = asyncio.run(service.get_kingdom_intel(830))
 
-    assert intel["castle"] == {"ok": False, "data": None, "error": "game gateway error"}
-    assert intel["alliances"] == {"ok": False, "data": None, "error": "unexpected error"}
+    assert intel["castle"] == {"ok": False, "data": None, "error": "API error"}
+    # One read gives both rankings and the grade.
+    assert intel["alliances"] == intel["top_power"] == {"ok": False, "data": None, "error": "unexpected error"}
+    assert intel["grade"] is None
     assert intel["kvk_history"]["ok"] is False
-    assert intel["top_power"]["ok"] and intel["top_kills"]["ok"]
-    castle_calls = [call for call in data.calls if call[0] == "castle"]
-    assert len(castle_calls) == 1  # 503 is not retried without kvk
+    assert intel["top_kills"]["ok"]
     clock.now += service.PARTIAL_CACHE_TTL_SECONDS - 1
     asyncio.run(service.get_kingdom_intel(830))
-    assert len([call for call in data.calls if call[0] == "castle"]) == 1
+    assert data.calls.count(("record", 830)) == 1
     clock.now += 2
     asyncio.run(service.get_kingdom_intel(830))
-    assert len([call for call in data.calls if call[0] == "castle"]) == 2
+    assert data.calls.count(("record", 830)) == 2
 
 
-def test_castle_falls_back_to_plain_snapshot_when_kvk_lookup_fails():
-    data, kvk = FakeData(), _kvk()
-    data.castle_results[830] = [
-        {"success": False, "status_code": 502, "error_code": "GATEWAY_ERROR"},
-        {"success": True, "data": dict(CASTLE_555, kvk=None)},
-    ]
-    service = KvKDossierService(data, kvk, clock=FakeClock())
+@pytest.mark.parametrize(("status", "code", "label"), [
+    (401, "AUTH_ERROR", "API token rejected"),
+    (402, "PREMIUM_REQUIRED", "not covered by the API plan"),
+    (403, "FORBIDDEN", "access refused"),
+    (429, "RATE_LIMITED", "too many requests"),
+    (429, "DAILY_LIMIT", "today's requests are used up"),
+    (200, "BAD_ANSWER", "unexpected response"),
+    (None, "MISSING_API_KEY", "API not configured"),
+])
+def test_a_refused_request_is_a_failure_with_its_reason(status, code, label):
+    intel = intel_of(board=failure(status, code))
+    assert intel["top_kills"] == {"ok": False, "data": None, "error": label} and intel["castle"]["ok"]
 
-    intel = asyncio.run(service.get_kingdom_intel(830))
 
-    castle_calls = [call for call in data.calls if call[0] == "castle"]
-    assert castle_calls == [("castle", 830, {"kvk": True, "resolve": True}), ("castle", 830, {})]
-    assert intel["castle"]["ok"] and intel["castle"]["data"]["kvk_included"] is False
-    assert intel["castle"]["data"]["kvk"] is None
+def test_a_kingdom_the_api_does_not_know_is_empty_and_not_a_failure():
+    unknown = failure(404, "NOT_FOUND")
+    intel = intel_of(99999, kingdom=unknown, board=unknown, record=unknown)
+    assert intel["alliances"]["data"] == intel["top_power"]["data"] == intel["top_kills"]["data"] == []
+    assert intel["castle"]["data"] == {"taken": None, "lost": None, "last": None} and intel["grade"] is None
+
+
+def test_a_ranking_never_read_is_not_an_empty_one():
+    empty = {"kingdom_id": 830, "board_type": 4, "count": 0, "entries": []}
+    assert intel_of(board={**empty, "fetched_at": None})["top_kills"]["error"] == "not collected yet"
+    assert intel_of(board={**empty, "fetched_at": "2026-12-23T20:05:52Z"})["top_kills"]["data"] == []
+
+
+def test_a_kingdom_without_a_grade_has_none():
+    ungraded = {name: value for name, value in KINGDOM_830.items() if not name.startswith("grade")}
+    assert intel_of(kingdom=ungraded)["grade"] is None
+
+
+def test_without_an_api_the_kingshot_net_history_still_loads():
+    intel = asyncio.run(KvKDossierService(None, _kvk(), clock=FakeClock()).get_kingdom_intel(830))
+    assert intel["castle"]["error"] == intel["alliances"]["error"] == "API not configured"
+    assert intel["kvk_history"]["ok"]
 
 
 def test_concurrent_requests_share_one_load_and_slow_sources_time_out():
-    data, kvk = FakeData(), _kvk()
+    data = FakeData()
     release = asyncio.Event()
 
-    async def hanging_board(board_type, kid, limit=100, resolve=False):
-        data.calls.append(("board", board_type, kid, limit, resolve))
+    async def hanging_board(board_type, kid):
+        data.calls.append(("board", board_type, kid))
         await release.wait()
 
     data.get_kingdom_board = hanging_board
-    service = KvKDossierService(data, kvk, clock=FakeClock())
+    service = KvKDossierService(data, _kvk(), clock=FakeClock())
     service.SOURCE_TIMEOUT_SECONDS = 0.05
 
     async def check():
@@ -189,47 +270,6 @@ def test_concurrent_requests_share_one_load_and_slow_sources_time_out():
     first, second = asyncio.run(check())
 
     assert first is second
-    assert len([call for call in data.calls if call[0] == "castle"]) == 1
-    assert first["top_power"] == {"ok": False, "data": None, "error": "timed out"}
-    assert first["castle"]["ok"]
-
-
-def test_partial_alliance_list_is_not_cached_as_complete():
-    from services.kvk_dossier_service import KvKDossierService
-
-    class Data:
-        def __init__(self):
-            self.alliance_calls = 0
-
-        async def get_kingdom_castle(self, kid, **kwargs):
-            return {"success": True, "data": {}}
-
-        async def get_ranked_alliances(self, kid, limit, **kwargs):
-            self.alliance_calls += 1
-            return {"success": True, "partial": True, "data": [{"aid": 1, "abbr": "AAA", "name": "A", "power": 1}]}
-
-        async def get_kingdom_board(self, board_type, kid, **kwargs):
-            return {"success": True, "data": {"entries": []}}
-
-    class Kvk:
-        async def get_kingdom_stats(self, kid):
-            return {"matchCount": 0, "history": []}
-
-        async def get_head_to_head(self, a, b):
-            return {"matches": []}
-
-    data = Data()
-    now = [1000.0]
-    service = KvKDossierService(data, Kvk())
-    service._clock = lambda: now[0]
-
-    async def run():
-        first = await service.get_kingdom_intel(830)
-        now[0] += KvKDossierService.PARTIAL_CACHE_TTL_SECONDS + 1
-        await service.get_kingdom_intel(830)
-        return first
-
-    first = asyncio.run(run())
-    assert first["alliances"]["partial"] is True
-    # Partial results get the short TTL, so the second call (after 61 s) reloads.
-    assert data.alliance_calls == 2
+    assert len(data.calls) == 3
+    assert first["top_kills"] == {"ok": False, "data": None, "error": "timed out"}
+    assert first["castle"]["ok"] and first["top_power"]["ok"]

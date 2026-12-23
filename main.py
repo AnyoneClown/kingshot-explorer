@@ -48,11 +48,11 @@ from services.event_scheduler_service import EventSchedulerService
 from services.gift_code_service import GiftCodeService
 from services.guild_configuration_service import GuildConfigurationService
 from services.interaction_tracking_service import InteractionTrackingService
+from services.jeabslist_service import JeabslistService
 from services.kingshot_calendar_service import KingshotCalendarService
-from services.kingshot_data_service import KingshotDataService
 from services.kingshot_rag_service import KingshotRAGService
 from services.kvk_service import KVKService
-from services.mightpulse_service import MightPulseAllianceDirectory, MightPulseService
+from services.player_history_service import PlayerHistoryService
 from services.player_info_service import PlayerInfoService
 from services.player_registry_service import PlayerRegistryService
 from services.translation_service import TranslationService, usable_translation
@@ -64,6 +64,8 @@ from services.claude_chatbot_service import ClaudeChatbotService
 from services.discord_directory_service import DiscordDirectoryService
 from services.game_snapshots import SnapshotStore
 from services.kvk_dossier_service import KvKDossierService
+from services.event_boards_service import EventBoardsService
+from services.kvk_forecast_service import KvkForecastService
 from services.kvk_tracker import KvkDetails
 from services.leaderboard_service import LeaderboardService
 from services.leases import connect as connect_redis
@@ -78,6 +80,7 @@ from services.llm_client import (
 from services.picture_store import PictureStore
 from services.player_avatar_service import PlayerAvatarService
 from services.site_jobs import SiteJobQueue, SiteJobRunner
+from services.transfer_service import TransferService
 from services.usage_stats_service import UsageStatsService
 
 logger = logging.getLogger(__name__)
@@ -346,23 +349,13 @@ class TranslatorBot:
         self.bot.add_cleanup(
             "event calendar client", self.kingshot_calendar_service.close
         )
-        self.kingshot_data_service = KingshotDataService(
-            api_key=config.ks_data_api_key,
-            base_url=config.ks_data_base_url,
-            timeout_seconds=config.ks_data_timeout_seconds,
+        self.kingshot_data_service = JeabslistService(
+            api_token=config.jeabslist_api_token,
+            base_url=config.jeabslist_base_url,
+            timeout_seconds=config.jeabslist_timeout_seconds,
         )
-        self.bot.add_cleanup(
-            "KingShot Data API client", self.kingshot_data_service.close
-        )
+        self.bot.add_cleanup("game data client", self.kingshot_data_service.close)
         self.player_info_service = PlayerInfoService(self.kingshot_data_service)
-        self.mightpulse_service = (
-            MightPulseService(
-                config.mightpulse_api_key, base_url=config.mightpulse_base_url
-            )
-            if config.mightpulse_api_key
-            else None
-        )
-        self.alliance_directory_service = MightPulseAllianceDirectory()
         self.kingshot_rag_service = KingshotRAGService(
             self.db_manager,
             self.nvidia_client,
@@ -372,10 +365,13 @@ class TranslatorBot:
         )
         # Prep points and each prep day's top, kept by the worker (services/kvk_tracker.py).
         self.kvk_details = KvkDetails(self.db_manager, self.kingshot_data_service)
+        self.kvk_forecast_service = KvkForecastService(self.kingshot_data_service)
+        self.transfer_service = TransferService(self.kingshot_data_service)
         self.kvk_dossier_service = KvKDossierService(
             self.kingshot_data_service, self.kvk_service
         )
         self.leaderboard_service = LeaderboardService(self.kingshot_data_service)
+        self.event_boards_service = EventBoardsService(self.kingshot_data_service)
         # Pings before calendar events. The bot saves a server's choice and writes its
         # reminders at once; the worker's reminder scheduler keeps them current (worker.py).
         self.calendar_ping_service = CalendarPingService(
@@ -468,6 +464,7 @@ class TranslatorBot:
             kingshot_data_service=self.kingshot_data_service,
             guild_configuration_service=self.guild_configuration_service,
             player_avatar_service=self.player_avatar_service,
+            leaderboard_service=self.leaderboard_service,
         )
         self.kvk_handler = KVKHandler(
             self.kvk_service,
@@ -475,11 +472,13 @@ class TranslatorBot:
             dossier_service=self.kvk_dossier_service,
             guild_configuration_service=self.guild_configuration_service,
             details_service=self.kvk_details,
+            forecast_service=self.kvk_forecast_service,
         )
         self.leaderboard_handler = LeaderboardHandler(
             self.leaderboard_service,
             self.bot,
             guild_configuration_service=self.guild_configuration_service,
+            event_boards_service=self.event_boards_service,
         )
         self.gift_code_handler = GiftCodeHandler(
             self.gift_code_service,
@@ -491,8 +490,6 @@ class TranslatorBot:
             kingshot_data_service=self.kingshot_data_service,
             guild_configuration_service=self.guild_configuration_service,
             access_policy=self.access_policy,
-            mightpulse_service=self.mightpulse_service,
-            alliance_directory_service=self.alliance_directory_service,
         )
         self.calendar_handler = CalendarHandler(
             self.kingshot_calendar_service,
@@ -500,6 +497,7 @@ class TranslatorBot:
             guild_configuration_service=self.guild_configuration_service,
             access_policy=self.access_policy,
             ping_service=self.calendar_ping_service,
+            transfer_service=self.transfer_service,
         )
         # Event pings live with the reminders too: that is where managers look for them.
         if self.calendar_handler.ping_service is not None:
@@ -524,7 +522,9 @@ class TranslatorBot:
 
         # What the web site asks the bot to do (services/site_jobs.py), from Redis.
         self.site_job_queue = SiteJobQueue(self.redis)
-        self.site_job_runner = SiteJobRunner(self.site_job_queue)
+        # Most of their time jobs wait: for the game's API, or minutes for an alliance's Governor
+        # IDs. A few such imports must not keep everyone else's requests from starting.
+        self.site_job_runner = SiteJobRunner(self.site_job_queue, max_running=12)
         # The gift-code runs, the reminders, the daily calendar and the update news run in
         # the worker (worker.py). What touches a run is asked of it through Redis.
         self.gift_code_handler.use_remote_runs(RemoteGiftRuns(self.site_job_queue))
@@ -557,6 +557,10 @@ class TranslatorBot:
             calendar_service=self.kingshot_calendar_service,
             kvk_service=self.kvk_service,
             kvk_details=self.kvk_details,
+            kvk_forecast=self.kvk_forecast_service,
+            transfer_service=self.transfer_service,
+            player_history=PlayerHistoryService(self.kingshot_data_service),
+            event_boards=self.event_boards_service,
             leaderboard_service=self.leaderboard_service,
             ping_service=self.calendar_ping_service,
             guild_configuration_service=self.guild_configuration_service,

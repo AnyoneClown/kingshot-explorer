@@ -72,10 +72,10 @@ class PublicSignupRules:
         return (now or datetime.now(UTC)) >= self.account_allowed_from(user_id)
 
     def castle_level_ok(self, level: Any) -> bool:
-        """Whether a game account's Town Center is high enough. An unknown level passes:
-        the game did not say, and the account exists (the lookup found it)."""
+        """Whether a game account's Town Center is high enough. An unknown level (none, or 0)
+        passes: the lookup did not say, and the account exists (the lookup found it)."""
         number = castle_level_number(level)
-        return number is None or number >= self.min_castle_level
+        return not number or number >= self.min_castle_level
 
 
 @dataclass(frozen=True)

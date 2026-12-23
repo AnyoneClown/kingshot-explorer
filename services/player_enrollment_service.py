@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 from collections.abc import Iterable
 
-from services.player_info_service import EmptyPlayerProfile, PlayerLookupUnavailable, uploaded_photo
+from services.player_info_service import PlayerLookupUnavailable, uploaded_photo
 from services.player_registry_service import RegistrationOutcome
 from services.public_signup import PublicSignupRules
 from config.logging_config import describe_error
@@ -26,6 +27,12 @@ logger = logging.getLogger(__name__)
 MAX_IDS_PER_REQUEST = 50
 # Profiles asked for at the same time while a list of IDs is looked up.
 LOOKUPS_AT_ONCE = 4
+# The public sign-up looks up this many IDs more than the person has room for, in case some are
+# mistyped or too low. Without an end, numbers that do not exist would cost a request each.
+SPARE_LOOKUPS = 5
+# After this long the accounts looked up so far are added and the rest are left unchecked: the
+# site's job (handlers/site_jobs.py) has 10 minutes, and at its end everything read would be lost.
+LOOKUPS_SECONDS = 7 * 60.0
 
 
 @dataclass
@@ -73,8 +80,8 @@ def split_governor_ids(raw: str | Iterable[Any]) -> list[str]:
 
 def profile_from_lookup(player_id: str, player_info: dict[str, Any]) -> dict[str, Any]:
     """A row for ``PlayerRegistryService.register_players`` from a player lookup."""
-    raw_uid = player_info.get("playerUid") or player_info.get("uid")
-    level = player_info.get("levelRenderedDetailed") or player_info.get("level")
+    raw_uid = player_info.get("playerUid")
+    level = player_info.get("level")
     return {
         "player_id": str(player_info.get("playerId") or player_id),
         "player_uid": str(raw_uid) if raw_uid not in (None, "", 0, "0") else None,
@@ -141,34 +148,44 @@ async def add_players_by_id(
         }
     new_ids = [player_id for player_id in candidates if player_id not in existing]
     # The public sign-up refuses some accounts only after their lookup (a low Town Center),
-    # so it looks IDs up until the person's room is filled rather than taking the first few.
+    # so it looks a few more IDs up until the person's room is filled.
     fill_room = public is not None and max_owned is not None
-    to_lookup, over_limit = (new_ids, []) if fill_room else (new_ids[:capacity], new_ids[capacity:])
+    tries = capacity + SPARE_LOOKUPS if fill_room and capacity else capacity
+    to_lookup, over_limit = new_ids[:tries], new_ids[tries:]
+    # Past the spare ones: what they are is said once it is known whether the room was filled.
+    not_tried: list[str] = []
+    if fill_room and capacity:
+        not_tried, over_limit = over_limit, []
     over_server_limit: list[str] = []
     if server_room is not None:
         to_lookup, over_server_limit = to_lookup[:server_room], to_lookup[server_room:]
 
     profiles: list[dict[str, Any]] = []
-    index, down = 0, False
+    # Anyone may use the public sign-up, so it never takes the day's last requests from commands.
+    index, down = 0, fill_room and not player_info_service.has_spare_budget()
+    bulk = public is not None or len(to_lookup) > LOOKUPS_AT_ONCE
+    failed_in_a_row, began = 0, time.monotonic()
     while index < len(to_lookup):
         room = capacity - len(profiles) if fill_room else LOOKUPS_AT_ONCE
         if room <= 0:
             over_limit = to_lookup[index:]
             break
-        if down:
+        if down or time.monotonic() - began > LOOKUPS_SECONDS:
             result.unchecked += to_lookup[index:]
             break
         group = to_lookup[index:index + min(room, LOOKUPS_AT_ONCE)]
         index += len(group)
         answers = await asyncio.gather(
-            *(player_info_service.get_player_info(player_id) for player_id in group), return_exceptions=True
+            *(player_info_service.get_player_info(player_id, bulk=bulk) for player_id in group), return_exceptions=True
         )
+        # One player the service cannot read says nothing about the rest; several in a row do.
+        nobody = all(isinstance(answer, PlayerLookupUnavailable) for answer in answers)
+        failed_in_a_row = failed_in_a_row + len(group) if nobody else 0
+        down = failed_in_a_row > 1
         for player_id, answer in zip(group, answers, strict=True):
             if isinstance(answer, PlayerLookupUnavailable):
                 logger.warning("Player lookup unavailable while adding %s: %s", player_id, describe_error(answer))
                 result.unchecked.append(player_id)
-                # One player's empty profile is no reason to leave the rest of the list.
-                down = down or not isinstance(answer, EmptyPlayerProfile)
                 continue
             if isinstance(answer, BaseException):
                 raise answer
@@ -180,6 +197,11 @@ async def add_players_by_id(
                 result.castle_too_low.append(player_id)
                 continue
             profiles.append(profile)
+
+    if fill_room and len(profiles) >= capacity:
+        over_limit = over_limit + not_tried
+    else:
+        result.unchecked += not_tried
 
     outcome = RegistrationOutcome()
     if profiles:

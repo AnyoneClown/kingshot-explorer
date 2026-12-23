@@ -1,7 +1,7 @@
-"""PNG cards for ``/scout``: a kingdom's top Mystic Trial players with their Arena lineups.
+"""PNG cards for ``/scout``: a kingdom's top Mystic Trial players with their five heroes.
 
 Each player is one block: a line with the rank, the alliance tag and name, the Town Center
-level, the Trial stages and the power, and under it the five heroes of the Arena defense.
+level, the Trial stages and the power, and under it the five heroes as they were last stored.
 A hero is its face, its stars with the level of its exclusive weapon in gold, and the
 enhancement level of its four pieces of gear, always in the same places. What the items
 are and their mastery levels are left to ``/player``: a phone shows this picture 340
@@ -11,8 +11,8 @@ there. A report is cut into pictures of at most ``PLAYERS_PER_CARD`` players.
 The message around the pictures names the kingdom and explains the numbers, so a picture
 has no header.
 
-Governor gear is not drawn: the Data API serves it only on a ``full`` profile read,
-which its author marks as getting the serving game account banned.
+Governor gear is not drawn: only some profiles have it, and hardly any item of it has a
+picture (``player_card_renderer``).
 
 CPU-bound and synchronous: callers on the event loop go through ``asyncio.to_thread``.
 """
@@ -68,8 +68,8 @@ BLOCK_BOTTOM = 6.0
 class ScoutPlayer:
     """One player of a scout report. What is not known (an empty string) is left out.
 
-    ``heroes`` is None when the lineup could not be loaded and empty when the player
-    has no Arena defense.
+    ``heroes`` is None when the profile could not be loaded and empty when the player's
+    heroes have not been collected yet.
     """
 
     name: str
@@ -168,7 +168,7 @@ def render_scout_card(
                 for slot, hero in enumerate(player.heroes[:MAX_HEROES]):
                     _draw_hero(card, PADDING + slot * (HERO_WIDTH + HERO_GAP), body_top, hero, assets)
             else:
-                message = "The Arena lineup could not be loaded" if player.heroes is None else "No Arena defense set"
+                message = "The heroes could not be loaded" if player.heroes is None else "Heroes not collected yet"
                 card.text(PADDING + 14, body_top + 10, message, get_font(NOTE_SIZE, 400), MUTED)
             top += _block_height(player)
         return card.png()

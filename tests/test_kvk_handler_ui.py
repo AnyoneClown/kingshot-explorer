@@ -319,24 +319,22 @@ def _dossier(**overrides):
     def ok(data):
         return {"ok": True, "data": data, "error": None}
 
-    castle = {
-        "owner_kid": 830, "foreign_owner": False, "king": {"name": "Nyan", "abbr": "TMN", "home_kid": 830,
-                                                            "is_foreign": False},
-        "recent_reigns": [{"name": "Zero", "abbr": "J4F", "home_kid": 556, "ts": 1762626159,
-                           "is_cross_mode": True, "is_invader": True}],
-        "top_kings": [{"name": "Nyan", "abbr": "TMN", "king_terms": 18, "high_king_terms": 3}],
-        "kvk": {"victories": 5, "last_opponent_kid": 565, "last_ts": 1779549621}, "kvk_included": True,
-    }
-    rows = [{"rank": index, "name": f"Player {index}", "abbr": "TOP", "score": 1_230_000_000 // index}
+    castle = {"taken": 8, "lost": 3, "last": {
+        "taken": True, "opponent": 669, "date": "2026-10-10", "king": "Nyan", "latest_kvk": False,
+    }}
+    rows = [{"rank": index, "name": f"Player {index}", "abbr": "TOP", "player_id": f"12500000{index}",
+             "score": 1_230_000_000 // index}
             for index in range(1, 6)]
     history = {"matchCount": 3, "wins": 2, "losses": 1, "prepWins": 1, "prepLosses": 2, "currentStreak": "W2",
                "recent": [{"season_id": 13, "opponent": 892, "castleResult": "win", "prepResult": "loss"}]}
     intel = {
+        "grade": "C",
         "castle": ok(castle),
         "alliances": ok([{"abbr": "TOP", "name": "Top Alliance", "power": 12_300_000_000}]),
         "top_power": ok(rows), "top_kills": ok(rows), "kvk_history": ok(history),
     }
-    intel_b = dict(intel, castle=ok(dict(castle, owner_kid=845, foreign_owner=True)))
+    lost = {"taken": False, "opponent": 845, "date": "2026-12-05", "king": "Zero", "latest_kvk": True}
+    intel_b = dict(intel, grade=None, castle=ok({"taken": 0, "lost": 1, "last": lost}))
     dossier = {
         "kingdom_a": intel, "kingdom_b": intel_b,
         "head_to_head": ok({"match_count": 1, "kingdom_a": {"wins": 0, "losses": 1, "prepWins": 1, "prepLosses": 0},
@@ -354,14 +352,20 @@ def test_prep_dossier_embed_is_readable_and_tolerates_missing_sections():
     assert embed.title == "KvK prep: kingdom 830 vs 831"
     assert embed.description == "They met once, in KvK #9: K831 won the castle battle, K830 won preparation."
     assert fields["Kingdom 830"].split("\n") == [
-        "King **Nyan** [TMN]",
-        "The king's alliance has won 5 KvKs",
+        "Grade C on Jeabslist, among kingdoms of a similar age",
+        "Castles in KvK: 8 taken, 3 lost",
+        "Took the castle of K669 on 10 Oct 2026, **Nyan** became king",
         "Castle 2-1, won the last 2",
         "Preparation 1-2",
         "Last match: #13 against K892, castle won, preparation lost",
     ]
-    # The holder of the castle is news only when it is another kingdom.
-    assert "K845 holds the castle" in fields["Kingdom 831"] and "holds the castle" not in fields["Kingdom 830"]
+    # Without a grade the block begins with the castles.
+    assert fields["Kingdom 831"].split("\n")[:2] == [
+        "Castles in KvK: 0 taken, 1 lost",
+        "Lost its castle to K845 in the last KvK, **Zero** became king",
+    ]
+    # Who holds a castle now is not known, so nothing says it.
+    assert not any(word in str(embed.to_dict()) for word in ("holds", "right now", "The king's"))
     assert fields["K830 top alliances"] == "1. [TOP] Top Alliance · 12.3B"
     assert fields["K830 top power"].startswith("1. [TOP] Player 1 · 1.23B")
     assert embed.footer.text is None
@@ -369,32 +373,67 @@ def test_prep_dossier_embed_is_readable_and_tolerates_missing_sections():
 
     broken = {"ok": False, "data": None, "error": "game gateway error"}
     partial = _dossier(head_to_head=broken)
-    partial["kingdom_a"] = dict(partial["kingdom_a"], castle=broken, alliances=broken, kvk_history=broken)
+    partial["kingdom_a"] = dict(partial["kingdom_a"], grade=None, castle=broken, alliances=broken, kvk_history=broken)
     partial["kingdom_b"] = dict(partial["kingdom_b"], top_kills={"ok": True, "data": [], "error": None})
     embed = handler._build_dossier_embed(830, 831, partial)
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["Kingdom 830"] == "Castle data did not load.\nMatch history did not load."
+    assert fields["Kingdom 830"] == "Castle history did not load.\nMatch history did not load."
     assert fields["K830 top alliances"] == "Did not load."
     assert fields["K831 top kills"] == "The ranking is empty."
     assert embed.description == "Their direct matches did not load."
 
-    abroad = _dossier()
-    abroad["kingdom_a"]["castle"]["data"].update(
-        king={"name": "Zero", "abbr": "J4F", "home_kid": 556, "is_foreign": True}, kvk={"victories": 0}
+    unknown = _dossier()
+    unknown["kingdom_a"].update(
+        grade=None, castle={"ok": True, "data": {"taken": None, "lost": None, "last": None}, "error": None},
+        kvk_history={"ok": True, "data": {"matchCount": 0}, "error": None},
     )
-    abroad["kingdom_a"]["kvk_history"] = {"ok": True, "data": {"matchCount": 0}, "error": None}
-    embed = handler._build_dossier_embed(830, 831, abroad, pictures=True)
+    embed = handler._build_dossier_embed(830, 831, unknown, pictures=True)
     assert [field.name for field in embed.fields] == ["Kingdom 830", "Kingdom 831"]
-    assert embed.fields[0].value == "King **Zero** [J4F] from K556\nNo recorded KvK matches yet"
+    assert embed.fields[0].value == "No recorded KvK matches yet"
 
     huge = _dossier()
     long_row = {"rank": 1, "name": "N" * 500, "abbr": "TOP", "score": 1}
     for intel in (huge["kingdom_a"], huge["kingdom_b"]):
         intel["top_power"] = {"ok": True, "data": [long_row] * 100, "error": None}
-        intel["castle"]["data"]["king"] = {"name": "@everyone" + "x" * 500, "abbr": "TMN"}
+        intel["castle"]["data"]["last"]["king"] = "@everyone" + "x" * 500
     embed = handler._build_dossier_embed(830, 831, huge)
     assert len(embed) <= 6000 and all(len(field.value) <= 1024 for field in embed.fields)
     assert "@everyone" not in str(embed.fields[0].value)
+
+
+def test_a_player_without_a_name_is_a_governor_id_and_never_the_internal_number():
+    rows = [
+        {"rank": 1, "name": None, "abbr": "KOR", "player_id": "125276803", "score": 5},
+        {"rank": 2, "name": None, "abbr": None, "player_id": None, "score": None},
+        {"rank": 3, "name": "\ua9c1", "abbr": None, "player_id": "7", "score": 1},
+    ]
+    section = {"ok": True, "data": rows, "error": None}
+    first, second, third = KVKHandler._ranked_rows(section, "score")
+    assert (first.name, second.name) == ("ID 125276803", "No name")
+    assert (third.stand_in, second.stand_in) == ("ID 7", "")
+    handler = KVKHandler(SimpleNamespace(), object())
+    assert handler._format_ranked_players(section).split("\n")[:2] == ["1. [KOR] ID 125276803 · 5", "2. No name · ?"]
+    alliances = {"ok": True, "data": [{"abbr": None, "name": None, "power": 5}], "error": None}
+    assert handler._format_ranked_alliances(alliances) == "1. No name · 5"
+
+    entries = [
+        {"rank": 1, "playerId": "124110655", "kingdom": 830, "score": 3},
+        # Kept before the move to Jeabslist: only the internal number.
+        {"rank": 2, "uid": 30527435, "kingdom": 830, "score": 2},
+        {"rank": 3, "uid": 30527436, "kingdom": 830, "score": 1, "name": "gixx", "tag": "KOR"},
+    ]
+    record = KvkRecord(kingdom=830, season=21, opponent=748, boards={"5": {"final": True, "entries": entries}})
+    assert handler._top_of_last_day(830, record) == "Top of day 5: ID 124110655 3, No name 2, [KOR] gixx 1"
+
+
+def test_without_a_data_source_the_dossier_names_it():
+    async def check():
+        interaction = _interaction()
+        await KVKHandler(SimpleNamespace(), object())._handle_kvk_prep(interaction, 830, 831)
+        embed = interaction.response.send_message.call_args.kwargs["embed"]
+        assert "Jeabslist" in embed.description and "KingShot Data API" not in embed.description
+
+    asyncio.run(check())
 
 
 def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
@@ -420,7 +459,7 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
         posted = click.followup.send.call_args
         first, second = posted.kwargs["embeds"]
         assert first.title == "KvK prep: kingdom 830 vs 831"
-        # Rankings are two picture cards; the king and the record stay as text.
+        # Rankings are two picture cards; the castles and the record stay as text.
         assert first.image.url == "attachment://kvk-prep-alliances.png"
         assert second.image.url == "attachment://kvk-prep-players.png"
         assert [file.filename for file in posted.kwargs["files"]] == ["kvk-prep-alliances.png", "kvk-prep-players.png"]
@@ -463,7 +502,7 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
     asyncio.run(check())
 
 
-def test_history_shows_the_running_kvk_and_prep_points_from_the_data_api():
+def test_history_shows_the_running_kvk_and_its_prep_points():
     from datetime import datetime, timedelta
 
     from services.kvk_tracker import KvkRecord
@@ -512,6 +551,70 @@ def test_history_shows_the_running_kvk_and_prep_points_from_the_data_api():
         assert history[0]["prepPoints"] == 3_000_000_000
 
     asyncio.run(check())
+
+
+def _forecast():
+    from datetime import datetime, timedelta
+
+    from services.kvk_forecast_service import KvkForecast
+
+    draw = datetime.now(UTC).replace(microsecond=0) + timedelta(days=3)
+    return KvkForecast(kingdom=830, draw_at=draw, battle_at=draw + timedelta(days=6, hours=10), lowest=588, highest=927,
+                       closest=(621, 699, 835, 673, 751))
+
+
+def _record_since(days):
+    """A KvK whose event ended (or, with a negative number, ends) so many days ago; its battle is 2.5 days before."""
+    from datetime import datetime, timedelta
+
+    end = datetime.now(UTC) - timedelta(days=days)
+    stages = [end - timedelta(days=before) for before in (11, 10, 9, 8, 2.5, 2, 0)]
+    return KvkRecord(kingdom=830, season=24, opponent=914, winner=830, stage_times=[int(at.timestamp()) for at in stages])
+
+
+def test_between_two_kvks_the_next_one_is_a_field_of_its_own():
+    async def check():
+        history = _history(3)
+        stats = {"history": history, "matchCount": 3, "wins": 3, "losses": 0}
+        service = SimpleNamespace(get_kingdom_stats=AsyncMock(return_value={"success": True, "data": stats}))
+        forecast = _forecast()
+        forecasts = SimpleNamespace(next_kvk=AsyncMock(return_value=forecast))
+        details = SimpleNamespace(seasons=AsyncMock(return_value=[_record_since(13)]))
+        interaction = _interaction()
+        handler = KVKHandler(service, object(), details_service=details, forecast_service=forecasts)
+        await handler._handle_kvk(interaction, 830)
+
+        forecasts.next_kvk.assert_awaited_once_with(830)
+        last, following = interaction.followup.send.call_args.kwargs["embed"].fields
+        assert last.name.startswith("Last KvK against K914") and following.name == "Next KvK"
+        draw, battle = int(forecast.draw_at.timestamp()), int(forecast.battle_at.timestamp())
+        assert following.value.split("\n") == [
+            f"Draw expected <t:{draw}:f>, <t:{draw}:R>",
+            f"Preparation from <t:{battle - 468000}:f>",
+            f"Castle battle <t:{battle}:f>",
+            "The draw decides the opponent. It should be one of kingdoms 588 to 927.",
+            "Closest in strength: K621, K699, K835, K673, K751",
+        ]
+        # No odds: the best of them is about 2%, and nobody is called the opponent.
+        assert "%" not in following.value and "your opponent" not in following.value
+
+        # Nothing to say: no field, and the sentence about the last match stays.
+        forecasts.next_kvk = AsyncMock(return_value=None)
+        interaction = _interaction()
+        await KVKHandler(service, object(), forecast_service=forecasts)._handle_kvk(interaction, 830)
+        embed = interaction.followup.send.call_args.kwargs["embed"]
+        assert not embed.fields and embed.description.startswith("Last match: ")
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("ended", [-10, -4, -2.2])
+def test_a_kept_forecast_gives_way_to_a_drawn_kvk(ended):
+    # In matchmaking, in preparation and in battle the opponent is known.
+    embed = KVKHandler(object(), object())._build_history_embed(
+        830, {"history": _history(1), "matchCount": 1}, pictures=True, details=_record_since(ended), forecast=_forecast()
+    )
+    assert len(embed.fields) == 1 and "against K914" in embed.fields[0].name
 
 
 def test_a_preparation_day_without_a_leader_is_neither_won_nor_lost():

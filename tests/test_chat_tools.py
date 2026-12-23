@@ -3,6 +3,8 @@ import json
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
+import pytest
+
 from services.chat_tools import (
     ChatTool,
     ChatToolRegistry,
@@ -148,29 +150,23 @@ class FakeDataService:
         self.result = result
         self.calls = []
 
-    async def get_player_by_fid(self, fid):
-        self.calls.append(fid)
+    async def get_player(self, player_id):
+        self.calls.append(player_id)
         return self.result
 
 
+def governor(**changes):
+    values = {
+        "id": "279237115", "name": "Cassidy", "avatar_url": "https://jeabslist.com/assets/preset_avatars/1002.png",
+        "kingdom": 3, "town_hall_level": 55, "power": 52922243, "level": 1, "vip": 5, "kills": 41299084,
+        "mystic_trial_score": 1810, "transfer_score": 1094359,
+        "alliance": {"id": 1200001, "abbr": "AQM", "name": "Aquarium"}, "active": True,
+    }  # fmt: skip
+    return {"success": True, "status_code": 200, "data": {**values, **changes}}
+
+
 def test_governor_lookup_validates_and_maps_profile():
-    service = FakeDataService(
-        {
-            "success": True,
-            "data": {
-                "uid": 1,
-                "fid": 279237115,
-                "kid": 3,
-                "name": "Cassidy",
-                "power": 52922243,
-                "lv": 30,
-                "vip": 5,
-                "stove_lv": 27,
-                "alliance": {"aid": 1, "abbr": "AQM", "name": "Aquarium"},
-                "raw": {"detail": "large"},
-            },
-        }
-    )
+    service = FakeDataService(governor())
     registry = registry_with(make_governor_lookup_tool(service))
 
     assert run(registry, "lookup_governor", '{"governor_id": "12; drop"}')["ok"] is False
@@ -178,17 +174,44 @@ def test_governor_lookup_validates_and_maps_profile():
 
     data = run(registry, "lookup_governor", '{"governor_id": "279237115"}')["data"]
     assert service.calls == ["279237115"]
-    assert data["name"] == "Cassidy" and data["power"] == 52922243
-    assert data["alliance"] == {"tag": "AQM", "name": "Aquarium"}
-    assert "raw" not in data
+    # The Town Center as people call it, and no ``level``: the API sends 1 for everyone.
+    assert data == {
+        "governor_id": "279237115",
+        "name": "Cassidy",
+        "kingdom_id": 3,
+        "power": 52922243,
+        "town_center": "TG5",
+        "vip": 5,
+        "kills": 41299084,
+        "mystic_trial_score": 1810,
+        "alliance": {"tag": "AQM", "name": "Aquarium"},
+    }
 
 
-def test_governor_lookup_reports_missing_player():
-    registry = registry_with(make_governor_lookup_tool(FakeDataService({"success": False, "status_code": 404})))
+def test_governor_lookup_leaves_out_numbers_that_were_not_collected_yet():
+    service = FakeDataService(governor(town_hall_level=0, vip=0, kills=0, mystic_trial_score=0, alliance=None))
 
-    result = run(registry, "lookup_governor", '{"governor_id": "123456"}')
+    data = run(registry_with(make_governor_lookup_tool(service)), "lookup_governor", '{"governor_id": "279237115"}')["data"]
 
-    assert result == {"ok": False, "error": "No player was found with that Governor ID."}
+    assert data == {
+        "governor_id": "279237115", "name": "Cassidy", "kingdom_id": 3, "power": 52922243, "alliance": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "status, code, error",
+    [
+        (404, "NOT_FOUND", "No player was found with that Governor ID."),
+        (401, "AUTH_ERROR", "The player lookup service is unavailable right now."),
+        (429, "DAILY_LIMIT", "The player lookup service is unavailable right now."),
+    ],
+)
+def test_governor_lookup_tells_a_missing_player_from_a_failed_lookup(status, code, error):
+    service = FakeDataService({"success": False, "status_code": status, "error_code": code})
+
+    result = run(registry_with(make_governor_lookup_tool(service)), "lookup_governor", '{"governor_id": "123456"}')
+
+    assert result == {"ok": False, "error": error}
 
 
 def test_knowledge_search_applies_distance_cutoff():

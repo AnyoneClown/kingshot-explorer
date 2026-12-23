@@ -1,4 +1,4 @@
-"""The picture on ``/player``: a player's Arena lineup and, when the profile has it, the
+"""The picture on ``/player``: a player's five heroes and, when it can be drawn, the
 governor gear.
 
 Each hero is a column: portrait, stars, the exclusive weapon with its level in gold, and
@@ -7,16 +7,16 @@ under that, when there is one. Governor gear is a row of six items, each with it
 charms and their levels. The message around the picture has the player's name, so the
 picture has no header.
 
-Id -> file mapping (verified against the files in ``images/`` and the examples in
-``docs/SCHEMAS.md``):
+Id -> file mapping (verified against the files in ``images/`` and live profiles):
 
 - heroes:            ``images/heroes/{hero id}.png`` (e.g. 50009)
 - exclusive weapons
   and hero gear:     ``images/exclusive_weapons/{id}.png`` (e.g. 1050024, 1011501)
-- governor gear:     ``images/gear/{equipid}.png``; ids are ``slot * 1000 + tier``
-                     (1001-1008 hats ... 6001-6008 staves, so ``equipid`` 1005 is a
-                     slot-1 hat). ``images/gear/0{slot}.png`` are the empty-slot
-                     silhouettes.
+- governor gear:     ``images/gear/{equipid}.png``; ids are ``slot * 1000 + level``.
+                     There are pictures of 1001-1008 (hats) to 6001-6008 (staves) only,
+                     while live profiles have levels of 16 to 39, and nothing says which
+                     picture a level has: gear without its own picture is not drawn.
+                     ``images/gear/0{slot}.png`` are the empty-slot silhouettes.
 - charms:            ``images/charms/{charm id}.png``; ids are
                      ``troop type * 100 + level`` (1xx infantry/shield,
                      2xx cavalry/horse, 3xx archer/bow; levels 1-22), so charm 201
@@ -59,7 +59,7 @@ from services.hero_lineup import (
     gear_level,
     item_art,
     item_tile,
-    lineup_from_arena,
+    lineup_from_heroes,
 )
 from services.text_utils import positive_int
 
@@ -89,7 +89,7 @@ class PlayerCard:
 
 @dataclass(frozen=True)
 class GovernorItem:
-    """One slot of governor gear: the artwork id, None when nothing known is worn, and its charms."""
+    """One slot of governor gear: the artwork id, None when nothing is worn, and its charms."""
 
     item_id: int | None
     charms: tuple[int | None, ...]
@@ -104,11 +104,28 @@ def charm_level(charm_id: Any) -> int | None:
     return level or None
 
 
-def governor_items(gear: Iterable[Any], assets: AssetDirs) -> list[GovernorItem]:
-    """The six equipment slots, or an empty list when no worn item has known artwork.
+def worn_gear(extras: Any) -> list[dict[str, Any]]:
+    """The governor gear in the ``extras`` of a profile's ``hero_gear``, as ``governor_items``
+    takes it: ``{slot, equipid, charms}``. Empty when the profile has none or it is hidden."""
+    listed = extras.get("lord_equipment") if isinstance(extras, dict) else None
+    if not isinstance(listed, list) or extras.get("lords_equip_show") is False:
+        return []
+    gear = []
+    for item in listed:
+        worn = item.get("lords_equipment") if isinstance(item, dict) else None
+        if not isinstance(worn, dict):
+            continue
+        gems = [gem for gem in worn.get("gems") or [] if isinstance(gem, dict)]
+        gems.sort(key=lambda gem: positive_int(gem.get("k")) or 0)
+        gear.append(
+            {"slot": item.get("e_pid"), "equipid": worn.get("equipid"), "charms": [gem.get("v") for gem in gems]}
+        )
+    return gear
 
-    Hidden gear is an empty list in the profile. A single unknown item is drawn as an
-    empty slot; its charms still show.
+
+def governor_items(gear: Iterable[Any], assets: AssetDirs) -> list[GovernorItem]:
+    """The six equipment slots, or an empty list when nothing is worn or a worn item has no
+    picture: an empty slot in its place would say that the player wears nothing there.
     """
     by_slot: dict[int, dict[str, Any]] = {}
     for item in gear:
@@ -120,7 +137,7 @@ def governor_items(gear: Iterable[Any], assets: AssetDirs) -> list[GovernorItem]
         worn = by_slot.get(slot, {})
         item_id = positive_int(worn.get("equipid"))
         if item_id and item_art(str(assets.governor_gear / f"{item_id}.png"), px(GEAR_SIZE)) is None:
-            item_id = None
+            return []
         charms = worn.get("charms") if isinstance(worn.get("charms"), list) else []
         ids = [positive_int(charm) for charm in charms[:CHARM_SLOTS]]
         items.append(GovernorItem(item_id, tuple(ids + [None] * (CHARM_SLOTS - len(ids)))))
@@ -198,14 +215,14 @@ def render_player_card(
     gear: Sequence[Any] | None,
     assets: AssetDirs | None = None,
 ) -> PlayerCard:
-    """Arena heroes and governor gear as one PNG.
+    """Heroes and governor gear as one PNG.
 
-    ``heroes`` is the Arena ``heroes[]`` list and ``gear`` the profile ``gear[]``
-    list, both as returned by the KingShot Data API. Returns ``PlayerCard(None)``
-    when there is nothing to draw.
+    ``heroes`` is the ``heroes`` list of a profile's ``hero_gear`` and ``gear`` what
+    ``worn_gear`` made of its ``extras``. Returns ``PlayerCard(None)`` when there is
+    nothing to draw.
     """
     assets = assets or AssetDirs()
-    lineup = lineup_from_arena(list(heroes or [])) or ()
+    lineup = lineup_from_heroes(list(heroes or [])) or ()
     items = governor_items(gear or [], assets)
     if not lineup and not items:
         return PlayerCard(None)

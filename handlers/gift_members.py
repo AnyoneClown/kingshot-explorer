@@ -25,6 +25,7 @@ from services.gift_redemption_service import (
     CodeJobGuard,
     RedemptionJob,
     is_global_code_rejection,
+    is_lookup_unavailable,
     is_retryable_result,
 )
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
@@ -833,8 +834,10 @@ class GiftMembersMixin:
                     result.get("status_category") in (STATUS_SUCCESS, STATUS_ALREADY_REDEEMED)
                     or str(result.get("error_code") or "").upper() in CODE_VALID_ERROR_CODES
                 )
-                # A rejected code or an outage says the same for every account.
-                if confirmed or is_global_code_rejection(result) or is_retryable_result(result):
+                # A rejected code or an outage of the gift-code server says the same for every
+                # account; an account that could not be looked up says nothing about the next.
+                outage = is_retryable_result(result) and not is_lookup_unavailable(result)
+                if confirmed or is_global_code_rejection(result) or outage:
                     break
         finally:
             self._jobs.release(job)

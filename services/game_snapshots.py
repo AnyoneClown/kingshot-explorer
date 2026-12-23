@@ -8,11 +8,17 @@ then saves it here. The page shows the copy it has and asks again a few seconds 
 
 Copies are small JSON documents, one per ``key``:
 
-- ``calendar:<kingdom>``: the events of this and next week (``calendar_payload``);
+- ``calendar:<kingdom>``: the events of this and next week, and the kingdom's group in the
+  next transfer (``calendar_payload``, ``services/transfer_service.py``);
 - ``kvk:<kingdom>``: a kingdom's KvK record and history, with the preparation points and
-  the newest KvK's details the worker keeps (``kvk_payload``, ``services/kvk_tracker.py``);
+  the newest KvK's details the worker keeps (``kvk_payload``, ``services/kvk_tracker.py``),
+  and the next KvK until its opponent is drawn (``services/kvk_forecast_service.py``);
 - ``kvk-compare:<kingdom>:<opponent>``: two kingdoms side by side (``compare_payload``);
-- ``leaderboard:<board>:<kingdom or all>``: the top 100 of a ranking (``board_payload``).
+- ``leaderboard:<board>:<kingdom>``: the top 100 of a ranking (``board_payload``);
+- ``event-boards:<kingdom>``: the top 100 of each special event that runs or ended lately
+  (``event_boards_payload``, ``services/event_boards_service.py``);
+- ``player-history:<Governor ID>``: a player's power and kills over 90 days and their KvK
+  preparations (``player_history_payload``, ``services/player_history_service.py``).
 
 A failed fetch is saved too (``error``), so a page does not queue a job a second for a
 source that is down: the next try is after ``RETRY_AFTER``. Copies nobody asked for in
@@ -30,14 +36,25 @@ from collections.abc import Callable
 from sqlalchemy import delete, select
 
 from db.models import GameDataSnapshot
+from services.event_boards_service import EventBoard, EventBoards
+from services.kvk_forecast_service import KvkForecast
+from services.leaderboard_service import BOARDS_BY_TYPE, BoardEntry
+from services.player_history_service import Change, PlayerHistory
 from services.transactions import run_db_operation
 
 CALENDAR, KVK, KVK_COMPARE, LEADERBOARD = "calendar", "kvk", "kvk-compare", "leaderboard"
+PLAYER_HISTORY = "player-history"
+EVENT_BOARDS = "event-boards"
 TTL = {
     CALENDAR: timedelta(minutes=10),
     KVK: timedelta(minutes=30),
     KVK_COMPARE: timedelta(minutes=30),
-    LEADERBOARD: timedelta(minutes=5),
+    # The source reads a ranking in the game once a day at most.
+    LEADERBOARD: timedelta(hours=1),
+    # Two requests for one player, and little that changes within a day.
+    PLAYER_HISTORY: timedelta(hours=24),
+    # The source reads the rankings of events about once a day too, and one copy holds them all.
+    EVENT_BOARDS: timedelta(hours=3),
 }
 # After a failed fetch the source is asked again no sooner than this.
 RETRY_AFTER = timedelta(seconds=60)
@@ -55,6 +72,11 @@ def valid_kingdom(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_KINGDOM
 
 
+def valid_player(value: Any) -> bool:
+    """Whether ``value`` can be a Governor ID, as the list stores it."""
+    return isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 20
+
+
 def calendar_key(kingdom: int) -> str:
     return f"{CALENDAR}:{kingdom}"
 
@@ -67,20 +89,32 @@ def compare_key(kingdom: int, opponent: int) -> str:
     return f"{KVK_COMPARE}:{kingdom}:{opponent}"
 
 
-def board_key(board: int, kingdom: int | None) -> str:
-    return f"{LEADERBOARD}:{board}:{kingdom if kingdom is not None else 'all'}"
+def board_key(board: int, kingdom: int) -> str:
+    return f"{LEADERBOARD}:{board}:{kingdom}"
+
+
+def player_history_key(player_id: str) -> str:
+    return f"{PLAYER_HISTORY}:{player_id}"
+
+
+def event_boards_key(kingdom: int) -> str:
+    return f"{EVENT_BOARDS}:{kingdom}"
 
 
 def request_for(key: str) -> dict[str, Any] | None:
     """The job payload that refreshes ``key`` (the inverse of the ``*_key`` functions)."""
     parts = key.split(":")
     try:
-        if parts[0] in (CALENDAR, KVK) and len(parts) == 2:
+        if parts[0] in (CALENDAR, KVK, EVENT_BOARDS) and len(parts) == 2:
             return {"what": parts[0], "kingdom": int(parts[1])}
         if parts[0] == KVK_COMPARE and len(parts) == 3:
             return {"what": KVK_COMPARE, "kingdom": int(parts[1]), "opponent": int(parts[2])}
         if parts[0] == LEADERBOARD and len(parts) == 3:
-            return {"what": LEADERBOARD, "board": int(parts[1]), "kingdom": None if parts[2] == "all" else int(parts[2])}
+            request = {"what": LEADERBOARD, "board": int(parts[1]), "kingdom": int(parts[2])}
+            # Copies of rankings that are gone (all kingdoms, Alliance Kills) may still be saved.
+            return request if key_for(request) else None
+        if parts[0] == PLAYER_HISTORY and len(parts) == 2:
+            return {"what": PLAYER_HISTORY, "player": parts[1]}
     except ValueError:
         return None
     return None
@@ -93,14 +127,18 @@ def key_for(request: Any) -> str | None:
     what, kingdom = request.get("what"), request.get("kingdom")
     if what in (CALENDAR, KVK) and valid_kingdom(kingdom):
         return calendar_key(kingdom) if what == CALENDAR else kvk_key(kingdom)
+    if what == EVENT_BOARDS and valid_kingdom(kingdom):
+        return event_boards_key(kingdom)
     if what == KVK_COMPARE and valid_kingdom(kingdom) and valid_kingdom(request.get("opponent")):
         if request["opponent"] == kingdom:
             return None
         return compare_key(kingdom, request["opponent"])
     board = request.get("board")
-    if what == LEADERBOARD and isinstance(board, int) and not isinstance(board, bool):
-        if kingdom is None or valid_kingdom(kingdom):
+    if what == LEADERBOARD and valid_kingdom(kingdom) and isinstance(board, int) and not isinstance(board, bool):
+        if board in BOARDS_BY_TYPE:
             return board_key(board, kingdom)
+    if what == PLAYER_HISTORY and valid_player(request.get("player")):
+        return player_history_key(request["player"])
     return None
 
 
@@ -199,9 +237,26 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat() if value is not None else None
 
 
-def calendar_payload(calendar: Any) -> dict[str, Any]:
+def transfer_group_payload(transfer: Any) -> dict[str, Any] | None:
+    """A ``NextTransfer`` as the page reads it, or None when there is nothing to show."""
+    if transfer is None:
+        return None
+    return {
+        "firstKingdom": transfer.first_kingdom,
+        "lastKingdom": transfer.last_kingdom,
+        "kingdomsExpected": transfer.kingdoms_expected,
+        "powerLimit": transfer.power_limit,
+        "powerLimitExpected": transfer.power_limit_expected,
+        "place": transfer.place,
+        "places": transfer.places,
+        "leadingChance": transfer.leading_chance,
+    }
+
+
+def calendar_payload(calendar: Any, transfer: Any = None) -> dict[str, Any]:
     """A ``KingdomCalendar`` as the Calendar page reads it. Times are UTC: a game day
-    runs from 00:00 UTC, and the page shows them in the server's timezone."""
+    runs from 00:00 UTC, and the page shows them in the server's timezone. ``transfer``: the
+    kingdom's group in the transfer the calendar counts down to (``NextTransfer``)."""
 
     def status(value: Any) -> dict[str, Any] | None:
         if value is None:
@@ -220,6 +275,7 @@ def calendar_payload(calendar: Any) -> dict[str, Any]:
         "includesNextWeek": calendar.includes_next_week,
         "kvk": status(calendar.kvk),
         "transfer": status(calendar.transfer),
+        "transferGroup": transfer_group_payload(transfer),
         "events": [
             {
                 "key": event.key,
@@ -250,7 +306,7 @@ _MATCH_FIELDS = (
     ("prepResult", "prep"),
     ("castleResult", "castle"),
     ("castle_captured", "castleCaptured"),
-    # Both sides' preparation points, where the KingShot Data API knew them (kvk_tracker).
+    # Both sides' preparation points, where Jeabslist knew them (kvk_tracker).
     ("prepPoints", "prepPoints"),
     ("opponentPrepPoints", "opponentPrepPoints"),
 )
@@ -272,11 +328,29 @@ def kvk_summary(summary: dict[str, Any], history_limit: int = HISTORY_LIMIT) -> 
     return result
 
 
-def kvk_payload(summary: dict[str, Any], details: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The record and history; ``details``: the newest KvK from the KingShot Data API
-    (``kvk_tracker.details_payload``), which the page shows when it is recent."""
+def forecast_payload(forecast: KvkForecast | None) -> dict[str, Any] | None:
+    """The next KvK as the page reads it, or None when there is nothing to show."""
+    if forecast is None:
+        return None
+    return {
+        "drawAt": _iso(forecast.draw_at),
+        "prepStart": _iso(forecast.prep_start),
+        "battleAt": _iso(forecast.battle_at),
+        "lowest": forecast.lowest,
+        "highest": forecast.highest,
+        "closest": list(forecast.closest),
+    }
+
+
+def kvk_payload(
+    summary: dict[str, Any], details: dict[str, Any] | None = None, forecast: KvkForecast | None = None
+) -> dict[str, Any]:
+    """The record and history; ``details``: the newest KvK from Jeabslist
+    (``kvk_tracker.details_payload``), which the page shows when it is recent; ``forecast``:
+    the next one, which it shows until the draw."""
     payload = kvk_summary(summary)
     payload["details"] = details
+    payload["forecast"] = forecast_payload(forecast)
     return payload
 
 
@@ -298,8 +372,38 @@ def compare_payload(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _board_entry(entry: BoardEntry) -> dict[str, Any]:
+    return {"rank": entry.rank, "name": entry.name, "tag": entry.tag, "text": entry.text, "value": entry.value}
+
+
+def event_boards_payload(found: EventBoards) -> dict[str, Any]:
+    """The rankings of a kingdom's events as the Rankings page reads them; none is no failure.
+
+    Whether an event still runs is for the page to say by its ``end``: the copy lives for hours.
+    """
+
+    def event(board: EventBoard) -> dict[str, Any]:
+        return {
+            "key": board.key,
+            "name": board.name,
+            "start": _iso(board.start),
+            "end": _iso(board.end),
+            "capturedAt": _iso(board.captured_at),
+            "final": board.is_final,
+            "top200": board.top_200,
+            "ownPlayersOnly": board.own_players_only,
+            "entries": [
+                {**_board_entry(entry), "playerId": entry.player_id} for entry in board.snapshot(found.kingdom).entries
+            ],
+        }
+
+    return {"kingdom": found.kingdom, "events": [event(board) for board in found.boards]}
+
+
 def board_payload(snapshot: Any) -> dict[str, Any]:
-    """A ``BoardSnapshot`` (the top 100) as the Leaderboard page reads it."""
+    """A ``BoardSnapshot`` (the top 100) as the Leaderboard page reads it. ``fetchedAt`` is when
+    the source read it in the game, None when it does not say; a player's row has ``playerId``,
+    their Governor ID or "", by which the page finds the visitor's own accounts."""
     board = snapshot.board
     return {
         "board": board.type,
@@ -307,9 +411,39 @@ def board_payload(snapshot: Any) -> dict[str, Any]:
         "unit": board.unit,
         "alliance": board.alliance,
         "kingdom": snapshot.kingdom,
+        "fetchedAt": _iso(snapshot.fetched_at),
         "entries": [
-            {"rank": entry.rank, "name": entry.name, "tag": entry.tag, "text": entry.text, "value": entry.value}
+            {**_board_entry(entry), **({} if board.alliance else {"playerId": entry.player_id})}
             for entry in snapshot.entries
+        ],
+    }
+
+
+def player_history_payload(history: PlayerHistory) -> dict[str, Any]:
+    """A ``PlayerHistory`` as the player drawer reads it."""
+
+    def change(value: Change | None) -> dict[str, int] | None:
+        return {"by": value.by, "days": value.days} if value is not None else None
+
+    return {
+        "since": _iso(history.since),
+        "until": _iso(history.until),
+        "readings": [
+            {"at": _iso(reading.at), "power": reading.power, "kills": reading.kills} for reading in history.readings
+        ],
+        "powerChange": change(history.power_change),
+        "killsChange": change(history.kills_change),
+        "preparations": [
+            {
+                "season": preparation.season,
+                "battleDay": preparation.battle_day.isoformat() if preparation.battle_day else None,
+                "kingdom": preparation.kingdom,
+                "opponent": preparation.opponent,
+                "points": preparation.points,
+                "atLeast": preparation.at_least,
+                "rank": preparation.rank,
+            }
+            for preparation in history.preparations
         ],
     }
 

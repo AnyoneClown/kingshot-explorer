@@ -750,7 +750,7 @@ function AllianceSelect({ api, kingdom, saved, value, onChange, error }: Allianc
         hint={
           kingdom === null
             ? t("Enter the server's kingdom above first.", "Спершу введіть вище королівство сервера.")
-            : t("One of the kingdom's 15 strongest alliances.", "Один із 15 найсильніших альянсів королівства.")
+            : t("One of the kingdom's strongest alliances.", "Один із найсильніших альянсів королівства.")
         }
       >
         <option value="">{t("No alliance: notices are off", "Без альянсу: оголошення вимкнено")}</option>

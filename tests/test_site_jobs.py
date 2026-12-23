@@ -360,7 +360,7 @@ class PlayerInfo:
         self.missing = set(missing)
         self.calls = []
 
-    async def get_player_info(self, player_id):
+    async def get_player_info(self, player_id, *, bulk=False):
         self.calls.append(player_id)
         if player_id in self.missing:
             return None
@@ -527,7 +527,7 @@ async def test_a_player_listed_elsewhere_under_an_older_id_is_not_taken_over_by_
                                      added_by_user_id=STRANGER, added_in_guild_id=OTHER_GUILD))
 
     class SamePlayer(PlayerInfo):
-        async def get_player_info(self, player_id):
+        async def get_player_info(self, player_id, *, bulk=False):
             return {**await super().get_player_info(player_id), "playerUid": "U1"}
 
     jobs, gift = kinds(db, info=SamePlayer())

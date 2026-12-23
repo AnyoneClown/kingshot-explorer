@@ -176,6 +176,17 @@ async def test_the_api_check_gives_the_apis_own_reason_and_the_code_check_only_o
     assert "version_freeze_active: 1.15.23" in problem.text
     assert await checks(fake_redis()).data_api() == []
 
+    # A used-up day and a refused token are not an outage: each says what to do about it.
+    for code, words in {
+        "DAILY_LIMIT": "until the limit of the Jeabslist plan starts again",
+        "AUTH_ERROR": "`JEABSLIST_API_TOKEN`",
+        "PREMIUM_REQUIRED": "Check the subscription",
+    }.items():
+        (problem,) = await checks(fake_redis(), health={"success": False, "error_code": code}).data_api()
+        assert words in problem.text and "Only its owner" not in problem.text
+    # Neither a problem nor the end of one: an outage already told about is not called solved.
+    assert await checks(fake_redis(), health={"success": False, "error_code": "RATE_LIMITED"}).data_api() is None
+
     now = datetime.now(UTC)
     codes = [
         SimpleNamespace(code="FRESH", discovered_at=now - timedelta(minutes=20)),

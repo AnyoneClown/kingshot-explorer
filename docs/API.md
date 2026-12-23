@@ -1,5 +1,8 @@
 # KingShot Data Service — API Spec
 
+> **The old game-data API** (`https://ks.jeab.dev`), replaced on 2026-12-23 by the Jeabslist API:
+> see [game-data-api.md](game-data-api.md). Kept for reference; only alliance notices still use it.
+
 Read-only HTTP API over the KingShot game gateway. A sibling service calls these
 endpoints to pull live player / alliance / arena / world-map data; the sibling owns
 digestion and storage. This document is the contract. The server also publishes a

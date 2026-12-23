@@ -6,7 +6,7 @@ from PIL import Image
 
 from services import card_drawing, hero_lineup
 from services import scout_card_renderer as renderer
-from services.hero_lineup import AssetDirs, Hero, HeroGear, lineup_from_arena
+from services.hero_lineup import AssetDirs, Hero, HeroGear, lineup_from_heroes
 from services.scout_card_renderer import ScoutPlayer
 
 
@@ -76,8 +76,8 @@ def player(index, heroes):
                        score="3,024", heroes=heroes)
 
 
-def test_arena_heroes_become_a_lineup_in_formation_order():
-    lineup = lineup_from_arena([
+def test_stored_heroes_become_a_lineup_in_formation_order():
+    lineup = lineup_from_heroes([
         {"slot": 2, "id": 50019, "lv": 80, "star": 36, "exclusive_equip": None, "exclusive_equip_lv": None,
          "equipment": []},
         "junk",
@@ -104,16 +104,16 @@ def test_arena_heroes_become_a_lineup_in_formation_order():
     # Stars stop at five full ones; no exclusive weapon is None, not 0.
     assert (second.hero_id, second.stars, second.weapon_id, second.weapon_level, second.gear) == (50019, 30, None, 0, ())
 
-    assert lineup_from_arena([]) == ()
-    assert lineup_from_arena(None) is None and lineup_from_arena({"heroes": []}) is None
-    many = lineup_from_arena([{"slot": slot, "id": 50000 + slot} for slot in range(1, 9)])
+    assert lineup_from_heroes([]) == ()
+    assert lineup_from_heroes(None) is None and lineup_from_heroes({"heroes": []}) is None
+    many = lineup_from_heroes([{"slot": slot, "id": 50000 + slot} for slot in range(1, 9)])
     assert [item.hero_id for item in many] == [50001, 50002, 50003, 50004, 50005]
 
 
 def test_gear_keeps_its_slot_when_another_piece_is_missing():
     def worn(*slots):
         equipment = [{"sid": sid, "eid": 1001501 + index, "slv": index} for index, sid in enumerate(slots, 1)]
-        (wearer,) = lineup_from_arena([{"id": 50024, "equipment": equipment}])
+        (wearer,) = lineup_from_heroes([{"id": 50024, "equipment": equipment}])
         return [piece.level if piece else None for piece in wearer.gear]
 
     assert worn(2, 4) == [None, 1, None, 2]
@@ -181,8 +181,9 @@ def test_what_is_not_known_about_a_player_is_left_out(drawn):
     card = opened(renderer.render_scout_card(players))
     assert card.height == card_height(1, 2)
     assert [value for value, *_ in drawn[:6]] == [
-        "1", "Nobody", "The Arena lineup could not be loaded", "2", "12 stages", "[ARB] ID 7",
+        "1", "Nobody", "The heroes could not be loaded", "2", "12 stages", "[ARB] ID 7",
     ]
+    assert drawn[6][0] == "Heroes not collected yet"
 
 
 def test_unknown_heroes_are_drawn_as_placeholders(tmp_path):

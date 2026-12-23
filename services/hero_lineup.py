@@ -1,11 +1,11 @@
-"""An Arena lineup: read from the Data API, and drawn the same way on both cards that show it.
+"""A player's five heroes: read from a profile, and drawn the same way on both cards that show them.
 
 ``/player`` (``player_card_renderer``) and ``/scout`` (``scout_card_renderer``) print the
 same five heroes, one large and one small, so what a hero is and how its portrait, stars
 and levels look is decided here.
 
 - A number is printed only when it says something: the hero's level is left out at the
-  maximum, where nearly every hero of an Arena defense is.
+  maximum, where nearly every hero of a strong player is, and when it is not known.
 - Hero gear past +100 starts again from +1 in red, as the game shows it.
 - Artwork is read from ``images/`` once per process. A hero or an item the bot has no
   picture for gets a tile with a question mark, so the lineup stays complete.
@@ -135,12 +135,18 @@ def _worn(equipment: Any) -> tuple[HeroGear | None, ...]:
     return tuple(slots) if pieces else ()
 
 
-def lineup_from_arena(heroes: Any) -> tuple[Hero, ...] | None:
-    """The Arena ``heroes[]`` list of the Data API as a lineup; None when it is not a list.
+def _hero_level(hero: dict[str, Any]) -> int:
+    """A hero that sits in the training camp has ``lv`` 1 and its real level in ``training_lev``.
 
-    A hero that sits in the training camp reports ``lv`` 1 and its real level in
-    ``training_lev``, so the higher of the two is the hero's level.
+    Snapshots of before the API read ``training_lev`` have the 1 alone: such a level is not
+    known, which is 0 here.
     """
+    level = max(_level(hero.get("lv")), _level(hero.get("training_lev")))
+    return 0 if level == 1 and hero.get("training_lev") is None else level
+
+
+def lineup_from_heroes(heroes: Any) -> tuple[Hero, ...] | None:
+    """The ``heroes`` list of a profile's ``hero_gear`` as a lineup; None when it is not a list."""
     if not isinstance(heroes, list):
         return None
     ordered = sorted(
@@ -150,7 +156,7 @@ def lineup_from_arena(heroes: Any) -> tuple[Hero, ...] | None:
     return tuple(
         Hero(
             hero_id=positive_int(hero.get("id")) or 0,
-            level=max(_level(hero.get("lv")), _level(hero.get("training_lev"))),
+            level=_hero_level(hero),
             stars=min(STARS * STAR_PARTS, _level(hero.get("star"))),
             weapon_id=positive_int(hero.get("exclusive_equip")),
             weapon_level=_level(hero.get("exclusive_equip_lv")),

@@ -2,7 +2,7 @@
 
 ``/status`` shows the same things, but only to someone who asks. The bot checks every
 ``CHECK_MINUTES`` and writes once when a problem has lasted its ``after``, and once more
-when it is over: the worker is gone, a loop of it stopped, the KingShot Data API or the
+when it is over: the worker is gone, a loop of it stopped, the game data API or the
 list of gift codes does not answer, a gift code is still not redeemed.
 
 What was told is kept in Redis, so a restart in the middle of an outage does not tell it again.
@@ -207,21 +207,31 @@ class OwnerChecks:
             )
         ]
 
-    async def data_api(self) -> list[Problem]:
+    async def data_api(self) -> list[Problem] | None:
         result = await self._data_api.get_health()
         if result.get("success") is True:
             return []
-        reason = str(result.get("error_message") or result.get("error_code") or "no answer")[:300]
-        return [
-            Problem(
-                "data-api",
-                "⚠️ The KingShot Data API is down",
-                f"`/player`, `/scout`, `/leaderboard` and adding accounts may not work. It answers: `{reason}`. "
-                "Only its owner can fix it.",
-                "The KingShot Data API answers again",
-                timedelta(hours=1),
+        code = result.get("error_code")
+        if code == "RATE_LIMITED":
+            return None  # Too many questions within one minute: this says nothing about the API.
+        commands = "`/player`, `/scout`, `/leaderboard` and adding accounts"
+        reason = str(result.get("error_message") or code or "no answer")[:300]
+        if code == "DAILY_LIMIT":
+            title = "⚠️ Today's requests for game data are used up"
+            text = f"{commands} do not work until the limit of the Jeabslist plan starts again."
+            solved = "Game data can be read again"
+        elif code in {"MISSING_API_KEY", "AUTH_ERROR", "PREMIUM_REQUIRED", "FORBIDDEN"}:
+            title = "⚠️ Jeabslist refuses the bot's token"
+            text = (
+                f"{commands} do not work. It answers: `{reason}`. "
+                "Check the subscription on jeabslist.com and `JEABSLIST_API_TOKEN` on the server."
             )
-        ]
+            solved = "Jeabslist accepts the bot's token again"
+        else:
+            title = "⚠️ The game data API is down"
+            text = f"{commands} may not work. Jeabslist answers: `{reason}`. Only its owner can fix it."
+            solved = "The game data API answers again"
+        return [Problem("data-api", title, text, solved, timedelta(hours=1))]
 
     async def codes(self) -> list[Problem]:
         now = datetime.now(UTC)

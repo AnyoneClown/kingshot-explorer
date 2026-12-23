@@ -1,9 +1,9 @@
 """The site jobs that need the game or the server's calendar pings.
 
-- ``game.refresh``: fetch a calendar, a KvK record or comparison, or a ranking for the
-  site's game pages and save the copy (``services/game_snapshots.py``). Any member of the
-  server may ask, and only for the server's kingdom (a ranking also of all kingdoms, a
-  comparison also with another kingdom).
+- ``game.refresh``: fetch a calendar, a KvK record or comparison, a ranking or the rankings of
+  events for the site's game pages and save the copy (``services/game_snapshots.py``). Any member of the
+  server may ask, and only for the server's kingdom (a comparison also with another one).
+  A player's history is fetched the same way, for the accounts on the server's list only.
 - ``calendar_pings.save``: a manager's choice of pings before calendar events, checked
   against their permissions in Discord now exactly as in ``/calendar``
   (``services/calendar_ping_service.py``).
@@ -23,7 +23,8 @@ import discord
 from services import game_snapshots as snapshots
 from services.calendar_ping_service import BearTrap, check_ping_settings, parse_bear_traps, target_labels
 from services.kingshot_calendar_service import CalendarError, KingdomNotTrackedError
-from services.kvk_tracker import add_prep_points, details_payload, fill_result
+from services.kvk_forecast_service import KvkForecast
+from services.kvk_tracker import KvkRecord, add_prep_points, details_payload, fill_result, latest_played
 from services.leaderboard_service import BOARDS_BY_TYPE
 from services.site_jobs import GAME_REFRESH, SAVE_CALENDAR_PINGS, Job, JobFailed, SiteJobRunner
 
@@ -31,7 +32,8 @@ logger = logging.getLogger(__name__)
 
 UNAVAILABLE = "unavailable"
 FETCH_SECONDS = 50  # the job itself may take 60
-LEDGER_SECONDS = 30  # of them, for the details of a KvK
+LEDGER_SECONDS = 30  # of them, for the details of a KvK and the next one
+TRANSFER_SECONDS = 20  # of them, for the kingdom's group in the next transfer
 
 
 def _bear_traps(value: Any) -> list[BearTrap] | None:
@@ -56,6 +58,10 @@ class GameSiteJobs:
         kvk_service,
         leaderboard_service,
         kvk_details=None,
+        kvk_forecast=None,
+        transfer_service=None,
+        player_history=None,
+        event_boards=None,
         ping_service,
         guild_configuration_service,
     ):
@@ -66,12 +72,19 @@ class GameSiteJobs:
         self._kvk = kvk_service
         # ``services.kvk_tracker.KvkDetails``: prep points and the running KvK, if any.
         self._kvk_details = kvk_details
+        # ``services.kvk_forecast_service.KvkForecastService``: the next KvK, until its draw.
+        self._kvk_forecast = kvk_forecast
+        # ``services.transfer_service.TransferService``: who may move where in the next transfer.
+        self._transfers = transfer_service
+        # ``services.player_history_service.PlayerHistoryService``: one account over time.
+        self._player_history = player_history
+        # ``services.event_boards_service.EventBoardsService``: the rankings of special events.
+        self._event_boards = event_boards
         self._boards = leaderboard_service
         self._pings = ping_service
         self._settings = guild_configuration_service
 
     def register(self, runner: SiteJobRunner) -> None:
-        # An alliance ranking names its alliances one lookup at a time, within 12 s.
         runner.register(GAME_REFRESH, self.refresh, timeout=60)
         runner.register(SAVE_CALENDAR_PINGS, self.save_pings, timeout=60)
 
@@ -79,11 +92,16 @@ class GameSiteJobs:
         settings = await self._settings.get_settings(guild_id) if self._settings is not None else None
         return getattr(settings, "kingdom_id", None)
 
+    async def _is_on_the_list(self, guild_id: int, player_id: str) -> bool:
+        entry = await self._jobs._registry.get_entry(player_id)
+        return entry is not None and entry.added_in_guild_id == guild_id
+
     # --- game data ----------------------------------------------------------------------
 
     async def refresh(self, job: Job) -> dict[str, Any]:
-        """Payload: ``{"what": "calendar"|"kvk"|"kvk-compare"|"leaderboard", "kingdom": n,
-        "opponent": n, "board": n}``. Saves the copy, or the failure, and returns its key."""
+        """Payload: ``{"what": "calendar"|"kvk"|"kvk-compare"|"leaderboard"|"event-boards", "kingdom": n,
+        "opponent": n, "board": n}``, or ``{"what": "player-history", "player": "id"}``.
+        Saves the copy, or the failure, and returns its key."""
         await self._jobs._visitor(job)
         request = job.payload
         key = snapshots.key_for(request)
@@ -93,8 +111,9 @@ class GameSiteJobs:
         asked = request.get("kingdom")
         if asked is not None and asked != kingdom:
             raise JobFailed("other_kingdom", "This server's pages show its own kingdom only.")
-        if request["what"] == snapshots.LEADERBOARD and request["board"] not in BOARDS_BY_TYPE:
-            raise JobFailed("invalid", "This ranking does not exist.")
+        # No kingdom is asked for here: without this check a member could have any player looked up.
+        if request["what"] == snapshots.PLAYER_HISTORY and not await self._is_on_the_list(job.guild_id, request["player"]):
+            raise JobFailed("not_on_list", "This player is not on this server's list.")
 
         current = await self._store.get(key)
         now = self._store.now()
@@ -119,33 +138,54 @@ class GameSiteJobs:
         what = request["what"]
         if what == snapshots.CALENDAR:
             try:
-                return snapshots.calendar_payload(await self._calendar.get_calendar(request["kingdom"]))
+                calendar = await self._calendar.get_calendar(request["kingdom"])
             except KingdomNotTrackedError:
                 return "not_tracked"
             except CalendarError:
                 return UNAVAILABLE
+            transfer = None
+            if self._transfers is not None:
+                transfer = await self._transfers.beside(calendar.kingdom, calendar.transfer, wait=TRANSFER_SECONDS)
+            return snapshots.calendar_payload(calendar, transfer)
         if what == snapshots.KVK:
             result = await self._kvk.get_kingdom_stats(request["kingdom"])
             if not result.get("success"):
                 return UNAVAILABLE
             summary = result["data"]
-            records = []
-            if self._kvk_details is not None:
-                records = await self._kvk_details.seasons(request["kingdom"], wait=LEDGER_SECONDS)
+            records, forecast = await asyncio.gather(
+                self._kvk_seasons(request["kingdom"]), self._next_kvk(request["kingdom"])
+            )
             add_prep_points(summary.get("history") or [], records)
-            if records:
-                fill_result(records[0], summary.get("history") or [])
-            return snapshots.kvk_payload(summary, details_payload(records[0]) if records else None)
+            latest = latest_played(records)
+            fill_result(latest, summary.get("history") or [])
+            return snapshots.kvk_payload(summary, details_payload(latest), forecast)
         if what == snapshots.KVK_COMPARE:
             result = await self._kvk.compare_kingdoms(request["kingdom"], request["opponent"])
             return snapshots.compare_payload(result["data"]) if result.get("success") else UNAVAILABLE
-        board = BOARDS_BY_TYPE[request["board"]]
-        snapshot = await self._boards.get_board(board, request["kingdom"])
-        if snapshot.error and not snapshot.entries:
-            return "empty" if "no entries" in snapshot.error or "no ranking" in snapshot.error else UNAVAILABLE
-        if board.alliance:
-            await self._boards.name_alliances(snapshot, snapshot.entries)
-        return snapshots.board_payload(snapshot)
+        if what == snapshots.PLAYER_HISTORY:
+            if self._player_history is None:
+                return UNAVAILABLE
+            history = await self._player_history.get_history(request["player"])
+            return history.error or snapshots.player_history_payload(history)
+        if what == snapshots.EVENT_BOARDS:
+            if self._event_boards is None:
+                return UNAVAILABLE
+            found = await self._event_boards.get_boards(request["kingdom"])
+            return found.error or snapshots.event_boards_payload(found)
+        snapshot = await self._boards.get_board(BOARDS_BY_TYPE[request["board"]], request["kingdom"])
+        if snapshot.unknown_kingdom:
+            return "not_tracked"
+        if snapshot.error:
+            return UNAVAILABLE
+        return "empty" if snapshot.empty else snapshots.board_payload(snapshot)
+
+    async def _kvk_seasons(self, kingdom: int) -> list[KvkRecord]:
+        return await self._kvk_details.seasons(kingdom, wait=LEDGER_SECONDS) if self._kvk_details is not None else []
+
+    async def _next_kvk(self, kingdom: int) -> KvkForecast | None:
+        if self._kvk_forecast is None:
+            return None
+        return await self._kvk_forecast.next_kvk(kingdom, wait=LEDGER_SECONDS)
 
     # --- pings before calendar events ---------------------------------------------------
 

@@ -4,10 +4,10 @@
 
 Project documentation lives in the repo-local `docs/` folder:
 
-- `docs/kingshot-data-api.md` — bot-facing KingShot Data API usage, examples, and command integration notes.
-- `docs/API.md` — full KingShot Data Service endpoint contract.
-- `docs/SCHEMAS.md` — field-level response dictionary and normalization notes.
-- `docs/INTEGRATION.md` — sibling-service integration guidance and API client examples.
+- `docs/game-data-api.md` — the game data API in use (Jeabslist): what the bot and the site read from it, the rules of the client, the request budget, and the map from the old API's addresses to the new ones.
+- `docs/jeabslist/` — the API's own contract as downloaded on 2026-12-23: `api-v1.md` (players, alliances, kingdoms, rankings, KvK, events, transfers, tracker), `island-api.md`, `battle-sim-api.md`. Do not edit; replace with a newer download.
+- `docs/gift-codes.md` — redeeming gift codes: the kingdom of an account, the answers, the proxies.
+- `docs/kingshot-data-api.md`, `docs/API.md`, `docs/SCHEMAS.md`, `docs/INTEGRATION.md` — the old game-data API (`ks.jeab.dev`), replaced on 2026-12-23. Only the alliance notices still come from it.
 - `docs/event-calendar.md` — kingshot.net events API, `/calendar` and the daily calendar post.
 - `docs/ai-providers.md` — Claude and NVIDIA: which model does what, the fallback, prompts, caching and the provider check script.
 - `docs/contextual-chat.md` — retries and diagnostics of the NVIDIA chat path.

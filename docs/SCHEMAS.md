@@ -1,5 +1,8 @@
 # KingShot Data Service — Response Schemas
 
+> **The old game-data API** (`https://ks.jeab.dev`), replaced on 2026-12-23 by the Jeabslist API:
+> see [game-data-api.md](game-data-api.md). Kept for reference; only alliance notices still use it.
+
 Field-level data dictionary for the JSON the service emits. [`API.md`](API.md) is the
 endpoint/transport contract; this is the **shape of what comes back**. Everything here
 is the *normalized, API-emitted* form — the same dict the live `/openapi.json` schemas

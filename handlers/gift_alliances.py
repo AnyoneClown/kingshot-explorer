@@ -1,8 +1,9 @@
 """Gift codes: importing an alliance into the gift-code list (``/giftadmin import``).
 
 Covers the kingdom's alliance directory behind the autocomplete (cached, refreshed in
-the background) and the import itself. Part of ``GiftCodeHandler``
-(see ``handlers.gift_code_handler``).
+the background) and the import itself. Both come from the game data API
+(``services/jeabslist_service.py``): one read of the kingdom, one of the alliance. Part of
+``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 """
 
 import asyncio
@@ -11,7 +12,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 import discord
 from discord import app_commands
@@ -20,125 +21,55 @@ from handlers.i18n import plural, tr, tr_count
 from handlers.kingdom_default import server_kingdom, which_kingdom_embed
 from handlers.permissions import interaction_guild_id
 from handlers.ui import EmbedColors, site_view
-from services.kingshot_data_service import PROFILES_PER_REQUEST, DataUnavailable
-from services.mightpulse_service import (
-    MightPulseUnavailableError,
-)
-from services.player_info_service import uploaded_photo
 from services.player_registry_service import RegistrationOutcome
+from services.text_utils import positive_int
 from handlers.gift_common import (
     ALLIANCE_LOADING_VALUE,
     ALLIANCE_NO_KINGDOM_VALUE,
-    EMBED_LIST_LIMIT,
-    bounded_join,
 )
-from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
 
-# ------------------------------------------------------------ reading API payloads
-#
-# The two roster sources and the player lookup name the same things differently, and
-# some rows keep the player's fields in a nested ``player`` object.
-
-_FID_KEYS = ("fid", "player_fid", "playerFid", "governorId", "governor_id", "playerId")
-_UID_KEYS = ("uid", "player_uid", "playerUid", "internalUid", "internal_uid")
-_NAME_KEYS = ("name", "nickname", "nick_name", "playerName", "player_name")
-_CASTLE_KEYS = ("castleLevel", "castle", "stove_lv", "town_center_level", "level", "lv")
-_KINGDOM_KEYS = ("kid", "kingdom", "serverid", "server_id")
-_WRAPPER_KEYS = ("data", "result", "payload")
-
-
-def _field(row: dict[str, Any], keys: Sequence[str], accept: Callable[[Any], bool]) -> str | None:
-    """The first accepted value under ``keys``: in the row itself, then in its nested ``player``."""
-    for source in (row, row.get("player")):
-        if isinstance(source, dict):
-            for key in keys:
-                value = source.get(key)
-                if accept(value):
-                    return str(value)
-    return None
-
-
-def _is_id(value: Any) -> bool:
-    return value not in (None, "", 0, "0")
-
-
-def _is_given(value: Any) -> bool:
-    return value is not None
-
-
-def row_fid(row: dict[str, Any]) -> str | None:
-    """The Governor ID in a roster row or a player profile."""
-    return _field(row, _FID_KEYS, _is_id)
-
-
-def row_uid(row: dict[str, Any]) -> str | None:
-    """The game's internal player ID in a roster row or a player profile."""
-    return _field(row, _UID_KEYS, _is_id)
-
-
-def row_name(row: dict[str, Any]) -> str | None:
-    return _field(row, _NAME_KEYS, bool)
-
-
-def row_castle_level(row: dict[str, Any]) -> str | None:
-    return _field(row, _CASTLE_KEYS, _is_given)
-
-
-def row_kingdom(row: dict[str, Any]) -> str | None:
-    return _field(row, _KINGDOM_KEYS, _is_given)
-
-
-def alliance_members(payload: Any) -> list[dict[str, Any]]:
-    """The member rows of an alliance response, whichever of the known shapes it has."""
-    if isinstance(payload, list):
-        return [member for member in payload if isinstance(member, dict)]
-    if not isinstance(payload, dict):
-        return []
-    for key in ("members", "roster", "memberList", "players"):
-        value = payload.get(key)
-        if isinstance(value, list):
-            return [member for member in value if isinstance(member, dict)]
-        if isinstance(value, dict):
-            nested = alliance_members(value)
-            if nested:
-                return nested
-    for key in ("alliance", *_WRAPPER_KEYS):
-        nested = alliance_members(payload.get(key))
-        if nested:
-            return nested
-    return []
-
-
-def alliance_name(payload: Any) -> str | None:
-    if not isinstance(payload, dict):
-        return None
-    for key in ("name", "allianceName", "alliance_name", "tag", "abbr"):
-        value = payload.get(key)
-        if value:
-            return str(value)
-    for key in ("alliance", *_WRAPPER_KEYS):
-        value = alliance_name(payload.get(key))
-        if value:
-            return value
-    return None
-
-
 @dataclass
 class AllianceRoster:
-    """The accounts found in an alliance roster, and where their Governor IDs came from."""
+    """The accounts found in an alliance's member list."""
 
     profiles: list[dict[str, Any]] = field(default_factory=list)
     names: dict[str, str | None] = field(default_factory=dict)
-    # Members no source could give a Governor ID for.
-    skipped: list[str] = field(default_factory=list)
-    from_cache: int = 0
-    from_lookup: int = 0
-    from_roster_source: int = 0
-    # The alliance's name according to the second roster source.
-    alliance_name: str | None = None
+    # Members without a Governor ID. The API leaves their name empty too, so there is only a count.
+    unlinked: int = 0
+
+
+def read_roster(members: list[Any], kid: int) -> AllianceRoster:
+    """Turn an alliance's member rows into accounts for the gift-code list.
+
+    ``town_hall_level`` 0 means "not collected": it must not replace a level that is stored.
+    """
+    roster = AllianceRoster()
+    for member in members:
+        if not isinstance(member, dict):
+            continue
+        number = positive_int(member.get("id"))
+        if number is None:
+            roster.unlinked += 1
+            continue
+        fid = str(number)
+        if fid in roster.names:
+            continue
+        level = positive_int(member.get("town_hall_level"))
+        name = str(member.get("name") or "").strip() or None
+        roster.names[fid] = name
+        roster.profiles.append(
+            {
+                "player_id": fid,
+                "player_name": name,
+                # The member is in this kingdom's alliance now, whatever was stored before a transfer.
+                "kingdom": str(kid),
+                "castle_level": str(level) if level is not None else None,
+            }
+        )
+    return roster
 
 
 # How often a running import may edit its private reply: often enough to show it moves,
@@ -163,8 +94,8 @@ def import_progress(interaction: discord.Interaction, *, every: float = IMPORT_P
         elif step == "ids":
             text = tr(
                 interaction,
-                f"Finding Governor IDs: {done} of {total} members looked up…",
-                f"Шукаю ID правителів: перевірено {done} з {total} учасників…",
+                f"Waiting for the members' Governor IDs: {done} of {total} so far. This can take five minutes…",
+                f"Чекаю на ID правителів учасників: уже є {done} з {total}. Це може зайняти п'ять хвилин…",
             )
         elif step == "saving":
             text = tr(interaction, "Saving the accounts…", "Зберігаю акаунти…")
@@ -195,8 +126,6 @@ IMPORT_NOT_CONFIGURED = "not_configured"
 IMPORT_FETCH_FAILED = "fetch_failed"
 IMPORT_WRONG_ALLIANCE = "wrong_alliance"
 IMPORT_NO_MEMBERS = "no_members"
-# How long a list of alliances for a page waits for the names still being resolved.
-ALLIANCE_LIST_WAIT_SECONDS = 20.0
 
 
 @dataclass
@@ -214,6 +143,7 @@ class AllianceImport:
 
     status: str
     name: str = ""
+    tag: str | None = None
     roster: AllianceRoster = field(default_factory=AllianceRoster)
     outcome: RegistrationOutcome = field(default_factory=RegistrationOutcome)
     catching_up: bool = False
@@ -225,100 +155,49 @@ class GiftAlliancesMixin:
     """The alliance directory for autocomplete and the alliance import."""
 
     ALLIANCE_CACHE_TTL_SECONDS = 10 * 60
+    # A kingdom whose list was not read is left alone this long: every key typed asks for it.
+    ALLIANCE_RETRY_SECONDS = 30.0
     ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS = 2.4
     ALLIANCE_AUTOCOMPLETE_MAX_CHOICES = 15
     ALLIANCE_KID_PREWARM_DEBOUNCE_SECONDS = 0.35
     ALLIANCE_CHOICE_NAME_MAX_LENGTH = 100
-    ALLIANCE_COMPLETION_RETRY_SECONDS = 30.0
+    # The members of an alliance the API never read get their Governor IDs over some minutes.
+    # It is read again this often and this long, well within the ten minutes of the site's job
+    # and the fifteen Discord gives a private reply.
+    ALLIANCE_IDS_RETRY_SECONDS = 20.0
+    ALLIANCE_IDS_WAIT_SECONDS = 5 * 60.0
+
+    def _game_data_on(self) -> bool:
+        """Whether this bot has a game data service with a token."""
+        return bool(getattr(self._kingshot_data_service, "configured", False))
 
     @staticmethod
-    def _normalize_ranked_alliances(payload: Any) -> list[dict[str, Any]]:
-        """Validate and consistently order ranked-alliance API rows."""
-        if not isinstance(payload, list):
-            return []
-
-        alliances_by_aid: dict[str, dict[str, Any]] = {}
-        for row in payload:
-            if not isinstance(row, dict):
-                continue
-
-            aid = str(row.get("aid", "")).strip()
-            if not aid.isdigit() or int(aid) <= 0:
-                continue
-            abbr = row.get("abbr")
-            if not isinstance(abbr, str) or len(abbr.strip()) != 3 or not abbr.strip().isalnum():
-                abbr = None
-            else:
-                abbr = abbr.strip()
-
-            power: int | None
-            rank: int | None
-            try:
-                power = int(row["power"]) if row.get("power") is not None else None
-            except (TypeError, ValueError):
-                power = None
-            try:
-                rank = int(row["rank"]) if row.get("rank") is not None else None
-            except (TypeError, ValueError):
-                rank = None
-
-            name: str | None = None
-            raw_name = row.get("name")
-            if isinstance(raw_name, str):
-                printable_name = "".join(
-                    " " if unicodedata.category(character) == "Cc" else character
-                    for character in raw_name
-                )
-                normalized_name = " ".join(printable_name.split())
-                if normalized_name:
-                    name = normalized_name
-
-            member_count: int | None = None
-            raw_member_count = row.get("member_count")
-            if not isinstance(raw_member_count, bool):
-                try:
-                    normalized_member_count = int(raw_member_count)
-                except (TypeError, ValueError):
-                    normalized_member_count = -1
-                if 0 <= normalized_member_count <= 10_000:
-                    member_count = normalized_member_count
-
-            alliances_by_aid.setdefault(
-                aid,
-                {
-                    "aid": aid,
-                    "abbr": abbr,
-                    "power": power,
-                    "rank": rank,
-                    "name": name,
-                    "member_count": member_count,
-                },
+    def _directory_rows(alliances: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The service's rows as the menus use them: the ID as text, the name on one line."""
+        rows = []
+        for alliance in alliances:
+            name = "".join(
+                " " if unicodedata.category(character) == "Cc" else character for character in alliance.get("name") or ""
             )
+            rows.append({**alliance, "aid": str(alliance["aid"]), "name": " ".join(name.split()) or None})
+        return rows
 
-        return sorted(
-            alliances_by_aid.values(),
-            key=lambda alliance: (
-                alliance["power"] is None,
-                -(alliance["power"] or 0),
-                alliance["rank"] is None,
-                alliance["rank"] or 0,
-                (alliance["abbr"] or "").casefold(),
-                int(alliance["aid"]),
-            ),
-        )
+    @staticmethod
+    def _named(alliances: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The alliances a list offers: those with a tag or a name.
 
-    def _get_cached_alliances(
-        self,
-        kid: int,
-    ) -> tuple[list[dict[str, Any]] | None, bool, bool]:
-        """Return a cached snapshot plus its freshness and resolution state."""
+        The rest were never read by the API and would be bare numbers; they are found by alliance
+        ID. In a kingdom where nobody was read yet the numbers are all there is to choose from.
+        """
+        return [alliance for alliance in alliances if alliance.get("abbr") or alliance.get("name")] or alliances
+
+    def _get_cached_alliances(self, kid: int) -> tuple[list[dict[str, Any]] | None, bool]:
+        """A kingdom's alliances as last read (None: never), and whether that is recent."""
         cached = self._alliance_cache.get(kid)
         if cached is None:
-            return None, False, False
-
-        cached_at, alliances, resolution_complete = cached
-        is_fresh = time.monotonic() - cached_at < self.ALLIANCE_CACHE_TTL_SECONDS
-        return alliances, is_fresh, resolution_complete
+            return None, False
+        cached_at, alliances = cached
+        return alliances, time.monotonic() - cached_at < self.ALLIANCE_CACHE_TTL_SECONDS
 
     def _cancel_alliance_prewarm(self, user_id: int) -> None:
         """Cancel a user's pending debounce before it starts an API lookup."""
@@ -328,10 +207,10 @@ class GiftAlliancesMixin:
 
     def _schedule_alliance_prewarm(self, user_id: int, kid: int) -> None:
         """Debounce KID typing and warm only the user's latest kingdom."""
-        cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
+        cached, is_fresh = self._get_cached_alliances(kid)
         if cached is not None:
-            if not resolution_complete or not is_fresh:
-                self._start_alliance_completion(kid)
+            if not is_fresh:
+                self._start_alliance_refresh(kid)
             self._cancel_alliance_prewarm(user_id)
             return
 
@@ -345,13 +224,8 @@ class GiftAlliancesMixin:
 
         async def prewarm() -> None:
             await asyncio.sleep(self.ALLIANCE_KID_PREWARM_DEBOUNCE_SECONDS)
-            cached_after_delay, fresh_after_delay, complete_after_delay = (
-                self._get_cached_alliances(kid)
-            )
-            if cached_after_delay is None:
+            if not self._get_cached_alliances(kid)[1]:
                 self._start_alliance_refresh(kid)
-            elif not complete_after_delay or not fresh_after_delay:
-                self._start_alliance_completion(kid)
 
         task = asyncio.create_task(
             prewarm(),
@@ -366,220 +240,61 @@ class GiftAlliancesMixin:
 
         task.add_done_callback(cleanup)
 
-    def _start_alliance_refresh(
-        self,
-        kid: int,
-    ) -> asyncio.Task[list[dict[str, Any]] | None]:
-        """Return the one in-flight bounded alliance lookup for a kingdom."""
-        existing = self._alliance_refresh_tasks.get(kid)
-        if existing is not None and not existing.done():
-            return existing
-
-        completion = self._alliance_completion_tasks.get(kid)
-        if completion is not None and not completion.done():
-            return completion
-
-        task = asyncio.create_task(
-            self._refresh_alliance_cache(kid, exhaustive=False),
-            name=f"alliance-autocomplete-{kid}",
-        )
+    def _start_alliance_refresh(self, kid: int) -> asyncio.Task[list[dict[str, Any]] | None]:
+        """The one read of a kingdom's alliances: the running one, or the last while a failure rests."""
+        last = self._alliance_refresh_tasks.get(kid)
+        if last is not None and (not last.done() or time.monotonic() < self._alliance_retry_at.get(kid, 0.0)):
+            return last
+        task = asyncio.create_task(self._refresh_alliance_cache(kid), name=f"alliances-{kid}")
         self._alliance_refresh_tasks[kid] = task
         return task
 
-    def _start_alliance_completion(
-        self,
-        kid: int,
-    ) -> asyncio.Task[list[dict[str, Any]] | None] | None:
-        """Continue one kingdom's retained service batch without duplicate requests."""
-        existing = self._alliance_completion_tasks.get(kid)
-        if existing is not None and not existing.done():
-            return existing
-
-        retry_after = self._alliance_completion_retry_after.get(kid, 0.0)
-        if time.monotonic() < retry_after:
-            return None
-
-        self._alliance_completion_retry_after.pop(kid, None)
-        task = asyncio.create_task(
-            self._refresh_alliance_cache(kid, exhaustive=True),
-            name=f"alliance-autocomplete-completion-{kid}",
-        )
-        self._alliance_completion_tasks[kid] = task
-        return task
-
-    async def _refresh_alliance_cache(
-        self,
-        kid: int,
-        *,
-        exhaustive: bool,
-    ) -> list[dict[str, Any]] | None:
-        """Fetch and cache one bounded or exhaustive ranked-alliance snapshot."""
-        current_task = asyncio.current_task()
-        task_registry = (
-            self._alliance_completion_tasks if exhaustive else self._alliance_refresh_tasks
-        )
+    async def _refresh_alliance_cache(self, kid: int) -> list[dict[str, Any]] | None:
+        """Read and keep a kingdom's alliances. ``[]``: it has none; None: they could not be read."""
         try:
-            if self._alliance_directory_service is not None:
-                try:
-                    directory_result = await self._alliance_directory_service.get_ranked_alliances(
-                        kid,
-                        limit=self.ALLIANCE_AUTOCOMPLETE_MAX_CHOICES,
-                    )
-                    directory_choices = self._normalize_ranked_alliances(
-                        directory_result.get("data")
-                    )
-                    if directory_choices:
-                        self._alliance_cache[kid] = (
-                            time.monotonic(),
-                            directory_choices,
-                            True,
-                        )
-                        self._alliance_completion_retry_after.pop(kid, None)
-                        logger.info(
-                            "Cached %s named alliance choices for kingdom %s from public directory",
-                            len(directory_choices),
-                            kid,
-                        )
-                        return directory_choices
-                except MightPulseUnavailableError as exc:
-                    logger.warning(
-                        "Named alliance directory unavailable for kingdom %s: %s; "
-                        "trying KingShot leaderboard",
-                        kid,
-                        exc,
-                    )
+            alliances = await self._read_alliances(kid)
+        except Exception:
+            logger.error("Error reading the alliances of kingdom %s", kid, exc_info=True)
+            alliances = None
+        if alliances:
+            self._alliance_cache[kid] = (time.monotonic(), alliances)
+            self._alliance_retry_at.pop(kid, None)
+            logger.info("Cached %s alliances of kingdom %s", len(alliances), kid)
+        else:
+            self._alliance_retry_at[kid] = time.monotonic() + self.ALLIANCE_RETRY_SECONDS
+        return alliances
 
-            if self._kingshot_data_service is None:
-                return None
-
-            result = await self._kingshot_data_service.get_ranked_alliances(
-                kid,
-                limit=self.ALLIANCE_AUTOCOMPLETE_MAX_CHOICES,
-                exhaustive=exhaustive,
-            )
-            if not result.get("success"):
-                logger.warning(
-                    "Could not %s ranked alliances for kingdom %s: %s",
-                    "finish loading" if exhaustive else "load",
-                    kid,
-                    result.get("error_message", "KingShot Data API request failed."),
-                )
-                if exhaustive:
-                    self._alliance_completion_retry_after[kid] = (
-                        time.monotonic() + self.ALLIANCE_COMPLETION_RETRY_SECONDS
-                    )
-                return None
-
-            payload = result.get("data")
-            if not isinstance(payload, list):
-                logger.warning("Ranked alliances for kingdom %s were not a list", kid)
-                if exhaustive:
-                    self._alliance_completion_retry_after[kid] = (
-                        time.monotonic() + self.ALLIANCE_COMPLETION_RETRY_SECONDS
-                    )
-                return None
-
-            alliances = self._normalize_ranked_alliances(payload)
-            resolution_complete = result.get("resolution_complete", True) is True
-            if not alliances:
-                logger.warning(
-                    "Ranked alliance lookup returned no usable choices for kingdom %s; "
-                    "leaving the cache empty",
-                    kid,
-                )
-            else:
-                self._alliance_cache[kid] = (
-                    time.monotonic(),
-                    alliances,
-                    resolution_complete,
-                )
-                logger.info(
-                    "Cached %s alliance choices for kingdom %s (metadata complete=%s)",
-                    len(alliances),
-                    kid,
-                    resolution_complete,
-                )
-
-            if resolution_complete:
-                self._alliance_completion_retry_after.pop(kid, None)
-            elif not exhaustive:
-                self._start_alliance_completion(kid)
-            else:
-                self._alliance_completion_retry_after[kid] = (
-                    time.monotonic() + self.ALLIANCE_COMPLETION_RETRY_SECONDS
-                )
-            return alliances
-        except Exception as exc:
-            logger.error(
-                "Error loading ranked alliances for kingdom %s: %s",
-                kid,
-                exc,
-                exc_info=True,
-            )
-            if exhaustive:
-                self._alliance_completion_retry_after[kid] = (
-                    time.monotonic() + self.ALLIANCE_COMPLETION_RETRY_SECONDS
-                )
+    async def _read_alliances(self, kid: int) -> list[dict[str, Any]] | None:
+        if not self._game_data_on():
             return None
-        finally:
-            if task_registry.get(kid) is current_task:
-                task_registry.pop(kid, None)
+        result = await self._kingshot_data_service.get_ranked_alliances(kid)
+        if result["success"]:
+            return self._directory_rows(result["data"]["alliances"])
+        logger.warning(
+            "Could not read the alliances of kingdom %s: %s %s", kid, result["error_code"], result["error_message"]
+        )
+        # Only a 404 says that there is no such kingdom.
+        return [] if result["status_code"] == 404 else None
 
-    async def _get_alliances_for_autocomplete(
-        self,
-        kid: int,
-    ) -> list[dict[str, Any]]:
-        """Serve fresh/stale cache data without exceeding Discord's response window."""
-        started_at = time.monotonic()
-        cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
-        if cached is not None:
-            if not resolution_complete or not is_fresh:
-                self._start_alliance_completion(kid)
+    async def _get_alliances_for_autocomplete(self, kid: int) -> list[dict[str, Any]] | None:
+        """The alliances within Discord's time for an answer; None when they are not known yet."""
+        cached, is_fresh = self._get_cached_alliances(kid)
+        if is_fresh:
             return cached
-
-        refresh = self._alliance_completion_tasks.get(kid)
-        if refresh is None or refresh.done():
-            refresh = self._start_alliance_refresh(kid)
+        refresh = self._start_alliance_refresh(kid)
+        if cached is not None:
+            return cached
         try:
-            alliances = await asyncio.wait_for(
-                asyncio.shield(refresh),
-                timeout=self.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS,
-            )
+            return await asyncio.wait_for(asyncio.shield(refresh), timeout=self.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS)
         except TimeoutError:
-            elapsed = time.monotonic() - started_at
             logger.warning(
-                "Alliance autocomplete timed out for kingdom %s after %.2fs "
-                "(budget %.2fs, cache miss, lookup continues=%s)",
+                "Alliance autocomplete timed out for kingdom %s after %.2fs (lookup continues=%s)",
                 kid,
-                elapsed,
                 self.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS,
                 not refresh.done(),
             )
-            return []
-
-        cached, _, _ = self._get_cached_alliances(kid)
-        if cached is not None:
-            return cached
-        if alliances:
-            return alliances
-
-        completion = self._alliance_completion_tasks.get(kid)
-        remaining = self.ALLIANCE_AUTOCOMPLETE_WAIT_SECONDS - (
-            time.monotonic() - started_at
-        )
-        if completion is not None and not completion.done() and remaining > 0:
-            try:
-                await asyncio.wait_for(asyncio.shield(completion), timeout=remaining)
-            except TimeoutError:
-                logger.debug(
-                    "Serving %s partial alliance choices for kingdom %s while exhaustive "
-                    "resolution continues",
-                    len(cached or alliances or []),
-                    kid,
-                )
-
-        latest, _, _ = self._get_cached_alliances(kid)
-        return latest if latest is not None else alliances or []
+            # The read can end between its timeout and this line.
+            return self._get_cached_alliances(kid)[0]
 
     async def _suggest_alliances(
         self, interaction: discord.Interaction, kingdom: Any, current: str
@@ -618,12 +333,7 @@ class GiftAlliancesMixin:
             return []
 
         alliances = await self._get_alliances_for_autocomplete(normalized_kid)
-        if not alliances:
-            # A shared refresh can finish between its timeout and this check.
-            cached, _, _ = self._get_cached_alliances(normalized_kid)
-            if cached:
-                alliances = cached
-        if not alliances and self._alliance_lookup_in_flight(normalized_kid):
+        if alliances is None:
             # An empty list would read as "this kingdom has no alliances".
             return [
                 app_commands.Choice(
@@ -631,22 +341,30 @@ class GiftAlliancesMixin:
                         locale,
                         "The alliances are still loading, type again in a few seconds",
                         "Альянси ще завантажуються, введіть знову за кілька секунд",
+                    )
+                    if self._alliance_lookup_in_flight(normalized_kid)
+                    else tr(
+                        locale,
+                        "The alliances could not be loaded, try again in a minute",
+                        "Не вдалося завантажити альянси, спробуйте за хвилину",
                     ),
                     value=ALLIANCE_LOADING_VALUE,
                 )
             ]
-        needle = str(current or "").strip().casefold()
+        typed = str(current or "").strip()
+        needle = typed.casefold()
         if needle:
             alliances = [
                 alliance
                 for alliance in alliances
                 if needle in (alliance.get("abbr") or "").casefold()
                 or needle in alliance["aid"]
-                or (
-                    isinstance(alliance.get("name"), str)
-                    and needle in alliance["name"].casefold()
-                )
+                or needle in (alliance.get("name") or "").casefold()
             ]
+            # KOR, kor and Kor are three alliances: the tag exactly as typed comes first.
+            alliances.sort(key=lambda alliance: alliance.get("abbr") != typed)
+        else:
+            alliances = self._named(alliances)
 
         return [
             app_commands.Choice(
@@ -657,10 +375,8 @@ class GiftAlliancesMixin:
         ]
 
     def _alliance_lookup_in_flight(self, kid: int) -> bool:
-        return any(
-            task is not None and not task.done()
-            for task in (self._alliance_refresh_tasks.get(kid), self._alliance_completion_tasks.get(kid))
-        )
+        task = self._alliance_refresh_tasks.get(kid)
+        return task is not None and not task.done()
 
     @classmethod
     def _format_alliance_choice_name(cls, alliance: dict[str, Any]) -> str:
@@ -719,25 +435,18 @@ class GiftAlliancesMixin:
         alliances: list[dict[str, Any]],
         selection: str,
     ) -> dict[str, Any] | None:
-        """Resolve a hidden autocomplete ID or an exact manually entered tag."""
+        """The alliance with this ID or tag; None when there is none, or more than one with the tag.
+
+        Tags are case-sensitive, and the exact one is needed: KOR may be the only one in the list
+        because "kor" is weaker than the first hundred, or has not been read yet.
+        """
         value = selection.strip()
         # Three characters are always a typed tag (tags such as "777" are digits too);
         # alliance IDs from the autocomplete list are much longer.
-        if value.isdigit() and len(value) != 3:
-            if int(value) <= 0:
-                return None
+        if len(value) != 3:
             matches = [alliance for alliance in alliances if alliance["aid"] == value]
-        elif len(value) == 3:
-            normalized_tag = value.casefold()
-            matches = [
-                alliance
-                for alliance in alliances
-                if isinstance(alliance.get("abbr"), str)
-                and alliance["abbr"].casefold() == normalized_tag
-            ]
         else:
-            return None
-
+            matches = [alliance for alliance in alliances if alliance.get("abbr") == value]
         return matches[0] if len(matches) == 1 else None
 
     # ----------------------------------------------------------- /giftadmin import
@@ -745,55 +454,34 @@ class GiftAlliancesMixin:
     async def look_up_alliances(self, kid: Any, selection: str | None = None) -> AllianceLookup:
         """The alliances of a kingdom, and with ``selection`` the one it names.
 
-        ``selection`` is an alliance ID from the list or an exact 3-character tag. Used by
-        ``/giftadmin import`` and by the web site, which first shows the list
-        (``selection`` None) and then imports one of it.
+        ``selection`` is an alliance ID or an exact 3-character tag. Used by
+        ``/giftadmin import``, by the menu of alliance notices in ``/settings`` and by the web
+        site, which first shows the list (``selection`` None) and then imports one of it.
         """
         if isinstance(kid, bool) or not isinstance(kid, int) or kid <= 0:
             return AllianceLookup(ALLIANCES_INVALID_KINGDOM)
-        if self._kingshot_data_service is None:
+        if not self._game_data_on():
             return AllianceLookup(ALLIANCES_NOT_CONFIGURED)
         if selection is not None and selection in (ALLIANCE_LOADING_VALUE, f"loading:{kid}"):
             return AllianceLookup(ALLIANCES_LOADING)
 
-        cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
-        refresh: asyncio.Task[list[dict[str, Any]] | None] | None = None
-        if cached is None:
-            refresh = self._alliance_completion_tasks.get(kid)
-            if refresh is None or refresh.done():
-                refresh = self._start_alliance_refresh(kid)
-            loaded = await refresh
-            cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
-            completion = self._alliance_completion_tasks.get(kid)
-            if cached is None and completion is not None and not completion.done():
-                loaded = await completion
-                cached, is_fresh, resolution_complete = self._get_cached_alliances(kid)
-            if cached is None:
-                return AllianceLookup(ALLIANCES_NONE if loaded == [] else ALLIANCES_UNAVAILABLE)
-
-        alliances = cached
-        refresh = self._alliance_completion_tasks.get(kid)
-        if not resolution_complete or not is_fresh:
-            refresh = self._start_alliance_completion(kid)
+        alliances, is_fresh = self._get_cached_alliances(kid)
+        refresh = None if is_fresh else self._start_alliance_refresh(kid)
+        if alliances is None:
+            # Shielded: others wait for the same read, and this caller may give up earlier.
+            alliances = await asyncio.shield(refresh)
+            refresh = None
+            if not alliances:
+                return AllianceLookup(ALLIANCES_UNAVAILABLE if alliances is None else ALLIANCES_NONE)
 
         if selection is None:
-            if refresh is not None and not resolution_complete:
-                # A page shows names, not IDs: give the names a moment to arrive.
-                try:
-                    refreshed = await asyncio.wait_for(asyncio.shield(refresh), timeout=ALLIANCE_LIST_WAIT_SECONDS)
-                except TimeoutError:
-                    refreshed = None
-                alliances = refreshed or alliances
-            return AllianceLookup(ALLIANCES_FOUND if alliances else ALLIANCES_NONE, list(alliances))
+            return AllianceLookup(ALLIANCES_FOUND, list(self._named(alliances)))
 
         selected = self._find_alliance_selection(alliances, selection)
-        if selected is None and refresh is not None:
-            refreshed = await refresh
-            if refreshed:
-                alliances = refreshed
-                selected = self._find_alliance_selection(alliances, selection)
-        if not alliances:
-            return AllianceLookup(ALLIANCES_NONE)
+        if selected is None and refresh is not None and (refreshed := await asyncio.shield(refresh)):
+            # It may have been founded, renamed or read for the first time since.
+            alliances = refreshed
+            selected = self._find_alliance_selection(alliances, selection)
         if selected is None:
             return AllianceLookup(ALLIANCE_NOT_IN_LIST, list(alliances))
         aid = str(selected.get("aid", "")).strip()
@@ -855,8 +543,8 @@ class GiftAlliancesMixin:
                 tr(loc, "No alliances found", "Альянсів не знайдено"),
                 tr(
                     loc,
-                    f"The game's alliance ranking has nobody from kingdom {kid}. Check the number.",
-                    f"У рейтингу альянсів гри немає нікого з королівства {kid}. Перевірте номер.",
+                    f"There are no alliances in kingdom {kid}. Check the number.",
+                    f"У королівстві {kid} немає альянсів. Перевірте номер.",
                 ),
                 EmbedColors.WARNING,
             ),
@@ -869,8 +557,10 @@ class GiftAlliancesMixin:
                 tr(loc, "Which alliance?", "Який альянс?"),
                 tr(
                     loc,
-                    f"Choose one of kingdom {kid}'s top 15 from the suggestions, or type its 3-character tag.",
-                    f"Оберіть у підказках один із топ-15 королівства {kid} або введіть його тег із 3 символів.",
+                    f"Choose an alliance of kingdom {kid} from the suggestions, or type its exact tag: `KOR` and "
+                    "`kor` are different alliances. An alliance ID works too.",
+                    f"Оберіть альянс королівства {kid} у підказках або введіть його точний тег: `KOR` і `kor` "
+                    "є різними альянсами. Можна ввести й ID альянсу.",
                 ),
                 EmbedColors.INFO,
             ),
@@ -916,10 +606,15 @@ class GiftAlliancesMixin:
         The one import behind ``/giftadmin import`` and the web site. The caller has
         checked that ``user_id`` manages the server and has a ``users`` row.
         ``progress(step, done, total)`` is told how far it is: ``roster`` (fetching the
-        member list), ``ids`` (looking up Governor IDs, one call per finished lookup),
+        member list), ``ids`` (waiting until ``total`` members have a Governor ID),
         ``saving``.
+
+        An alliance the API never read answers with members without IDs, which arrive over the
+        next minutes. Those with an ID are saved at once, and it is read again for the rest until
+        everyone has one or the time is up. How long nothing changed says nothing: the IDs can
+        stand still for minutes and then all come at once.
         """
-        if self._kingshot_data_service is None:
+        if not self._game_data_on():
             return AllianceImport(IMPORT_NOT_CONFIGURED)
 
         async def tell(step: str, done: int = 0, total: int = 0) -> None:
@@ -927,32 +622,66 @@ class GiftAlliancesMixin:
                 await progress(step, done, total)
 
         await tell("roster")
-        result = await self._kingshot_data_service.get_alliance(aid=aid, kid=kid)
-        if not result.get("success"):
-            return AllianceImport(
-                IMPORT_FETCH_FAILED,
-                error_message=str(result.get("error_message") or "KingShot Data API request failed."),
-            )
-        payload = result.get("data")
-        if isinstance(payload, dict) and payload.get("aid") is not None and str(payload["aid"]) != str(aid):
-            return AllianceImport(IMPORT_WRONG_ALLIANCE)
-        members = alliance_members(payload)
-        if not members:
-            return AllianceImport(IMPORT_NO_MEMBERS)
+        alliance = await self._fetch_alliance(aid, kid)
+        if isinstance(alliance, AllianceImport):
+            return alliance
+        roster = read_roster(alliance["members"], kid)
+        outcome, saved, catching_up = RegistrationOutcome(), set(), False
 
-        roster = await self._read_alliance_roster(members, aid, kid, progress=tell)
-        await tell("saving", len(roster.profiles), len(roster.profiles))
-        outcome = RegistrationOutcome()
-        if roster.profiles:
-            outcome = await self._player_registry_service.register_players(
-                roster.profiles,
-                added_by_user_id=user_id,
-                added_in_guild_id=guild_id,
-                enable_existing=True,
+        async def save() -> None:
+            """Put the members nobody was told about yet on the list, and start their codes."""
+            nonlocal catching_up
+            profiles = [profile for profile in roster.profiles if profile["player_id"] not in saved]
+            if not profiles:
+                return
+            part = await self._player_registry_service.register_players(
+                profiles, added_by_user_id=user_id, added_in_guild_id=guild_id, enable_existing=True
             )
-        name = alliance_name(payload) or roster.alliance_name or alliance_label or f"Alliance {aid}"
-        catching_up = bool(outcome.added or outcome.reenabled) and await self._catch_up_new_accounts() > 0
-        return AllianceImport(IMPORT_DONE, name=name, roster=roster, outcome=outcome, catching_up=catching_up)
+            saved.update(profile["player_id"] for profile in profiles)
+            outcome.add(part)
+            if part.added or part.reenabled:
+                catching_up = await self._catch_up_new_accounts() > 0 or catching_up
+
+        deadline = time.monotonic() + self.ALLIANCE_IDS_WAIT_SECONDS
+        while roster.unlinked and time.monotonic() + self.ALLIANCE_IDS_RETRY_SECONDS <= deadline:
+            await tell("ids", len(roster.profiles), len(roster.profiles) + roster.unlinked)
+            # A restart during the wait then costs only those who have no ID yet.
+            await save()
+            await asyncio.sleep(self.ALLIANCE_IDS_RETRY_SECONDS)
+            again = await self._fetch_alliance(aid, kid)
+            # After a failed read the one before stands, and the next may work again.
+            if not isinstance(again, AllianceImport):
+                names = roster.names
+                alliance, roster = again, read_roster(again["members"], kid)
+                # Someone saved earlier may have left the alliance since.
+                roster.names = {**names, **roster.names}
+
+        await tell("saving", len(roster.profiles), len(roster.profiles))
+        await save()
+        tag = str(alliance.get("abbr") or "").strip() or None
+        name = str(alliance.get("name") or "").strip() or tag or alliance_label or f"Alliance {aid}"
+        return AllianceImport(IMPORT_DONE, name=name, tag=tag, roster=roster, outcome=outcome, catching_up=catching_up)
+
+    async def _fetch_alliance(self, aid: str, kid: int) -> dict[str, Any] | AllianceImport:
+        """The alliance with its members as they are known now, or why there are none."""
+        # Always with the kingdom: alliance IDs repeat across kingdoms.
+        result = await self._kingshot_data_service.get_alliance(aid, kid)
+        if not result["success"]:
+            if result.get("status_code") == 404:
+                return AllianceImport(IMPORT_NO_MEMBERS)
+            reason = f"{result.get('error_code')} {result.get('error_message')}"
+            return AllianceImport(IMPORT_FETCH_FAILED, error_message=reason)
+        alliance = result.get("data")
+        if not isinstance(alliance, dict):
+            return AllianceImport(IMPORT_FETCH_FAILED, error_message="The answer is not an alliance.")
+        # A kingdom of 0 is one that was not collected, not another one.
+        if str(alliance.get("id")) != str(aid) or positive_int(alliance.get("kingdom")) not in (None, kid):
+            return AllianceImport(IMPORT_WRONG_ALLIANCE)
+        # An alliance has at least its leader: an empty list is one the API has not read yet
+        # (its ``updated_at`` is then in the year 1).
+        if not isinstance(alliance.get("members"), list) or not alliance["members"]:
+            return AllianceImport(IMPORT_NO_MEMBERS)
+        return alliance
 
     async def _handle_add_alliance_slash(
         self,
@@ -963,7 +692,7 @@ class GiftAlliancesMixin:
         defer_response: bool = True,
         alliance_label: str | None = None,
     ):
-        """Import all fid-bearing alliance members into the gift-code list (managers).
+        """Import the alliance's members with a Governor ID into the gift-code list (managers).
 
         Everything is said privately in the command's own reply, which shows how far the
         import is while it runs. Only a one-line note of what was added is public.
@@ -991,7 +720,7 @@ class GiftAlliancesMixin:
                 tr(loc, "Choose an alliance and its kingdom.", "Оберіть альянс і його королівство."),
             )
             return
-        if self._kingshot_data_service is None:
+        if not self._game_data_on():
             await refuse(*self._import_off(loc))
             return
 
@@ -1020,8 +749,8 @@ class GiftAlliancesMixin:
                     not_fetched,
                     tr(
                         loc,
-                        "The game answered with a different alliance. ",
-                        "Гра відповіла даними іншого альянсу. ",
+                        "Jeabslist answered with a different alliance. ",
+                        "Jeabslist відповів даними іншого альянсу. ",
                     )
                     + again,
                 )
@@ -1030,25 +759,22 @@ class GiftAlliancesMixin:
                     tr(loc, "No members found", "Учасників не знайдено"),
                     tr(
                         loc,
-                        "The game gave no member list for this alliance. ",
-                        "Гра не дала списку учасників цього альянсу. ",
-                    )
-                    + again,
+                        "Jeabslist has no member list of this alliance yet. Try again in a few minutes.",
+                        "Jeabslist ще не має списку учасників цього альянсу. Спробуйте ще раз за кілька хвилин.",
+                    ),
                     EmbedColors.WARNING,
                 )
             else:
                 roster = done.roster
                 logger.info(
-                    "Imported alliance %s in kingdom %s for guild %s: %s added, Governor IDs from "
-                    "%s stored accounts, %s lookups, %s roster-source rows, %s skipped",
+                    "Imported alliance %s in kingdom %s for guild %s: %s added, %s already listed, %s without a "
+                    "Governor ID",
                     aid,
                     kid,
                     guild_id,
                     len(done.outcome.added),
-                    roster.from_cache,
-                    roster.from_lookup,
-                    roster.from_roster_source,
-                    len(roster.skipped),
+                    len(done.outcome.already_registered),
+                    roster.unlinked,
                 )
                 await interaction.edit_original_response(
                     content=None,
@@ -1073,115 +799,6 @@ class GiftAlliancesMixin:
                 tr(loc, "Could not import the alliance", "Не вдалося імпортувати альянс"),
                 again,
             )
-
-    async def _read_alliance_roster(
-        self, members: list[dict[str, Any]], aid: str, kid: int, *, progress: Callable[..., Any] | None = None
-    ) -> AllianceRoster:
-        """Turn roster rows into accounts for the gift-code list.
-
-        A row may carry only the game's internal ID. Its Governor ID is then taken from
-        an account already on the list, else from the second roster source, else from a
-        player lookup, in that order (cheapest first). ``progress("ids", done, total)``
-        is awaited as the lookups finish.
-        """
-        roster = AllianceRoster()
-        member_uids = list(dict.fromkeys(uid for member in members if (uid := row_uid(member))))
-        known_by_uid = await self._player_registry_service.get_registered_players_by_uids(member_uids)
-        missing_uids = {
-            uid
-            for member in members
-            if (uid := row_uid(member)) and not row_fid(member) and uid not in known_by_uid
-        }
-
-        other_source_by_uid: dict[str, dict[str, Any]] = {}
-        if missing_uids and self._mightpulse_service is not None:
-            try:
-                other_roster = await self._mightpulse_service.get_alliance_roster_by_aid(kid, aid)
-                other_source_by_uid = other_roster["members_by_uid"]
-                roster.alliance_name = other_roster.get("name")
-                missing_uids.difference_update(uid for uid, member in other_source_by_uid.items() if row_fid(member))
-            except MightPulseUnavailableError as exc:
-                logger.warning("Could not resolve Governor IDs for alliance %s: %s", aid, describe_error(exc))
-
-        looked_up_by_uid = await self._look_up_profiles(sorted(missing_uids), progress=progress)
-
-        seen_fids: set[str] = set()
-        for member in members:
-            uid = row_uid(member)
-            fid = row_fid(member)
-            name = row_name(member)
-            castle_level = row_castle_level(member)
-            kingdom = str(kid)
-            avatar_url = None
-
-            if not fid and uid:
-                known = known_by_uid.get(uid)
-                if known is not None:
-                    fid = known.player_id
-                    name = name or known.player_name
-                    castle_level = castle_level or known.castle_level
-                    # The member is in this kingdom's alliance now: a stored kingdom
-                    # from before a transfer would keep the account in the old roster.
-                    roster.from_cache += 1
-                else:
-                    other = other_source_by_uid.get(uid)
-                    if other:
-                        fid = row_fid(other)
-                        name = name or row_name(other)
-                        castle_level = castle_level or row_castle_level(other)
-                        if fid:
-                            roster.from_roster_source += 1
-                    profile = None if fid else looked_up_by_uid.get(uid)
-                    if profile:
-                        fid = row_fid(profile)
-                        uid = row_uid(profile) or uid
-                        name = name or row_name(profile)
-                        castle_level = castle_level or row_castle_level(profile)
-                        kingdom = row_kingdom(profile) or kingdom
-                        avatar_url = uploaded_photo(profile)
-                        if fid:
-                            roster.from_lookup += 1
-
-            if not fid:
-                roster.skipped.append(name or str(uid or member.get("id") or "unknown"))
-                continue
-            if fid in seen_fids:
-                continue
-            seen_fids.add(fid)
-            roster.names[fid] = name
-            profile_row = {
-                "player_id": fid,
-                "player_uid": uid,
-                "player_name": name,
-                "kingdom": kingdom,
-                "castle_level": castle_level,
-            }
-            if avatar_url is not None:
-                profile_row["avatar_url"] = avatar_url  # the profile was looked up: its photo is current
-            roster.profiles.append(profile_row)
-        return roster
-
-    async def _look_up_profiles(
-        self, uids: Sequence[str], *, progress: Callable[..., Any] | None = None
-    ) -> dict[str, dict[str, Any]]:
-        """Player profiles for internal IDs, fifty per request; the ones not found are left out."""
-        profiles: dict[str, dict[str, Any]] = {}
-        for start in range(0, len(uids), PROFILES_PER_REQUEST):
-            page = uids[start : start + PROFILES_PER_REQUEST]
-            try:
-                profiles.update(await self._kingshot_data_service.resolve_players(page))
-            except DataUnavailable as error:
-                logger.warning("Could not look up %s alliance members: %s", len(page), error)
-            if progress is not None:
-                try:
-                    await progress("ids", start + len(page), len(uids))
-                except Exception:
-                    # How far it is matters less than the import itself.
-                    logger.debug("Could not report import progress", exc_info=True)
-        missing = [uid for uid in uids if uid not in profiles]
-        if missing:
-            logger.warning("Could not resolve %s alliance member(s) to a Governor ID: %s", len(missing), ", ".join(missing))
-        return profiles
 
     @staticmethod
     def _import_off(locale) -> tuple[str, str, discord.Color]:
@@ -1220,15 +837,13 @@ class GiftAlliancesMixin:
         elif outcome.already_registered:
             title = tr(locale, "Nobody new to add", "Додавати нікого")
             color = EmbedColors.INFO
-        elif not roster.profiles and roster.skipped:
-            title = tr(locale, "No Governor IDs found", "ID правителів не знайдено")
+        elif not roster.profiles and roster.unlinked:
+            title = tr(locale, "No Governor IDs yet", "ID правителів ще немає")
             color = EmbedColors.WARNING
             description += tr(
                 locale,
-                " The game's member list has no Governor IDs, and gift codes need them. "
-                "Add them with **Add my ID** in `/gift`.",
-                " У списку учасників від гри немає ID правителів, а без них коди не активувати. "
-                "Додайте їх кнопкою **Додати свій ID** у `/gift`.",
+                " Its members' Governor IDs are not known yet, and gift codes need them.",
+                " ID правителів його учасників ще невідомі, а без них коди не активувати.",
             )
         else:
             title = tr(locale, "Nobody was added", "Нікого не додано")
@@ -1283,15 +898,14 @@ class GiftAlliancesMixin:
                     "`/giftadmin roster` та імпортуйте знову.",
                 ),
             )
-        if roster.skipped:
+        if roster.unlinked:
             add_group(
-                tr(locale, "No Governor ID", "Без ID правителя"),
-                len(roster.skipped),
-                bounded_join(
-                    [discord.utils.escape_markdown(str(value)[:40]) for value in roster.skipped],
-                    separator=", ",
-                    limit=EMBED_LIST_LIMIT,
-                    locale=locale,
+                tr(locale, "No Governor ID yet", "Ще без ID правителя"),
+                roster.unlinked,
+                tr(
+                    locale,
+                    "Import the alliance again in a few minutes to add them.",
+                    "Щоб додати їх, імпортуйте альянс ще раз за кілька хвилин.",
                 ),
             )
         return embed

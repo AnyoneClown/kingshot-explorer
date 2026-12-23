@@ -1,8 +1,8 @@
 """Posts an alliance's in-game notice in its Discord server, in the server's languages.
 
 A manager picks one alliance of the server's kingdom and a channel in ``/settings``. The
-worker reads that alliance's current notice from the KingShot Data API (one read, no
-membership in the alliance needed) and posts each new one: once in every language the
+worker reads that alliance's current notice from the old KingShot Data API, the only one
+that has it (services/alliance_notice_source.py; one read, no membership in the alliance needed) and posts each new one: once in every language the
 server's chat is translated between, and the original when it is in none of them. The
 game's API gives only the current notice, so one that was replaced between two readings
 is never seen.
@@ -25,8 +25,9 @@ import discord
 from config.logging_config import describe_error
 from handlers.setup_prompts import bot_can_post
 from handlers.ui import EmbedColors, fit_messages, send_nonce
+from services.alliance_notice_source import DataUnavailable
+from services.alliances import alliance_label
 from services.guild_configuration_service import GuildSettings
-from services.kingshot_data_service import DataUnavailable
 from services.text_utils import positive_int
 from services.translation_languages import ENGLISH, Language, languages_from_setting, same_language
 from services.translation_service import TranslationError
@@ -62,12 +63,6 @@ class AllianceNotice:
         """Tells this notice from the one before it: the same words published again are a new notice."""
         digest = hashlib.blake2b(self.text.encode(), digest_size=8).hexdigest()
         return f"{self.written_at}:{digest}"
-
-
-def alliance_label(tag: Any, name: Any, aid: int | str) -> str:
-    """``[TAG] Name``, or what is known of it."""
-    tag, name = (value.strip() if isinstance(value, str) else "" for value in (tag, name))
-    return " ".join(part for part in (f"[{tag}]" if tag else "", name) if part) or f"Alliance {aid}"
 
 
 def parse_notice(data: Any, aid: int) -> AllianceNotice | None:
@@ -107,14 +102,14 @@ class AllianceNoticeHandler:
         self,
         client,
         guild_configuration_service,
-        kingshot_data_service,
+        notice_source,
         translation_service=None,
         *,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._client = client
         self._guild_config_service = guild_configuration_service
-        self._data = kingshot_data_service
+        self._data = notice_source
         self._translation_service = translation_service
         self._clock = clock
         # (kingdom, alliance) -> its notice as last read, and when it is read again.

@@ -118,9 +118,7 @@ async def test_status_distinguishes_disabled_and_stopped_workers():
         FakeDatabaseHealth(),
         event_handler=FakeWorker(running=False),
         gift_code_handler=FakeWorker(running=False),
-        kingshot_data_service=FakeDataHealth(
-            {"success": True, "data": {"status": "ok", "connected": True}}
-        ),
+        kingshot_data_service=FakeDataHealth({"success": True, "data": {"status": "ok"}}),
         started_at=datetime.now(UTC),
         gift_polling_enabled=False,
     )
@@ -148,9 +146,7 @@ async def test_enabled_gift_polling_and_data_gateway_failures_affect_health():
         FakeDatabaseHealth(result=(False, "password=do-not-leak")),
         event_handler=FakeWorker(running=True),
         gift_code_handler=FakeWorker(running=False),
-        kingshot_data_service=FakeDataHealth(
-            {"success": True, "data": {"status": "ok", "connected": False}}
-        ),
+        kingshot_data_service=FakeDataHealth({"success": False, "error_code": "AUTH_ERROR"}),
         started_at=datetime.now(UTC),
     )
 
@@ -159,7 +155,7 @@ async def test_enabled_gift_polling_and_data_gateway_failures_affect_health():
 
     assert fields["Database"] == "⚠️ Unavailable"
     assert "do-not-leak" not in str(embed.to_dict())
-    assert fields["KingShot Data API"] == "⚠️ Degraded"
+    assert fields["Game data API"] == "⚠️ Token refused"
     assert fields["Scheduler"] == "✅ Running"
     assert fields["Gift polling"] == "⚠️ Stopped"
     assert embed.color == EmbedColors.WARNING
@@ -174,7 +170,7 @@ async def test_members_get_one_sentence_in_their_language():
         return StatusHandler(
             FakeBot(), make_config(), FakeDatabaseHealth(database),
             event_handler=worker, gift_code_handler=worker, calendar_handler=worker,
-            kingshot_data_service=FakeDataHealth({"success": True, "data": {"status": "ok", "connected": connected}}),
+            kingshot_data_service=FakeDataHealth({"success": connected}),
             started_at=datetime.now(UTC),
         )
 
@@ -218,7 +214,7 @@ async def test_database_and_data_api_checks_run_concurrently():
             if len(arrivals) == 2:
                 ready.set()
             await asyncio.wait_for(ready.wait(), timeout=0.5)
-            return {"success": True, "data": {"status": "ok", "connected": True}}
+            return {"success": True, "data": {"status": "ok"}}
 
     handler = StatusHandler(
         FakeBot(),

@@ -28,9 +28,9 @@ from zoneinfo import ZoneInfo
 import discord
 
 from handlers import gift_alliances as alliances
-from handlers.alliance_notices import alliance_label
 from handlers.gift_members import RERUN_QUEUED, RERUN_TOO_SOON, RERUN_UNKNOWN
 from handlers.setup_prompts import bot_can_post
+from services.alliances import alliance_label
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
 from services.player_enrollment_service import Enrollment, add_players_by_id
 from services.public_signup import PublicSignupRules
@@ -78,9 +78,6 @@ NOT_A_MANAGER = "Only this server's managers can do this."
 SIGNUP_CLOSED = "The public sign-up is closed right now. Try again later."
 # A running job says how far it is at most this often (each time is a database write).
 PROGRESS_EVERY_SECONDS = 1.0
-# Discord's autocomplete narrows a kingdom's alliances as the manager types; a page gets
-# them all at once and narrows them itself. No kingdom has near this many.
-MAX_ALLIANCES_LISTED = 300
 
 # The settings that name a channel the bot posts in.
 CHANNEL_SETTINGS = (
@@ -97,11 +94,11 @@ ALLIANCE_REFUSALS = {
     alliances.ALLIANCES_LOADING: "The alliance list is still loading. Try again in a few seconds.",
     alliances.ALLIANCES_UNAVAILABLE: "The alliances could not be loaded. Try again in a minute.",
     alliances.ALLIANCES_NONE: "No alliances were found in this kingdom.",
-    alliances.ALLIANCE_NOT_IN_LIST: "Choose an alliance from this kingdom's list, or enter its exact 3-character tag.",
+    alliances.ALLIANCE_NOT_IN_LIST: "Choose an alliance from this kingdom's list, or enter its exact 3-character tag or its ID.",
     alliances.ALLIANCE_WITHOUT_ID: "This alliance cannot be imported. Pick another one from the list.",
     alliances.IMPORT_FETCH_FAILED: "The alliance's members could not be loaded. Try again in a minute.",
-    alliances.IMPORT_WRONG_ALLIANCE: "The game answered with another alliance. Try again in a minute.",
-    alliances.IMPORT_NO_MEMBERS: "The alliance has no readable member list.",
+    alliances.IMPORT_WRONG_ALLIANCE: "Jeabslist answered with another alliance. Try again in a minute.",
+    alliances.IMPORT_NO_MEMBERS: "There is no member list of this alliance yet. Try again in a few minutes.",
 }
 
 
@@ -190,16 +187,17 @@ class SiteJobs:
         self._public = public_signup_rules or PublicSignupRules.from_env(os.environ)
 
     def register(self, runner: SiteJobRunner) -> None:
-        # Fifty lookups in the game take well under these five minutes.
-        runner.register(ADD_PLAYERS, self.add_players, timeout=300)
+        # Long lists wait for each other (BULK_REQUESTS_PER_MINUTE of services/jeabslist_service.py);
+        # after LOOKUPS_SECONDS those looked up so far are saved.
+        runner.register(ADD_PLAYERS, self.add_players, timeout=600)
         # At most a few IDs (the public sign-up's per-person limit), looked up the same way.
-        runner.register(ADD_PUBLIC_PLAYERS, self.add_public_players, timeout=300)
+        runner.register(ADD_PUBLIC_PLAYERS, self.add_public_players, timeout=600)
         # A kingdom is checked with the event calendar and today's calendar may be posted.
         runner.register(UPDATE_SETTINGS, self.update_settings, timeout=90)
         runner.register(SAVE_REMINDER, self.save_reminder, timeout=30)
         runner.register(CANCEL_REMINDER, self.cancel_reminder, timeout=30)
         runner.register(LIST_ALLIANCES, self.list_alliances, timeout=90)
-        # An alliance of a hundred members whose IDs must all be looked up: the longest job.
+        # The Governor IDs of an alliance nobody asked about before arrive over minutes: the longest job.
         runner.register(IMPORT_ALLIANCE, self.import_alliance)
         runner.register(RERUN_CODE, self.rerun_code, timeout=60)
 
@@ -583,16 +581,16 @@ class SiteJobs:
     # --- alliance import ----------------------------------------------------------------
 
     def _reporter(self, job: Job):
-        """``progress(step, done, total)`` for a long job: written for the page that waits,
-        not more often than it can use."""
-        last = 0.0
+        """``progress(step, done, total)`` for a long job: written for the page that waits, each
+        step at once and the counts within it not more often than it can use."""
+        last_step, last = "", 0.0
 
         async def report(step: str, done: int = 0, total: int = 0) -> None:
-            nonlocal last
+            nonlocal last_step, last
             now = time.monotonic()
-            if self._queue is None or (step == "ids" and done < total and now - last < PROGRESS_EVERY_SECONDS):
+            if self._queue is None or (step == last_step and now - last < PROGRESS_EVERY_SECONDS):
                 return
-            last = now
+            last_step, last = step, now
             try:
                 await self._queue.report(job.id, {"step": step, "done": done, "total": total})
             except Exception:
@@ -603,6 +601,7 @@ class SiteJobs:
     async def list_alliances(self, job: Job) -> dict[str, Any]:
         """The alliances of a kingdom the import offers: the autocomplete of ``/giftadmin import``.
 
+        Discord narrows them as the manager types; a page gets all of them and narrows them itself.
         Payload: ``{"kingdom": n}``.
         """
         await self._manager(job)
@@ -614,14 +613,14 @@ class SiteJobs:
             "kingdom": kingdom,
             "alliances": [
                 alliance_view(alliance, self._gift._format_alliance_choice_name(alliance))
-                for alliance in lookup.alliances[:MAX_ALLIANCES_LISTED]
+                for alliance in lookup.alliances
             ],
         }
 
     async def import_alliance(self, job: Job) -> dict[str, Any]:
         """Put an alliance's members on the server's list: ``/giftadmin import``.
 
-        Payload: ``{"kingdom": n, "alliance": "<id from the list, or a 3-character tag>"}``.
+        Payload: ``{"kingdom": n, "alliance": "<alliance ID, or its 3-character tag>"}``.
         """
         _, person, _ = await self._manager(job)
         kingdom = job.payload.get("kingdom")
@@ -649,21 +648,18 @@ class SiteJobs:
             job.requested_by_user_id, aid, kingdom, job.guild_id, len(outcome.added),
         )
         return {
-            "alliance": {"aid": aid, "tag": selected.get("abbr"), "name": done.name, "kingdom": kingdom},
+            "alliance": {"aid": aid, "tag": done.tag or selected.get("abbr"), "name": done.name, "kingdom": kingdom},
             "added": [{"playerId": fid, "name": roster.names.get(fid)} for fid in outcome.added],
             "alreadyHere": [fid for fid in outcome.already_registered if fid in here],
             "alreadyElsewhere": [fid for fid in outcome.already_registered if fid not in here],
             "reenabled": list(outcome.reenabled),
             "overServerLimit": list(outcome.over_server_limit),
-            # Members no source gave a Governor ID for, by the name the roster has.
-            "skipped": [str(name) for name in roster.skipped],
+            # How many members have no Governor ID yet; they have no name either.
+            "unlinked": roster.unlinked,
+            # A page opened before 2026-12-23 reads a list here, and breaks without one.
+            "skipped": [],
             "serverLimit": self._registry.server_limit,
             "catchingUp": done.catching_up,
-            "sources": {
-                "cache": roster.from_cache,
-                "lookup": roster.from_lookup,
-                "rosterSource": roster.from_roster_source,
-            },
         }
 
     # --- running a code again -----------------------------------------------------------

@@ -692,8 +692,8 @@ class JobView(ApiModel):
 class JobProgress(ApiModel):
     """``progress`` of a running ``alliances.import`` job."""
 
-    # ``roster``: reading the alliance's members; ``ids``: finding their Governor IDs
-    # (``done`` of ``total`` members); ``saving``: writing them to the list.
+    # ``roster``: reading the alliance's members; ``ids``: waiting for their Governor IDs
+    # (``done`` of ``total`` members have one); ``saving``: writing them to the list.
     step: Literal["roster", "ids", "saving"]
     done: int
     total: int
@@ -876,7 +876,7 @@ class AllianceLookup(ApiModel):
 
 class AllianceImport(ApiModel):
     kingdom: Annotated[int, Field(ge=1)]
-    # ``aid`` of an alliance from the kingdom's list, or its exact 3-character tag.
+    # An alliance's ``aid``, or its exact 3-character tag (KOR and kor are two alliances).
     alliance: Annotated[str, Field(min_length=1, max_length=64)]
 
 
@@ -910,14 +910,6 @@ class ImportedPlayer(ApiModel):
     name: str | None
 
 
-class ImportSources(ApiModel):
-    """Where the members' Governor IDs came from."""
-
-    cache: int
-    lookup: int
-    roster_source: int
-
-
 class AllianceImportResult(ApiModel):
     """``result`` of a finished ``alliances.import`` job: what became of each member."""
 
@@ -929,12 +921,13 @@ class AllianceImportResult(ApiModel):
     # Were switched off on this server's list: on again.
     reenabled: list[str]
     over_server_limit: list[str]
-    # Members no source gave a Governor ID for, by their in-game name.
+    # How many members have no Governor ID yet (their name is not known either).
+    unlinked: int
+    # Always empty: read by pages opened before 2026-12-23.
     skipped: list[str]
     server_limit: int | None
     # The codes active now are being redeemed for the new accounts.
     catching_up: bool
-    sources: ImportSources
 
 
 # --- running a code again ----------------------------------------------------------------
@@ -991,16 +984,18 @@ class GameData(ApiModel):
     kingdom: int | None
     # The server's clock, for the times on the page.
     time_zone: str
-    # The shape depends on the address: ``/calendar``, ``/kvk``, ``/kvk/{opponent}``, ``/leaderboard``.
+    # The shape depends on the address: ``/calendar``, ``/kvk``, ``/kvk/{opponent}``, ``/leaderboard``,
+    # ``/event-boards``, ``/players/{id}/history`` (which needs no kingdom of the server).
     data: dict[str, Any] | None = None
     fetched_at: Timestamp | None = None
     refreshing: bool = False
-    # ``unavailable``: the source did not answer; ``not_tracked``: kingshot.net has no
-    # calendar for the kingdom; ``empty``: an empty ranking; ``busy``: the bot was not asked
-    # (too many requests open); ``queue_down``: the bot could not be asked at all (its job
-    # queue did not answer). The data, when any, is the last good copy.
+    # ``unavailable``: the source did not answer; ``not_tracked``: the source does not know the
+    # kingdom (its calendar, a ranking); ``empty``: an empty ranking, or nothing stored about
+    # the player; ``busy``: the bot was not asked (too many requests open); ``queue_down``: the
+    # bot could not be asked at all (its job queue did not answer). The data, when any, is the
+    # last good copy.
     error: str | None = None
-    # ``/leaderboard`` only: the rankings to choose from.
+    # ``/leaderboard`` and ``/event-boards`` only: the rankings to choose from.
     boards: list[BoardOption] | None = None
 
 

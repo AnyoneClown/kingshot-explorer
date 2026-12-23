@@ -187,6 +187,7 @@ For the server's people. `{serverId}` is `ServerRef.id`.
 | `POST …/players` | Server people | Body `{"playerIds": string[]}` → `202` and a `JobView` (kind `players.add`), see "Adding accounts" |
 | `POST …/players/bulk` | Server people | Body `{"action": "enable" \| "disable" \| "remove", "playerIds": string[]}` → `BulkResult` |
 | `GET …/players/{playerId}` | Server people | `PlayerDetail`; 404 when the account is not this server's |
+| `GET …/players/{playerId}/history` | Server people | `GameData` with `PlayerHistory` (see "Game data" below); needs no kingdom of the server. 404 when the account is not this server's; `error: "empty"` when nothing is stored about the player |
 | `PATCH …/players/{playerId}` | Whoever added it, a manager, an owner | Body `{"enabled": boolean}` → the changed `PlayerRow`; 404 not this server's; 403 someone else's (member) |
 | `DELETE …/players/{playerId}` | The same | `204`, no body; 404 / 403 as above. The account leaves the list altogether |
 | `GET …/codes` | Server people | `CodeRow[]`, newest first (at most 2,000): every code of the game, counts for this server's accounts |
@@ -197,7 +198,8 @@ For the server's people. `{serverId}` is `ServerRef.id`.
 | `GET …/calendar` | Server people | `GameData` with `KingdomCalendar` (see "Game data" below) |
 | `GET …/kvk` | Server people | `GameData` with `KvkRecord` |
 | `GET …/kvk/{opponent}` | Server people | `GameData` with `KvkComparison`: the server's kingdom against `opponent`; `422` `invalid_kingdom` (not 1–99999), `same_kingdom` |
-| `GET …/leaderboard?board=&scope=` | Server people | `GameData` with `Ranking`, and `boards` to choose from. `board`: a type from `boards` (3, Personal Power, by default); `scope`: `kingdom` (default) or `all`; `422` `invalid_board` |
+| `GET …/leaderboard?board=` | Server people | `GameData` with `Ranking`, and `boards` to choose from. `board`: a type from `boards` (3, Personal Power, by default); `422` `invalid_board` |
+| `GET …/event-boards` | Server people | `GameData` with `EventRankings`, and `boards` as above |
 
 ```ts
 ServerOverview {
@@ -223,7 +225,7 @@ Parameters of `GET …/players` (all optional):
 
 | Parameter | Meaning |
 |---|---|
-| `q` | Part of a name, Governor ID or UID (up to 100 characters). For a manager or owner also part of the Discord name of who added the account |
+| `q` | Part of a name, Governor ID or UID (up to 100 characters; only accounts added before 2026-12-23 may have a UID). For a manager or owner also part of the Discord name of who added the account |
 | `kingdom` | Exactly this kingdom |
 | `state` | `on` (enabled) or `off` (disabled) |
 | `mine` | `true`: only the accounts the visitor added |
@@ -289,13 +291,13 @@ AddPlayersResult {
 4. `failed`: `error` is a code from "Jobs: the limits and every error code" below
    (`players.add` has only the general ones); `message` says the same in English.
 
-A job stays `pending` until the bot's next poll (every 3 seconds) and `running` while it
+A job stays `pending` until the bot's next poll (every second) and `running` while it
 works. While it is `pending` for long, the bot is probably restarting: the page may say so,
 and after 2 minutes the job fails by itself.
 
-**Game data.** The four game addresses answer at once with the copy the bot saved (see
-[Game data on the site](web.md#game-data-on-the-site)); the page does not read the `game.refresh` job, it asks the
-address again while `refreshing` is true.
+**Game data.** The game addresses and a player's history answer at once with the copy the bot
+saved (see [Game data on the site](web.md#game-data-on-the-site)); the page does not read the
+`game.refresh` job, it asks the address again while `refreshing` is true.
 
 ```ts
 GameData<Data> {
@@ -305,9 +307,11 @@ GameData<Data> {
   fetchedAt: string | null,    // when the bot fetched it
   refreshing: boolean,         // the bot is fetching a new copy: ask again in a few seconds
   error: "unavailable" | "not_tracked" | "empty" | "busy" | "queue_down" | null,
-                               // the last try failed, or the bot was not asked: "busy" too many requests
-                               // are open, "queue_down" the job queue did not answer (data may still be the older copy)
-  boards: { type: number, name: string, alliance: boolean }[] | null   // /leaderboard only
+                               // the last try failed: "not_tracked" the source does not know the kingdom (the
+                               // calendar, a ranking), "empty" an empty ranking or nothing stored about the
+                               // player; or the bot was not asked: "busy" too many requests are open,
+                               // "queue_down" the job queue did not answer (data may still be the older copy)
+  boards: { type: number, name: string, alliance: boolean }[] | null   // /leaderboard and /event-boards only
 }
 KingdomCalendar {
   kingdom: number, currentWeek: number, includesNextWeek: boolean,
@@ -316,7 +320,14 @@ KingdomCalendar {
             category: string,            // WAR, ALLIANCE, GROWTH, DEALS, SPECIAL, PACK
             start: string, end: string,  // UTC; end exclusive
             main: boolean, estimated: boolean, battle: boolean,
-            dayOnly: boolean }[]         // only the day is known, not the hour
+            dayOnly: boolean }[],        // only the day is known, not the hour
+  transferGroup: {                       // of the next or running transfer; missing in copies saved before 2026-12-23
+    firstKingdom: number, lastKingdom: number | null,          // null: every newer kingdom too
+    kingdomsExpected: boolean,                                 // worked out, not published by the game
+    powerLimit: number | null, powerLimitExpected: boolean,
+    place: number | null, places: number | null,               // the kingdom's place by Transfer Score, among so many
+    leadingChance: number | null                               // 0 to 1; only for a kingdom with a forecast
+  } | null
 }
 CalendarStatus { kind: string, phase: string, phaseName: string, number: number | null, target: string | null }
 KvkRecord {
@@ -325,7 +336,29 @@ KvkRecord {
   attacks: number, defenses: number, castleCaptures: number, defensesHeld: number,
   currentStreak: string,
   history: { season: number | null, title: string | null, date: string | null, opponent: number | null,
-             side: string, prep: string, castle: string, castleCaptured: boolean }[]   // newest first, at most 50
+             side: string, prep: string, castle: string, castleCaptured: boolean,
+             prepPoints?: number | null, opponentPrepPoints?: number | null }[],   // newest first, at most 50
+  details?: KvkDetails | null,   // the newest KvK
+  forecast?: {                   // the next KvK until its draw; missing in copies saved before 2026-12-23
+    drawAt: string, prepStart: string, battleAt: string,   // UTC, expected times
+    lowest: number, highest: number,                       // the kingdoms the opponent comes from, both included
+    closest: number[]                                      // at most 5, the closest in strength first
+  } | null
+}
+KvkDetails {
+  kingdom: number, season: number,   // the game's own number, 3 above history's
+  opponent: number | null, attackSide: number | null, winner: number | null,   // kingdoms; null: not known (yet)
+  prepStart: string | null, battleAt: string | null, battleEnd: string | null, endsAt: string | null,
+  phase: string, prepDay: number | null,   // when the copy was saved: the page works them out from the times
+  prep: { points: number | null, opponentPoints: number | null, leader: number | null, margin: number | null,
+          days: { day: number, points: number | null, opponentPoints: number | null,
+                  leader: number | null }[] } | null,   // leader: who won the day; null while it runs and
+                                                         // when its points were last read before it ended
+  prepObservedAt: string | null,
+  boards: { [day: string]: {   // the top of each preparation day, "1" to "5"
+    capturedAt: string | null, final: boolean,
+    entries: { rank: number, playerId?: string,   // Governor ID; missing when not known
+               kingdom: number | null, score: number | null, name?: string, tag?: string }[] } }
 }
 KvkComparison {
   kingdomA: KvkRecord, kingdomB: KvkRecord,   // history: at most 10 each
@@ -334,8 +367,34 @@ KvkComparison {
   headToHead: { available: boolean, matches: KvkRecord["history"], winsA: number, winsB: number }
 }
 Ranking {
-  board: number, name: string, unit: string, alliance: boolean, kingdom: number | null,
-  entries: { rank: number, name: string, tag: string, text: string, value: number | null }[]   // the top 100
+  board: number, name: string, unit: string, alliance: boolean, kingdom: number,
+  fetchedAt?: string | null,   // when the source read it in the game; null when it does not say (Alliance Power)
+  entries: { rank: number, name: string, tag: string, text: string, value: number | null,
+             playerId?: string }[]   // the top 100. playerId: Governor ID, "" when not known; missing for
+                                     // alliances and in copies saved before 2026-12-23
+}
+EventRankings {
+  kingdom: number,
+  events: { key: string,             // "<event id>-<start, unix time>": one run of the event
+            name: string,            // in English
+            start: string, end: string,          // UTC; end exclusive
+            capturedAt: string | null,           // when the source read it in the game
+            final: boolean,          // read after the end
+            top200: number | null,   // the score of the 200th place, where it is known
+            ownPlayersOnly: boolean, // several kingdoms are ranked together: only this kingdom's
+                                     // players are in entries, with places among themselves
+            entries: Ranking["entries"] }[]      // the running ones first; [] when no event has a ranking
+}
+PlayerHistory {                      // a null is "not known", never 0
+  since: string, until: string,      // the 90 days
+  readings: { at: string, power: number | null, kills: number | null }[],   // oldest first, hours to weeks apart
+  powerChange: { by: number, days: number } | null,   // over about a month up to the last reading
+  killsChange: { by: number, days: number } | null,
+  preparations: { season: number,    // the game's own number, 3 above kingshot.net's
+                  battleDay: string | null,   // YYYY-MM-DD
+                  kingdom: number | null, opponent: number | null,   // the player's kingdom then, and its opponent
+                  points: number, atLeast: boolean,   // atLeast: not all points are known
+                  rank: number | null }[]    // in that kingdom; the newest first, at most 5
 }
 ```
 
@@ -473,7 +532,7 @@ A form is saved whole or not at all: one problem and no field is changed.
 | `kingdom_not_tracked` | `kingdom` | The event calendar (kingshot.net) does not know this kingdom. Only the bot can tell: comes in a `done` result |
 | `unknown_channel` | a channel field | Not a text or announcement channel of this server |
 | `kingdom_required` | `calendarChannelId`, `allianceNoticeAid` | A calendar channel and an alliance need a kingdom: send both |
-| `unknown_alliance` | `allianceNoticeAid` | Not an id, or not among the kingdom's 15 strongest alliances. The second only the bot can tell: comes in a `done` result |
+| `unknown_alliance` | `allianceNoticeAid` | Not an id, or not among the alliances the bot can list (the kingdom's 100 strongest). The second only the bot can tell: comes in a `done` result |
 | `alliances_unavailable` | `allianceNoticeAid` | The bot could not load the kingdom's alliances to check the choice; comes in a `done` result |
 | `unknown_language`, `too_many_languages` | `translationLanguages` | A code not in `languages`; more than `maxLanguages` |
 | `unknown_time_zone` | `timeZone` | Not a name from `timeZones` (`GMT+2` is refused on purpose) |
@@ -644,8 +703,9 @@ are put on this server's gift-code list. There is no preview in Discord and none
 selection step is the alliance list.
 
 1. `POST …/alliances/lookup` with `{"kingdom": 830}` (a whole number from 1). Job kind
-   `alliances.list`; usually seconds, up to about 20 while the names are still being
-   resolved. `result`:
+   `alliances.list`; usually a few seconds (one request to the game's data, kept for 10
+   minutes). Alliances without a tag and a name are left out, unless none of the kingdom's
+   has one. `result`:
 
 ```ts
 AllianceList {
@@ -655,25 +715,29 @@ AllianceList {
                name: string | null,
                power: number | null, rank: number | null, memberCount: number | null,
                label: string }[]         // one line, as Discord's menu shows it: "[FKN] Frost Knights - 97 members"
-}                                         // strongest first; [] when the kingdom has none
+}                                         // strongest first, up to 100; [] when the kingdom has none
 ```
 
 2. `POST …/alliances/import` with `{"kingdom": 830, "alliance": "<aid>"}`. `alliance` may
-   also be an alliance's exact 3-character tag (case is ignored), as in Discord. Job kind
-   `alliances.import`; it may run several minutes for a large alliance whose members the
-   bot has not met (one lookup per member), at most 10. While it is `running`, the
-   `JobView` carries `progress`:
+   also be an alliance's 3-character tag, as in Discord. Tags are case-sensitive: only
+   the exact one counts, and a tag that several alliances share is refused. The ID of an alliance the list leaves out for want of a name
+   works too. Job kind `alliances.import`; usually a few seconds. For an alliance the source has
+   never read, the bot waits up to 5 minutes for the members' Governor IDs and reads again every
+   20 seconds; the job's limit is 10 minutes. While it is `running`, the `JobView` carries
+   `progress`:
 
 ```ts
-JobProgress { step: "roster" | "ids" | "saving",   // reading the member list; finding Governor IDs; writing the list
-              done: number, total: number }        // for "ids": members looked up so far, of those that need a lookup
+JobProgress { step: "roster" | "ids" | "saving",   // reading the member list; waiting for Governor IDs; writing the list
+              done: number, total: number }        // for "ids": members that have a Governor ID, of all members
 ```
 
    `progress` is null before the first report, for other kinds, and once the job has
-   ended. It is updated at most once a second: a bar, not a counter to rely on.
+   ended. A new step is written at once, counts within a step at most once a second: a bar,
+   not a counter to rely on.
 
-3. `result` when `done`. Every member is in `added`, `alreadyHere`, `alreadyElsewhere`,
-   `overServerLimit` or `skipped` (`reenabled` repeats some of `alreadyHere`):
+3. `result` when `done`. Every member with a Governor ID is in `added`, `alreadyHere`,
+   `alreadyElsewhere` or `overServerLimit` (`reenabled` repeats some of `alreadyHere`);
+   `unlinked` counts the others:
 
 ```ts
 AllianceImportResult {
@@ -683,10 +747,10 @@ AllianceImportResult {
   alreadyElsewhere: string[],   // on another list; nothing more is told
   reenabled: string[],          // were switched off on this server's list: on again
   overServerLimit: string[],    // the server's list is full
-  skipped: string[],            // in-game names of members no source gave a Governor ID for
+  unlinked: number,             // members without a Governor ID yet (their names are not known either)
+  skipped: string[],            // always empty: read by pages opened before 2026-12-23
   serverLimit: number | null,
-  catchingUp: boolean,          // the codes active now are being redeemed for the new accounts
-  sources: { cache: number, lookup: number, rosterSource: number }   // where the Governor IDs came from
+  catchingUp: boolean           // the codes active now are being redeemed for the new accounts
 }
 ```
 
@@ -694,8 +758,8 @@ The imported accounts belong to this server and are added by the manager who ran
 import; there is no personal limit for an import, only the server's.
 
 The failure codes of both kinds are in the table of "Jobs: the limits and every error
-code". The list is written in one step near the end, so after a `timeout` either every
-member was handled or none: reload the list before trying again.
+code". Members are put on the list as soon as their Governor ID is known, so after a `timeout`
+some may be there already: reload the list before trying again.
 
 ### Running a code again
 
@@ -788,7 +852,7 @@ Every kind:
 | `error` | Meaning |
 |---|---|
 | `bot_unavailable` | Nobody took the job within 2 minutes (the bot, or for `codes.catch_up` the worker, is down or restarting), or the process that ran it stopped meanwhile. Try again later |
-| `timeout` | The bot did not finish within the kind's time ([Work the bot does for the site](web.md#work-the-bot-does-for-the-site)). The change may or may not have been made: read the list, the settings or the reminders again before trying once more. `players.add` may have added some of the accounts; the others save in one step, so it is all or nothing |
+| `timeout` | The bot did not finish within the kind's time ([Work the bot does for the site](web.md#work-the-bot-does-for-the-site)). The change may or may not have been made: read the list, the settings or the reminders again before trying once more. `players.add` and `alliances.import` may have added some of the accounts; the others save in one step, so it is all or nothing |
 | `error` | The job crashed in the bot. The message is a fixed sentence |
 | `unknown_kind` | The bot is older than the site and does not know this kind |
 | `forbidden` | The visitor's account is banned from the bot |
@@ -814,19 +878,20 @@ Per kind, in addition:
 | | `reminder_gone` | The reminder is no longer active (cancelled or finished meanwhile) |
 | | `cannot_post` | The manager cannot see or write in the reminder's channel, so cannot cancel what is posted there |
 | `alliances.list` | `invalid_kingdom` | Not a positive whole number |
-| | `not_configured` | The bot has no game data service set up |
+| | `not_configured` | The bot has no token for the game data |
 | | `lookup_failed` | The alliances could not be loaded: try again |
 | `alliances.import` | `invalid_kingdom`, `not_configured`, `lookup_failed` | As for the list |
 | | `none_found` | The kingdom has no alliances |
 | | `loading` | The list was still loading: ask for the list again |
-| | `invalid_alliance` | Not an id from the list, nor an exact tag |
+| | `invalid_alliance` | Not an alliance ID or tag of this kingdom, or a tag several alliances share |
 | | `invalid_alliance_id` | The chosen alliance has no usable id |
 | | `fetch_failed` | The alliance's members could not be loaded |
-| | `wrong_alliance` | The data service answered with another alliance |
-| | `no_members` | The alliance has no readable member list |
+| | `wrong_alliance` | The data service answered with another alliance, or with one of another kingdom |
+| | `no_members` | There is no member list of this alliance yet: try again in a few minutes |
 | `codes.rerun` | `unknown_code` | The bot does not have this code |
 | `game.refresh` | `invalid` | Not a copy the site asks for |
-| | `other_kingdom` | A calendar or KvK record of another kingdom than the server's (the server's kingdom changed meanwhile) |
+| | `other_kingdom` | A calendar, KvK record or ranking of another kingdom than the server's (the server's kingdom changed meanwhile) |
+| | `not_on_list` | The player whose history was asked for is not on this server's list any more |
 | `calendar_pings.save` | `no_kingdom` | The server has no kingdom |
 | | `channel_gone` | The channel is not in the server any more, or is a thread |
 | | `unknown_role` | Not a role id |

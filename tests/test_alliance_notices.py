@@ -18,7 +18,7 @@ from sqlalchemy import create_engine, inspect, text
 from db.models import GuildConfiguration
 from handlers.alliance_notices import NOTICE_SECONDS, RETRY_SECONDS, AllianceNoticeHandler, parse_notice
 from services.guild_configuration_service import GuildConfigurationService
-from services.kingshot_data_service import DataUnavailable
+from services.alliance_notice_source import DataUnavailable
 from services.translation_service import TranslationUnavailableError
 from tests.sqlite_helpers import SqliteDb
 

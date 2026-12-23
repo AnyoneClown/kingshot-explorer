@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from datetime import date, datetime, timedelta, UTC
@@ -9,8 +10,9 @@ from discord.ext import commands
 
 from services import kvk_card_renderer, ranking_card_renderer
 from services.card_drawing import as_number, compact_number
+from services.kvk_forecast_service import KvkForecast
 from services.kvk_service import IKVKService
-from services.kvk_tracker import KvkRecord, add_prep_points, fill_result
+from services.kvk_tracker import KvkRecord, add_prep_points, fill_result, latest_played
 from services.ranking_card_renderer import RankedRow, VersusSection
 from handlers.i18n import plural, tr
 from handlers.kingdom_default import PublicReply, defer_for_kingdom, server_kingdom
@@ -30,6 +32,8 @@ HISTORY_TEXT_MATCHES_PER_FIELD = 5
 # A finished KvK's details stay under the history this long.
 DETAILS_SHOWN_AFTER_END_DAYS = 21
 DETAILS_TOP_PLAYERS = 3
+# Phases of a KvK whose opponent is drawn and which is not over yet.
+UNDER_WAY = {"matchmaking", "preparation", "battle"}
 
 
 OUTCOMES = {"win": "won", "loss": "lost"}
@@ -103,6 +107,7 @@ class KVKHandler:
         dossier_service: Any = None,
         guild_configuration_service: Any = None,
         details_service: Any = None,
+        forecast_service: Any = None,
     ):
         """
         Initialize KVK handler.
@@ -115,10 +120,13 @@ class KVKHandler:
             guild_configuration_service: Server settings; gives ``/kvk`` the server's
                 kingdom when the command names none.
             details_service: Optional ``services.kvk_tracker.KvkDetails``: preparation
-                points and each prep day's top from the KingShot Data API.
+                points and each prep day's top from Jeabslist.
+            forecast_service: Optional ``KvkForecastService``: when the next KvK is and
+                which kingdoms its opponent comes from, until the draw.
         """
         self._kvk_service = kvk_service
         self._details_service = details_service
+        self._forecast_service = forecast_service
         self._bot = bot
         self._dossier_service = dossier_service
         self._guild_configuration_service = guild_configuration_service
@@ -284,14 +292,18 @@ class KVKHandler:
                 return
 
             stats = result.get("data", {})
-            details = await self._latest_details(kingdom_number, stats)
+            details, forecast = await asyncio.gather(
+                self._latest_details(kingdom_number, stats), self._next_kvk(kingdom_number)
+            )
             # A kingdom without matches gets a sentence, not a picture of dashes.
             card = (
                 await render_card(kvk_card_renderer.render_kvk_history_card, kingdom_number, stats)
                 if stats.get("history")
                 else None
             )
-            embed = self._build_history_embed(kingdom_number, stats, pictures=bool(card), details=details)
+            embed = self._build_history_embed(
+                kingdom_number, stats, pictures=bool(card), details=details, forecast=forecast
+            )
             if card:
                 embed.set_image(url=f"attachment://{kvk_card_renderer.HISTORY_FILENAME}")
             sent: dict[str, Any] = {
@@ -451,8 +463,8 @@ class KVKHandler:
                     title=tr(interaction, "Prep dossier unavailable", "Досьє підготовки недоступне"),
                     description=tr(
                         interaction,
-                        "The prep dossier needs the KingShot Data API, which this bot does not have set up.",
-                        "Для досьє підготовки потрібен KingShot Data API, а цей бот його не має.",
+                        "The prep dossier needs data from Jeabslist, which this bot does not have set up.",
+                        "Для досьє підготовки потрібні дані Jeabslist, а в цьому боті їх не налаштовано.",
                     ),
                     color=EmbedColors.ERROR,
                 ),
@@ -506,14 +518,20 @@ class KVKHandler:
             rank = row.get("rank") if isinstance(row.get("rank"), int) else index
             rows.append(
                 RankedRow(
-                    name=str(row.get("name") or "Unknown"),
+                    name=KVKHandler._shown_name(row.get("name"), row.get("player_id")),
                     value=value,
                     rank=rank,
                     tag=str(row.get("abbr") or ""),
-                    stand_in=f"ID {row['uid']}" if row.get("uid") else "",
+                    stand_in=f"ID {row['player_id']}" if row.get("player_id") else "",
                 )
             )
         return rows
+
+    @staticmethod
+    def _shown_name(name: Any, player_id: Any = None) -> str:
+        """A name; without one the Governor ID, which ``/player`` finds. The game's internal
+        number is never shown: people would read it as a Governor ID."""
+        return str(name or (f"ID {player_id}" if player_id else "No name"))
 
     async def _build_dossier_message(
         self, kingdom_a: int, kingdom_b: int, dossier: dict[str, Any]
@@ -566,7 +584,7 @@ class KVKHandler:
     def _build_dossier_embed(
         self, kingdom_a: int, kingdom_b: int, dossier: dict[str, Any], *, pictures: bool = False
     ) -> discord.Embed:
-        """The two kingdoms' meetings, then a short block for each: its king and its KvK record.
+        """The two kingdoms' meetings, then a short block for each: its grade, castles and KvK record.
 
         With ``pictures`` the rankings are left out: they are on the attached cards.
         """
@@ -587,6 +605,9 @@ class KVKHandler:
         )
         for kid, intel in ((kingdom_a, dossier.get("kingdom_a") or {}), (kingdom_b, dossier.get("kingdom_b") or {})):
             lines = [*self._castle_lines(intel.get("castle")), *self._history_lines(intel.get("kvk_history"))]
+            if intel.get("grade"):
+                grade = self._escape(str(intel["grade"]), 4)
+                lines.insert(0, f"Grade {grade} on Jeabslist, among kingdoms of a similar age")
             embed.add_field(name=f"Kingdom {kid}", value="\n".join(lines), inline=False)
             if pictures:
                 continue
@@ -600,22 +621,19 @@ class KVKHandler:
         return self._fit_embed(embed)
 
     def _castle_lines(self, section: dict[str, Any] | None) -> list[str]:
-        """The king, and the holder of the castle when it is another kingdom."""
+        """Castles taken and lost in KvK. Told as history: who holds a castle now is not known."""
         if not section or not section.get("ok"):
-            return ["Castle data did not load."]
+            return ["Castle history did not load."]
         data = section["data"]
-        king = data.get("king")
-        if king:
-            home = f" from K{king['home_kid']}" if king.get("is_foreign") else ""
-            lines = [f"King {self._player_label(king)}{home}"]
-        else:
-            lines = ["No king right now"]
-        if data.get("foreign_owner"):
-            owner = data.get("owner_kid")
-            lines.append(f"{f'K{owner}' if owner is not None else 'Another kingdom'} holds the castle")
-        victories = (data.get("kvk") or {}).get("victories")
-        if victories:
-            lines.append(f"The king's alliance has won {plural(victories, 'KvK')}")
+        lines = []
+        if data.get("taken") is not None and data.get("lost") is not None:
+            lines.append(f"Castles in KvK: {data['taken']} taken, {data['lost']} lost")
+        last = data.get("last")
+        if last:
+            did = "Took the castle of" if last["taken"] else "Lost its castle to"
+            when = "in the last KvK" if last["latest_kvk"] else f"on {_day(last['date'])}" if last["date"] else "in a KvK"
+            king = f", **{self._escape(last['king'], 18)}** became king" if last.get("king") else ""
+            lines.append(f"{did} K{last['opponent']} {when}{king}")
         return lines
 
     def _history_lines(self, section: dict[str, Any] | None) -> list[str]:
@@ -639,7 +657,7 @@ class KVKHandler:
         lines = []
         for index, row in enumerate(rows, 1):
             tag = f"[{row['abbr']}] " if row.get("abbr") else ""
-            name = self._escape(f"{tag}{row.get('name') or ''}", 20)
+            name = self._escape(f"{tag}{self._shown_name(row.get('name'))}", 20)
             lines.append(f"{index}. {name} · {self._compact_number(row.get('power'))}")
         return "\n".join(lines)
 
@@ -652,7 +670,7 @@ class KVKHandler:
         lines = []
         for index, row in enumerate(rows, 1):
             tag = f"[{row['abbr']}] " if row.get("abbr") else ""
-            name = self._escape(f"{tag}{row.get('name') or 'Unknown'}", 20)
+            name = self._escape(f"{tag}{self._shown_name(row.get('name'), row.get('player_id'))}", 20)
             lines.append(f"{row.get('rank') or index}. {name} · {self._compact_number(row.get('score'))}")
         return "\n".join(lines)
 
@@ -667,11 +685,6 @@ class KVKHandler:
         castle, prep = OUTCOMES.get(match.get("castleResult")), OUTCOMES.get(match.get("prepResult"))
         known = [f"{what} {outcome}" for what, outcome in (("castle", castle), ("preparation", prep)) if outcome]
         return ", ".join(known) or "no result yet"
-
-    @staticmethod
-    def _player_label(player: dict[str, Any]) -> str:
-        name = KVKHandler._escape(player.get("name") or "Unknown", 18)
-        return f"**{name}** [{KVKHandler._escape(player['abbr'], 10)}]" if player.get("abbr") else f"**{name}**"
 
     @staticmethod
     def _escape(text: str, limit: int) -> str:
@@ -734,14 +747,18 @@ class KVKHandler:
             return None
         records = await self._details_service.seasons(kingdom)
         add_prep_points(stats.get("history") or [], records)
-        if not records:
+        latest = latest_played(records)
+        if latest is None:
             return None
-        latest = records[0]
         fill_result(latest, stats.get("history") or [])
         ends = latest.ends_at
         if ends is not None and datetime.now(UTC) - ends > timedelta(days=DETAILS_SHOWN_AFTER_END_DAYS):
             return None
         return latest
+
+    async def _next_kvk(self, kingdom: int) -> KvkForecast | None:
+        """The next KvK while its opponent is not drawn yet."""
+        return await self._forecast_service.next_kvk(kingdom) if self._forecast_service is not None else None
 
     def _build_history_embed(
         self,
@@ -750,13 +767,15 @@ class KVKHandler:
         *,
         pictures: bool = False,
         details: KvkRecord | None = None,
+        forecast: KvkForecast | None = None,
     ) -> discord.Embed:
         """The record of a kingdom.
 
         With ``pictures`` the numbers and the last seasons are on the attached card, and
         the text only names the last match; without it the numbers are text, with the last
         matches listed. The running or last KvK's details (``details``) are a field of
-        their own in both, and take the place of that sentence.
+        their own in both, and take the place of that sentence. Between two KvKs the next
+        one (``forecast``) is a field too.
         """
         history = stats.get("history") or []
         lines = []
@@ -776,6 +795,9 @@ class KVKHandler:
         if details is not None:
             name, value = self._details_field(kingdom_number, details)
             embed.add_field(name=name, value=value, inline=False)
+        # A kept forecast may be older than the draw: a drawn opponent wins over it.
+        if forecast is not None and (details is None or details.phase(datetime.now(UTC)) not in UNDER_WAY):
+            embed.add_field(name="Next KvK", value=self._forecast_text(forecast), inline=False)
         if pictures:
             return self._fit_embed(embed)
         # Newest first, as the service returns them.
@@ -788,11 +810,25 @@ class KVKHandler:
             )
         return self._fit_embed(embed)
 
+    @staticmethod
+    def _forecast_text(forecast: KvkForecast) -> str:
+        """When the draw, the preparation and the battle are, and where the opponent comes from."""
+        draw = int(forecast.draw_at.timestamp())
+        lines = [
+            f"Draw expected <t:{draw}:f>, <t:{draw}:R>",
+            f"Preparation from <t:{int(forecast.prep_start.timestamp())}:f>",
+            f"Castle battle <t:{int(forecast.battle_at.timestamp())}:f>",
+            f"The draw decides the opponent. It should be one of kingdoms {forecast.lowest} to {forecast.highest}.",
+        ]
+        if forecast.closest:
+            lines.append("Closest in strength: " + ", ".join(f"K{kingdom}" for kingdom in forecast.closest))
+        return "\n".join(lines)
+
     def _details_field(self, kingdom: int, record: KvkRecord) -> tuple[str, str]:
         """The running or last KvK: the battle's time and sides, preparation by day, the top."""
         now = datetime.now(UTC)
         phase = record.phase(now)
-        over = phase not in {"matchmaking", "preparation", "battle"}
+        over = phase not in UNDER_WAY
         opponent = f"K{record.opponent}" if record.opponent else "an unknown kingdom"
         which = "Last KvK" if over else "Next KvK" if phase == "matchmaking" else "KvK now"
         if record.winner is not None:
@@ -843,7 +879,7 @@ class KVKHandler:
         names = []
         for entry in ours:
             tag = f"[{entry['tag']}] " if entry.get("tag") else ""
-            name = self._escape(f"{tag}{entry.get('name') or 'Player ' + str(entry.get('uid'))}", 32)
+            name = self._escape(f"{tag}{self._shown_name(entry.get('name'), entry.get('playerId'))}", 32)
             names.append(f"{name} {self._compact_number(entry.get('score'))}")
         return f"Top of day {day}: " + ", ".join(names) if names else ""
 

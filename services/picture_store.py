@@ -12,8 +12,8 @@ The version in a file name is the one in the picture's address on the site (``?v
 the site finds a file without asking the database, and a new version is a new address
 the browser has not cached.
 
-Pictures come only from Discord's CDN and the game's photo host; the addresses are built
-here from what the database holds.
+Pictures come only from Discord's CDN and the hosts of ``PLAYER_PHOTO_HOSTS``; the
+addresses are built here from what the database holds.
 """
 
 from __future__ import annotations
@@ -37,8 +37,10 @@ USERS, SERVERS, PLAYERS = "users", "servers", "players"
 KINDS = (USERS, SERVERS, PLAYERS)
 
 DISCORD_CDN = "https://cdn.discordapp.com"
-# Where the game keeps photos players upload (the KingShot Data API's ``avatar_url``).
-PLAYER_PHOTO_HOSTS = frozenset({"got-global-avatar.akamaized.net"})
+# Where photos of players come from, and the folder they are in there: Jeabslist's copies (its
+# game portraits are in another folder), and the game's own host, which addresses stored before
+# the move to Jeabslist still name.
+PLAYER_PHOTO_HOSTS = {"jeabslist.com": "/avatars/", "got-global-avatar.akamaized.net": "/"}
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MEDIA_TYPES = {extension: media_type for media_type, extension in EXTENSIONS.items()}
 MAX_BYTES = 2 * 1024 * 1024
@@ -73,9 +75,10 @@ def player_photo_url(url: str | None) -> str | None:
     if not url:
         return None
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in PLAYER_PHOTO_HOSTS or parts.port is not None:
+    folder = PLAYER_PHOTO_HOSTS.get(parts.hostname or "")
+    if parts.scheme != "https" or folder is None or parts.port is not None:
         return None
-    return url
+    return url if parts.path.startswith(folder) and ".." not in parts.path else None
 
 
 def photo_version(url: str) -> str:

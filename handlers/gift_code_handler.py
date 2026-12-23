@@ -35,14 +35,11 @@ from services.gift_redemption_service import (
     count_statuses,
     has_success,
     is_global_code_rejection,
+    is_lookup_unavailable,
     is_retryable_result,
 )
 from services.interaction_tracking_service import InteractionTrackingService
-from services.kingshot_data_service import KingshotDataService
-from services.mightpulse_service import (
-    MightPulseAllianceDirectory,
-    MightPulseService,
-)
+from services.jeabslist_service import JeabslistService
 from services.player_info_service import IPlayerInfoService
 from services.player_registry_service import PlayerRegistryService
 from handlers.gift_common import (
@@ -95,11 +92,9 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         config: BotConfig,
         interaction_tracking_service: InteractionTrackingService | None = None,
         player_registry_service: PlayerRegistryService | None = None,
-        kingshot_data_service: KingshotDataService | None = None,
+        kingshot_data_service: JeabslistService | None = None,
         guild_configuration_service=None,
         access_policy: AccessPolicy | None = None,
-        mightpulse_service: MightPulseService | None = None,
-        alliance_directory_service: MightPulseAllianceDirectory | None = None,
     ):
         self._gift_code_service = gift_code_service
         self._player_info_service = player_info_service
@@ -163,24 +158,14 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         self._submit_cooldowns: dict[int, float] = {}
         self._submit_times: list[tuple[float, int, int | None]] = []
         self._persistent_views_registered = False
-        self._mightpulse_service = mightpulse_service
-        self._alliance_directory_service = alliance_directory_service
         self._polling_loop = None
         # Whether kingshot.net gave the list of codes the last time (None: not asked yet).
         self.code_list_readable: bool | None = None
-        self._alliance_cache: dict[
-            int,
-            tuple[float, list[dict[str, Any]], bool],
-        ] = {}
-        self._alliance_refresh_tasks: dict[
-            int,
-            asyncio.Task[list[dict[str, Any]] | None],
-        ] = {}
-        self._alliance_completion_tasks: dict[
-            int,
-            asyncio.Task[list[dict[str, Any]] | None],
-        ] = {}
-        self._alliance_completion_retry_after: dict[int, float] = {}
+        # Each kingdom's alliances and when they were read (``GiftAlliancesMixin``), the last read
+        # of each, and until when a kingdom whose read failed is not asked about again.
+        self._alliance_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+        self._alliance_refresh_tasks: dict[int, asyncio.Task[list[dict[str, Any]] | None]] = {}
+        self._alliance_retry_at: dict[int, float] = {}
         self._alliance_prewarm_tasks: dict[
             int,
             tuple[int, asyncio.Task[None]],
@@ -270,7 +255,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
         @admin.command(name="import", description="Import an alliance into the gift-code list")
         @app_commands.describe(
-            alliance="Top-15 alliance by power (may take a moment to load)",
+            alliance="Pick an alliance, or type its name, tag or ID to find it (may take a moment to load)",
             kingdom="Kingdom number. Leave empty to use this server's kingdom",
         )
         async def add_alliance(
@@ -688,7 +673,12 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             settled_any = any(
                 result.get("redemption_attempted") and not is_retryable_result(result) for result in results
             )
-            outage_pass = unreached > 0 or (bool(transient) and not settled_any)
+            unsettled = bool(transient) and not settled_any
+            # But accounts that only could not be looked up have a limit: a refused token, or an
+            # account whose kingdom nobody knows, would hold the code (and everybody waiting for
+            # it) for a day. The code's next run asks about them again.
+            only_lookups = unsettled and all(is_lookup_unavailable(result) for result in transient)
+            outage_pass = unreached > 0 or (unsettled and not only_lookups)
             passes = self._auto_transient_passes.get(job.key, 0) + (0 if outage_pass else 1)
             if outage_pass:
                 # A code with an expiry date is ended by its expiry (see
@@ -707,7 +697,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 # Temporary failures are not "settled", so the next pass retries exactly
                 # those players (and anyone not reached); don't complete the code yet.
                 self._auto_transient_passes[job.key] = passes
-                retry_delay = self._transient_retry_delay(passes, outage_pass)
+                retry_delay = self._transient_retry_delay(passes, outage_pass or only_lookups)
                 self._auto_retry_after[job.key] = time.monotonic() + retry_delay
                 logger.warning(
                     "Auto-redemption of '%s' pass %s/%s ended with %s temporary failures and %s players "

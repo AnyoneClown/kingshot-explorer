@@ -34,6 +34,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 
 from services.kingshot_api import MIN_REQUEST_INTERVAL_SECONDS
 from services.player_info_service import uploaded_photo
+from services.text_utils import positive_int
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ _RETRYABLE_ERROR_CODES = frozenset(
         "SESSION_REJECTED",
         "TIMEOUT_RETRY",
         "RATE_LIMITED",
-        # The player lookup service was unreachable: says nothing about the account.
+        # The player lookup could not be answered: says nothing about the account.
         "PLAYER_LOOKUP_UNAVAILABLE",
         "KINGDOM_REFRESH_UNAVAILABLE",
         "40019",
@@ -130,9 +131,13 @@ _RETRYABLE_PHRASES = (
     "max retries",
 )
 
-# KingShot Data API failures that mean the service itself is unreachable.
-_LOOKUP_OUTAGE_ERROR_CODES = frozenset(
-    {"NETWORK_ERROR", "GATEWAY_ERROR", "MAX_RETRIES_EXCEEDED"}
+# The only failed player lookups that say something about the account itself.
+_FINAL_LOOKUP_ERROR_CODES = frozenset({"NOT_FOUND", "BAD_REQUEST"})
+# Results of accounts whose player lookup could not be answered. They are tried again, but say
+# nothing about the code or the gift-code server, so they never end a pass for everyone: a
+# refused token can last for days.
+_LOOKUP_UNAVAILABLE_ERROR_CODES = frozenset(
+    {"PLAYER_LOOKUP_UNAVAILABLE", "KINGDOM_REFRESH_UNAVAILABLE"}
 )
 
 JOB_AUTO = "auto"
@@ -234,6 +239,11 @@ def is_retryable_result(result: dict) -> bool:
         pass
     message = str(result.get("message") or "").lower()
     return any(phrase in message for phrase in _RETRYABLE_PHRASES)
+
+
+def is_lookup_unavailable(result: dict) -> bool:
+    """Whether the account's own lookup failed: nothing was learned about the code or its server."""
+    return result.get("error_code") in _LOOKUP_UNAVAILABLE_ERROR_CODES
 
 
 def is_kingdom_mismatch_result(result: dict) -> bool:
@@ -511,7 +521,7 @@ class GiftRedemptionService:
     REDEEM_RATE_LIMIT_MAX_DELAY_SECONDS = 60.0
     REDEEM_CONCURRENCY = 3
     # Upper bound of players in flight however many proxies there are: every one also
-    # takes a Jeab lookup when no kingdom is stored (not proxied) and a database
+    # takes a player lookup when no kingdom is stored (not proxied) and a database
     # connection to save its result (the pool has 15, shared with everything else).
     MAX_REDEEM_CONCURRENCY = 8
     # For the estimate of a run's length. About one request in five is answered with "retry
@@ -589,8 +599,8 @@ class GiftRedemptionService:
     ) -> dict[str, Any]:
         """A failed profile lookup.
 
-        ``unavailable`` means the lookup service itself failed (timeout, outage): that
-        is temporary and retried, unlike a player the service does not know.
+        ``unavailable`` means the lookup could not be answered (outage, limit, refused
+        token): that is temporary and retried, unlike a player the service does not know.
         """
         return {
             "player_id": str(player.player_id),
@@ -670,89 +680,76 @@ class GiftRedemptionService:
             "level": getattr(player, "castle_level", None),
         }
 
-    async def fetch_redemption_player_from_jeab(
+    async def fetch_redemption_player(
         self, player: Any
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        """Fetch the current player profile from the KingShot Data API."""
+        """Fetch the current player profile, its kingdom above all, from the Jeabslist API.
+
+        It is read in the game now: the stored profile of an account nobody plays is days old
+        and may be from before a transfer.
+        """
         player_id = str(player.player_id)
         if self._kingshot_data_service is None:
+            # There is no lookup to wait for, so trying again would bring nothing.
             return None, self.player_lookup_failure_result(
-                player, "Jeab player lookup is unavailable."
+                player, "Player lookup is not set up."
             )
 
-        unavailable = False
         try:
-            response = await self._kingshot_data_service.get_player_by_fid(player_id)
-            data = response.get("data") if isinstance(response, dict) else None
-            if (
-                isinstance(response, dict)
-                and response.get("success") is True
-                and isinstance(data, dict)
-            ):
-                if data.get("error"):
-                    return None, self.player_lookup_failure_result(
-                        player, f"Jeab could not resolve this player: {data['error']}"
-                    )
-                kingdom = data.get("kid")
-                if kingdom not in (None, "", 0, "0"):
-                    return {
-                        "playerId": str(data.get("fid") or player_id),
-                        "playerUid": str(data["uid"])
-                        if data.get("uid") is not None
-                        else None,
-                        "name": data.get("name")
-                        or getattr(player, "player_name", None),
-                        "kingdom": str(kingdom),
-                        "level": data.get("stove_lv") or data.get("lv"),
-                        "avatarUrl": uploaded_photo(data),
-                    }, None
-                lookup_error = "Jeab returned no kingdom for this player."
-            else:
-                # Only a failing service is temporary. "Not found", a bad request or a
-                # missing API key will not get better by retrying, and treating them as
-                # temporary would let one bad account hold up the code for everyone.
-                unavailable = self._lookup_service_failed(response)
-                lookup_error = str(
-                    (
-                        response.get("error_message")
-                        if isinstance(response, dict)
-                        else None
-                    )
-                    or (response.get("message") if isinstance(response, dict) else None)
-                    or "Jeab player lookup failed."
-                )
+            response = await self._kingshot_data_service.get_player(player_id, refresh=True)
         except Exception as exc:
-            unavailable = True
-            lookup_error = f"Jeab player lookup failed: {exc}"
             logger.warning(
-                "Jeab player lookup crashed for player %s: %s",
-                player_id,
-                exc,
-                exc_info=True,
+                "Player lookup crashed for player %s: %s", player_id, exc, exc_info=True
+            )
+            return None, self.player_lookup_failure_result(
+                player, f"Player lookup failed: {exc}", unavailable=True
             )
 
-        return None, self.player_lookup_failure_result(
-            player, lookup_error, unavailable=unavailable
-        )
+        if not response.get("success"):
+            return None, self.player_lookup_failure_result(
+                player,
+                str(response.get("error_message") or "Player lookup failed."),
+                unavailable=self._lookup_is_temporary(response),
+            )
+        profile = response.get("data")
+        kingdom = positive_int(profile.get("kingdom")) if isinstance(profile, dict) else None
+        if kingdom is None:
+            # 0 is a kingdom that was not collected yet: the player exists.
+            return None, self.player_lookup_failure_result(
+                player, "The kingdom of this player is not known yet.", unavailable=True
+            )
+        level = positive_int(profile.get("town_hall_level"))
+        return {
+            "playerId": str(profile.get("id") or player_id),
+            "playerUid": None,
+            "name": profile.get("name") or getattr(player, "player_name", None),
+            "kingdom": str(kingdom),
+            "level": level,
+            "avatarUrl": uploaded_photo(profile),
+        }, None
 
     @staticmethod
-    def _lookup_service_failed(response: Any) -> bool:
-        """Whether a failed Data API answer means an outage (network, gateway, 429, 5xx)."""
-        if not isinstance(response, dict):
-            return True
-        if str(response.get("error_code") or "").upper() in _LOOKUP_OUTAGE_ERROR_CODES:
-            return True
-        status = response.get("status_code")
-        return isinstance(status, int) and (status == 429 or 500 <= status < 600)
+    def _lookup_is_temporary(response: dict[str, Any]) -> bool:
+        """Whether a failed lookup says nothing about the account, so it is tried again.
+
+        That is every failure (no token, a refused one, a limit, an outage, an unreadable
+        answer) but two: "no such player" and an ID the API refuses. Those will not get
+        better, and taking them for temporary would let one bad account hold up the code
+        for everyone.
+        """
+        return (
+            response.get("error_code") not in _FINAL_LOOKUP_ERROR_CODES
+            and response.get("status_code") != 404
+        )
 
     async def resolve_redemption_player(
         self, player: Any
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-        """Use the database kingdom, fetching Jeab only when it is missing."""
+        """Use the database kingdom, looking the player up only when it is missing."""
         cached_profile = self.cached_redemption_player(player)
         if cached_profile is not None:
             return cached_profile, None
-        return await self.fetch_redemption_player_from_jeab(player)
+        return await self.fetch_redemption_player(player)
 
     # -------------------------------------------------------------- persistence
 
@@ -978,14 +975,14 @@ class GiftRedemptionService:
             stop_event=stop_event,
         )
 
-        # A transfer makes the database kingdom stale. Only refresh Jeab after
-        # CenturyGame rejects a cached player/kingdom pair, then retry once with
-        # the newly reported kingdom.
+        # A transfer makes the database kingdom stale. The player is looked up only after
+        # CenturyGame rejects a cached player/kingdom pair, then the code is tried once
+        # more with the newly reported kingdom.
         if cached_profile is not None and is_kingdom_mismatch_result(result):
             (
                 refreshed_profile,
                 refresh_failure,
-            ) = await self.fetch_redemption_player_from_jeab(player)
+            ) = await self.fetch_redemption_player(player)
             if refreshed_profile is not None:
                 cached_kingdom = str(player_profile["kingdom"])
                 refreshed_kingdom = str(refreshed_profile["kingdom"])
@@ -1018,13 +1015,13 @@ class GiftRedemptionService:
                     }
                 else:
                     logger.warning(
-                        "CenturyGame rejected kingdom %s for player %s, but Jeab returned the same kingdom",
+                        "CenturyGame rejected kingdom %s for player %s, but the player lookup returned the same kingdom",
                         cached_kingdom,
                         player.player_id,
                     )
             else:
                 logger.warning(
-                    "CenturyGame rejected cached kingdom %s for player %s and Jeab refresh failed: %s",
+                    "CenturyGame rejected cached kingdom %s for player %s and the player lookup failed: %s",
                     player_profile["kingdom"],
                     player.player_id,
                     refresh_failure.get("message")
@@ -1214,7 +1211,10 @@ class GiftRedemptionService:
             if is_global_code_rejection(probe_result):
                 global_error = probe_result
                 break
-            if probe_result.get("redemption_attempted"):
+            if (
+                probe_result.get("redemption_attempted")
+                and probe_result.get("error_code") not in _LOOKUP_UNAVAILABLE_ERROR_CODES
+            ):
                 break
 
         transient_probe = (
@@ -1260,6 +1260,8 @@ class GiftRedemptionService:
                         if global_error is None and is_global_code_rejection(result):
                             global_error = result
                             ending = True
+                        if result.get("error_code") in _LOOKUP_UNAVAILABLE_ERROR_CODES:
+                            continue
                         if is_retryable_result(result):
                             consecutive_transient += 1
                         else:

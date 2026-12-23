@@ -22,6 +22,8 @@ from typing import Any
 from collections.abc import Awaitable, Callable, Iterable
 
 from services.kingshot_calendar_service import KingdomNotTrackedError
+from services.leaderboard_service import town_center_name
+from services.text_utils import positive_int
 
 logger = logging.getLogger(__name__)
 
@@ -358,7 +360,7 @@ def make_gift_codes_tool(gift_code_service: Any, *, limit: int = 15) -> ChatTool
 
 
 # ---------------------------------------------------------------------------
-# Governor lookup (KingshotDataService.get_player_by_fid)
+# Governor lookup (JeabslistService.get_player)
 # ---------------------------------------------------------------------------
 
 _GOVERNOR_ID = re.compile(r"^\d{4,12}$")
@@ -369,24 +371,29 @@ def make_governor_lookup_tool(kingshot_data_service: Any) -> ChatTool:
         governor_id = str(arguments.get("governor_id") or "").strip()
         if not _GOVERNOR_ID.match(governor_id):
             raise ToolError("governor_id must be the numeric in-game Governor ID (4-12 digits).")
-        result = await kingshot_data_service.get_player_by_fid(governor_id)
+        result = await kingshot_data_service.get_player(governor_id)
         if not isinstance(result, dict) or not result.get("success"):
             status = result.get("status_code") if isinstance(result, dict) else None
             if status == 404:
                 raise ToolError("No player was found with that Governor ID.")
             raise ToolError("The player lookup service is unavailable right now.")
-        data = result.get("data") or {}
+        data = result.get("data")
         if not isinstance(data, dict):
             raise ToolError("The player lookup returned no profile.")
         alliance = data.get("alliance") if isinstance(data.get("alliance"), dict) else {}
+        # A 0 is a number that was not collected yet. It is left out, or the model would report it.
+        numbers = {
+            "kingdom_id": positive_int(data.get("kingdom")),
+            "power": positive_int(data.get("power")),
+            "town_center": town_center_name(positive_int(data.get("town_hall_level"))),
+            "vip": positive_int(data.get("vip")),
+            "kills": positive_int(data.get("kills")),
+            "mystic_trial_score": positive_int(data.get("mystic_trial_score")),
+        }
         return {
-            "governor_id": data.get("fid") or governor_id,
+            "governor_id": data.get("id") or governor_id,
             "name": _clip(data.get("name"), 40),
-            "kingdom_id": data.get("kid"),
-            "power": data.get("power"),
-            "level": data.get("lv"),
-            "town_center_level": data.get("stove_lv"),
-            "vip": data.get("vip"),
+            **{name: value for name, value in numbers.items() if value is not None},
             "alliance": {"tag": alliance.get("abbr"), "name": _clip(alliance.get("name"), 40)}
             if alliance.get("name") or alliance.get("abbr")
             else None,
@@ -394,7 +401,10 @@ def make_governor_lookup_tool(kingshot_data_service: Any) -> ChatTool:
 
     return ChatTool(
         name="lookup_governor",
-        description="Look up a Kingshot player's public profile (name, kingdom, power, alliance) by Governor ID.",
+        description=(
+            "Look up a Kingshot player's public profile (name, kingdom, alliance, power, kills, Town Center, "
+            "Mystic Trial stages) by Governor ID. A value that is missing is not known."
+        ),
         parameters={
             "type": "object",
             "properties": {"governor_id": {"type": "string", "description": "Numeric in-game Governor ID."}},

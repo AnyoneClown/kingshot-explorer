@@ -40,10 +40,11 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   **News & notices** button of `/settings`. A server that is new to the notes, or that just
   added the bot, never gets the history; one that fell behind gets the newest three.
 - Alliance notices: under `/settings` → **News & notices**, or on the site's settings page, a
-  manager picks one of the kingdom's 15 strongest alliances and a channel. The bot posts that
+  manager picks one of the kingdom's strongest alliances and a channel. The bot posts that
   alliance's notice from the game there, in the server's chat languages and in the original,
   within about ten minutes of each change
-  ([alliance notices](docs/kingshot-data-api.md#alliance-notices)).
+  ([alliance notices](docs/kingshot-data-api.md#alliance-notices)). This is the one feature
+  that needs `KS_DATA_API_KEY`: without the key nothing is posted.
 - Two-way chat translation without roles: a server manager picks the server's languages
   in `/settings` (up to three, for example English + Ukrainian), and every chat message
   gets a reply in each of those languages it is not written in. English is answered in
@@ -75,11 +76,11 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   emoji alone, and now and then reacts to a funny message or to one that talks about it
   (`REACTION_CHANCE`, `REACTION_COOLDOWN_SECONDS`, `REACTIONS_ENABLED`).
 - Event scheduling with a self-healing background scheduler, role pings and delivery tracking.
-- Player info lookups with a hero and governor gear/charm card, plus KVK history,
-  comparisons and a KvK prep dossier.
+- Player info lookups with a hero card, plus KVK history, comparisons, the date and the
+  likely opponents of the next KvK, and a KvK prep dossier.
 - Gift code polling and auto-redemption for registered players.
 - A searchable roster of the server's accounts for managers, with enabled/disabled filters.
-- Scout reports (top players with their Arena lineups) and KvK history as picture cards,
+- Scout reports (top players with their heroes) and KvK history as picture cards,
   without controls.
 - Accounts added later get the codes that are still active.
 - Reminders in the server's timezone, with save previews and edit/cancel controls.
@@ -128,8 +129,7 @@ Gift code support includes:
   permanently, with a one-click **Disable these**.
 - An account is on the list once. Adding one that is already there says "already on this
   server's list" or "already on another list", and nothing more about the other list.
-  The same player under another Governor ID (the game's uid matches) counts as already
-  there too. An account of another server is left exactly as it is: adding or importing
+  An account of another server is left exactly as it is: adding or importing
   it elsewhere neither renames it, nor refreshes it, nor switches it on.
 - Polling the upstream gift code source every minute.
   Only codes that are new or changed since the last poll are written to the database.
@@ -175,7 +175,7 @@ Gift code support includes:
   in bulk, and the public sign-up's accounts last. The gift-code server allows about 30
   requests a minute from one address: 1,000 accounts take roughly 40 minutes without
   proxies and about 5 minutes with ten (see
-  [Gift-code proxies](docs/kingshot-data-api.md#gift-code-proxies)).
+  [Gift-code proxies](docs/gift-codes.md#gift-code-proxies)).
 - Auto-redeeming new codes for every enabled account on the list. Removing an account
   takes it off the list for every server.
 - Resumable runs. New codes are stored as `pending`; each player's result is saved as
@@ -248,9 +248,10 @@ NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
 NVIDIA_CHAT_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
 # Optional: Claude answers first, NVIDIA is the fallback (docs/ai-providers.md)
 # ANTHROPIC_API_KEY=sk-ant-...
-KS_DATA_API_KEY=your_kingshot_data_api_key
-KS_DATA_API_BASE_URL=https://ks.jeab.dev
-KS_DATA_TIMEOUT_SECONDS=30
+# Game data: players, alliances, rankings, KvK (docs/game-data-api.md)
+JEABSLIST_API_TOKEN=your_jeabslist_api_token
+# The old game-data API: only alliance notices in Discord still need it
+# KS_DATA_API_KEY=your_kingshot_data_api_key
 COMMAND_PREFIX=!
 AUTO_REDEEM_CHANNELS=123456789012345678,876543210987654321
 RANDOM_REPLY_CHANCE=0
@@ -286,7 +287,7 @@ Gift-code redemption can also go through HTTP proxies, each with its own budget 
 requests per minute: `GIFT_PROXY_URLS` (comma-separated `http://user:pass@host:port`)
 and/or `GIFT_PROXY_LIST_URL` (a downloadable `ip:port:user:pass` list such as Webshare's,
 read again every hour). The bot's own address is always used as well. See
-[docs/kingshot-data-api.md](docs/kingshot-data-api.md#gift-code-proxies).
+[docs/gift-codes.md](docs/gift-codes.md#gift-code-proxies).
 
 `BOT_THEME` (`christmas`) is the look of the embeds and of the picture cards; the typeface is
 the site's in both. `christmas` draws the cards in pine, berry red and gold with a string of
@@ -440,10 +441,12 @@ Gift code related commands:
   checked and queued for every enabled account, a finished one is run again for the
   accounts without it (see Gift Code Flow).
 - `/giftadmin import alliance:<choice> [kingdom:<number>]` (managers; without `kingdom` it
-  is the server's kingdom from `/settings`; top 15 by power with names from MightPulse's public kingdom view; AIDs remain the choice values and appear as fallback
-  labels when names are unavailable). Governor IDs come from the roster, the local UID
-  cache, the optional key-protected MightPulse roster (`MIGHTPULSE_API_KEY`) or player profiles.
-  The progress is shown privately to the manager; the channel gets one line saying how
+  is the server's kingdom from `/settings`). The suggestions are the kingdom's 100 strongest
+  alliances and can be searched by name, tag or alliance ID; tags are case-sensitive, as in
+  the game, and an alliance Jeabslist has no name for is found by its ID. The members' Governor
+  IDs come from Jeabslist. For an alliance nobody has looked up there before they arrive over a
+  few minutes: the import waits up to five, adds the members who have an ID and says how many had
+  none yet. The progress is shown privately to the manager; the channel gets one line saying how
   many accounts were added.
 - `/giftadmin roster` (managers) browses the accounts added in this server (bot owners
   only: `kingdom:<n>` for every account of a kingdom, from any server): name/ID search, a
@@ -451,7 +454,8 @@ Gift code related commands:
 
 Gift-code redemption normally uses each Governor ID's kingdom cached in the database.
 If Century Games rejects that player/kingdom pair after a transfer, the bot refreshes the
-player through the configured KingShot Data API and retries once with the new kingdom.
+player through Jeabslist and retries once with the new kingdom. When that lookup cannot be
+answered, the account is tried again later; only an unknown player is a final failure.
 It validates a code with one player before starting bounded bulk batches, so expired,
 unknown, or globally exhausted codes do not produce hundreds of redundant requests.
 Announcements are posted only when at least one redemption succeeded (a manager who runs
@@ -476,68 +480,74 @@ Additional commands are provided by translation, event, player info, KVK, and da
   When the bot joins a server it posts a short welcome with clickable commands (start
   with `/settings`), in two parts (for server managers, for everyone), and a **Set up on
   the web** button to the server's settings on the site.
-- `/player` shows a player's alliance and kingdom, power, Town Center and VIP levels, Mystic
-  Trial place and Governor ID above a picture of their heroes (portraits, stars, levels) and
-  governor gear. What is hidden or unknown is left out, and one line names what could not be
-  loaded. Lookups use the KingShot Data API; when it is unavailable the bot says so instead of
-  reporting the player as not found.
+- `/player` takes a Governor ID and shows the player's alliance and kingdom, power and kills,
+  Town Center and VIP levels, the stages of the Mystic Trial with the place when it is in the
+  kingdom's top 100, and the Governor ID, above a picture of their heroes (portraits, stars,
+  levels, gear). The heroes are the last ones Jeabslist has stored, and the message says of which
+  day. What is hidden or unknown is left out. Governor gear is drawn only when the bot has a
+  picture of every item worn, which it has for the lowest levels only. When Jeabslist is
+  unavailable the bot says so instead of reporting the player as not found.
 - `/scout [kingdom] [top]` posts the top Mystic Trial players of a kingdom as picture cards:
   rank, alliance tag and name, Town Center level, power and trial stages, and under each
-  player the Arena defense: five heroes with their stars, the level of the exclusive weapon
-  and the enhancement of the hero gear. `top` is 1 to 10 players and 5 when left empty; a
-  picture holds three players at most, so a top 10 is four pictures in one message. It has no
-  controls; `/player` opens a profile and `/leaderboard` the full ranking. Town Center, power
-  and the lineup come from one profile request and one Arena request per player (run together,
-  8 seconds at most); a value that did not load is left out, and a player whose lineup is
-  missing says so. Governor gear is not shown: the Data API serves it only on a `full`
-  profile read, which the bot never makes (see `docs/kingshot-data-api.md`).
-- `/leaderboard` shows the game's rankings as a picture card: Personal Power, Kill Count,
-  Alliance Power and Kills, Town Center Level, hero, pet and master power, Island
-  Prosperity, Rebel Conquest, Mystic Trial and the six trial towers. `board` picks the
-  ranking (Personal Power by default), `kingdom` the kingdom (this server's kingdom
-  when left empty), and `scope: All kingdoms` the cross-kingdom board. The panel holds
-  the top 100 in pages of 12; a menu switches the board and a button switches between
-  the kingdom and all kingdoms, in the same public message. Anyone else who presses a
-  control gets a private copy at the same board and page. In a server, a **This board on
-  the site** link follows the board shown, for the server's own kingdom or all kingdoms
-  (the site shows no other kingdom). Boards are kept for two
-  minutes. Tower scores are shown without the game's tower offset and Town Center
-  levels above 30 as Truegold levels (`TG8`). An alliance that cannot be named shows
-  its ID.
+  player the five heroes Jeabslist has stored, with their stars, the level of the exclusive
+  weapon and the enhancement of the hero gear. The message says how old the oldest of them is.
+  `top` is 1 to 10 players and 5 when left empty; a picture holds three players at most, so a top
+  10 is four pictures in one message. It has no controls; `/player` opens a profile and
+  `/leaderboard` the full ranking. Town Center, power and the heroes come from one profile
+  request per player (started together, 8 seconds at most). When one does not load, the power is
+  the ranking's, and a player without heroes says so. Governor gear is not shown.
+- `/leaderboard` shows a kingdom's rankings as a picture card: Personal Power, Kill Count,
+  Alliance Power, Town Center Level, Transfer Score, the power of troops, heroes, hero gear,
+  governor gear, governor charms, pets and masters, Island Prosperity, Rebel Conquest, Mystic
+  Trial and the six trial towers. `board` picks the ranking (Personal Power by default) and
+  `kingdom` the kingdom (this server's kingdom when left empty). The panel holds the top 100 in
+  pages of 12, and a menu switches the board in the same public message. A second menu,
+  **Events**, has the rankings of the special events that run now or ended lately, with the time
+  they were read and the score of the 200th place where it is known; it is left out when there
+  are none. Anyone else who presses
+  a control gets a private copy at the same board and page. In a server, a **This board on the
+  site** link follows the board shown, for the server's own kingdom (the site shows no other
+  kingdom). Jeabslist reads a ranking in the game once a day at most: the line under the card says
+  when, and the bot keeps an answer for 30 minutes. Tower scores are shown without the game's
+  tower offset and Town Center levels above 30 as Truegold levels (`TG8`). A player whose name is
+  unknown or cannot be drawn is shown by Governor ID, and an alliance without a name by its ID.
 - `/kvk [kingdom] [opponent]` is one command. With one kingdom it posts the history card: the
   castle and preparation records, the castle streak, the last eight matches (W, L, or a dot
   when the result is not known) and how many castles were taken and held. Above it is the
   running, next or last KvK (up to 21 days after it ended): the sides, the battle time, both
   kingdoms' preparation totals, the days won and lost, and the kingdom's first players of the
-  last day. These come from the KingShot Data API, which the worker keeps for the servers'
-  kingdoms (`docs/kingshot-data-api.md`, "KvK details"); without them one sentence tells the
-  last match. A kingdom without recorded matches gets a sentence and no picture.
-  With an opponent the text says how often the two met, who won the castle and the
-  preparation, and how the last meeting ended, and the comparison card compares their whole
-  records: castle battles, preparation, castles taken and castles held. One button,
-  **Prep dossier**, posts a dossier for both kingdoms: the king, who holds the castle when it
-  is another kingdom, the KvK record with the last match, and the top alliances and players by
-  power and kills (pressed by someone else, the dossier comes privately). A part that failed
-  says that it did not load; results are cached for 10 minutes. For the server's own kingdom, the history and the
-  comparison carry a **KvK on the site** link to the server's KvK page (with the opponent
-  filled in for a comparison).
+  last day. These come from Jeabslist, and the worker keeps them for the servers' kingdoms
+  ([KvK details](docs/game-data-api.md#kvk-details)); without them one sentence tells the
+  last match. Between two KvKs a field **Next KvK** gives the expected draw, the start of the
+  preparation, the castle battle, the range of kingdoms the opponent comes from and the five
+  closest in strength. It is gone once the draw is due. A kingdom without recorded matches gets a
+  sentence and no picture. With an opponent the text says how often the two met, who won the
+  castle and the preparation, and how the last meeting ended, and the comparison card compares
+  their whole records: castle battles, preparation, castles taken and castles held. One button,
+  **Prep dossier**, posts a dossier for both kingdoms: the grade Jeabslist gives the kingdom,
+  the castles it took and lost in KvK with the last one that changed hands and who became king,
+  the KvK record with the last match, and the top alliances and players by power and kills
+  (pressed by someone else, the dossier comes privately). A part that failed says that it did not
+  load; results are cached for 10 minutes. For the server's own kingdom, the history and the
+  comparison carry a **KvK on the site** link to the server's KvK page (with the opponent filled
+  in for a comparison).
 - `/player`, `/kvk`, `/scout` and the prep dossier say what went wrong (a wrong kingdom
   number, a player not found, a source that is down) privately to whoever asked; only
   results are posted in the channel.
 - `kingdom` is optional in `/scout`, `/kvk`, `/leaderboard` and `/calendar`: left empty,
   the server's kingdom from `/settings` is used.
 - `/status` tells everyone in one sentence whether everything works or which features do
-  not. The bot owners also see the details: Discord, the database, the KingShot Data API,
+  not. The bot owners also see the details: Discord, the database, the game data API,
   the worker's background loops (from the report it writes to Redis), reminder delivery,
   model names, error texts, and the most used commands of all servers in the last 30 days.
   Usage is stored as one counter per command, server and UTC day (`command_usage_daily`,
   kept 180 days), without user data.
 - The bot owners (`ADMIN_USER_IDS`) get a private message when something stays broken, and
   another when it is over (`handlers/owner_alerts.py`, checked every 5 minutes): the worker
-  is gone or one of its loops stopped (10 minutes), the KingShot Data API is down (1 hour,
-  with the reason it gives), kingshot.net has not given the list of codes for 2 hours, or a
-  gift code is still not redeemed for everyone after 3 hours. A restart does not repeat a
-  message. When the bot itself is down nobody is told.
+  is gone or one of its loops stopped (10 minutes), the game data API is down, refuses the
+  token or the plan, or has no requests left for the day (1 hour), kingshot.net has not given the
+  list of codes for 2 hours, or a gift code is still not redeemed for everyone after 3 hours. A
+  restart does not repeat a message. When the bot itself is down nobody is told.
 
 After an update, apply the database migrations before starting the bot. For Docker:
 
@@ -556,8 +566,8 @@ docker compose up -d translator-bot-local worker
 - `/kvk` draws a kingdom's history as a card and a comparison as a card with one row per
   metric and the better side highlighted; the prep dossier draws top alliances, top
   power and top kills of both kingdoms in two columns; `/scout` draws its
-  report with the players' Arena lineups (`services/scout_card_renderer.py`) and
-  `/leaderboard` any ranking board.
+  report with the players' heroes (`services/scout_card_renderer.py`) and
+  `/leaderboard` any ranking or event.
   Player and alliance names are drawn in Latin, Cyrillic, Greek, Chinese, Japanese,
   Korean and Thai; characters outside those (emoji, Arabic and other scripts that need
   shaping) are left out, and a name with none left gives way to the alliance tag and the
@@ -569,9 +579,10 @@ docker compose up -d translator-bot-local worker
   it, else https://kingshot.anyoneclown.com.
 - `/calendar [kingdom]` posts the kingdom's event calendar (data: kingshot.net) as
   picture cards, with **Today**, **This week** and **Next week** tabs and a category
-  filter. The bot needs **Attach Files** in the calendar channel for the daily pictures
-  (without it the post is text). Without a
-  kingdom it uses the server's kingdom. Anyone who presses a control on someone
+  filter. For the next or running transfer it also names the kingdoms of the group, the power
+  limit and the kingdom's place in the group by Transfer Score (data: Jeabslist). The bot needs
+  **Attach Files** in the calendar channel for the daily pictures (without it the post is text).
+  Without a kingdom it uses the server's kingdom. Anyone who presses a control on someone
   else's panel gets a private copy. In `/settings`, pick an **event calendar channel**
   and set the server's **kingdom** to have the Today view posted every day at 08:00 UTC; the
   first one is posted right away, and the buttons under each post keep working after

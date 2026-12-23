@@ -31,7 +31,7 @@ from tests.test_api import (
 ANNA_AVATAR = "0123456789abcdef0123456789abcdef"
 FKA_ICON = "a_fedcba9876543210fedcba9876543210"
 NEW_SERVER, LEFT_SERVER = 900000000000000003, 900000000000000004
-PHOTO = "https://got-global-avatar.akamaized.net/avatar/2026/03/25/1qAkl0_1774421068.png"
+PHOTO = "https://jeabslist.com/avatars/10a7bd51e48d3513e4767fc2fe964af5.png"
 PNG = b"\x89PNG\r\n\x1a\n picture"
 JPEG = b"\xff\xd8\xff jpeg"
 

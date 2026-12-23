@@ -73,6 +73,62 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 
 ## Verification performed
 
+### The move to the Jeabslist API (2026-12-23)
+
+Players, alliances, kingdoms, rankings and the KvK details now come from the public API of
+jeabslist.com, for the bot, the worker and the copies the site shows. Until this day they came from
+the old game-data API (`ks.jeab.dev`), with MightPulse for the names of alliances. How the new one
+is used: [game-data-api.md](game-data-api.md).
+
+What spoke for it: its rows carry Governor IDs, while the old rankings and member lists mostly had
+internal UIDs, which the import looked up one member at a time; most answers say when their numbers
+were read; and it knows things the old one did not (the range of the next KvK's opponents, the
+transfer groups, a player over time). The price is a limit of 8,000 requests a day for everything
+together, so each feature keeps its answers for a time of its own
+([requests per feature](game-data-api.md#requests-per-feature)).
+
+What was dropped, and why:
+
+| Gone | Why |
+|---|---|
+| Rankings of all kingdoms (`scope: All kingdoms`, the site's switch) | The new API ranks only within a kingdom |
+| The Alliance Kills ranking | It has no ranking of alliances. Alliance Power is made from the kingdom's list, which has power and no kills |
+| The current king and the reigns in the prep dossier | It does not say who holds a castle. The dossier tells the castles taken and lost in KvK, and who became king then |
+| `/player` by the internal UID | A UID cannot be looked up, and it may be the Governor ID of somebody else, so the card would be a stranger's |
+| MightPulse and its key | It was there for names, tags and Governor IDs of alliances, which the kingdom's list and the member list now have |
+
+The old API is still asked for one thing, the
+[alliance notices](kingshot-data-api.md#alliance-notices), because the new one has them only for
+an alliance with a paid tracker.
+
+Checked:
+
+- **The answers** were looked at on 2026-12-23 with live reads through the API's connector for AI
+  assistants, for kingdoms 830 and 1201 above all. The code was written and tested against copies
+  of those shapes and the contract in [jeabslist/api-v1.md](jeabslist/api-v1.md). The same day the
+  finished code read the real API with the bot's own token, in a container on the Raspberry Pi: a
+  profile, rankings, rankings of events, the KvK pairs, points and tops, the forecast, the transfer,
+  a player's history, an alliance's members and, from the old API, its notice.
+- **Tests:** the whole Python suite (2,014 passed, 8 skipped), with new files for the client, the
+  import, the forecast, the transfers, a player's history, the rankings of events and the notices.
+- **Not checked:** the running preparation of a KvK (the next begins on 2026-12-28), and any of it
+  in Discord itself.
+- **The site** with made-up data: the rankings, the transfer block and the player's history were
+  looked at in a browser, not each of them in both languages and both themes. The import dialog
+  was only tested, not looked at.
+
+Not checked:
+
+- **Nothing has run with the real token yet**: no command, no worker pass, no site job. The shapes
+  come from the connector, which may differ from the API in details.
+- **A KvK preparation that is running has not been seen**, nor a real answer for a kingdom that sits
+  a KvK out. The first chances, with what to look at in the worker's log and in `/kvk`:
+  - 2026-12-27 after 00:00 UTC: the pairs of the draw;
+  - 2026-12-28 after 00:00 UTC: the points and the first day's top;
+  - 2027-01-02 after 10:00 UTC: who attacks, then the winner.
+- The transfer groups while a transfer runs, and an import of an alliance the API has never read.
+- Real Discord: the changed commands, cards and menus.
+
 ### The second look over the site and the bot (2026-12-23)
 
 The owner asked for a site and a bot that adapt to any screen and do not look machine-made.

@@ -1,11 +1,12 @@
 // KvK (Kingdom vs Kingdom) for the server's kingdom: the latest match first (one scoreboard of
 // the two kingdoms with the preparation day by day), then its record over every KvK, then a
-// side-by-side comparison with another kingdom, as /kvk shows them in Discord. Read-only, for
-// every member. The words speak from the server's side: "we" is its kingdom.
+// side-by-side comparison with another kingdom, as /kvk shows them in Discord. Between two KvKs
+// the dates of the next one stand above them. Read-only, for every member. The words speak from
+// the server's side: "we" is its kingdom.
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
-import type { KvkBoardEntry, KvkComparison, KvkDetails, KvkMatch, KvkPrepDay, KvkRecord } from "../types";
+import type { KvkBoardEntry, KvkComparison, KvkDetails, KvkForecast, KvkMatch, KvkPrepDay, KvkRecord } from "../types";
 import { Failure, Loading, PlayerName, Tag } from "../components/bits";
 import { type Column, type Entry, Table } from "../components/Table";
 import { Button } from "../components/ui";
@@ -130,6 +131,9 @@ export function KvkPage() {
   // A KvK whose dates are not all known is shown as the last one, so it is no running one here either.
   const phase = details ? phaseOf(details, Date.now()) : "unknown";
   const current = details?.opponent != null && phase !== "ended" && phase !== "unknown" ? details.opponent : null;
+  // Until the draw. A copy may be older than the draw, so a KvK already drawn wins over it.
+  const forecast = data?.data?.forecast ?? null;
+  const upcoming = forecast && Date.parse(forecast.drawAt) > Date.now() && !["matchmaking", "preparation", "battle"].includes(phase) ? forecast : null;
   const suggestion = current ?? details?.opponent ?? data?.data?.history[0]?.opponent ?? null;
 
   return (
@@ -155,7 +159,10 @@ export function KvkPage() {
               <GameUnavailable data={data} waitedTooLong={record.waitedTooLong} retry={record.reload} loading={record.loading} words={RECORD_WORDS} />
             )
           ) : (
-            <Latest record={data.data} kingdom={data.kingdom} timeZone={data.timeZone} />
+            <>
+              {upcoming && <NextKvk forecast={upcoming} timeZone={data.timeZone} />}
+              <Latest record={data.data} kingdom={data.kingdom} timeZone={data.timeZone} />
+            </>
           )}
           {/* The record and the comparison: one under the other, side by side on a wide screen. */}
           <div className="kvk-lower">
@@ -191,6 +198,53 @@ function phaseOf(details: KvkDetails, now: number): Phase {
   if (now < battleEnd) return "battle";
   if (now < end) return "after";
   return "ended";
+}
+
+/**
+ * The next KvK while nobody knows the opponent: when the draw, the preparation and the battle
+ * are, and where the opponent comes from. The kingdoms closest in strength are no prediction
+ * (the first one is drawn about once in fifty), so the text says that the draw decides.
+ */
+function NextKvk({ forecast, timeZone }: { forecast: KvkForecast; timeZone: string }) {
+  const date = (label: string, iso: string) => {
+    const own = yourTime(iso, timeZone);
+    return (
+      <div>
+        <dt>{label}</dt>
+        <dd>
+          <b>{onClock(iso, timeZone)}</b> {own && <span>{own}</span>}
+        </dd>
+      </div>
+    );
+  };
+  const closest = forecast.closest.map((kingdom) => `#${kingdom}`).join(", ");
+  const zone = zoneLabel(timeZone, forecast.drawAt);
+  return (
+    <section className="kvk-next" aria-labelledby="kvk-next">
+      <div className="kvk-match-head">
+        <h2 id="kvk-next">{t("Next KvK", "Наступний KvK")}</h2>
+        <p>
+          {t(`The draw is expected ${relative(forecast.drawAt)}.`, `Жеребкування очікується ${relative(forecast.drawAt)}.`)}{" "}
+          {zone === "UTC" ? t("Times in UTC.", "Час за UTC.") : t(`Server time (${zone}).`, `Час сервера (${zone}).`)}
+        </p>
+      </div>
+      <dl className="kvk-stats">
+        {date(t("Draw", "Жеребкування"), forecast.drawAt)}
+        {date(t("Preparation starts", "Початок підготовки"), forecast.prepStart)}
+        {date(t("Castle battle", "Битва за замок"), forecast.battleAt)}
+        <div>
+          <dt>{t("Opponent from kingdoms", "Суперник із королівств")}</dt>
+          <dd>
+            <b>{t(`#${forecast.lowest} to #${forecast.highest}`, `від #${forecast.lowest} до #${forecast.highest}`)}</b>
+          </dd>
+        </div>
+      </dl>
+      <p className="kvk-note">
+        {t("The draw decides the opponent, almost always from this range.", "Суперника визначає жеребкування, майже завжди з цього діапазону.")}{" "}
+        {closest && t(`Closest to us in strength: ${closest}.`, `Найближчі до нас за силою: ${closest}.`)}
+      </p>
+    </section>
+  );
 }
 
 /** The hero of the page: the running, next or last KvK; else the newest one in the history. */
@@ -367,10 +421,12 @@ function LatestKvk({ details, kingdom, phase, now, timeZone }: { details: KvkDet
             today={prepDay}
             // While it runs, the scoreboard above says the total.
             total={!running && prep.points != null && prep.opponentPoints != null ? [prep.points, prep.opponentPoints] : null}
+            // Points last read before the end may still have changed.
+            final={!details.prepObservedAt || !details.battleAt || Date.parse(details.prepObservedAt) >= Date.parse(details.battleAt)}
           />
         )}
       </div>
-      <DayTops details={details} kingdom={kingdom} />
+      <DayTops details={details} kingdom={kingdom} today={prepDay} />
     </section>
   );
 }
@@ -379,6 +435,7 @@ function LatestKvk({ details, kingdom, phase, now, timeZone }: { details: KvkDet
  * The preparation on the scoreboard's own grid: our points under our kingdom, theirs under
  * theirs, and between them the day and who took it, in a word with a shape. Two bars grow from
  * the middle, the longest one of the best day. `today` is the day still running: it is led, not won.
+ * A finished day without a leader was last read before its end: it has points and no word.
  *
  * The rows are laid out as grids, so the table's roles are written out: a browser may drop them
  * from a table that is not displayed as one.
@@ -389,12 +446,15 @@ function Preparation({
   days,
   today = null,
   total,
+  final = true,
 }: {
   kingdom: number;
   opponent: number | null;
   days: KvkPrepDay[];
   today?: number | null;
   total: [number, number] | null;
+  /** Whether the total was read after the preparation ended. */
+  final?: boolean;
 }) {
   if (days.length === 0 && !total) return null;
   const them = opponent ? `#${opponent}` : t("Opponent", "Суперник");
@@ -439,17 +499,19 @@ function Preparation({
         </tr>
       </thead>
       <tbody role="rowgroup">
-        {total && row("total", t("Preparation", "Підготовка"), total[0], total[1], lead(total[0], total[1]), false, false)}
-        {days.map((day) =>
-          row(String(day.day), t(`Day ${day.day}`, `День ${day.day}`), day.points, day.opponentPoints, lead(day.points, day.opponentPoints, day.leader), day.day === today, true),
-        )}
+        {total && row("total", t("Preparation", "Підготовка"), total[0], total[1], final ? lead(total[0], total[1]) : null, false, false)}
+        {days.map((day) => {
+          const open = day.day !== today && day.leader == null && day.points !== day.opponentPoints;
+          const margin = open ? null : lead(day.points, day.opponentPoints, day.leader);
+          return row(String(day.day), t(`Day ${day.day}`, `День ${day.day}`), day.points, day.opponentPoints, margin, day.day === today, true);
+        })}
       </tbody>
     </table>
   );
 }
 
 /** The best players of a preparation day, each kingdom's first ten side by side. */
-function DayTops({ details, kingdom }: { details: KvkDetails; kingdom: number }) {
+function DayTops({ details, kingdom, today }: { details: KvkDetails; kingdom: number; today: number | null }) {
   const boardDays = Object.keys(details.boards)
     .map(Number)
     .filter((day) => details.boards[String(day)]?.entries.length)
@@ -463,7 +525,7 @@ function DayTops({ details, kingdom }: { details: KvkDetails; kingdom: number })
     <div className="kvk-tops">
       <div className="kvk-tops-head">
         <h3>
-          {t(`Top players, day ${day}`, `Найкращі гравці, день ${day}`)} {!board.final && <Tag tone="warn">{t("still running", "ще триває")}</Tag>}
+          {t(`Top players, day ${day}`, `Найкращі гравці, день ${day}`)} {!board.final && day === today && <Tag tone="warn">{t("still running", "ще триває")}</Tag>}
         </h3>
         {boardDays.length > 1 && (
           <div className="kvk-pick" role="group" aria-label={t("Preparation day", "День підготовки")}>
@@ -499,11 +561,11 @@ function TopList({ title, entries }: { title: string; entries: KvkBoardEntry[] }
       ) : (
         <ol>
           {entries.map((row) => (
-            <li key={row.uid}>
+            <li key={row.rank}>
               <span className="kvk-rank">{num(row.rank)}</span>
               <span className="kvk-who">
                 {row.tag && <span className="dim">[{row.tag}]</span>}
-                <PlayerName name={row.name} none={t(`Player ${row.uid}`, `Гравець ${row.uid}`)} />
+                <PlayerName name={row.name} none={row.playerId ? t(`Player ${row.playerId}`, `Гравець ${row.playerId}`) : undefined} />
               </span>
               <span className="kvk-points">{row.score != null ? compact(row.score) : "–"}</span>
             </li>
@@ -643,7 +705,7 @@ function Record({ record }: { record: KvkRecord }) {
       <div className="kvk-history">
         <Table label={t("KvK history", "Історія KvK")} columns={columns} rows={record.history} rowKey={(match) => `${match.season}-${match.opponent}-${match.date}`} entry={historyEntry} initialSort={{ key: "date", descending: true }} />
       </div>
-      <p className="kvk-note">{t("Data: kingshot.net, KingShot Data API.", "Дані: kingshot.net, KingShot Data API.")}</p>
+      <p className="kvk-note">{t("Data: kingshot.net, Jeabslist.", "Дані: kingshot.net, Jeabslist.")}</p>
     </section>
   );
 }

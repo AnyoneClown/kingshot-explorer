@@ -35,7 +35,7 @@ from services.reminder_rules import MAX_MESSAGE_LENGTH, MAX_REPEAT_DAYS, NO_PING
 
 logger = logging.getLogger(__name__)
 
-# Governor IDs and internal player UIDs are both plain numbers.
+# Only Governor IDs are accepted: an internal player UID looks the same but names nobody here.
 _PLAYER_ID = re.compile(r"^\d{1,15}$")
 _CLOCK = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -101,7 +101,7 @@ def make_player_card_tool(player_info_handler: Any) -> ChatTool:
         name="show_player_profile",
         description=(
             "Post a Kingshot player's profile card in the channel, the same card as /player: name, kingdom, "
-            "power, alliance, heroes and governor gear. Use it when someone asks to show, find or check a "
+            "power, kills, alliance, Mystic Trial and heroes. Use it when someone asks to show, find or check a "
             "player and gives a Governor ID."
         ),
         parameters={
@@ -113,7 +113,7 @@ def make_player_card_tool(player_info_handler: Any) -> ChatTool:
             "additionalProperties": False,
         },
         handler=handler,
-        # Profile, Arena team, Mystic Trial rank and the drawn card: slower than a lookup.
+        # Profile, Mystic Trial ranking and the drawn card: slower than a lookup.
         timeout_seconds=30.0,
     )
 

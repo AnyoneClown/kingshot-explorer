@@ -7,8 +7,22 @@
   the lantern: an amber edge and the word "you".
 */
 
+/* The only choice on the page: a long name of a ranking is written in full. */
+.page.rankings-page .toolbar select.field {
+  max-width: 100%;
+}
+
 .page.rankings-page .standings {
   margin-top: 4px;
+}
+
+/* An event's ranking: when it was read, how the event stands, the score for the top 200. */
+.page.rankings-page .event-facts {
+  max-width: 70ch;
+  margin: -4px 0 18px;
+  color: var(--muted);
+  font-size: 15px;
+  text-wrap: pretty;
 }
 
 /* --- where the visitor stands ------------------------------------------------------- */

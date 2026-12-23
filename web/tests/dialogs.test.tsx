@@ -78,8 +78,9 @@ test("the import opens on the server's own kingdom, once, and only a visible all
   expect((within(dialog()).getByRole("button", { name: "Choose an alliance" }) as HTMLButtonElement).disabled).toBe(true);
   // A whole tag that is not in the list can be asked for.
   fireEvent.change(screen.getByRole("searchbox", { name: "Find an alliance" }), { target: { value: "abc" } });
-  fireEvent.click(screen.getByRole("radio", { name: /ABC/ }));
-  press("Import [ABC]");
+  // As it was typed: ABC would be another alliance.
+  fireEvent.click(screen.getByRole("radio", { name: /abc/ }));
+  press("Import [abc]");
   await waitFor(() => expect(asked.find((request) => request.path.endsWith("/alliances/import"))?.body).toMatchObject({ kingdom: 830, alliance: "abc" }));
 
   press("Another kingdom");
@@ -93,6 +94,31 @@ test("the import opens on the server's own kingdom, once, and only a visible all
   fireEvent.change(screen.getByRole("textbox", { name: "Kingdom" }), { target: { value: "832" } });
   expect(screen.getByRole("textbox", { name: "Kingdom" }).getAttribute("aria-invalid")).not.toBe("true");
   expect(lookups()).toEqual([830, 831]);
+});
+
+test("alliances whose tags differ in case are told apart, and one without a name is asked for by its ID", async () => {
+  site("/s/1/players?import=1", importing([alliance("83900004", "KOR", "Serendipity"), alliance("83900031", "Kor", "Small Folk")]));
+  await screen.findByRole("radio", { name: /Serendipity/ });
+  const search = (value: string) => fireEvent.change(screen.getByRole("searchbox", { name: "Find an alliance" }), { target: { value } });
+  // Both are shown for any case. A third one is not offered: the bot would take one of these for it.
+  search("kor");
+  expect(screen.getAllByRole("radio")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("radio", { name: /Small Folk/ }));
+  within(dialog()).getByRole("button", { name: "Import [Kor]" });
+  // An ID on the list finds its alliance; one that is not there can be sent.
+  search("83900004");
+  expect(screen.getAllByRole("radio").map((radio) => radio.closest("label")!.textContent)).toEqual([expect.stringContaining("Serendipity")]);
+  search("83900155");
+  fireEvent.click(screen.getByRole("radio", { name: /Alliance 83900155: not in the list/ }));
+  press("Import the alliance");
+  await waitFor(() => expect(asked.find((request) => request.path.endsWith("/alliances/import"))?.body).toMatchObject({ kingdom: 830, alliance: "83900155" }));
+});
+
+test("in a kingdom nobody was read in, the alliances are told apart by their IDs", async () => {
+  site("/s/1/players?import=1", importing([{ ...alliance("121000021", "", ""), tag: null, name: null, memberCount: null }, { ...alliance("121000807", "", ""), tag: null, name: null, memberCount: null }]));
+  fireEvent.click(await screen.findByRole("radio", { name: /Alliance 121000807/ }));
+  press("Import the alliance");
+  await waitFor(() => expect(asked.find((request) => request.path.endsWith("/alliances/import"))?.body).toMatchObject({ alliance: "121000807" }));
 });
 
 test("a look-up that fails is not asked again by itself, and the number stays to try it", async () => {
@@ -109,15 +135,15 @@ test("a look-up that fails is not asked again by itself, and the number stays to
   }
 });
 
-test("the result of an import counts long groups and starts with who was not found", async () => {
+test("the result of an import counts long groups and starts with those without a Governor ID", async () => {
   const many = Array.from({ length: 40 }, (_, at) => ({ playerId: String(2000 + at), name: `Member${at}`, kingdom: "830" }));
   site("/s/1/players?import=1", importing([alliance("5", "FKA", "Fallen Kingdom")], {
-    alliance: { aid: "5", tag: "FKA", name: "Fallen Kingdom", kingdom: 830 }, added: many, alreadyHere: [], alreadyElsewhere: [], reenabled: [], overServerLimit: [], skipped: ["Kozak"], serverLimit: 100, catchingUp: true, sources: {},
+    alliance: { aid: "5", tag: "FKA", name: "Fallen Kingdom", kingdom: 830 }, added: many, alreadyHere: [], alreadyElsewhere: [], reenabled: [], overServerLimit: [], unlinked: 3, skipped: [], serverLimit: 100, catchingUp: true,
   }));
   fireEvent.click(await screen.findByRole("radio", { name: /Fallen Kingdom/ }));
   press("Import [FKA]");
-  await waitFor(() => expect(dialog().querySelector(".outcome-lead")?.textContent).toBe("[FKA] Fallen Kingdom: 40 of 41 members added"));
-  expect(lines()[0]).toEqual(["Kozak", "Governor ID not found"]);
+  await waitFor(() => expect(dialog().querySelector(".outcome-lead")?.textContent).toBe("[FKA] Fallen Kingdom: 40 of 43 members added"));
+  expect(lines()[0]).toEqual(["3 members", "No Governor ID yet"]);
   expect(dialog().querySelector(".outcome summary")?.textContent).toBe("40 accounts");
   expect(dialog().querySelectorAll(".outcome > li")).toHaveLength(2);
 });

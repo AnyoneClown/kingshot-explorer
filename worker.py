@@ -46,12 +46,13 @@ from handlers.worker_status import (
     REMINDERS,
     WorkerHeartbeat,
 )
+from services.alliance_notice_source import AllianceNoticeSource
 from services.event_scheduler_service import EventSchedulerService
 from services.gift_code_service import GiftCodeService
 from services.guild_configuration_service import GuildConfigurationService
 from services.interaction_tracking_service import InteractionTrackingService
+from services.jeabslist_service import JeabslistService
 from services.kingshot_calendar_service import KingshotCalendarService
-from services.kingshot_data_service import KingshotDataService
 from services.player_info_service import PlayerInfoService
 from services.player_registry_service import PlayerRegistryService
 from services.translation_service import TranslationService, usable_translation
@@ -146,21 +147,28 @@ class Worker:
             db, operator_ids=config.admin_user_ids, server_limit=config.max_players_per_server
         )
         self.interaction_tracking_service = InteractionTrackingService(db)
-        self.kingshot_data_service = KingshotDataService(
+        self.kingshot_data_service = JeabslistService(
+            api_token=config.jeabslist_api_token,
+            base_url=config.jeabslist_base_url,
+            timeout_seconds=config.jeabslist_timeout_seconds,
+        )
+        self._clients.append(("game data client", self.kingshot_data_service))
+        # Only the alliance notices still come from the old API.
+        self.alliance_notice_source = AllianceNoticeSource(
             api_key=config.ks_data_api_key,
             base_url=config.ks_data_base_url,
             timeout_seconds=config.ks_data_timeout_seconds,
         )
-        self._clients.append(("KingShot Data API client", self.kingshot_data_service))
+        self._clients.append(("alliance notice client", self.alliance_notice_source))
         self.kingshot_calendar_service = KingshotCalendarService()
         self._clients.append(("event calendar client", self.kingshot_calendar_service))
         # Pings before calendar events: written as reminders at the start of each pass of
         # the reminder scheduler, which delivers them with the others.
         self.calendar_ping_service = CalendarPingService(db, self.kingshot_calendar_service)
         self.event_scheduler_service.add_feeder(self.calendar_ping_service.sync)
-        # KvK details kingshot.net lacks (prep points, each prep day's top), kept for the
+        # KvK pairs, prep points, each prep day's top and the castle winner, kept for the
         # kingdoms servers play in (services/kvk_tracker.py).
-        self.kvk_tracker = KvkTracker(db, self.kingshot_data_service, self.kingshot_calendar_service)
+        self.kvk_tracker = KvkTracker(db, self.kingshot_data_service)
 
         self.event_handler = EventHandler(
             self.event_scheduler_service,
@@ -191,7 +199,7 @@ class Worker:
             discord_client, self.guild_configuration_service, self.translation_service
         )
         self.alliance_notice_handler = AllianceNoticeHandler(
-            discord_client, self.guild_configuration_service, self.kingshot_data_service, self.translation_service
+            discord_client, self.guild_configuration_service, self.alliance_notice_source, self.translation_service
         )
         WorkerGiftJobs(self.gift_code_handler).register(self.runner)
         self.heartbeat = WorkerHeartbeat(

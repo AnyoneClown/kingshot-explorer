@@ -1,23 +1,21 @@
-"""KvK details from the KingShot Data API (ks.jeab.dev), kept for the kingdoms servers play in.
+"""KvK details from Jeabslist (jeabslist.com), kept for the kingdoms servers play in.
 
-kingshot.net (``services/kvk_service.py``) stays the source of every KvK a kingdom fought
-and its results. The KingShot Data API knows what kingshot.net does not, but only for a
-few recent seasons and, for some of it, only while the event runs:
+The record of every KvK a kingdom fought comes from ``services/kvk_service.py``. This module
+adds what that record lacks:
 
-- the pairing and the times of its seven stages, days before the battle;
+- the pairing and the times of the seven stages, from the draw on, days before the battle;
 - both sides' preparation points per day and in total;
-- the personal top of each preparation day (``rtype`` 1–5), which the API never keeps.
+- the personal top of each preparation day;
+- the winner of the castle battle, as soon as it is decided.
 
 ``KvkTracker`` runs in the worker (``worker.py``) and saves these in ``kvk_seasons`` for
 every kingdom a server has set (``guild_configurations.kingdom_id``). ``KvkDetails`` reads
-them back for ``/kvk`` and the site, and for any other kingdom asks the API's ledger once
-(no login). A season is matched to kingshot.net's row by the day of the castle battle.
+them back for ``/kvk`` and the site, and asks the API itself for any other kingdom. A season
+is matched to a row of the record by the day of the castle battle.
 
-What costs the API's operator a login of a character in the kingdom ("live") is called
-sparingly: a new pairing is looked for only when kingshot.net's calendar says a KvK is
-near or running, the preparation points and the day's top at most every two hours during
-preparation, each finished day's top once, and the result a few times after the battle.
-docs/kingshot-data-api.md, "KvK details", has the rules and the reasons.
+Every read here is of what the API has stored: asking more often brings nothing newer. All
+kingdoms share one request for the pairs, and one request per kingdom and hour brings the
+points, the days and the running day's top together. docs/game-data-api.md has the budget.
 """
 
 from __future__ import annotations
@@ -25,58 +23,58 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, UTC
 from typing import Any
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 from sqlalchemy import select
 
 from db.models import GuildConfiguration, KvkSeason
-from services.kingshot_data_service import DataUnavailable
 from services.left_guilds import bot_has_left
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
 
 PREP_DAYS = 5
-# Stage boundaries the API sends (``stage_ts``): matchmaking (three), preparation start,
-# castle battle start, castle battle end, event end.
-PREP_START, BATTLE_START, BATTLE_END, EVENT_END = 3, 4, 5, 6
+# The stage boundaries the API sends (``stage_ts``): matchmaking (three, the last is the
+# draw), preparation start, castle battle start, castle battle end, event end.
+DRAW, PREP_START, BATTLE_START, BATTLE_END, EVENT_END = 2, 3, 4, 5, 6
 STAGE_COUNT = 7
+# The same boundaries as seconds from the battle's start. They were equal in every season
+# checked (22 and 24), so an answer that has only the battle's time gives them all.
+STAGE_OFFSETS = (-727_200, -640_800, -554_400, -468_000, 0, 43_200, 223_200)
+# A KvK is fought every four weeks.
+KVK_STEP = timedelta(days=28)
 
 PASS_SECONDS = 15 * 60
-# The ledger (no login) is read every pass while a KvK runs, else every few hours.
-LEDGER_ACTIVE = timedelta(minutes=15)
-LEDGER_IDLE = timedelta(hours=6)
-# Looking for a new pairing live, by what kingshot.net's calendar says.
-PROBE_RUNNING = timedelta(hours=1)
-PROBE_SOON = timedelta(hours=6)
-PROBE_UNKNOWN = timedelta(hours=24)
-SOON = timedelta(days=4)
-# During preparation: the points and the day's top.
-PREP_EVERY = timedelta(hours=2)
-BOARD_EVERY = timedelta(hours=2)
-# A finished day's top is asked for until it is saved, no more often than this.
-FINAL_BOARD_RETRY = timedelta(hours=6)
-FINAL_BOARD_UNTIL = timedelta(days=7)
-# The castle result, while kingshot.net may not have it yet.
-RESULT_EVERY = timedelta(hours=6)
-RESULT_UNTIL = timedelta(days=1)
-BOARD_LIMIT = 50
-NAMED_PER_SIDE = 10
-# ``KvkDetails`` keeps the ledger answer for a kingdom nobody tracks this long.
-LEDGER_CACHE_SECONDS = 10 * 60
-# After a failed request the ledger is left alone this long, then asked again.
-LEDGER_FAILED_SECONDS = 60
-LEDGER_CACHE_SIZE = 256
+# The pairs of all kingdoms: often from the draw to the end of the event, else to notice a
+# season that starts off its usual day.
+PAIRINGS_KVK = timedelta(hours=1)
+PAIRINGS_IDLE = timedelta(hours=6)
+# A kingdom the list of all pairs does not have is asked for by its number this often.
+PAIRING_ABSENT = timedelta(hours=24)
+# During preparation: the points, the days and the running day's top, in one answer.
+PREP_EVERY = timedelta(hours=1)
+# What is final only some time after its end (a day's top, the battle's winner): asked for
+# hourly on the first day, daily for a week after the event, and once when that is over.
+RETRY_FIRST_DAY = timedelta(hours=1)
+RETRY_LATER = timedelta(hours=24)
+RETRY_UNTIL = timedelta(days=7)
+# Players of each side kept from a day's top; the API lists both sides together.
+TOP_PER_SIDE = 10
+# The worker writes every followed kingdom at least every six hours. A KvK that is not over and
+# was not written for this long is of a kingdom nobody follows any more: the API knows better.
+LEFT_BEHIND = timedelta(hours=7)
+# ``KvkDetails`` keeps the API's answer for a kingdom nobody follows this long.
+ANSWER_CACHE_SECONDS = 10 * 60
+# After a failed request the kingdom is left alone this long, then asked for again.
+ANSWER_FAILED_SECONDS = 60
+ANSWER_CACHE_SIZE = 256
 # ``/kvk`` does not wait longer for these details: they are an extra, and an answer that
 # comes later is kept for the next time. The site's copy is kept for half an hour, so its
 # job waits longer (``handlers/game_site_jobs.py``).
-LEDGER_WAIT_SECONDS = 5.0
-# A kingdom whose newest kept KvK ended longer ago may have played another one since,
-# while no server followed it.
-KEPT_IS_OLD = timedelta(days=14)
+ANSWER_WAIT_SECONDS = 5.0
 
 
 def _utc_now() -> datetime:
@@ -126,56 +124,9 @@ def _loads(text: str | None, default: Any) -> Any:
 # ------------------------------------------------------------------ parsing
 
 
-def parse_prep(kingdom: int, opponent: int | None, raw: Any) -> dict[str, Any] | None:
-    """Preparation points from the kingdom's side, from either shape the API sends.
-
-    The ledger (``/v1/kvk/matchups``) keys points by kingdom (``totals``, ``per_stage[].points``);
-    ``/kingdoms/{kid}/kvk/prep`` sends ``points``/``opponent_points``. Returns
-    ``{"points", "opponentPoints", "leader", "margin", "days": [...], "dayEnds": [...]}``,
-    or None when there are no points.
-    """
-    if not isinstance(raw, dict):
-        return None
-
-    def side_points(source: Any, ours: str, theirs: str) -> tuple[int | None, int | None]:
-        if not isinstance(source, dict):
-            return None, None
-        keyed = source.get("points") if isinstance(source.get("points"), dict) else None
-        if keyed is not None:
-            return _int(keyed.get(str(kingdom))), _int(keyed.get(str(opponent))) if opponent else None
-        return _int(source.get(ours)), _int(source.get(theirs))
-
-    if isinstance(raw.get("totals"), dict):
-        totals = raw["totals"]
-        points, opponent_points = _int(totals.get(str(kingdom))), _int(totals.get(str(opponent))) if opponent else None
-    else:
-        points, opponent_points = _int(raw.get("points")), _int(raw.get("opponent_points"))
-
-    days = []
-    for row in raw.get("per_stage") or []:
-        if not isinstance(row, dict) or _int(row.get("stage")) is None:
-            continue
-        ours, theirs = side_points(row, "points", "opponent_points")
-        days.append({"day": _int(row["stage"]), "points": ours, "opponentPoints": theirs, "leader": _int(row.get("leader_kid"))})
-    days.sort(key=lambda day: day["day"])
-    if points is None and not days:
-        return None
-    margin = _int(raw.get("margin"))
-    if points is not None and opponent_points is not None:
-        margin = abs(points - opponent_points)
-    return {
-        "points": points,
-        "opponentPoints": opponent_points,
-        "leader": _int(raw.get("leader_kid")),
-        "margin": margin,
-        "days": days,
-        "dayEnds": [stamp for stamp in (_int(value) for value in raw.get("sub_stage_ts") or []) if stamp],
-    }
-
-
 @dataclass
 class Matchup:
-    """One kingdom's pairing in one season, as the API reported it."""
+    """One kingdom's pairing in one season, as far as one answer tells it."""
 
     kingdom: int
     season: int
@@ -189,48 +140,213 @@ class Matchup:
     prep_observed_at: datetime | None = None
 
 
-def parse_matchup(kingdom: int, raw: Any) -> Matchup | None:
-    """A pairing from ``/v1/kvk/matchups`` or ``/v1/kingdoms/{kid}/kvk``; None if it is not the kingdom's."""
-    if not isinstance(raw, dict):
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _rows(value: Any) -> list[dict[str, Any]]:
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def _stage_times(stamps: Any, battle: Any) -> list[int]:
+    """The seven stage times; from the battle's time when the answer does not have them all."""
+    times = [_int(stamp) for stamp in stamps] if isinstance(stamps, list) else []
+    if len(times) == STAGE_COUNT and all(times):
+        return times
+    start = _int(battle)
+    return [start + offset for offset in STAGE_OFFSETS] if start else []
+
+
+def _score(kingdom: int, opponent: int, ours: Any, theirs: Any, leader: Any) -> dict[str, Any]:
+    """Both sides' points and who leads. Nothing on either side means the API has no reading yet."""
+    points, opponent_points = _int(ours), _int(theirs)
+    if not points and not opponent_points:
+        return {"points": None, "opponentPoints": None, "leader": None}
+    ahead = _int(leader) or None
+    if points is not None and opponent_points is not None:
+        ahead = None if points == opponent_points else kingdom if points > opponent_points else opponent
+    return {"points": points, "opponentPoints": opponent_points, "leader": ahead}
+
+
+def _prep(score: dict[str, Any], days: list[dict[str, Any]], day_ends: list[int]) -> dict[str, Any] | None:
+    """What ``kvk_seasons.prep`` holds, or None without any points."""
+    if score["points"] is None and score["opponentPoints"] is None and not days:
         return None
-    season = _int(raw.get("season"))
-    kids = [kid for kid in (_int(value) for value in raw.get("kids") or []) if kid is not None]
-    if season is None or kingdom not in kids:
+    known = score["points"] is not None and score["opponentPoints"] is not None
+    return {
+        **score,
+        "margin": abs(score["points"] - score["opponentPoints"]) if known else None,
+        "days": days,
+        "dayEnds": day_ends,
+    }
+
+
+def parse_matchup(kingdom: int, data: Any) -> Matchup | None:
+    """The kingdom's pair in an answer of ``/kvk/matchups``, or None when it is not in it.
+
+    The season is said once, above the rows. A row with one kingdom is a KvK that kingdom
+    sits out. Of the preparation it has the totals only.
+    """
+    season = _int(_dict(data).get("season"))
+    if season is None:
         return None
-    others = [kid for kid in kids if kid != kingdom]
-    opponent = _int(raw.get("opponent_kid")) if _int(raw.get("kid")) == kingdom else None
-    opponent = opponent or (others[0] if others else None)
-    stage_times = [stamp for stamp in (_int(value) for value in raw.get("stage_ts") or []) if stamp is not None]
+    for row in _rows(data.get("matchups")):
+        kids = [_int(kid) for kid in row["kingdoms"]] if isinstance(row.get("kingdoms"), list) else []
+        if kingdom not in kids:
+            continue
+        opponent = next((kid for kid in kids if kid and kid != kingdom), None)
+        reading = _dict(row.get("prep"))
+        points = _dict(reading.get("points"))
+        prep = None
+        if opponent:
+            score = _score(
+                kingdom, opponent, points.get(str(kingdom)), points.get(str(opponent)), reading.get("leader")
+            )
+            prep = _prep(score, [], [])
+        # The row names a winner only once the season's results are out.
+        winner = _int(row.get("battle_winner")) if data.get("results_published") is True else None
+        return Matchup(
+            kingdom=kingdom,
+            season=season,
+            opponent=opponent,
+            group_id=_int(row.get("group_id")),
+            winner=winner if winner in kids else None,
+            stage_times=_stage_times(row.get("stage_ts"), row.get("battle_ts")),
+            observed_at=_time(row.get("observed_at")),
+            prep=prep,
+            prep_observed_at=_time(reading.get("observed_at")),
+        )
+    return None
+
+
+def parse_prep(kingdom: int, data: Any) -> Matchup | None:
+    """The season of an answer of ``/kingdoms/{kid}/kvk/prep``: points in total and by day, the attacker."""
+    data = _dict(data)
+    season, opponent = _int(data.get("season")), _int(data.get("opponent_kid"))
+    if season is None or not opponent or _int(data.get("kid")) not in (None, kingdom):
+        return None
+    observed_at = _time(data.get("observed_at"))
+    totals = _dict(data.get("totals"))
+    days, day_ends = [], []
+    for row in _rows(data.get("days")):
+        day, points = _int(row.get("stage")), _dict(row.get("points"))
+        if day is None:
+            continue
+        closes_at = _time(row.get("closes_at"))
+        if closes_at is not None:
+            day_ends.append(_int(row["closes_at"]))
+        score = _score(kingdom, opponent, points.get("kid"), points.get("opponent"), row.get("leader_kid"))
+        if score["points"] is None and score["opponentPoints"] is None:
+            continue
+        # A day still running, or last read before it closed, is not won by anybody.
+        read_early = observed_at is not None and closes_at is not None and observed_at < closes_at
+        if read_early or row.get("partial"):
+            score["leader"] = None
+        days.append({"day": day, **score})
+    days.sort(key=lambda day: day["day"])
     return Matchup(
         kingdom=kingdom,
         season=season,
         opponent=opponent,
-        group_id=_int(raw.get("group_id")),
-        attack_side=_int(raw.get("attack_side_kid")),
-        winner=_int(raw.get("winner_kid")),
-        stage_times=stage_times if len(stage_times) == STAGE_COUNT else [],
-        observed_at=_time(raw.get("observed_at")),
-        prep=parse_prep(kingdom, opponent, raw.get("prep")),
-        prep_observed_at=_time(raw.get("prep_observed_at")),
+        attack_side=_attack_side(kingdom, opponent, data, observed_at),
+        stage_times=_stage_times(None, data.get("battle_ts")),
+        prep=_prep(
+            _score(kingdom, opponent, totals.get("kid"), totals.get("opponent"), data.get("leader_kid")),
+            days,
+            sorted(day_ends),
+        ),
+        prep_observed_at=observed_at,
     )
 
 
-def parse_board(kingdom: int, opponent: int | None, raw: Any) -> list[dict[str, Any]] | None:
-    """A day's top from ``/kvk/leaderboard``; None when it is empty or of another pairing."""
-    if not isinstance(raw, dict):
+def _attack_side(kingdom: int, opponent: int, data: dict[str, Any], observed_at: datetime | None) -> int | None:
+    """Who attacks: the kingdom that does not host the battle. The winner of the preparation
+    attacks, so before its end a host in the answer could only be a guess."""
+    prep_end = _time(data.get("prep_end"))
+    over = bool(_int(data.get("prep_winner_kid"))) or (
+        observed_at is not None and prep_end is not None and observed_at >= prep_end
+    )
+    host = _int(data.get("battle_host_kid"))
+    if not over or host not in (kingdom, opponent):
         return None
-    if opponent is not None and _int(raw.get("opponent_kid")) not in (None, opponent):
+    return opponent if host == kingdom else kingdom
+
+
+def parse_older_seasons(kingdom: int, data: Any) -> list[Matchup]:
+    """The other seasons an answer of ``/kingdoms/{kid}/kvk/prep`` lists, with their totals only."""
+    older = []
+    for row in _rows(_dict(data).get("seasons")):
+        season, opponent = _int(row.get("season")), _int(row.get("opponent_kid"))
+        if season is None or not opponent or season == _int(data.get("season")):
+            continue
+        score = _score(kingdom, opponent, row.get("points"), row.get("opponent_points"), None)
+        older.append(
+            Matchup(
+                kingdom=kingdom,
+                season=season,
+                opponent=opponent,
+                stage_times=_stage_times(None, row.get("battle_ts")),
+                prep=_prep(score, [], []),
+            )
+        )
+    return older
+
+
+def parse_board(kingdom: int, opponent: int, day: int, raw: Any) -> dict[str, Any] | None:
+    """A day's top as ``kvk_seasons.boards`` keeps it, or None when it is empty or not this day's.
+
+    The API ranks the players of both kingdoms together, up to 200. The weaker side may have
+    its tenth player far down, so the first ten of each side are taken out of all of them.
+    """
+    raw = _dict(raw)
+    sides = [_int(kid) for kid in raw["kids"]] if isinstance(raw.get("kids"), list) else [kingdom, opponent]
+    if _int(raw.get("day")) not in (None, day) or not {kingdom, opponent} <= set(sides):
         return None
+    ranked = [row for row in _rows(raw.get("entries")) if _int(row.get("rank")) is not None]
+    ranked.sort(key=lambda row: _int(row["rank"]))
     entries = []
-    for row in raw.get("entries") or []:
-        if not isinstance(row, dict):
+    taken = {kingdom: 0, opponent: 0}
+    for row in ranked:
+        side = _int(row.get("kingdom_id"))
+        if side not in taken or taken[side] >= TOP_PER_SIDE:
             continue
-        uid, rank, score = _int(row.get("uid")), _int(row.get("rank")), _int(row.get("score"))
-        if uid is None or rank is None:
+        taken[side] += 1
+        entry = {"rank": _int(row["rank"]), "kingdom": side, "score": _int(row.get("score"))}
+        # A player the API has not linked yet has no Governor ID, name or tag.
+        for name, given in (("playerId", "player_id"), ("name", "name"), ("tag", "alliance")):
+            if row.get(given):
+                entry[name] = str(row[given])
+        entries.append(entry)
+    if not entries:
+        return None
+    return {"capturedAt": _iso(_time(raw.get("captured_at"))), "final": raw.get("final") is True, "entries": entries}
+
+
+def parse_result(record: KvkRecord, data: Any) -> Matchup | None:
+    """The decided castle battle of this KvK in an answer of ``/kingdoms/{kid}/kvk``.
+
+    A row's time is the battle's start, its day, or the moment the castle fell, so days are
+    compared. The same two kingdoms do not meet twice within weeks: a day off is no other KvK.
+    """
+    battle = record.battle_at
+    for row in _rows(_dict(data).get("matches")):
+        fought = _time(row.get("ts"))
+        if battle is None or fought is None or _int(row.get("opponent_kingdom_id")) != record.opponent:
             continue
-        entries.append({"rank": rank, "uid": uid, "kingdom": _int(row.get("kid")), "score": score})
-    entries.sort(key=lambda entry: entry["rank"])
-    return entries[:BOARD_LIMIT] or None
+        if abs((fought.date() - battle.date()).days) > 1:
+            continue
+        pair = (record.kingdom, record.opponent)
+        winner, prep_winner = _int(row.get("battle_winner")), _int(row.get("prep_winner"))
+        if row.get("decided") is not True or winner not in pair:
+            return None
+        return Matchup(
+            kingdom=record.kingdom,
+            season=record.season,
+            winner=winner,
+            # Whoever wins the preparation attacks.
+            attack_side=prep_winner if record.attack_side is None and prep_winner in pair else None,
+        )
+    return None
 
 
 # ------------------------------------------------------------------ what is kept
@@ -238,7 +354,7 @@ def parse_board(kingdom: int, opponent: int | None, raw: Any) -> list[dict[str, 
 
 @dataclass
 class KvkRecord:
-    """A ``kvk_seasons`` row, or a pairing read from the ledger and not kept."""
+    """A ``kvk_seasons`` row, or a season read from the API and not kept."""
 
     kingdom: int
     season: int
@@ -250,6 +366,7 @@ class KvkRecord:
     prep_observed_at: datetime | None = None
     boards: dict[str, dict[str, Any]] = field(default_factory=dict)
     observed_at: datetime | None = None
+    updated_at: datetime | None = None  # of the row; None when the season is not kept
 
     @classmethod
     def from_row(cls, row: KvkSeason) -> KvkRecord:
@@ -264,6 +381,7 @@ class KvkRecord:
             prep_observed_at=_aware(row.prep_observed_at),
             boards=_loads(row.boards, {}),
             observed_at=_aware(row.observed_at),
+            updated_at=_aware(row.updated_at),
         )
 
     @classmethod
@@ -298,6 +416,12 @@ class KvkRecord:
     @property
     def ends_at(self) -> datetime | None:
         return self.stage_time(EVENT_END)
+
+    @property
+    def next_draw(self) -> datetime | None:
+        """When the pairs of the KvK after this one are expected."""
+        draw = self.stage_time(DRAW)
+        return draw + KVK_STEP if draw is not None else None
 
     def phase(self, now: datetime) -> str:
         """``matchmaking``, ``preparation``, ``battle``, ``after`` (the event's last days), ``ended`` or ``unknown``."""
@@ -389,14 +513,12 @@ class KvkSeasonStore:
 
         await self._change(matchup.kingdom, matchup.season, change)
 
-    async def save_prep(self, kingdom: int, season: int, prep: dict[str, Any], observed_at: datetime) -> None:
-        await self._change(kingdom, season, lambda row: _keep_prep(row, prep, observed_at))
-
     async def save_board(self, kingdom: int, season: int, day: int, board: dict[str, Any]) -> None:
         def change(row: KvkSeason) -> None:
             boards = _loads(row.boards, {})
-            boards[str(day)] = board
-            row.boards = _dumps(boards)
+            if _replaces(board, boards.get(str(day))):
+                boards[str(day)] = board
+                row.boards = _dumps(boards)
 
         await self._change(kingdom, season, change)
 
@@ -404,11 +526,57 @@ class KvkSeasonStore:
 def _keep_prep(row: KvkSeason, prep: dict[str, Any] | None, observed_at: datetime | None) -> None:
     if not prep:
         return
-    stored = _aware(row.prep_observed_at)
-    if stored is not None and observed_at is not None and observed_at < stored:
-        return
+    kept, stored = _loads(row.prep, None), _aware(row.prep_observed_at)
+    newer = stored is None or observed_at is None or observed_at >= stored
+    # The time is that of the total: a refused newer total does not make the kept one newer.
+    refused = bool(kept) and newer and _fuller(prep, kept) is kept
+    if kept:
+        prep = _merged_prep(prep, kept) if newer else _merged_prep(kept, prep)
     row.prep = _dumps(prep)
-    row.prep_observed_at = observed_at or row.prep_observed_at
+    if newer and not refused and observed_at is not None:
+        row.prep_observed_at = observed_at
+
+
+def _merged_prep(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """All of ``first``, and from ``second`` only what it lacks: the pairs of ``/kvk/matchups``
+    carry totals without days, and a day the API missed has no points. Points and their
+    leader stay together, and the points of one side alone do not replace those of both."""
+    total = _fuller(first, second)
+    days = {day["day"]: day for day in second.get("days") or []}
+    for day in first.get("days") or []:
+        days[day["day"]] = _fuller(day, days[day["day"]]) if day["day"] in days else day
+    ends = first.get("dayEnds") or []
+    if len(ends) < PREP_DAYS:
+        ends = second.get("dayEnds") or ends
+    return {
+        **{name: total.get(name) for name in ("points", "opponentPoints", "leader", "margin")},
+        "days": [days[day] for day in sorted(days)],
+        "dayEnds": ends,
+    }
+
+
+def _fuller(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
+    """The first of two scores, unless only the second has points, or has them for both sides."""
+
+    def sides(score: dict[str, Any]) -> int:
+        return sum(1 for name in ("points", "opponentPoints") if score.get(name))
+
+    return first if sides(first) >= sides(second) else second
+
+
+def _has_player_ids(board: dict[str, Any]) -> bool:
+    """False for a top kept before December 2026: its rows have the game's internal numbers,
+    and names for a few of them only."""
+    return any(entry.get("playerId") for entry in _rows(board.get("entries")))
+
+
+def _replaces(board: dict[str, Any], kept: dict[str, Any] | None) -> bool:
+    """Whether a day's top is better than the kept one: final before running, then the later one."""
+    if not kept or not kept.get("entries"):
+        return True
+    if board["final"] != bool(kept.get("final")):
+        return board["final"]
+    return not _has_player_ids(kept) or (board["capturedAt"] or "") >= (kept.get("capturedAt") or "")
 
 
 # ------------------------------------------------------------------ the worker's loop
@@ -430,31 +598,35 @@ async def tracked_kingdoms(db_manager) -> list[int]:
 class KvkTracker:
     """Keeps ``kvk_seasons`` current for the kingdoms servers play in (one pass a call)."""
 
-    def __init__(
-        self,
-        db_manager,
-        data_service,
-        calendar_service=None,
-        *,
-        clock: Callable[[], datetime] | None = None,
-    ):
+    def __init__(self, db_manager, data_service, *, clock: Callable[[], datetime] | None = None):
         self._db = db_manager
         self._data = data_service
-        self._calendar = calendar_service
         self._clock = clock or _utc_now
         self.store = KvkSeasonStore(db_manager)
-        # When each kind of call was last made, by kingdom (or kingdom, season, day). Kept
-        # in memory: after a restart each is made once more, which is cheap.
+        # When each kind of read was last made, by kingdom (or kingdom, season, day), and the
+        # reads that will bring nothing more. Kept in memory: after a restart each is made
+        # once more, which is cheap.
         self._last: dict[tuple, datetime] = {}
+        self._settled: set[tuple] = set()
         self._backfilled: set[int] = set()
-        self._names: dict[int, dict[str, Any]] = {}
+        # The stage times of the newest season, the same for every kingdom.
+        self._stages: list[int] = []
 
     def _due(self, key: tuple, every: timedelta) -> bool:
         last = self._last.get(key)
         return last is None or self._clock() - last >= every
 
-    def _mark(self, key: tuple) -> None:
+    async def _ask(
+        self, key: tuple, request: Callable[..., Awaitable[dict[str, Any]]], *args, **kwargs
+    ) -> dict[str, Any]:
+        """One read nobody waits for. With few requests left today it is not made, and stays due."""
+        if not self._data.has_spare_budget():
+            return {"success": False, "error_code": "NO_SPARE_REQUESTS"}
         self._last[key] = self._clock()
+        answer = await request(*args, **kwargs)
+        if not answer.get("success"):
+            logger.info("KvK read %s failed: %s", key, answer.get("error_code"))
+        return answer
 
     async def run_once(self) -> None:
         try:
@@ -462,269 +634,299 @@ class KvkTracker:
         except Exception:
             logger.warning("Could not read the kingdoms to follow in KvK", exc_info=True)
             return
+        if not kingdoms:
+            return
+        try:
+            await self._read_pairings(kingdoms)
+        except Exception:
+            logger.warning("Could not update the KvK pairs", exc_info=True)
         for kingdom in kingdoms:
             try:
                 await self.track(kingdom)
             except Exception:
                 logger.warning("Could not update the KvK details of kingdom %s", kingdom, exc_info=True)
 
-    async def track(self, kingdom: int) -> None:
-        now = self._clock()
-        seasons = await self.store.seasons(kingdom)
-        running = bool(seasons) and seasons[0].phase(now) not in ("ended", "unknown")
-        if self._due(("ledger", kingdom), LEDGER_ACTIVE if running else LEDGER_IDLE):
-            await self._read_ledger(kingdom)
-            seasons = await self.store.seasons(kingdom)
-            running = bool(seasons) and seasons[0].phase(now) not in ("ended", "unknown")
-        if not running:
-            every = await self._probe_every(kingdom, now)
-            if every is not None and self._due(("probe", kingdom), every):
-                self._mark(("probe", kingdom))
-                await self._save_live_matchup(kingdom, refresh=False)
-                seasons = await self.store.seasons(kingdom)
-        if not seasons:
-            return
-        latest = seasons[0]
-        phase = latest.phase(now)
-        if phase == "preparation":
-            await self._keep_prep_current(latest, now)
-            day = latest.prep_day(now)
-            if day is not None and self._due(("board", kingdom, latest.season, day), BOARD_EVERY):
-                self._mark(("board", kingdom, latest.season, day))
-                await self._save_board(latest, day, final=False)
-        await self._save_finished_boards(latest, now)
-        await self._look_for_result(latest, now)
+    # --- who meets whom ---
 
-    async def _read_ledger(self, kingdom: int) -> None:
-        self._mark(("ledger", kingdom))
-        answer = await self._data.get_kvk_matchups(kid=kingdom)
+    def _kvk_is_on(self) -> bool:
+        """Whether it is between a draw and the end of its event, counted on in steps of four weeks."""
+        if not self._stages:
+            return False
+        since_draw = (self._clock().timestamp() - self._stages[DRAW]) % KVK_STEP.total_seconds()
+        return since_draw < self._stages[EVENT_END] - self._stages[DRAW]
+
+    async def _read_pairings(self, kingdoms: list[int]) -> None:
+        """The newest season's pairs: one request for all kingdoms."""
+        key = ("pairs",)
+        if not self._due(key, PAIRINGS_KVK if self._kvk_is_on() else PAIRINGS_IDLE):
+            return
+        answer = await self._ask(key, self._data.get_kvk_matchups)
         if not answer.get("success"):
-            logger.info("KvK ledger unavailable for kingdom %s: %s", kingdom, answer.get("error_code"))
+            # Everything else hangs on the pairs: the next pass asks again.
+            self._last.pop(key, None)
             return
-        data = answer.get("data") or {}
-        await self._save_matchups(kingdom, data)
-        if kingdom in self._backfilled:
+        data = _dict(answer.get("data"))
+        rows = _rows(data.get("matchups"))
+        times = (_stage_times(row.get("stage_ts"), row.get("battle_ts")) for row in rows)
+        stages = next((found for found in times if found), [])
+        self._stages = stages or self._stages
+        if _int(data.get("season")) is None or not stages:
+            logger.warning("The %s KvK pairs of the API have no season or no times", len(rows))
+        for kingdom in kingdoms:
+            if await self._save_pairing(kingdom, data):
+                continue
+            logger.info("Kingdom %s is not among the %s KvK pairs of season %s", kingdom, len(rows), data.get("season"))
+            alone = ("pairs", kingdom)
+            if self._due(alone, PAIRING_ABSENT):
+                one = await self._ask(alone, self._data.get_kvk_matchups, kid=kingdom)
+                await self._save_pairing(kingdom, one.get("data"))
+        await self._read_older_seasons(kingdoms, data)
+
+    async def _save_pairing(self, kingdom: int, data: Any) -> bool:
+        """False when the answer does not have the kingdom."""
+        matchup = parse_matchup(kingdom, data)
+        if matchup is None:
+            return False
+        try:
+            await self.store.save_matchup(matchup)
+        except Exception:
+            logger.warning("Could not save the KvK pair of kingdom %s", kingdom, exc_info=True)
+        return True
+
+    async def _read_older_seasons(self, kingdoms: list[int], data: dict[str, Any]) -> None:
+        """The seasons before the newest that the API still has: once per worker start, one
+        request a season, and only for kingdoms that lack it or were left in the middle of it."""
+        # A kingdom that comes back may have been away for a whole KvK.
+        self._backfilled.intersection_update(kingdoms)
+        fresh = [kingdom for kingdom in kingdoms if kingdom not in self._backfilled]
+        newest = _int(data.get("season"))
+        if not fresh or newest is None:
             return
-        # Once per worker start: the older seasons the ledger still has.
-        stored = {record.season for record in await self.store.seasons(kingdom)}
+        stored = {
+            kingdom: {
+                record.season
+                for record in await self.store.seasons(kingdom)
+                if record.ends_at is None or record.updated_at is None or record.updated_at >= record.ends_at
+            }
+            for kingdom in fresh
+        }
         complete = True
         for season in data.get("seasons") or []:
             season = _int(season)
-            if season is None or season in stored or season == _int(data.get("season")):
+            lacking = [kingdom for kingdom in fresh if season not in stored[kingdom]]
+            if season is None or season >= newest or not lacking:
                 continue
-            older = await self._data.get_kvk_matchups(season=season, kid=kingdom)
-            if older.get("success"):
-                await self._save_matchups(kingdom, older.get("data") or {})
-            elif older.get("status_code") != 404:
-                complete = False  # the next reading of the ledger asks for it again
+            older = await self._ask(("pairs of season", season), self._data.get_kvk_matchups, season=season)
+            if not _answered(older):
+                complete = False  # the next reading of the pairs asks for it again
+                continue
+            for kingdom in lacking:
+                await self._save_pairing(kingdom, older.get("data"))
         if complete:
-            self._backfilled.add(kingdom)
+            self._backfilled.update(fresh)
 
-    async def _save_matchups(self, kingdom: int, data: dict[str, Any]) -> None:
-        for raw in data.get("matchups") or []:
-            matchup = parse_matchup(kingdom, raw)
-            if matchup is not None:
-                await self.store.save_matchup(matchup)
+    # --- one kingdom ---
 
-    async def _probe_every(self, kingdom: int, now: datetime) -> timedelta | None:
-        """How often to look for a new pairing live, by kingshot.net's calendar; None: not now."""
-        if self._calendar is None:
-            return PROBE_UNKNOWN
-        try:
-            status = (await self._calendar.get_calendar(kingdom)).kvk
-        except Exception:
-            return PROBE_UNKNOWN
-        if status is None:
-            return PROBE_UNKNOWN
-        if status.phase in ("preparation", "battle"):
-            return PROBE_RUNNING
-        if status.phase == "countdown" and status.target is not None and status.target - now <= SOON:
-            return PROBE_SOON
-        return None
+    async def track(self, kingdom: int) -> None:
+        """The points and tops of the kingdom's newest KvK, and its result."""
+        seasons = await self.store.seasons(kingdom)
+        # Without an opponent the kingdom sits this one out.
+        if not seasons or seasons[0].opponent is None:
+            return
+        latest, now = seasons[0], self._clock()
+        day = latest.prep_day(now)
+        key = ("prep", kingdom, latest.season)
+        if day is not None and self._due(key, PREP_EVERY):
+            await self._read_prep(key, latest, day)
+        await self._finish_days(latest, now)
+        await self._look_for_result(latest, now)
 
-    async def _save_live_matchup(self, kingdom: int, *, refresh: bool) -> Matchup | None:
-        answer = await self._data.get_kingdom_kvk(kingdom, refresh=refresh)
+    async def _read_prep(self, key: tuple, latest: KvkRecord, day: int) -> dict[str, Any]:
+        """The points and one day's top, in one request."""
+        kingdom, season = latest.kingdom, latest.season
+        answer = await self._ask(key, self._data.get_kvk_prep, kingdom, season=season, day=day)
         if not answer.get("success"):
-            logger.info("KvK pairing unavailable for kingdom %s: %s", kingdom, answer.get("error_code"))
-            return None
-        matchup = parse_matchup(kingdom, answer.get("data"))
-        if matchup is not None:
-            await self.store.save_matchup(matchup)
-        return matchup
+            return answer
+        report = parse_prep(kingdom, answer.get("data"))
+        if report is None or (report.season, report.opponent) != (season, latest.opponent):
+            logger.warning(
+                "The KvK points of kingdom %s are not of season %s against %s", kingdom, season, latest.opponent
+            )
+            return answer
+        # The pairs have the game's own stage times; here they would be counted from the battle's.
+        await self.store.save_matchup(replace(report, stage_times=[]))
+        raw = _dict(answer["data"].get("board"))
+        board = parse_board(kingdom, latest.opponent, day, raw)
+        if board is not None:
+            await self.store.save_board(kingdom, season, day, board)
+        elif raw.get("entries"):
+            logger.warning("The top of KvK day %s of kingdom %s could not be read", day, kingdom)
+        return answer
 
-    async def _keep_prep_current(self, latest: KvkRecord, now: datetime) -> None:
-        """During preparation the points are asked for live when the ledger's are old."""
-        observed = latest.prep_observed_at
-        if observed is not None and now - observed < PREP_EVERY:
-            return
-        key = ("prep", latest.kingdom, latest.season)
-        if not self._due(key, PREP_EVERY):
-            return
-        self._mark(key)
-        answer = await self._data.get_kingdom_kvk_prep(latest.kingdom, refresh=True)
-        if not answer.get("success"):
-            logger.info("KvK points unavailable for kingdom %s: %s", latest.kingdom, answer.get("error_code"))
-            return
-        data = answer.get("data") or {}
-        if _int(data.get("season")) not in (None, latest.season):
-            return
-        prep = parse_prep(latest.kingdom, latest.opponent, data)
-        if prep is not None:
-            await self.store.save_prep(latest.kingdom, latest.season, prep, now)
-
-    async def _save_finished_boards(self, latest: KvkRecord, now: datetime) -> None:
-        """Each finished preparation day's top, once, while the game still serves it."""
-        ends = latest.day_ends()
-        if not ends or latest.ends_at is None or now > latest.ends_at + FINAL_BOARD_UNTIL:
-            return
-        for day, end in enumerate(ends, start=1):
-            if end is None or now < end:
-                continue
-            kept = latest.boards.get(str(day)) or {}
-            if kept.get("final"):
-                await self._name_kept_board(latest, day, kept)
-                continue
-            key = ("final-board", latest.kingdom, latest.season, day)
-            if self._due(key, FINAL_BOARD_RETRY):
-                self._mark(key)
-                await self._save_board(latest, day, final=True)
-
-    async def _save_board(self, latest: KvkRecord, day: int, *, final: bool) -> None:
-        answer = await self._data.get_kvk_leaderboard(latest.kingdom, rtype=day, limit=BOARD_LIMIT)
-        if not answer.get("success"):
-            logger.info("KvK day %s top unavailable for kingdom %s: %s", day, latest.kingdom, answer.get("error_code"))
-            return
-        entries = parse_board(latest.kingdom, latest.opponent, answer.get("data"))
-        if entries is None:
-            return
-        await self._name(entries)
-        board = {"capturedAt": _iso(self._clock()), "final": final, "entries": entries}
-        await self.store.save_board(latest.kingdom, latest.season, day, board)
-
-    async def _name_kept_board(self, latest: KvkRecord, day: int, board: dict[str, Any]) -> None:
-        """A finished day's top saved while players' profiles could not be read gets its names later."""
-        entries = [dict(entry) for entry in board.get("entries") or [] if isinstance(entry, dict)]
-        unnamed = [entry for entry in _first_of_each_side(entries) if not entry.get("name") and entry.get("uid")]
-        key = ("board-names", latest.kingdom, latest.season, day)
-        if not unnamed or not self._due(key, FINAL_BOARD_RETRY):
-            return
-        self._mark(key)
-        await self._name(entries)
-        if any(entry.get("name") for entry in unnamed):
-            await self.store.save_board(latest.kingdom, latest.season, day, {**board, "entries": entries})
-
-    async def _name(self, entries: list[dict[str, Any]]) -> None:
-        """Names and alliance tags for the first players of each side (one request for them all)."""
-        wanted = [entry for entry in _first_of_each_side(entries) if not entry.get("name")]
-        unknown = {entry["uid"] for entry in wanted if entry.get("uid") and entry["uid"] not in self._names}
-        if unknown:
-            try:
-                profiles = await self._data.resolve_players(sorted(unknown))
-            except DataUnavailable as error:
-                logger.warning("Could not name the players of a preparation day: %s", error)
-                profiles = {}
-            for uid in unknown:
-                profile = profiles.get(str(uid)) or {}
-                if not profile.get("name"):
-                    continue  # an empty answer is not remembered: the next pass asks again
-                alliance = profile.get("alliance") if isinstance(profile.get("alliance"), dict) else {}
-                self._names[uid] = {"name": profile.get("name"), "tag": alliance.get("abbr")}
-        for entry in wanted:
-            entry.update({key: value for key, value in self._names.get(entry.get("uid"), {}).items() if value})
+    async def _finish_days(self, latest: KvkRecord, now: datetime) -> None:
+        """Each finished day's top until it is final; with the last day also the final points
+        and who attacks."""
+        for day, end in enumerate(latest.day_ends(), start=1):
+            if now < end:
+                return
+            board = _dict(latest.boards.get(str(day)))
+            kept = board.get("final") and _has_player_ids(board)
+            if day == PREP_DAYS:
+                kept = kept and latest.attack_side is not None and _day_is_decided(latest.prep, day)
+            key = ("day", latest.kingdom, latest.season, day)
+            if not kept and self._due_until_settled(key, latest, end):
+                self._settle(key, latest, await self._read_prep(key, latest, day))
 
     async def _look_for_result(self, latest: KvkRecord, now: datetime) -> None:
-        """After the battle, the winner live, until it is known or kingshot.net surely has it."""
-        if latest.winner is not None or latest.battle_end is None or latest.ends_at is None:
-            return
-        if now < latest.battle_end or now > latest.ends_at + RESULT_UNTIL:
+        """After the battle, its winner, until the API has it."""
+        if latest.winner is not None or latest.battle_end is None or now < latest.battle_end:
             return
         key = ("result", latest.kingdom, latest.season)
-        if self._due(key, RESULT_EVERY):
-            self._mark(key)
-            await self._save_live_matchup(latest.kingdom, refresh=True)
+        if not self._due_until_settled(key, latest, latest.battle_end):
+            return
+        answer = await self._ask(key, self._data.get_kvk_record, latest.kingdom)
+        result = parse_result(latest, answer.get("data"))
+        if result is not None:
+            await self.store.save_matchup(result)
+        self._settle(key, latest, answer)
+
+    def _due_until_settled(self, key: tuple, latest: KvkRecord, since: datetime) -> bool:
+        """Whether to ask again for what should have been final soon after ``since``."""
+        first_day = self._clock() - since < timedelta(days=1)
+        return key not in self._settled and self._due(key, RETRY_FIRST_DAY if first_day else RETRY_LATER)
+
+    def _settle(self, key: tuple, latest: KvkRecord, answer: dict[str, Any]) -> None:
+        """Long after the event one answer is enough: what it lacks will not come any more."""
+        if _answered(answer) and latest.ends_at is not None and self._clock() > latest.ends_at + RETRY_UNTIL:
+            self._settled.add(key)
 
 
-def _first_of_each_side(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The players of a day's top who are shown by name."""
-    first: list[dict[str, Any]] = []
-    per_side: dict[int | None, int] = {}
-    for entry in entries:
-        side = entry.get("kingdom")
-        if per_side.get(side, 0) < NAMED_PER_SIDE:
-            per_side[side] = per_side.get(side, 0) + 1
-            first.append(entry)
-    return first
+def _day_is_decided(prep: dict[str, Any] | None, day: int) -> bool:
+    """Whether the kept points of a day are its final ones: only a day read after its end has a
+    leader (or level points). ``prep_observed_at`` does not tell: the pairs move it too, and
+    they have totals only."""
+    kept = next((row for row in (prep or {}).get("days") or [] if row.get("day") == day), None)
+    # Without the points of one side the other is not its winner.
+    if kept is None or not kept.get("points") or not kept.get("opponentPoints"):
+        return False
+    return kept.get("leader") is not None or kept["points"] == kept["opponentPoints"]
+
+
+def _answered(answer: dict[str, Any]) -> bool:
+    """Whether the API answered: with data, or that it has none. Anything else is a failure."""
+    return bool(answer.get("success")) or answer.get("status_code") == 404
 
 
 # ------------------------------------------------------------------ reading it back
 
 
 class KvkDetails:
-    """The KvK details ``/kvk`` and the site show: kept seasons, else the API's ledger."""
+    """The KvK details ``/kvk`` and the site show: kept seasons, else what the API has."""
 
     def __init__(self, db_manager, data_service, *, clock: Callable[[], datetime] | None = None):
         self.store = KvkSeasonStore(db_manager) if db_manager is not None else None
         self._data = data_service
         self._clock = clock or _utc_now
         # kingdom -> (until when it is kept, seasons)
-        self._ledger: dict[int, tuple[datetime, list[KvkRecord]]] = {}
+        self._answers: dict[int, tuple[datetime, list[KvkRecord]]] = {}
         self._reading: dict[int, asyncio.Task[list[KvkRecord]]] = {}
 
     async def seasons(self, kingdom: int, *, wait: float | None = None) -> list[KvkRecord]:
         """The kingdom's seasons, the newest first; never raises. ``wait``: how many seconds
-        to wait for the API's ledger (``LEDGER_WAIT_SECONDS``)."""
+        to wait for the API (``ANSWER_WAIT_SECONDS``)."""
         kept: list[KvkRecord] = []
         try:
             if self.store is not None:
                 kept = await self.store.seasons(kingdom)
-                if kept and not self._is_old(kept[0]):
+                if kept and not self._may_be_newer(kept[0]) and not self._left_behind(kept[0]):
                     return kept
-            known = {record.season for record in kept}
-            ledger = await self._from_ledger(kingdom, LEDGER_WAIT_SECONDS if wait is None else wait)
-            newer = [record for record in ledger if record.season not in known]
-            return sorted([*kept, *newer], key=lambda record: record.season, reverse=True)
+            asked = await self._from_api(kingdom, ANSWER_WAIT_SECONDS if wait is None else wait)
+            if kept and self._left_behind(kept[0]):
+                kept = [_brought_up_to_date(kept[0], asked), *kept[1:]]
+            return _together(kept, asked)
         except Exception:
             logger.warning("Could not read the KvK details of kingdom %s", kingdom, exc_info=True)
             return kept
 
-    def _is_old(self, newest: KvkRecord) -> bool:
-        return newest.ends_at is None or self._clock() - newest.ends_at > KEPT_IS_OLD
+    def _may_be_newer(self, newest: KvkRecord) -> bool:
+        """Whether the next KvK is drawn by now: nobody may have followed the kingdom since."""
+        return newest.next_draw is None or self._clock() >= newest.next_draw
 
-    async def _from_ledger(self, kingdom: int, wait: float) -> list[KvkRecord]:
+    def _left_behind(self, newest: KvkRecord) -> bool:
+        """Whether the worker stopped following the kingdom in the middle of this KvK."""
+        start, end, written, now = newest.prep_start, newest.ends_at, newest.updated_at, self._clock()
+        if newest.opponent is None or start is None or end is None or written is None:
+            return False
+        return start <= now and written < end and now - written > LEFT_BEHIND
+
+    async def _from_api(self, kingdom: int, wait: float) -> list[KvkRecord]:
         if self._data is None:
             return []
-        cached = self._ledger.get(kingdom)
+        cached = self._answers.get(kingdom)
         if cached is not None and self._clock() < cached[0]:
             return cached[1]
         reading = self._reading.get(kingdom)
         if reading is None:
-            reading = self._reading[kingdom] = asyncio.create_task(self._read_ledger(kingdom))
+            reading = self._reading[kingdom] = asyncio.create_task(self._read(kingdom))
             reading.add_done_callback(lambda _: self._reading.pop(kingdom, None))
         done, _ = await asyncio.wait([reading], timeout=wait)
         if not done:
-            logger.info("The KvK ledger of kingdom %s is slow: shown without it", kingdom)
+            logger.info("The KvK details of kingdom %s are slow: shown without them", kingdom)
             return []
         return reading.result()
 
-    async def _read_ledger(self, kingdom: int) -> list[KvkRecord]:
-        try:
-            answer = await self._data.get_kvk_matchups(kid=kingdom)
-        except Exception:
-            logger.warning("Could not read the KvK ledger of kingdom %s", kingdom, exc_info=True)
-            answer = {"success": False}
+    async def _read(self, kingdom: int) -> list[KvkRecord]:
         records: list[KvkRecord] = []
-        if answer.get("success"):
-            for raw in (answer.get("data") or {}).get("matchups") or []:
-                matchup = parse_matchup(kingdom, raw)
+        try:
+            answer = await self._data.get_kvk_prep(kingdom)
+            answered, data = _answered(answer), answer.get("data")
+            newest = parse_prep(kingdom, data)
+            if newest is not None:
+                records = [KvkRecord.from_matchup(season) for season in (newest, *parse_older_seasons(kingdom, data))]
+                records.sort(key=lambda record: record.season, reverse=True)
+            if not records or self._may_be_newer(records[0]):
+                # Between the draw and the preparation only the pairs know the new season.
+                answer = await self._data.get_kvk_matchups(kid=kingdom)
+                answered = answered and _answered(answer)
+                matchup = parse_matchup(kingdom, answer.get("data"))
                 if matchup is not None:
-                    records.append(KvkRecord.from_matchup(matchup))
-        records.sort(key=lambda record: record.season, reverse=True)
-        keep = LEDGER_CACHE_SECONDS if answer.get("success") else LEDGER_FAILED_SECONDS
-        self._ledger.pop(kingdom, None)
-        while len(self._ledger) >= LEDGER_CACHE_SIZE:
-            self._ledger.pop(next(iter(self._ledger)))
-        self._ledger[kingdom] = (self._clock() + timedelta(seconds=keep), records)
+                    records = _together(records, [KvkRecord.from_matchup(matchup)])
+        except Exception:
+            logger.warning("Could not ask for the KvK details of kingdom %s", kingdom, exc_info=True)
+            answered = False
+        keep = ANSWER_CACHE_SECONDS if answered else ANSWER_FAILED_SECONDS
+        self._answers.pop(kingdom, None)
+        while len(self._answers) >= ANSWER_CACHE_SIZE:
+            self._answers.pop(next(iter(self._answers)))
+        self._answers[kingdom] = (self._clock() + timedelta(seconds=keep), records)
         return records
+
+
+def _brought_up_to_date(kept: KvkRecord, asked: list[KvkRecord]) -> KvkRecord:
+    """A kept season with what the API says now; the days' tops are only in what was kept."""
+    for record in asked:
+        if (record.season, record.opponent) == (kept.season, kept.opponent):
+            refused = bool(record.prep and kept.prep) and _fuller(record.prep, kept.prep) is kept.prep
+            return replace(
+                kept,
+                attack_side=record.attack_side or kept.attack_side,
+                winner=record.winner or kept.winner,
+                prep=_merged_prep(record.prep, kept.prep) if record.prep and kept.prep else record.prep or kept.prep,
+                prep_observed_at=(None if refused else record.prep_observed_at) or kept.prep_observed_at,
+            )
+    return kept
+
+
+def _together(records: list[KvkRecord], more: list[KvkRecord]) -> list[KvkRecord]:
+    """``records`` and the seasons only ``more`` has, the newest first."""
+    known = {record.season for record in records}
+    added = [record for record in more if record.season not in known]
+    return sorted([*records, *added], key=lambda record: record.season, reverse=True)
+
+
+def latest_played(records: Iterable[KvkRecord]) -> KvkRecord | None:
+    """The newest KvK with an opponent: a kingdom that sits one out still has its last real match."""
+    return next((record for record in records if record.opponent is not None), None)
 
 
 def _same_kvk(match: dict[str, Any], record: KvkRecord) -> bool:
@@ -773,7 +975,11 @@ def details_payload(record: KvkRecord | None, now: datetime | None = None) -> di
             boards[str(day)] = {
                 "capturedAt": board.get("capturedAt"),
                 "final": bool(board.get("final")),
-                "entries": board["entries"],
+                # Tops kept before December 2026 have the game's internal number, which
+                # people would take for a Governor ID.
+                "entries": [
+                    {name: value for name, value in entry.items() if name != "uid"} for entry in _rows(board["entries"])
+                ],
             }
     return {
         "kingdom": record.kingdom,
