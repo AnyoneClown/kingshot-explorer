@@ -121,10 +121,12 @@ jobs:
         with:
           enable-cache: true
 
+      # CVE-2026-137940 (Pillow 13.0.0): a crash in ImageMath, which nothing here uses, and no
+      # fixed release on 2026-12-23. Take the exception out when Pillow is upgraded.
       - name: Python packages
         run: |
           uv export --frozen --no-dev --format requirements-txt --output-file requirements.txt >/dev/null
-          uvx pip-audit --requirement requirements.txt --require-hashes --disable-pip
+          uvx pip-audit --requirement requirements.txt --require-hashes --disable-pip --ignore-vuln CVE-2026-137940
 
       - name: Web packages
         working-directory: web
