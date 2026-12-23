@@ -2,10 +2,11 @@
 
 A player's photo comes with every profile the bot fetches anyway (adding a player,
 /player, alliance imports). This job fills in the rest slowly: each run asks the KingShot
-Data API about a few players never checked or checked more than a week ago, one at a
-time, and stops at the first sign the service is struggling. Then it makes the picture
-folder hold the current photo of every player and nothing else
-(``services/picture_store.py``), so a photo saved anywhere reaches the site within a run.
+Data API about a few players never checked or checked more than a week ago, and stops at the
+first sign the service is struggling. Those whose internal id is known take one request
+together, the others one each. Then it makes the picture folder hold the current photo of
+every player and nothing else (``services/picture_store.py``), so a photo saved anywhere
+reaches the site within a run.
 
 Two ways are faster: ``/player`` hands the photo of the profile it just fetched to
 ``save_photo``, and a player opened on the web site (``avatar_wanted_at``) is checked by
@@ -21,8 +22,10 @@ from datetime import datetime, timedelta, UTC
 from sqlalchemy import or_, select, update
 
 from db.models import RegisteredPlayer
+from services.kingshot_data_service import DataUnavailable
 from services.picture_store import PLAYERS, PictureStore, player_picture
 from services.player_info_service import is_null_profile, uploaded_photo
+from services.text_utils import positive_int
 from services.transactions import run_db_operation
 
 logger = logging.getLogger(__name__)
@@ -155,36 +158,46 @@ class PlayerAvatarService:
         return await self._check(await self._wanted())
 
     async def _check(self, due: list[tuple[int, str, str | None]]) -> int:
+        """Look at the players of ``due``; returns how many were checked before an outage."""
+        by_uid = [(row_id, player_id, uid) for row_id, player_id, uid in due if positive_int(uid) is not None]
+        by_fid = [(row_id, player_id) for row_id, player_id, uid in due if positive_int(uid) is None]
         checked = 0
-        for index, (row_id, player_id, player_uid) in enumerate(due):
-            if index:
-                await asyncio.sleep(self._pause)
-            try:
-                result = (
-                    await self._data.get_player(player_uid)
-                    if player_uid
-                    else await self._data.get_player_by_fid(player_id)
-                )
-            except Exception:
-                logger.warning("Photo check stopped: the KingShot Data API failed", exc_info=True)
-                break
-            data = result.get("data") if isinstance(result, dict) else None
-            if isinstance(result, dict) and result.get("success") and isinstance(data, dict):
-                if data.get("error"):
-                    await self._store(row_id, None)  # "not found": checked, with nothing to store
-                elif is_null_profile(data):
-                    # The gateway's empty answer to a valid ID: the photo stays, and is asked for again.
-                    await self._store(row_id, None, again_in=EMPTY_PROFILE_RETRY)
-                else:
-                    photo = uploaded_photo(data)
-                    await self._store(row_id, photo)
-                    await self.save_photo(player_id, photo)
-            elif _outage(result):
-                logger.warning("Photo check stopped: the KingShot Data API answered %s", result.get("status_code"))
-                break
-            else:
-                await self._store(row_id, None)
-            checked += 1
+        try:
+            checked += await self._check_known(by_uid)
+            for index, (row_id, player_id) in enumerate(by_fid):
+                if index or by_uid:
+                    await asyncio.sleep(self._pause)
+                result = await self._data.get_player_by_fid(player_id)
+                if _outage(result):
+                    raise DataUnavailable(result.get("status_code") if isinstance(result, dict) else "no answer")
+                await self._keep(row_id, player_id, result.get("data") if result.get("success") else None)
+                checked += 1
+        except DataUnavailable as error:
+            logger.warning("Photo check stopped: the KingShot Data API answered %s", error)
+        except Exception:
+            logger.warning("Photo check stopped: the KingShot Data API failed", exc_info=True)
         if checked:
             logger.info("Checked the in-game photo of %s players", checked)
         return checked
+
+    async def _check_known(self, players: list[tuple[int, str, str]]) -> int:
+        """Players whose internal id is on record: one request for all of them."""
+        if not players:
+            return 0
+        profiles = await self._data.resolve_players([uid for _, _, uid in players])
+        for row_id, player_id, uid in players:
+            # One that is missing may only not have been looked up: it counts as an empty answer.
+            await self._keep(row_id, player_id, profiles.get(str(positive_int(uid))) or {"uid": uid})
+        return len(players)
+
+    async def _keep(self, row_id: int, player_id: str, data: object) -> None:
+        """Store what one answer says about a player's photo."""
+        if not isinstance(data, dict) or data.get("error"):
+            await self._store(row_id, None)  # "not found": checked, with nothing to store
+        elif is_null_profile(data):
+            # The gateway's empty answer to a valid ID: the photo stays, and is asked for again.
+            await self._store(row_id, None, again_in=EMPTY_PROFILE_RETRY)
+        else:
+            photo = uploaded_photo(data)
+            await self._store(row_id, photo)
+            await self.save_photo(player_id, photo)

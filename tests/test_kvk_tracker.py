@@ -11,6 +11,7 @@ import pytest
 
 from db.models import Base, GuildConfiguration, KvkSeason
 from services.kingshot_calendar_service import CalendarStatus
+from services.kingshot_data_service import DataUnavailable
 from services.kvk_tracker import (
     KvkDetails,
     KvkRecord,
@@ -107,8 +108,12 @@ class FakeApi:
     async def get_kvk_leaderboard(self, kid, *, rtype, limit=100):
         return self._answer("board", kid, rtype=rtype, limit=limit)
 
-    async def get_player(self, uid):
-        return self._answer("player", uid)
+    async def resolve_players(self, uids):
+        self.calls.append(("players", tuple(uids), {}))
+        player = self.answers.get("player")
+        if player is None:
+            raise DataUnavailable("no answer")
+        return {str(uid): profile for uid in uids if (profile := player(uid) if callable(player) else player)}
 
     def names(self, *wanted):
         return [call for call in self.calls if call[0] in wanted]

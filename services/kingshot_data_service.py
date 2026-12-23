@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +15,9 @@ from config.logging_config import describe_error
 
 
 logger = logging.getLogger(__name__)
+
+# The most uids ``POST /v1/players/resolve`` takes: one page of the game's own alliance list.
+PROFILES_PER_REQUEST = 50
 
 
 class DataUnavailable(Exception):
@@ -100,8 +104,12 @@ class KingshotDataService:
         return self._client
 
     async def get_health(self) -> dict[str, Any]:
-        """Fetch unauthenticated KingShot Data API and gateway health."""
-        return await self._request("GET", "/healthz", require_api_key=False)
+        """Fetch unauthenticated KingShot Data API and gateway health.
+
+        The summary: the full answer lists every game account behind the API (2.4 MB in
+        December 2026), and nothing here reads that list.
+        """
+        return await self._request("GET", "/healthz", params={"summary": "1"}, require_api_key=False)
 
     async def get_arena(self, uid: str) -> dict[str, Any]:
         """Fetch arena team for internal player uid."""
@@ -110,6 +118,40 @@ class KingshotDataService:
     async def get_player(self, uid: str | int) -> dict[str, Any]:
         """Fetch player profile by internal player uid."""
         return await self._request("GET", f"/v1/players/{uid}")
+
+    async def resolve_players(self, uids: Iterable[str | int]) -> dict[str, dict[str, Any]]:
+        """Profiles by internal player uid (the keys are strings), fifty per request.
+
+        A uid that is missing was not found, or its page could not be read; the pages that
+        failed are logged. ``DataUnavailable`` when no page could be read at all. A profile
+        has what ``get_player`` gives except ``raw``.
+        """
+        wanted = list(dict.fromkeys(number for uid in uids if (number := positive_int(uid)) is not None))
+        found: dict[str, dict[str, Any]] = {}
+        failures: list[str] = []
+        pages = [
+            wanted[start : start + PROFILES_PER_REQUEST] for start in range(0, len(wanted), PROFILES_PER_REQUEST)
+        ]
+        for page in pages:
+            result = await self._request("POST", "/v1/players/resolve", json={"uids": page})
+            data = result.get("data") if result.get("success") else None
+            players = data.get("players") if isinstance(data, dict) else None
+            if not isinstance(players, list) or data.get("error"):
+                reason = data.get("error") if isinstance(data, dict) else result.get("error_message")
+                failures.append(str(reason or "unreadable answer"))
+                logger.warning("Could not read %s player profiles at once: %s", len(page), failures[-1])
+                continue
+            for player in players:
+                uid = positive_int(player.get("uid")) if isinstance(player, dict) else None
+                if uid is not None:
+                    found[str(uid)] = player
+        if pages and len(failures) == len(pages):
+            raise DataUnavailable(failures[-1])
+        return found
+
+    async def get_alliance_notice(self, aid: str | int, kid: int | str) -> dict[str, Any]:
+        """Any alliance's current notice, with its tag and name; 404 when the kingdom has no such alliance."""
+        return await self._request("GET", f"/v1/alliances/{aid}/notice", params={"kid": str(kid)})
 
     async def get_alliance(self, aid: str | int, kid: int | str) -> dict[str, Any]:
         """Fetch alliance summary and roster."""
@@ -338,16 +380,10 @@ class KingshotDataService:
         self,
         candidate: dict[str, int],
         kid: int | str,
-        *,
-        strict: bool = False,
     ) -> dict[str, Any] | None:
-        """``strict``: raise ``DataUnavailable`` when the API failed, so it is not taken for
-        an alliance without a name."""
         aid = candidate["aid"]
         alliance_result = await self.get_alliance(aid, kid)
         if not alliance_result.get("success"):
-            if strict and alliance_result.get("status_code") != 404:
-                raise DataUnavailable(alliance_result.get("error_message") or "request failed")
             return None
 
         payload = alliance_result.get("data")
@@ -382,11 +418,9 @@ class KingshotDataService:
             if len(representative_uids) == 3:
                 break
 
-        failed = False
         for member_uid in representative_uids:
             player_result = await self.get_player(member_uid)
             if not player_result.get("success"):
-                failed = failed or player_result.get("status_code") != 404
                 continue
 
             player = player_result.get("data")
@@ -397,24 +431,29 @@ class KingshotDataService:
             tag = self._alliance_tag(alliance.get("abbr"))
             if tag is not None:
                 return self._ranked_alliance(candidate, tag, alliance.get("name"), member_count)
-        if strict and failed and not fallback_name:
-            raise DataUnavailable("no member's profile could be read")
         return self._ranked_alliance(candidate, None, fallback_name, member_count)
 
     async def get_alliance_identity(self, aid: int | str, kid: int | str) -> dict[str, Any] | None:
-        """Tag, name and member count of one alliance; None when it has none to find.
+        """Tag and name of one alliance; None when the kingdom has no such alliance.
         Raises ``DataUnavailable`` when the API did not answer.
 
-        The alliance endpoint often returns the roster without tag and name, which are
-        then read from a member's profile (the leader first).
+        Read from the alliance's notice: ``/v1/alliances/{aid}`` often returns the roster
+        without them.
         """
         normalized_aid = positive_int(aid)
         if normalized_aid is None:
             return None
-        resolved = await self._resolve_ranked_alliance({"aid": normalized_aid}, kid, strict=True)
-        if resolved is None or not (resolved.get("abbr") or resolved.get("name")):
+        result = await self.get_alliance_notice(normalized_aid, kid)
+        if not result.get("success"):
+            if result.get("status_code") == 404:
+                return None
+            raise DataUnavailable(result.get("error_message") or "request failed")
+        data = result.get("data")
+        if not isinstance(data, dict) or positive_int(data.get("aid")) != normalized_aid:
             return None
-        return {key: resolved.get(key) for key in ("aid", "abbr", "name", "member_count")}
+        name = data.get("name")
+        tag, name = self._alliance_tag(data.get("abbr")), name.strip() if isinstance(name, str) else None
+        return {"aid": normalized_aid, "abbr": tag, "name": name} if tag or name else None
 
     @staticmethod
     def _ranked_alliance(
@@ -601,6 +640,7 @@ class KingshotDataService:
         path: str,
         *,
         params: dict[str, str] | None = None,
+        json: dict[str, Any] | None = None,
         require_api_key: bool = True,
         timeout: float | None = None,
         retry_on_timeout: bool = True,
@@ -615,7 +655,9 @@ class KingshotDataService:
             }
 
         params = params or {}
-        request_kwargs = {"timeout": timeout} if timeout is not None else {}
+        request_kwargs: dict[str, Any] = {"timeout": timeout} if timeout is not None else {}
+        if json is not None:
+            request_kwargs["json"] = json
         for attempt in range(1, self._max_retries + 1):
             try:
                 client = await self.ensure_client()

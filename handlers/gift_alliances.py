@@ -19,6 +19,7 @@ from discord import app_commands
 from handlers.i18n import tr, tr_count
 from handlers.permissions import interaction_guild_id
 from handlers.ui import EmbedColors
+from services.kingshot_data_service import PROFILES_PER_REQUEST, DataUnavailable
 from services.mightpulse_service import (
     MightPulseUnavailableError,
 )
@@ -108,19 +109,6 @@ def alliance_members(payload: Any) -> list[dict[str, Any]]:
         if nested:
             return nested
     return []
-
-
-def player_profile(payload: Any) -> dict[str, Any] | None:
-    """The player object of a lookup response, unwrapped from its envelope."""
-    if not isinstance(payload, dict):
-        return None
-    if any(key in payload for key in ("fid", "uid", "name", "nickname")):
-        return payload
-    for key in ("player", *_WRAPPER_KEYS):
-        nested = player_profile(payload.get(key))
-        if nested:
-            return nested
-    return None
 
 
 def alliance_name(payload: Any) -> str | None:
@@ -1165,38 +1153,24 @@ class GiftAlliancesMixin:
     async def _look_up_profiles(
         self, uids: Sequence[str], *, progress: Callable[..., Any] | None = None
     ) -> dict[str, dict[str, Any]]:
-        """Player profiles for internal IDs, five lookups at a time; failed ones are left out."""
-        if not uids:
-            return {}
-        semaphore = asyncio.Semaphore(5)
-        finished = 0
-
-        async def look_up(uid: str) -> dict[str, Any] | None:
-            nonlocal finished
-            async with semaphore:
-                result = await self._kingshot_data_service.get_player(uid)
-            finished += 1
+        """Player profiles for internal IDs, fifty per request; the ones not found are left out."""
+        profiles: dict[str, dict[str, Any]] = {}
+        for start in range(0, len(uids), PROFILES_PER_REQUEST):
+            page = uids[start : start + PROFILES_PER_REQUEST]
+            try:
+                profiles.update(await self._kingshot_data_service.resolve_players(page))
+            except DataUnavailable as error:
+                logger.warning("Could not look up %s alliance members: %s", len(page), error)
             if progress is not None:
                 try:
-                    await progress("ids", finished, len(uids))
+                    await progress("ids", start + len(page), len(uids))
                 except Exception:
                     # How far it is matters less than the import itself.
                     logger.debug("Could not report import progress", exc_info=True)
-            if not result.get("success"):
-                logger.warning(
-                    "Could not resolve alliance member uid %s to fid: %s",
-                    uid,
-                    result.get("error_message", "KingShot Data API request failed."),
-                )
-                return None
-            profile = player_profile(result.get("data"))
-            if profile and row_uid(profile) != uid:
-                logger.warning("Player profile uid did not match requested uid %s", uid)
-                return None
-            return profile
-
-        profiles = await asyncio.gather(*(look_up(uid) for uid in uids))
-        return {uid: profile for uid, profile in zip(uids, profiles) if profile}
+        missing = [uid for uid in uids if uid not in profiles]
+        if missing:
+            logger.warning("Could not resolve %s alliance member(s) to a Governor ID: %s", len(missing), ", ".join(missing))
+        return profiles
 
     @staticmethod
     def _build_alliance_import_embed(

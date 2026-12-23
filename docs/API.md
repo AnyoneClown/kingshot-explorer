@@ -42,11 +42,13 @@ pass through, so a schema update is never required for you to receive new fields
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET`  | `/healthz` | liveness + gateway session state (no auth) |
+| `GET`  | `/healthz?summary=1` | liveness + gateway session state (no auth); without `summary` also every serving account, megabytes |
 | `GET`  | `/v1/players/{uid}` | player profile by internal `uid` |
 | `GET`  | `/v1/players/by-fid/{fid}` | player profile by shared Governor ID (`fid`) |
+| `POST` | `/v1/players/resolve` | up to 50 player profiles by `uid`: `{"uids": [ … ]}` |
 | `GET`  | `/v1/alliances/{aid}?kid=` | alliance info + member roster |
 | `GET`  | `/v1/alliances/{aid}/full?kid=` | alliance + a full profile per member |
+| `GET`  | `/v1/alliances/{aid}/notice?kid=` | an alliance's current notice, with its tag and name |
 | `GET`  | `/v1/arena/{uid}` | arena defense hero team |
 | `GET`  | `/v1/map/tile?kid=&x=&y=` | normalized world-map object at a coordinate |
 | `GET`  | `/v1/map/find?type=&…` | locate a map object, returns its `{x, y}` |

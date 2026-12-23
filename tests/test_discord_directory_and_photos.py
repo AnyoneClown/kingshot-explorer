@@ -11,6 +11,7 @@ from sqlalchemy import event, select
 from db.models import DiscordChannel, DiscordGuild, GuildConfiguration, RegisteredPlayer, User
 from repositories.discord_repositories import RegisteredPlayerRepository
 from services.discord_directory_service import DiscordDirectoryService
+from services.kingshot_data_service import DataUnavailable
 from services.picture_store import (
     PLAYERS,
     SERVERS,
@@ -236,6 +237,11 @@ async def test_a_profile_refresh_stores_the_photo_only_when_it_was_looked_at():
     assert {row.player_id: row.avatar_url for row in await rows(db, RegisteredPlayer)}["1"] is None
 
 
+EMPTY_PROFILE = {
+    "uid": 11, "fid": None, "name": None, "kid": None, "power": None, "avatar_url": None, "image": None,
+}
+
+
 class FakeDataApi:
     def __init__(self, answers):
         self.answers = answers
@@ -245,8 +251,11 @@ class FakeDataApi:
         self.asked.append(key)
         return self.answers[key]
 
-    async def get_player(self, uid):
-        return await self._answer(f"uid:{uid}")
+    async def resolve_players(self, uids):
+        self.asked.append("uids:" + ",".join(uids))
+        if "uids" not in self.answers:
+            raise DataUnavailable("503")
+        return self.answers["uids"]
 
     async def get_player_by_fid(self, fid):
         return await self._answer(f"fid:{fid}")
@@ -260,7 +269,7 @@ async def test_the_photo_job_checks_unchecked_players_and_stops_when_the_service
         session.add(User(id=1, username="anna"))
         session.add_all(
             [
-                RegisteredPlayer(player_id="1", player_uid="u1", added_by_user_id=1, updated_at=LONG_AGO),
+                RegisteredPlayer(player_id="1", player_uid="11", added_by_user_id=1, updated_at=LONG_AGO),
                 RegisteredPlayer(player_id="2", added_by_user_id=1, avatar_url=PHOTO, updated_at=LONG_AGO),
                 RegisteredPlayer(player_id="3", added_by_user_id=1, updated_at=LONG_AGO),
                 RegisteredPlayer(player_id="4", added_by_user_id=1, updated_at=LONG_AGO),
@@ -269,7 +278,7 @@ async def test_the_photo_job_checks_unchecked_players_and_stops_when_the_service
         )
     api = FakeDataApi(
         {
-            "uid:u1": {"success": True, "status_code": 200, "data": {"avatar_url": PHOTO}},
+            "uids": {"11": {"uid": 11, "avatar_url": PHOTO}},
             "fid:2": {"success": True, "status_code": 200, "data": {"name": "Bo", "avatar_url": None}},
             "fid:3": {"success": True, "status_code": 200, "data": {"error": "fid not found"}},
             "fid:4": {"success": False, "status_code": 503},
@@ -278,12 +287,33 @@ async def test_the_photo_job_checks_unchecked_players_and_stops_when_the_service
 
     assert await PlayerAvatarService(db, api, pause_seconds=0).refresh_batch() == 3
 
-    assert api.asked == ["uid:u1", "fid:2", "fid:3", "fid:4"]
+    assert api.asked == ["uids:11", "fid:2", "fid:3", "fid:4"]
     players = {row.player_id: row for row in await rows(db, RegisteredPlayer)}
     assert [players[key].avatar_url for key in "1234"] == [PHOTO, None, None, None]
     assert [players[key].avatar_checked_at is not None for key in "1234"] == [True, True, True, False]
     # A photo is not a change of the profile.
     assert {players[key].updated_at.replace(tzinfo=UTC) for key in "1234"} == {LONG_AGO}
+
+
+@pytest.mark.asyncio
+async def test_players_known_by_their_internal_id_are_checked_in_one_request():
+    db = SqliteDb()
+    async with db.session() as session:
+        session.add(User(id=1, username="anna"))
+        session.add_all(
+            [RegisteredPlayer(player_id=str(n), player_uid=str(10 + n), added_by_user_id=1) for n in (1, 2, 3)]
+        )
+    api = FakeDataApi({"uids": {"11": {"name": "A", "avatar_url": PHOTO}, "12": {"name": "B"}, "13": {"name": "C"}}})
+
+    assert await PlayerAvatarService(db, api).refresh_batch() == 3
+    assert api.asked == ["uids:11,12,13"]
+    assert {row.player_id: row.avatar_url for row in await rows(db, RegisteredPlayer)} == {"1": PHOTO, "2": None, "3": None}
+
+    # An outage of that request leaves everyone unchecked, for the next run.
+    async with db.session() as session:
+        session.add(RegisteredPlayer(player_id="4", player_uid="14", added_by_user_id=1))
+    assert await PlayerAvatarService(db, FakeDataApi({})).refresh_batch() == 0
+    assert {row.player_id for row in await rows(db, RegisteredPlayer) if row.avatar_checked_at is None} == {"4"}
 
 
 @pytest.mark.asyncio
@@ -450,15 +480,15 @@ async def test_a_photo_from_player_is_saved_at_once(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_an_empty_profile_does_not_take_a_players_photo_away(tmp_path):
+@pytest.mark.parametrize("answer", [{"11": EMPTY_PROFILE}, {}], ids=["empty", "missing"])
+async def test_an_empty_profile_does_not_take_a_players_photo_away(tmp_path, answer):
     db = SqliteDb()
     async with db.session() as session:
         session.add(User(id=1, username="anna"))
-        session.add(RegisteredPlayer(player_id="1", player_uid="u1", added_by_user_id=1, avatar_url=PHOTO))
+        session.add(RegisteredPlayer(player_id="1", player_uid="11", added_by_user_id=1, avatar_url=PHOTO))
     pictures = store(tmp_path, FakeCdn())
     await pictures.save(PLAYERS, "1", player_picture(PHOTO))
-    empty = {"uid": 7, "fid": None, "name": None, "kid": None, "power": None, "avatar_url": None, "image": None}
-    api = FakeDataApi({"uid:u1": {"success": True, "status_code": 200, "data": empty}})
+    api = FakeDataApi({"uids": answer})
 
     assert await PlayerAvatarService(db, api, pictures, pause_seconds=0).refresh_batch() == 1
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -33,7 +34,8 @@ async def test_health_check_does_not_require_api_key():
         "status_code": 200,
         "data": {"status": "ok", "connected": True},
     }
-    assert requests[0].url.path == "/healthz"
+    # The full answer lists every account behind the API: megabytes nobody reads.
+    assert requests[0].url.path == "/healthz" and requests[0].url.params["summary"] == "1"
     assert "X-API-Key" not in requests[0].headers
     assert requests[0].content == b""
 
@@ -628,56 +630,73 @@ def test_alliance_full_uses_long_timeout_and_is_not_retried_on_timeout():
     assert calls[0]["timeout"] == KingshotDataService.FULL_ROSTER_TIMEOUT_SECONDS
 
 
-@pytest.mark.asyncio
-async def test_get_alliance_identity_reads_the_tag_from_the_leader_profile():
-    requests: list[httpx.Request] = []
-
-    def handle(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        path = request.url.path
-        if path == "/v1/alliances/83900004":
-            # The roster comes back without the alliance's own tag and name.
-            return httpx.Response(200, json={"members": [{"uid": 7, "rank": 1}, {"uid": 9, "rank": 5}]})
-        if path == "/v1/alliances/83900999":
-            return httpx.Response(200, json={"members": []})
-        if path == "/v1/alliances/83900005":
-            return httpx.Response(200, json={"name": "Aquarium", "members": [{"uid": 11, "rank": 5}]})
-        if path == "/v1/alliances/83900006":
-            return httpx.Response(200, json={"members": [{"uid": 11, "rank": 5}]})
-        if path == "/v1/players/9":
-            return httpx.Response(
-                200, json={"uid": 9, "alliance": {"aid": 83900004, "abbr": "KOR", "name": " Serendipity "}}
-            )
-        return httpx.Response(503 if path == "/v1/players/11" else 404, json={})
-
+def client_with(handle) -> KingshotDataService:
     service = KingshotDataService(api_key="key", base_url="https://ks.example")
     service._client = httpx.AsyncClient(
         base_url="https://ks.example",
         headers=service._build_headers(),
         transport=httpx.MockTransport(handle),
     )
+    return service
 
+
+@pytest.mark.asyncio
+async def test_get_alliance_identity_takes_one_request():
+    seen: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.url.path}?{request.url.query.decode()}")
+        aid = int(request.url.path.split("/")[3])
+        if aid == 83900004:
+            return httpx.Response(200, json={"aid": aid, "kid": 830, "abbr": "KOR", "name": " Serendipity ", "notice": ""})
+        if aid == 83900005:
+            return httpx.Response(200, json={"aid": aid, "abbr": None, "name": None})
+        if aid == 83900006:
+            return httpx.Response(401, json={"detail": "bad key"})
+        return httpx.Response(404, json={"detail": f"no alliance {aid} in kingdom 830"})
+
+    service = client_with(handle)
     try:
         found = await service.get_alliance_identity("83900004", 830)
+        unnamed = await service.get_alliance_identity(83900005, 830)
         missing = await service.get_alliance_identity(83900999, 830)
         invalid = await service.get_alliance_identity("abc", 830)
-        seen = [request.url.path for request in requests]
-        # Its members' profiles do not answer: the name it gave itself is enough, no name is not.
-        named = await service.get_alliance_identity(83900005, 830)
         with pytest.raises(DataUnavailable):
             await service.get_alliance_identity(83900006, 830)
     finally:
         await service.close()
 
-    assert named["name"] == "Aquarium" and named["abbr"] is None
-    assert found == {"aid": 83900004, "abbr": "KOR", "name": "Serendipity", "member_count": 2}
-    assert missing is None and invalid is None
-    # The leader is asked first, so one profile is enough.
-    assert seen == [
-        "/v1/alliances/83900004",
-        "/v1/players/9",
-        "/v1/alliances/83900999",
-    ]
+    assert found == {"aid": 83900004, "abbr": "KOR", "name": "Serendipity"}
+    assert unnamed is None and missing is None and invalid is None
+    assert seen[0] == "/v1/alliances/83900004/notice?kid=830" and len(seen) == 4
+
+
+@pytest.mark.asyncio
+async def test_resolve_players_asks_for_fifty_at_a_time_and_keeps_what_it_could_read():
+    pages: list[list[int]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("POST", "/v1/players/resolve")
+        uids = json.loads(request.content)["uids"]
+        pages.append(uids)
+        if 51 in uids:
+            # A refusal of the game is an answer without players, not a verdict on them.
+            return httpx.Response(200, json={"requested": len(uids), "players": [], "error": "refused", "code": 7})
+        # The game does not know player 2.
+        return httpx.Response(200, json={"players": [{"uid": uid, "name": f"P{uid}"} for uid in uids if uid != 2]})
+
+    service = client_with(handle)
+    try:
+        found = await service.resolve_players([str(uid) for uid in range(1, 121)] + ["1", "abc", None])
+        with pytest.raises(DataUnavailable, match="refused"):
+            await service.resolve_players([51])
+        nobody = await service.resolve_players(["abc"])
+    finally:
+        await service.close()
+
+    assert [len(page) for page in pages] == [50, 50, 20, 1]
+    assert len(found) == 69 and found["1"]["name"] == "P1" and "2" not in found and "60" not in found
+    assert nobody == {}
 
 
 @pytest.mark.parametrize(

@@ -111,12 +111,9 @@ class FakeKingshotDataService:
             full_members.append(full_member)
         return {"success": True, "data": {**self.alliance_payload, "members": full_members}}
 
-    async def get_player(self, uid):
-        self.player_calls.append(str(uid))
-        profile = self.profiles_by_uid.get(str(uid))
-        if profile is None:
-            return {"success": True, "data": {"uid": uid, "fid": None}}
-        return {"success": True, "data": profile}
+    async def resolve_players(self, uids):
+        self.player_calls.extend(uids)
+        return {uid: self.profiles_by_uid.get(uid, {"uid": uid, "fid": None}) for uid in uids}
 
 
 async def no_active_codes():

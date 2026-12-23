@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable
 from sqlalchemy import select
 
 from db.models import GuildConfiguration, KvkSeason
+from services.kingshot_data_service import DataUnavailable
 from services.left_guilds import bot_has_left
 from services.transactions import run_db_operation
 
@@ -64,7 +65,6 @@ RESULT_EVERY = timedelta(hours=6)
 RESULT_UNTIL = timedelta(days=1)
 BOARD_LIMIT = 50
 NAMED_PER_SIDE = 10
-NAME_LOOKUPS_AT_ONCE = 4
 # ``KvkDetails`` keeps the ledger answer for a kingdom nobody tracks this long.
 LEDGER_CACHE_SECONDS = 10 * 60
 # After a failed request the ledger is left alone this long, then asked again.
@@ -614,23 +614,23 @@ class KvkTracker:
             await self.store.save_board(latest.kingdom, latest.season, day, {**board, "entries": entries})
 
     async def _name(self, entries: list[dict[str, Any]]) -> None:
-        """Names and alliance tags for the first players of each side (one lookup each)."""
+        """Names and alliance tags for the first players of each side (one request for them all)."""
         wanted = [entry for entry in _first_of_each_side(entries) if not entry.get("name")]
-        gate = asyncio.Semaphore(NAME_LOOKUPS_AT_ONCE)
-
-        async def lookup(entry: dict[str, Any]) -> None:
-            uid = entry["uid"]
-            if uid not in self._names:
-                async with gate:
-                    answer = await self._data.get_player(uid)
-                profile = answer.get("data") if answer.get("success") else None
-                if not isinstance(profile, dict) or not profile.get("name"):
-                    return  # an empty answer is not remembered: the next pass asks again
+        unknown = {entry["uid"] for entry in wanted if entry.get("uid") and entry["uid"] not in self._names}
+        if unknown:
+            try:
+                profiles = await self._data.resolve_players(sorted(unknown))
+            except DataUnavailable as error:
+                logger.warning("Could not name the players of a preparation day: %s", error)
+                profiles = {}
+            for uid in unknown:
+                profile = profiles.get(str(uid)) or {}
+                if not profile.get("name"):
+                    continue  # an empty answer is not remembered: the next pass asks again
                 alliance = profile.get("alliance") if isinstance(profile.get("alliance"), dict) else {}
                 self._names[uid] = {"name": profile.get("name"), "tag": alliance.get("abbr")}
-            entry.update({key: value for key, value in self._names[uid].items() if value})
-
-        await asyncio.gather(*(lookup(entry) for entry in wanted), return_exceptions=True)
+        for entry in wanted:
+            entry.update({key: value for key, value in self._names.get(entry.get("uid"), {}).items() if value})
 
     async def _look_for_result(self, latest: KvkRecord, now: datetime) -> None:
         """After the battle, the winner live, until it is known or kingshot.net surely has it."""

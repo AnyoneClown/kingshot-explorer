@@ -52,6 +52,12 @@ is the *normalized, API-emitted* form — the same dict the live `/openapi.json`
 }
 ```
 
+### `POST /v1/players/resolve`
+
+Body `{"uids": [69500617, …]}`, at most 50 (422 above that). Answers
+`{"requested": 1, "players": [ PlayerProfile without raw ]}`. An unknown uid is absent; when
+the gateway refuses, `error` and `code` stand beside `players`.
+
 ### `gear[]` — governor equipment + charms (`GearSlot`)
 
 Governor loadout, up to **6 slots**, ordered by slot. Sourced from the gateway's
@@ -159,6 +165,21 @@ formation.
 
 `/full` fetches each member's profile sequentially with a small inter-call delay (polite
 own-session pacing) — it's slower; prefer it over hand-rolling N `/players` calls.
+
+### `GET /v1/alliances/{aid}/notice?kid=`
+
+```jsonc
+{
+  "aid": 1200322, "kid": 3,
+  "name": "Aquarium", "abbr": "AQM",
+  "notice": "Bear trap at 13:30 UTC",  // plain text, may be "" or have several lines
+  "notice_uid": 69500617,              // who wrote it
+  "notice_time": 1797986930,           // when, unix seconds; stable between reads
+  "manifesto": "Join us"               // the alliance's public description
+}
+```
+
+No membership is needed. 404 when the kingdom has no such alliance.
 
 ---
 
