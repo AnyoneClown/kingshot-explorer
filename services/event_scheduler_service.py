@@ -463,7 +463,8 @@ class EventSchedulerService(IEventSchedulerService):
                         ScheduledReminder.channel_id == channel_id,
                         ScheduledReminder.is_active.is_(True),
                     )
-                    .values(is_active=False)
+                    # Without its error: an ended reminder that has one was given up on.
+                    .values(is_active=False, last_error=None)
                     .returning(ScheduledReminder.id)
                 )
                 return result.scalar_one_or_none() is not None

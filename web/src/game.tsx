@@ -68,7 +68,7 @@ export function GameStatus({ data, waitedTooLong, retry, loading = false }: { da
   if (data.refreshing && !waitedTooLong) {
     return (
       <p className="game-status" role="status">
-        <Spinner size={12} /> {data.data ? t("Checking the game for news…", "Перевіряю новини в грі…") : t("The bot is fetching it from the game…", "Бот завантажує це з гри…")}
+        <Spinner size={12} /> {data.data ? t("Getting fresh data from the game…", "Оновлюю дані з гри…") : t("The bot is fetching it from the game…", "Бот завантажує це з гри…")}
       </p>
     );
   }
@@ -110,8 +110,8 @@ export function NoKingdom() {
       }
     >
       {manages
-        ? t("The calendar and KvK follow the server's kingdom. Set it in the settings or with /settings in Discord.", "Календар і KvK показують королівство сервера. Вкажіть його в налаштуваннях або командою /settings у Discord.")
-        : t("The calendar and KvK follow the server's kingdom. Ask a manager of the server to set it with /settings.", "Календар і KvK показують королівство сервера. Попросіть менеджера сервера вказати його через /settings.")}
+        ? t("The calendar, KvK and rankings follow it.", "За ним бот показує календар, KvK і рейтинги.")
+        : t("Ask a manager of the server to set it.", "Попросіть менеджера сервера вказати його.")}
     </Empty>
   );
 }

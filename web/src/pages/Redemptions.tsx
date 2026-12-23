@@ -3,51 +3,48 @@ import { Link, useSearchParams } from "react-router";
 
 import type { CodeRow, RedemptionList, RedemptionRow } from "../types";
 import { useAddressText, useApi } from "../api";
-import { Empty, Failure, Loading, Pager, pastTheEnd, stuckAbove } from "../components/bits";
-import { ResultTag } from "../components/domain";
-import { type Column, Table } from "../components/Table";
-import { Button } from "../components/ui";
-import { dateTime, errorLabel, num, plural, relative, visitorZone, zoneLabel } from "../format";
+import { Empty, Failure, Loading, Pager, PlayerName, pastTheEnd, stuckAbove } from "../components/bits";
+import { GameAnswer, ResultTag } from "../components/domain";
+import { Filters } from "../components/Filters";
+import { type Column, type Entry, Table } from "../components/Table";
+import { AS_TYPED, Button } from "../components/ui";
+import { dateTime, errorLabel, gameAnswer, num, plural, relative, shownName } from "../format";
 import { t } from "../i18n";
 import { useScope } from "../me";
 
 const PAGE = 100;
 
-/** What the game said, or a muted "none". */
-const answer = (row: RedemptionRow) => row.message ?? <span className="dim">{t("none", "немає")}</span>;
-
 /**
  * `base` is the start of the page addresses of what is shown: "" or "/s/<server id>".
- * The player names the row, so it comes first and stays in view on a phone; then the
- * result, with the game's answer under it where its own column is hidden. The code is
- * left out on a phone when the log is filtered by one code: it is the same on every row.
+ * The player names the row, so it comes first; then the result.
  */
-const columnsFor = (base: string, oneCode: boolean): Column<RedemptionRow>[] => [
+const columnsFor = (base: string): Column<RedemptionRow>[] => [
   {
     key: "player",
     header: t("Player", "Гравець"),
     render: (row) => (
       <>
         <Link className="primary" to={`${base}/players/${encodeURIComponent(row.playerId)}`}>
-          {row.playerName ?? row.playerId}
+          <PlayerName name={row.playerName} none={row.playerId} />
         </Link>
-        {row.playerName && <span className="sub">ID {row.playerId}</span>}
+        {shownName(row.playerName) && <span className="sub">ID {row.playerId}</span>}
       </>
     ),
   },
   {
     key: "result",
     header: t("Result", "Результат"),
+    kind: "wrap",
     render: (row) => (
       <>
         <ResultTag row={row} />
-        {row.message && <span className="sub narrow-only">{row.message}</span>}
+        <GameAnswer attempt={row} />
       </>
     ),
   },
   {
     key: "when",
-    header: t("When", "Коли"),
+    header: t("When (your time)", "Коли (ваш час)"),
     render: (row) => (
       <>
         <time dateTime={row.createdAt}>{relative(row.createdAt)}</time>
@@ -58,16 +55,34 @@ const columnsFor = (base: string, oneCode: boolean): Column<RedemptionRow>[] => 
   {
     key: "code",
     header: t("Code", "Код"),
-    narrow: oneCode ? "hide" : undefined,
     render: (row) => <Link to={`${base}/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link>,
   },
-  { key: "message", header: t("Game's answer", "Відповідь гри"), kind: "wrap", narrow: "hide", render: answer },
 ];
 
+const entryFor =
+  (base: string) =>
+  (row: RedemptionRow): Entry => ({
+    title: (
+      <Link to={`${base}/players/${encodeURIComponent(row.playerId)}`}>
+        <PlayerName name={row.playerName} none={row.playerId} />
+      </Link>
+    ),
+    sub: <Link to={`${base}/codes/${encodeURIComponent(row.code)}`}>{row.code}</Link>,
+    end: (
+      <>
+        <ResultTag row={row} />
+        <time className="sub" dateTime={row.createdAt}>
+          {dateTime(row.createdAt)}
+        </time>
+      </>
+    ),
+    foot: gameAnswer(row) && <GameAnswer attempt={row} />,
+  });
+
 const RESULTS: Record<string, string> = {
-  ok: t("successful", "успішні"),
-  already: t("already had it", "вже мали"),
-  failed: t("failed", "невдалі"),
+  ok: t("redeemed", "активовано"),
+  already: t("already had it", "вже мав"),
+  failed: t("failed", "не вдалося"),
 };
 
 export function RedemptionsPage() {
@@ -106,6 +121,7 @@ export function RedemptionsPage() {
   if (errorCode) query.set("error", errorCode);
   if (mine) query.set("mine", "true");
   const { data, error, loading, reload } = useApi<RedemptionList>(`${scope.api}/redemptions?${query}`);
+  const count = data && plural(data.total, ["entry", "entries"], ["запис", "записи", "записів"]);
   // The log got shorter than this page (a filter opened from a link): show the last one.
   const lastPage = loading ? null : pastTheEnd(data, offset, PAGE);
   useEffect(() => {
@@ -117,9 +133,7 @@ export function RedemptionsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastPage]);
   const filtered = Boolean(codeFilter || playerFilter || result || errorCode || mine);
-  // One code matched: the code column says the same on every row, so a phone does without it.
-  const oneCode = Boolean(codeFilter) && data?.codes.length === 1;
-  const columns = useMemo(() => columnsFor(scope.base, oneCode), [scope.base, oneCode]);
+  const columns = useMemo(() => columnsFor(scope.base), [scope.base]);
 
   // The pager moves to another page of results: bring the top of the list into view.
   const top = useRef<HTMLDivElement>(null);
@@ -154,79 +168,75 @@ export function RedemptionsPage() {
       <div className="page-head">
         <div>
           <h1>{t("Redemptions", "Активації")}</h1>
-          <p>
-            {scope.kind === "server"
-              ? t(
-                  "Every attempt by the bot to redeem a code for an account of this server, newest first. Filter by code, player, result or failure reason.",
-                  "Кожна спроба бота активувати код для акаунта цього сервера, від найновішої. Фільтруйте за кодом, гравцем, результатом або причиною відмови.",
-                )
-              : t(
-                  "Every attempt by the bot to redeem a code for an account, newest first. Filter by code, player, result or failure reason.",
-                  "Кожна спроба бота активувати код для акаунта, від найновішої. Фільтруйте за кодом, гравцем, результатом або причиною відмови.",
-                )}{" "}
-            {t(`Times are on your clock (${zoneLabel(visitorZone())}).`, `Час — за вашим годинником (${zoneLabel(visitorZone())}).`)}
-          </p>
         </div>
       </div>
       <div className="toolbar">
-        <input
-          className="field"
-          type="search"
-          list="redemption-codes"
-          placeholder={t("Code or part of it", "Код або його частина")}
-          aria-label={t("Code", "Код")}
-          value={code}
-          onChange={(event) => setCode(event.target.value)}
-        />
-        <datalist id="redemption-codes">
-          {known.data?.slice(0, 200).map((entry) => (
-            <option key={entry.code} value={entry.code} />
-          ))}
-        </datalist>
-        <input
-          className="field"
-          type="search"
-          placeholder={t("Governor ID or name", "ID правителя або ім'я")}
-          aria-label={t("Player", "Гравець")}
-          value={player}
-          onChange={(event) => setPlayer(event.target.value)}
-        />
-        <select
-          className="field"
-          aria-label={t("Result", "Результат")}
-          value={result}
-          onChange={(event) => {
-            const value = event.target.value;
-            change({ result: value, ...(value === "ok" || value === "already" ? { error: "" } : {}) });
-          }}
+        <Filters
+          active={[codeFilter, result, errorCode].filter(Boolean).length}
+          search={
+            <input
+              className="field"
+              type="search"
+              {...AS_TYPED}
+              placeholder={t("Governor ID or name", "ID правителя або ім'я")}
+              aria-label={t("Player", "Гравець")}
+              value={player}
+              onChange={(event) => setPlayer(event.target.value)}
+            />
+          }
         >
-          <option value="">{t("Any result", "Будь-який результат")}</option>
-          <option value="ok">{t("Successful", "Успішні")}</option>
-          <option value="already">{t("Already had it", "Вже мали")}</option>
-          <option value="failed">{t("Failed", "Невдалі")}</option>
-        </select>
-        <select
-          className="field"
-          aria-label={t("Failure reason", "Причина відмови")}
-          value={errorCode}
-          disabled={!reasonApplies}
-          title={reasonApplies ? undefined : t("Only failures have a reason.", "Причину мають лише невдалі.")}
-          onChange={(event) => change({ error: event.target.value })}
-        >
-          <option value="">{t("Any reason", "Будь-яка причина")}</option>
-          {data?.errorCodes.map((entry) => (
-            <option key={entry.errorCode} value={entry.errorCode}>
-              {errorLabel(entry.errorCode)} ({num(entry.count)})
-            </option>
-          ))}
-        </select>
+          <input
+            className="field"
+            type="search"
+            {...AS_TYPED}
+            list="redemption-codes"
+            placeholder={t("Code or part of it", "Код або його частина")}
+            aria-label={t("Code", "Код")}
+            value={code}
+            onChange={(event) => setCode(event.target.value)}
+          />
+          <datalist id="redemption-codes">
+            {known.data?.slice(0, 200).map((entry) => (
+              <option key={entry.code} value={entry.code} />
+            ))}
+          </datalist>
+          <select
+            className="field"
+            aria-label={t("Result", "Результат")}
+            value={result}
+            onChange={(event) => {
+              const value = event.target.value;
+              change({ result: value, ...(value === "ok" || value === "already" ? { error: "" } : {}) });
+            }}
+          >
+            <option value="">{t("All results", "Усі результати")}</option>
+            <option value="ok">{t("Redeemed", "Активовано")}</option>
+            <option value="already">{t("Already had it", "Вже мав")}</option>
+            <option value="failed">{t("Failed", "Не вдалося")}</option>
+          </select>
+          <select
+            className="field"
+            aria-label={t("Failure reason", "Причина відмови")}
+            value={errorCode}
+            disabled={!reasonApplies}
+            title={reasonApplies ? undefined : t("Only a failure has a reason.", "Причина є лише в невдалих активацій.")}
+            onChange={(event) => change({ error: event.target.value })}
+          >
+            <option value="">{t("All reasons", "Усі причини")}</option>
+            {data?.errorCodes.map((entry) => (
+              <option key={entry.errorCode} value={entry.errorCode}>
+                {errorLabel(entry.errorCode)} ({num(entry.count)})
+              </option>
+            ))}
+          </select>
+        </Filters>
         {filtered && (
           <button type="button" className="link-button" onClick={clear}>
             {t("Clear filters", "Скинути фільтри")}
           </button>
         )}
         <span className="spacer" />
-        {data && <span className="count">{plural(data.total, ["entry", "entries"], ["запис", "записи", "записів"])}</span>}
+        {count && <span className="count">{count}</span>}
       </div>
       {(mine || matched.length > 0) && (
         <p className="form-hint">
@@ -261,7 +271,7 @@ export function RedemptionsPage() {
         </Empty>
       ) : (
         <div className="list-top" ref={top}>
-          <Table label={t("Redemptions", "Активації")} columns={columns} rows={data.rows} rowKey={(row) => row.id} stale={loading} />
+          <Table label={t("Redemptions", "Активації")} columns={columns} rows={data.rows} rowKey={(row) => row.id} entry={entryFor(scope.base)} count={count} stale={loading} />
           <Pager total={data.total} offset={offset} limit={PAGE} onChange={(value) => change({ offset: value ? String(value) : "" })} />
         </div>
       )}

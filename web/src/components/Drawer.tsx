@@ -3,6 +3,7 @@ import { useLocation } from "react-router";
 
 import { CloseIcon } from "./bits";
 import { t } from "../i18n";
+import { usePhone } from "./media";
 
 interface Props {
   title: ReactNode;
@@ -46,18 +47,23 @@ export function Drawer({ title, picture, subtitle, onClose, children }: Props) {
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // Over the list, the list is out of reach while the drawer is open: the browser keeps focus
-  // and screen readers in the drawer. Beside it, both stay in use. (Declared before
+  // Turning a phone puts other parts around the page (tabs or a strip): they are out of reach too.
+  const phone = usePhone();
+
+  // Over the list, everything but the drawer is out of reach while it is open: the browser keeps
+  // focus and screen readers in it. Beside the list, both stay in use. (Declared before
   // the focus below: on close the list is reachable again before focus goes back to it.)
   useEffect(() => {
     if (!covers) return;
-    const list = drawer.current?.parentElement?.querySelector<HTMLElement>(":scope > main.page");
-    if (!list) return;
-    list.inert = true;
+    const behind = [
+      drawer.current?.parentElement?.querySelector<HTMLElement>(":scope > main.page"),
+      ...document.querySelectorAll<HTMLElement>(".skip, .bar, .rail, .tabs, .legal-links"),
+    ].filter((element): element is HTMLElement => element != null);
+    for (const element of behind) element.inert = true;
     return () => {
-      list.inert = false;
+      for (const element of behind) element.inert = false;
     };
-  }, [covers]);
+  }, [covers, phone]);
 
   // Where focus was before the drawer took it: the row that opened it, given back on close.
   const cameFrom = useRef<HTMLElement | null>(null);
@@ -76,26 +82,29 @@ export function Drawer({ title, picture, subtitle, onClose, children }: Props) {
   );
 
   return (
-    <aside
-      ref={drawer}
-      className="drawer"
-      aria-labelledby={headingId}
-      role={covers ? "dialog" : "complementary"}
-      aria-modal={covers || undefined}
-    >
-      <div className="drawer-head">
-        {picture}
-        <div>
-          <h2 ref={heading} id={headingId} tabIndex={-1}>
-            {title}
-          </h2>
-          {subtitle && <p>{subtitle}</p>}
+    <>
+      {covers && <div className="drawer-scrim" onClick={onClose} />}
+      <aside
+        ref={drawer}
+        className="drawer"
+        aria-labelledby={headingId}
+        role={covers ? "dialog" : "complementary"}
+        aria-modal={covers || undefined}
+      >
+        <div className="drawer-head">
+          {picture}
+          <div>
+            <h2 ref={heading} id={headingId} tabIndex={-1}>
+              {title}
+            </h2>
+            {subtitle && <p>{subtitle}</p>}
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label={t("Close details", "Закрити деталі")}>
+            <CloseIcon />
+          </button>
         </div>
-        <button type="button" className="icon-button" onClick={onClose} aria-label={t("Close details", "Закрити деталі")}>
-          <CloseIcon />
-        </button>
-      </div>
-      <div className="drawer-body">{children}</div>
-    </aside>
+        <div className="drawer-body">{children}</div>
+      </aside>
+    </>
   );
 }

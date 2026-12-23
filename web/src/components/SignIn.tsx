@@ -11,8 +11,8 @@ import { BrandMark, KeepScene, Snowfall } from "./Winter";
 // sign-up is open); before it was "no_server", and until 2026-12-06 "unknown" (docs/web.md,
 // "Sign-in and roles"), so a page opened across an update still explains it.
 const NO_SERVER = t(
-  "This Discord account is in no server that has the bot. Join a server with the bot, or ask an admin of yours to add it; the bot notices a new member within a few minutes. Then sign in again.",
-  "Цього Discord-акаунта немає на жодному сервері з ботом. Приєднайтеся до сервера з ботом або попросіть адміністратора свого сервера додати його; бот помічає нового учасника за кілька хвилин. Тоді увійдіть ще раз.",
+  "This Discord account is in no server that has the bot. Join one, or add the bot to yours, and sign in again in a few minutes.",
+  "Цього Discord-акаунта немає на жодному сервері з ботом. Приєднайтеся до такого сервера або додайте бота на свій, а за кілька хвилин увійдіть ще раз.",
 );
 
 const REASONS: Record<string, string> = {
@@ -80,16 +80,10 @@ export function SignIn({ expired = false }: { expired?: boolean }) {
       </div>
       <div className="signin-card">
         <h1>
-          {t(
-            "Every KingShot gift code, redeemed for you automatically",
-            "Кожен подарунковий код KingShot активується за вас автоматично",
-          )}
+          {t("The bot redeems every KingShot gift code for you", "Бот сам активує кожен подарунковий код KingShot")}
         </h1>
         <p>
-          {t(
-            "Sign in with Discord, add your Governor ID, and the bot redeems every new gift code for your account as soon as it appears. Usually you don't need to be in any Discord server: while the sign-up without a server is open, anyone can add an account. Server members also see their server's player list and every redemption with the game's answer.",
-            "Увійдіть через Discord, додайте свій ID правителя, і бот активуватиме для вашого акаунта кожен новий подарунковий код, щойно той з'явиться. Зазвичай бути на якомусь Discord-сервері не обов'язково: поки реєстрацію без сервера відкрито, акаунт може додати будь-хто. Учасники серверів бачать ще й список гравців свого сервера та кожну активацію з відповіддю гри.",
-          )}
+          {t("Sign in and add your Governor ID once.", "Увійдіть і один раз додайте свій ID правителя.")}
         </p>
         {reason && (
           <p className="signin-problem" role="alert">
@@ -105,10 +99,7 @@ export function SignIn({ expired = false }: { expired?: boolean }) {
           </a>
         </div>
         <p className="signin-note">
-          {t(
-            "Discord tells the site only your ID and name. The site doesn't ask Discord for your servers or messages and can't post anything on your behalf; which servers you share with the bot it knows from the bot.",
-            "Discord повідомить сайту лише ваш ID та ім'я. Сайт не запитує в Discord ваші сервери чи повідомлення і нічого не може писати від вашого імені; на яких серверах ви разом із ботом, він знає від бота.",
-          )}
+          {t("Discord gives the site only your ID and name. The site can't post for you.", "Discord передає сайту лише ваш ID та ім'я. Писати від вашого імені сайт не може.")}
         </p>
       </div>
       <div className="signin-scene">

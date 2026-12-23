@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { Link } from "react-router";
 
-import type { CodeRow, Overview, PublicSignupSettings } from "../types";
+import type { Overview, PublicSignupSettings } from "../types";
 import { send, useApi } from "../api";
 import { ConfirmDialog, Switch, useToast } from "../components/ui";
-import { Avatar, Failure, Loading, Named, When } from "../components/bits";
-import { CommandBars, DailyRedemptions, OutcomeBar, RedemptionLegend } from "../components/charts";
-import { CodeStatus, reminderSchedule } from "../components/domain";
-import { done, num, percent, plural } from "../format";
+import { Avatar, Failure, Loading, Named, PlayerName, When } from "../components/bits";
+import { CommandBars } from "../components/charts";
+import { reminderSchedule } from "../components/domain";
+import { messageText, num, plural, shownName } from "../format";
 import { t } from "../i18n";
+import { CodesByDay, CodesNow, Count, Ledger } from "./home";
 
 export function OverviewPage() {
   const { data, error, reload } = useApi<Overview>("/overview");
@@ -18,12 +19,6 @@ export function OverviewPage() {
       <div className="page-head">
         <div>
           <h1>{t("Overview", "Огляд")}</h1>
-          <p>
-            {t(
-              "Every server at once: what the bot did over the last month and what needs attention now.",
-              "Усі сервери разом: що бот зробив за останній місяць і що зараз потребує уваги.",
-            )}
-          </p>
         </div>
       </div>
       {error && !data ? <Failure message={error} retry={reload} /> : !data ? <Loading lines={9} /> : <Content data={data} />}
@@ -33,56 +28,9 @@ export function OverviewPage() {
 
 function Content({ data }: { data: Overview }) {
   const { totals } = data;
-  // Accounts per code, each with its best outcome: "already had it" has the reward, never a failure.
-  const have = totals.redemptionsOk30d + totals.redemptionsAlready30d;
-  const failed30d = totals.redemptions30d - have;
 
   return (
     <>
-      <dl className="facts">
-        {totals.users !== null && (
-          <Fact to="/users" label={t("Users", "Користувачі")} figure={totals.users} note={t(`${num(totals.usersActive7d ?? 0)} active this week`, `${num(totals.usersActive7d ?? 0)} були цього тижня`)} />
-        )}
-        {totals.guilds !== null && <Fact to="/servers" label={t("Servers", "Сервери")} figure={totals.guilds} note={t("with bot settings", "з налаштуваннями бота")} />}
-        <Fact
-          to="/players"
-          label={t("Players on the list", "Гравці у списку")}
-          figure={totals.players}
-          note={t(`${num(totals.playersEnabled)} get codes`, `${num(totals.playersEnabled)} отримують коди`)}
-        />
-        <Fact
-          to="/codes"
-          label={t("Gift codes", "Подарункові коди")}
-          figure={totals.codes}
-          note={
-            totals.codesPending > 0
-              ? t(`${num(totals.codesPending)} being redeemed now`, `${num(totals.codesPending)} зараз активується`)
-              : t(`${num(totals.codesActive)} still valid`, `${num(totals.codesActive)} ще дійсні`)
-          }
-        />
-        {totals.remindersActive !== null ? (
-          <Fact
-            to="/reminders"
-            label={t("Active reminders", "Активні нагадування")}
-            figure={totals.remindersActive}
-            note={
-              (totals.remindersFailing ?? 0) > 0
-                ? t(`${num(totals.remindersFailing ?? 0)} failing`, `${num(totals.remindersFailing ?? 0)} з помилкою`)
-                : totals.remindersActive > 0
-                  ? t("all running", "усі працюють")
-                  : t("none active now", "активних зараз немає")
-            }
-          />
-        ) : (
-          <Fact
-            to="/redemptions"
-            label={t("Code results in 30 days", "Результати кодів за 30 днів")}
-            figure={totals.redemptions30d}
-            note={t(`${percent(have, totals.redemptions30d)} have it`, `${percent(have, totals.redemptions30d)} мають нагороду`)}
-          />
-        )}
-      </dl>
-
       {data.failingReminders.length > 0 && (
         <div className="notice" role="status">
           <div>
@@ -96,7 +44,7 @@ function Content({ data }: { data: Overview }) {
             {data.failingReminders.map((reminder) => (
               <span key={reminder.id}>
                 {t("“", "«")}
-                {reminder.message.slice(0, 60)}
+                {messageText(reminder.message).slice(0, 60)}
                 {t("”", "»")} ({reminderSchedule(reminder)}): {reminder.lastError}.{" "}
               </span>
             ))}
@@ -105,65 +53,85 @@ function Content({ data }: { data: Overview }) {
         </div>
       )}
 
-      <PublicSignupPanel />
-
-      <section className="section panel">
-        <div className="chart-head">
-          <div>
-            <h2>{t("Code redemptions in 30 days", "Активації кодів за 30 днів")}</h2>
-            <p>
-              {t(
-                `${num(totals.redemptions30d)} account results, one per account and code: ${num(totals.redemptionsOk30d)} redeemed, ${num(totals.redemptionsAlready30d)} already had it, ${num(failed30d)} failed. Days are in UTC.`,
-                `${num(totals.redemptions30d)} результатів, по одному на акаунт і код: ${num(totals.redemptionsOk30d)} активовано, ${num(totals.redemptionsAlready30d)} вже мали, ${num(failed30d)} не вдалося. Дні за UTC.`,
-              )}
-            </p>
-          </div>
-          <RedemptionLegend />
+      <div className="home">
+        <div className="home-main">
+          <CodesNow codes={data.recentCodes} active={data.totals.codesActive} base="" />
+          <CodesByDay totals={totals} days={data.redemptionsByDay} />
+          <PublicSignupPanel />
         </div>
-        <DailyRedemptions data={data.redemptionsByDay} />
-      </section>
+        <div className="home-side">
+          <section aria-labelledby="home-counts">
+            <div className="section-head">
+              <h2 id="home-counts">{t("In the bot", "У боті")}</h2>
+            </div>
+            <Ledger>
+              {totals.guilds !== null && <Count to="/servers" label={t("Servers", "Сервери")} figure={totals.guilds} note={t("with bot settings", "з налаштуваннями бота")} />}
+              {totals.users !== null && (
+                <Count to="/users" label={t("Users", "Користувачі")} figure={totals.users} note={t(`${num(totals.usersActive7d ?? 0)} active this week`, `були цього тижня: ${num(totals.usersActive7d ?? 0)}`)} />
+              )}
+              <Count
+                to="/players"
+                label={t("Game accounts", "Ігрові акаунти")}
+                figure={totals.players}
+                note={totals.playersEnabled < totals.players && t(`codes are off for ${num(totals.players - totals.playersEnabled)}`, `без кодів: ${num(totals.players - totals.playersEnabled)}`)}
+              />
+              {totals.remindersActive !== null && (
+                <Count
+                  to="/reminders"
+                  label={t("Active reminders", "Активні нагадування")}
+                  figure={totals.remindersActive}
+                  note={(totals.remindersFailing ?? 0) > 0 && t(`${num(totals.remindersFailing ?? 0)} failing`, `з помилкою: ${num(totals.remindersFailing ?? 0)}`)}
+                />
+              )}
+            </Ledger>
+          </section>
 
-      <div className="columns">
-        <LatestCodes codes={data.recentCodes} base="" />
+          <section>
+            <div className="section-head">
+              <h2>{t("Commands in 30 days", "Команди за 30 днів")}</h2>
+            </div>
+            {data.commands.length > 0 ? (
+              <CommandBars commands={data.commands} />
+            ) : (
+              <p className="empty-line">{t("No commands were used in this time.", "За цей час командами не користувалися.")}</p>
+            )}
+          </section>
 
-        <section className="section">
-          <div className="section-head">
-            <h2>{t("Commands in 30 days", "Команди за 30 днів")}</h2>
-          </div>
-          {data.commands.length > 0 ? (
-            <CommandBars commands={data.commands} />
-          ) : (
-            <p className="empty-line">{t("No commands were used in this time.", "За цей час командами не користувалися.")}</p>
-          )}
-        </section>
-
-        <section className="section">
-          <div className="section-head">
-            <h2>{t("Recently active in the bot", "Нещодавно були в боті")}</h2>
-            <Link to="/users">{t("All users", "Усі користувачі")}</Link>
-          </div>
-          <ul className="rows">
-            {data.recentUsers.map((user) => (
-              <li key={user.id}>
-                <div className="grow">
-                  <Named picture={<Avatar src={user.avatar} name={user.displayName ?? user.username} />}>
-                    <Link className="primary" to={`/users/${user.id}`}>
-                      {user.displayName ?? user.username}
-                    </Link>
-                    <span className="sub">@{user.username}</span>
-                  </Named>
-                </div>
-                <div className="right">
-                  <When iso={user.lastSeen} />
-                  <div>{plural(user.players, ["player", "players"], ["гравець", "гравці", "гравців"])}</div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </section>
+          <section>
+            <div className="section-head">
+              <h2>{t("Recently active", "Були нещодавно")}</h2>
+              <Link to="/users">{t("All users", "Усі користувачі")}</Link>
+            </div>
+            <ul className="rows">
+              {data.recentUsers.map((user) => (
+                <li key={user.id}>
+                  <div className="grow">
+                    <Named picture={<Avatar src={user.avatar} name={shownName(user.displayName) ?? user.username} />}>
+                      <Link className="primary" to={`/users/${user.id}`}>
+                        <PlayerName name={user.displayName} none={user.username} />
+                      </Link>
+                      <span className="sub">@{user.username}</span>
+                    </Named>
+                  </div>
+                  <div className="right">
+                    <When iso={user.lastSeen} />
+                    <div>{plural(user.players, ["player", "players"], ["гравець", "гравці", "гравців"])}</div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
       </div>
     </>
   );
+}
+
+/** "9 accounts from 8 people, ": how many the sign-up has brought. */
+function held(state: PublicSignupSettings): string {
+  const accounts = plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
+  const people = plural(state.people, ["person", "people"], ["людини", "людей", "людей"]);
+  return t(`${accounts} from ${people}, `, `${accounts} від ${people}, `);
 }
 
 /**
@@ -203,10 +171,10 @@ function PublicSignupPanel() {
   };
 
   return (
-    <section className="section panel">
+    <section className="home-signup">
       <div className="section-head">
-        <h2>{t("Sign-up without a server", "Реєстрація без сервера")}</h2>
-        <Link to="/players?server=public">{t("Its accounts", "Її акаунти")}</Link>
+        <h2>{t("Accounts without a server", "Акаунти без сервера")}</h2>
+        <Link to="/players?server=public">{t("Show accounts", "Показати акаунти")}</Link>
       </div>
       {error && !state ? (
         <Failure message={error} retry={reload} />
@@ -215,9 +183,10 @@ function PublicSignupPanel() {
       ) : (
         <>
           <p>
+            {state.accounts > 0 ? `${held(state)}${state.redeem ? t(`${num(state.enabled)} get codes`, `коди отримують ${num(state.enabled)}`) : t("codes are paused", "коди призупинено")}.` : t("None yet.", "Ще жодного.")}{" "}
             {t(
-              `Anyone who signs in with Discord can add up to ${num(state.maxAccounts)} of their own accounts, with no server: a Discord account at least ${num(state.minAccountDays)} days old and a Town Center of level ${num(state.minCastleLevel)} or higher. Their codes come after every server's accounts. Now: ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} of ${plural(state.people, ["person", "people"], ["людини", "людей", "людей"])}, ${num(state.enabled)} switched on.`,
-              `Будь-хто, хто входить через Discord, може додати до ${num(state.maxAccounts)} своїх акаунтів без сервера: Discord-акаунт має існувати щонайменше ${num(state.minAccountDays)} днів, а Ратуша — рівня ${num(state.minCastleLevel)} і вище. Їхні коди йдуть після акаунтів усіх серверів. Зараз: ${plural(state.accounts, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"])} від ${plural(state.people, ["person", "people"], ["людини", "людей", "людей"])}, увімкнено ${num(state.enabled)}.`,
+              `Limits: ${num(state.maxAccounts)} accounts a person, Town Center ${num(state.minCastleLevel)} or higher, a Discord account at least ${num(state.minAccountDays)} days old.`,
+              `Умови: до ${num(state.maxAccounts)} акаунтів на людину, Ратуша від ${num(state.minCastleLevel)} рівня, Discord-акаунту щонайменше ${num(state.minAccountDays)} днів.`,
             )}
           </p>
           <div className="form">
@@ -227,10 +196,7 @@ function PublicSignupPanel() {
               disabled={Boolean(saving)}
               onChange={(on) => (on ? flip("open", true) : setClosing(true))}
               label={t("Open to new accounts", "Відкрито для нових акаунтів")}
-              hint={t(
-                "Off: nobody can add an account without a server, and someone in no server with the bot can't sign in unless they added one before.",
-                "Вимкнено: ніхто не може додати акаунт без сервера, а людина, якої немає на жодному сервері з ботом, не може увійти, якщо не додала акаунт раніше.",
-              )}
+              hint={state.open ? t("Anyone can add an account.", "Додати акаунт може будь-хто.") : t("New accounts only through servers.", "Нові акаунти лише через сервери.")}
             />
             <Switch
               checked={state.redeem}
@@ -238,10 +204,7 @@ function PublicSignupPanel() {
               disabled={Boolean(saving)}
               onChange={(on) => flip("redeem", on)}
               label={t("Redeem codes for these accounts", "Активувати коди для цих акаунтів")}
-              hint={t(
-                "Off: every account added without a server is skipped, whatever its own switch says. Nothing is removed; turning it back on redeems the codes still valid.",
-                "Вимкнено: кожен акаунт, доданий без сервера, пропускається, хоч би що казав його власний перемикач. Нічого не вилучається; після ввімкнення бот активує коди, які ще дійсні.",
-              )}
+              hint={state.redeem ? t("They come after the servers' accounts.", "Після акаунтів серверів.") : t("The bot skips these accounts.", "Бот пропускає ці акаунти.")}
             />
           </div>
           <ConfirmDialog
@@ -259,58 +222,16 @@ function PublicSignupPanel() {
           </ConfirmDialog>
           {state.updatedAt && (
             <p className="count">
-              {t("Last changed", "Востаннє змінено")} <When iso={state.updatedAt} />
-              {state.updatedByName ? ` · ${state.updatedByName}` : ""}
+              {t("Last change:", "Остання зміна:")} <When iso={state.updatedAt} />
+              {state.updatedByName && (
+                <>
+                  , <PlayerName name={state.updatedByName} none={state.updatedById ?? undefined} />
+                </>
+              )}
             </p>
           )}
         </>
       )}
     </section>
-  );
-}
-
-/** The newest codes with their results; `base` is the start of the page addresses ("" or "/s/<id>"). */
-export function LatestCodes({ codes, base }: { codes: CodeRow[]; base: string }) {
-  return (
-    <section className="section">
-      <div className="section-head">
-        <h2>{t("Latest codes", "Останні коди")}</h2>
-        <Link to={`${base}/codes`}>{t("All codes", "Усі коди")}</Link>
-      </div>
-      <ul className="rows">
-        {codes.map((code) => (
-          <li key={code.code}>
-            <div className="grow">
-              <Link className="primary" to={`${base}/codes/${encodeURIComponent(code.code)}`}>
-                {code.code}
-              </Link>
-              <span className="sub">
-                {t("found", "знайдено")} <When iso={code.discoveredAt} />
-              </span>
-            </div>
-            <CodeStatus code={code} />
-            <div className="right">
-              <OutcomeBar ok={code.ok} already={code.already} failed={code.failed} />
-              {/* Accounts that have the reward (redeemed or had it already) of those tried. */}
-              <div style={{ marginTop: 4 }}>
-                {num(done(code))} {t("of", "з")} {num(code.players)}
-              </div>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-export function Fact({ to, label, figure, note }: { to: string; label: string; figure: number; note: string }) {
-  return (
-    <Link to={to}>
-      <dt>{label}</dt>
-      <dd>
-        <span className="figure">{num(figure)}</span>
-        <span className="note">{note}</span>
-      </dd>
-    </Link>
   );
 }

@@ -80,6 +80,9 @@ interface FieldText {
   warning?: string;
 }
 
+/** For a box that takes a player's name, an ID or a code: the phone's keyboard leaves it as typed. */
+export const AS_TYPED = { autoComplete: "off", autoCapitalize: "none", autoCorrect: "off", spellCheck: false } as const;
+
 function FormField({ id, label, hint, error, warning, children }: FieldText & { id: string; children: ReactNode }) {
   return (
     <div className="form-field">
@@ -91,10 +94,9 @@ function FormField({ id, label, hint, error, warning, children }: FieldText & { 
         </span>
       ) : (
         (hint || warning) && (
-          <span className="form-hint" id={`${id}-note`}>
-            {warning && <span className="form-warning">{warning}</span>}
-            {warning && hint ? " " : ""}
-            {hint}
+          // One thing at a time: what is wrong now stands in for how to fill the field in.
+          <span className={warning ? "form-warning" : "form-hint"} id={`${id}-note`}>
+            {warning || hint}
           </span>
         )
       )}
@@ -253,13 +255,15 @@ interface ModalProps {
   /** The buttons, the main one last. */
   footer?: ReactNode;
   wide?: boolean;
+  /** Comes up from the foot of the screen, as wide as it is: a phone's menu (PhoneTabs.tsx). */
+  sheet?: boolean;
 }
 
 /**
  * A dialog over the page. Focus goes to the element marked `data-autofocus` (else the first
  * control), stays inside while it is open and returns to where it was on close.
  */
-export function Modal({ open, title, onClose, children, footer, wide = false }: ModalProps) {
+export function Modal({ open, title, onClose, children, footer, wide = false, sheet = false }: ModalProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -294,7 +298,7 @@ export function Modal({ open, title, onClose, children, footer, wide = false }: 
   return (
     <dialog
       ref={dialog}
-      className={wide ? "modal wide" : "modal"}
+      className={["modal", wide && "wide", sheet && "sheet"].filter(Boolean).join(" ")}
       aria-labelledby={titleId}
       onCancel={(event) => {
         // Escape: the owner decides (it may be saving).

@@ -674,10 +674,21 @@ def _code_select(view: View, codes=None):
 _CODE_ORDER = (GiftCode.discovered_at.desc(), GiftCode.code)
 
 
-def _recent_codes(view: View, number: int):
-    """The codes found last, counted: what both overviews show."""
-    latest = select(GiftCode.code).order_by(*_CODE_ORDER).limit(number)
-    return _code_select(view, codes=latest).order_by(*_CODE_ORDER)
+def _works(now: datetime):
+    """A code the game still takes, as far as the bot knows: not past its date, not refused."""
+    return and_(
+        or_(GiftCode.expires_at.is_(None), GiftCode.expires_at > now),
+        GiftCode.auto_redeem_status != AUTO_REDEEM_REJECTED,
+    )
+
+
+def _recent_codes(view: View, number: int, working_at: datetime | None = None):
+    """The codes found last, counted. With ``working_at`` (what both overviews ask for) the
+    codes that work at that moment come before newer ones that do not: an old code that
+    still works is worth more there than a new one that is over."""
+    first = [] if working_at is None else [case((_works(working_at), 0), else_=1)]
+    chosen = select(GiftCode.code).order_by(*first, *_CODE_ORDER).limit(number)
+    return _code_select(view, codes=chosen).order_by(*_CODE_ORDER)
 
 
 async def list_codes(session, view: View) -> list[CodeRow]:
@@ -1185,11 +1196,7 @@ def _redemption_totals(by_day: list[DayCount]) -> dict[str, int]:
 def _code_counts(now: datetime) -> list:
     return [
         _count(GiftCode).label("codes"),
-        _count(
-            GiftCode,
-            or_(GiftCode.expires_at.is_(None), GiftCode.expires_at > now),
-            GiftCode.auto_redeem_status != AUTO_REDEEM_REJECTED,
-        ).label("codes_active"),
+        _count(GiftCode, _works(now)).label("codes_active"),
         _count(GiftCode, GiftCode.auto_redeem_status == "pending").label("codes_pending"),
     ]
 
@@ -1232,7 +1239,7 @@ async def get_overview(session, view: View) -> Overview:
         session,
         _execute(select(*_total_counts(now))),
         lambda own: _redemptions_by_day(own, view, first_day),
-        _execute(_recent_codes(view, 6)),
+        _execute(_recent_codes(view, 6, now)),
         _execute(_command_uses(first_day, 10)),
         _execute(
             _reminder_select()
@@ -1320,7 +1327,7 @@ async def get_server_overview(
             )
         ),
         lambda own: _redemptions_by_day(own, view, first_day),
-        _execute(_recent_codes(view, 6)),
+        _execute(_recent_codes(view, 6, now)),
     ]
     if with_setup:
         reads.append(_execute(_server_setup(view.guild_id)))

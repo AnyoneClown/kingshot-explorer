@@ -1,6 +1,7 @@
 """Reads that count only the rows a page shows give the same numbers as counting everything."""
 
 import pytest
+from sqlalchemy import update
 
 from api import queries
 from api.access import MANAGER, OWNER, View
@@ -46,6 +47,20 @@ async def test_the_recent_codes_are_counted_as_in_the_list_of_all(view):
     assert recent == everything[:6]
     assert [row["code"] for row in recent] == ["FRESH2026", "WEEK0", "WEEK1", "WEEK2", "WEEK3", "WEEK4"]
     assert (recent[1]["ok"], recent[1]["failed"]) == ((1, 1) if view is OWNER_VIEW else (1, 0))
+
+
+@pytest.mark.asyncio
+async def test_an_overview_gets_the_codes_that_still_work_before_newer_ones_that_do_not():
+    db = await _seeded()
+    async with db.session() as session:
+        # The newest seven are over; the oldest of the eight has no end and still works.
+        for number in range(7):
+            await session.execute(update(GiftCode).where(GiftCode.code == f"WEEK{number}").values(expires_at=ago(hours=1)))
+        await session.execute(update(GiftCode).where(GiftCode.code == "FRESH2026").values(auto_redeem_status="rejected"))
+
+    shown = [row["code"] for row in await _all(db, queries._recent_codes(OWNER_VIEW, 3, ago()))]
+
+    assert shown == ["FRESH2026", "WEEK0", "WEEK7"]
 
 
 @pytest.mark.asyncio

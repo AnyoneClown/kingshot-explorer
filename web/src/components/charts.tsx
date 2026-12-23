@@ -31,7 +31,7 @@ function topRounded(x: number, y: number, width: number, height: number, radius:
   return `M${x},${y + height}V${y + r}Q${x},${y} ${x + r},${y}H${x + width - r}Q${x + width},${y} ${x + width},${y + r}V${y + height}Z`;
 }
 
-const HEIGHT = 220;
+const HEIGHT = 190;
 const TOP = 8;
 const BOTTOM = 24;
 const LEFT = 44;
@@ -39,9 +39,10 @@ const GAP = 2;
 
 // The three outcomes from the bottom of a bar up: what got the reward first, failures on top.
 const OUTCOMES = [
-  { key: "ok", color: "var(--series-ok)", label: () => t("Successful", "Успішні") },
-  { key: "already", color: "var(--series-already)", label: () => t("Already had it", "Вже мали") },
-  { key: "failed", color: "var(--series-fail)", label: () => t("Failed", "Невдалі") },
+  { key: "ok", color: "var(--series-ok)", edge: undefined, label: () => t("Redeemed", "Активовано") },
+  // The paler blue alone is too close to the page: its edge in the full blue makes it out.
+  { key: "already", color: "var(--series-already)", edge: "var(--series-ok)", label: () => t("Already had it", "Вже мали") },
+  { key: "failed", color: "var(--series-fail)", edge: undefined, label: () => t("Failed", "Не вдалося") },
 ] as const;
 
 const totalOf = (entry: DayCount): number => entry.ok + (entry.already ?? 0) + entry.failed;
@@ -66,7 +67,8 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
   const barWidth = Math.max(Math.min(slot - 4, 22), 2);
   const scale = (value: number) => (value / top) * plotHeight;
   const baseline = TOP + plotHeight;
-  const labelEvery = slot < 26 ? 5 : slot < 44 ? 3 : 1;
+  // A date under every bar would be a line of small print: a week apart where there is room, else less.
+  const labelEvery = slot < 12 ? 10 : slot < 20 ? 5 : 7;
   const hovered = hover === null ? null : series[hover];
 
   return (
@@ -104,13 +106,19 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
                 {segments.map((segment, position) => {
                   y -= (position > 0 ? GAP : 0) + segment.height;
                   return position === segments.length - 1 ? (
-                    <path key={segment.key} d={topRounded(x, y, barWidth, segment.height, 4)} fill={segment.color} pointerEvents="none" />
+                    <path key={segment.key} d={topRounded(x, y, barWidth, segment.height, 4)} fill={segment.color} stroke={segment.edge} pointerEvents="none" />
                   ) : (
-                    <rect key={segment.key} x={x} y={y} width={barWidth} height={segment.height} fill={segment.color} pointerEvents="none" />
+                    <rect key={segment.key} x={x} y={y} width={barWidth} height={segment.height} fill={segment.color} stroke={segment.edge} pointerEvents="none" />
                   );
                 })}
                 {(series.length - 1 - index) % labelEvery === 0 && (
-                  <text className="axis" x={LEFT + slot * index + slot / 2} y={HEIGHT - 6} textAnchor="middle">
+                  // The last date ends where the chart does: centred, it would stick out of the page.
+                  <text
+                    className="axis"
+                    x={index === series.length - 1 ? width : LEFT + slot * index + slot / 2}
+                    y={HEIGHT - 6}
+                    textAnchor={index === series.length - 1 ? "end" : "middle"}
+                  >
                     {shortDay(entry.day)}
                   </text>
                 )}
@@ -143,7 +151,7 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
           <table>
             <thead>
               <tr>
-                <th>{t("Day", "День")}</th>
+                <th>{t("Day (UTC)", "День (UTC)")}</th>
                 {OUTCOMES.map((outcome) => (
                   <th key={outcome.key} className="num">
                     {outcome.label()}
@@ -154,7 +162,7 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
             <tbody>
               {[...series].reverse().map((entry) => (
                 <tr key={entry.day}>
-                  <td>{longDay(entry.day)}</td>
+                  <td>{shortDay(entry.day)}</td>
                   {OUTCOMES.map((outcome) => (
                     <td key={outcome.key} className="num">
                       {num(entry[outcome.key] ?? 0)}
@@ -170,13 +178,13 @@ export function DailyRedemptions({ data, days = 30 }: { data: DayCount[]; days?:
   );
 }
 
-export function RedemptionLegend() {
+export function RedemptionLegend({ counts }: { counts: Record<(typeof OUTCOMES)[number]["key"], number> }) {
   return (
     <div className="legend">
       {OUTCOMES.map((outcome) => (
         <span key={outcome.key}>
-          <i style={{ background: outcome.color }} />
-          {outcome.label()}
+          <i style={{ background: outcome.color, boxShadow: outcome.edge && `inset 0 0 0 1px ${outcome.edge}` }} />
+          {outcome.label()} <b>{num(counts[outcome.key])}</b>
         </span>
       ))}
     </div>

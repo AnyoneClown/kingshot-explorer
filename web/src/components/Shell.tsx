@@ -3,29 +3,26 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router";
 
 import type { SearchResults } from "../types";
 import { signOut, useApi, useDebounced } from "../api";
-import { serverTitle } from "../format";
+import { serverTitle, shownName } from "../format";
 import { t } from "../i18n";
 import { type Scope, sectionOf, serverLabel, useMe, useScope } from "../me";
 import { useFrameTitle } from "../pageTitle";
 import { setTheme, useTheme } from "../theme";
 import { confirmLeaving } from "../unsaved";
-import { Avatar, LanguageButton, SearchIcon, SignOutIcon, ThemeIcon } from "./bits";
+import { Avatar, LanguageButton, PlayerName, SearchIcon, SignOutIcon, ThemeIcon } from "./bits";
+import { usePhone } from "./media";
+import { PhoneTabs, type Section } from "./PhoneTabs";
 import { useScrollEdges } from "./scrollEdges";
 import { RoleBadge, ServerSwitcher, useToast } from "./ui";
 import { BrandMark, Drift, KeepScene } from "./Winter";
 
-interface Section {
-  to: string;
-  label: string;
-  end?: boolean;
-}
-
 // What the bot knows across servers (people, settings, the translation log) is for its owners.
+// The ones with a `tab` are a phone's tabs, four at most; it finds the others behind "More".
 const EVERYTHING: Section[] = [
-  { to: "/", label: t("Overview", "Огляд"), end: true },
-  { to: "/users", label: t("Users", "Користувачі") },
-  { to: "/servers", label: t("Servers", "Сервери") },
-  { to: "/players", label: t("Players", "Гравці") },
+  { to: "/", label: t("Overview", "Огляд"), end: true, tab: "keep" },
+  { to: "/users", label: t("Users", "Користувачі"), tab: "person" },
+  { to: "/servers", label: t("Servers", "Сервери"), tab: "banner" },
+  { to: "/players", label: t("Players", "Гравці"), tab: "players" },
   { to: "/codes", label: t("Codes", "Коди") },
   { to: "/redemptions", label: t("Redemptions", "Активації") },
   { to: "/reminders", label: t("Reminders", "Нагадування") },
@@ -38,12 +35,12 @@ function sectionsOf(scope: Scope, publicOnly: boolean): Section[] {
   // In no server, the home page is "My accounts" itself (the public sign-up): nothing more to list.
   if (scope.kind === "none") return publicOnly ? [] : [{ to: "/", label: t("Overview", "Огляд"), end: true }];
   return [
-    { to: scope.base, label: t("Overview", "Огляд"), end: true },
-    { to: `${scope.base}/players`, label: t("Players", "Гравці") },
-    { to: `${scope.base}/codes`, label: t("Codes", "Коди") },
+    { to: scope.base, label: t("Overview", "Огляд"), end: true, tab: "keep" },
+    { to: `${scope.base}/players`, label: t("Players", "Гравці"), tab: "players" },
+    { to: `${scope.base}/codes`, label: t("Codes", "Коди"), tab: "codes" },
     { to: `${scope.base}/redemptions`, label: t("Redemptions", "Активації") },
     // Game data of the server's kingdom, for every member.
-    { to: `${scope.base}/calendar`, label: t("Calendar", "Календар") },
+    { to: `${scope.base}/calendar`, label: t("Calendar", "Календар"), tab: "calendar" },
     { to: `${scope.base}/kvk`, label: "KvK" },
     { to: `${scope.base}/rankings`, label: t("Rankings", "Рейтинги") },
     // What only the server's managers (and the bot's owners) can open.
@@ -125,6 +122,10 @@ export function Shell({ children }: { children: ReactNode }) {
     return () => document.removeEventListener("keydown", onKey);
   }, [canSearch]);
 
+  // A phone's tabs take the place of the rail and of the bar's tools. In no server there are
+  // a section or two and no switcher to make room for: the strip and the bar do.
+  const tabs = usePhone() && scope.kind !== "none";
+
   // On a narrow screen the sections are a strip that scrolls sideways: the current one is
   // brought to its middle (not to an edge, where the fade would cover it).
   const sections = useRef<HTMLElement>(null);
@@ -136,11 +137,11 @@ export function Shell({ children }: { children: ReactNode }) {
     const box = strip.getBoundingClientRect();
     const item = current.getBoundingClientRect();
     strip.scrollBy({ left: item.left + item.width / 2 - (box.left + box.width / 2) });
-  }, [pathname]);
+  }, [pathname, tabs]);
 
   // The strip fades out on each side that has more to scroll to, so it shows that it scrolls.
   // Marked again on every page: another server or role may list other sections.
-  useScrollEdges(sections, pathname);
+  useScrollEdges(sections, `${pathname} ${tabs}`);
 
   // A move to another page (not a drawer or a filter of this one) focuses its heading.
   const content = useRef<HTMLDivElement>(null);
@@ -189,27 +190,26 @@ export function Shell({ children }: { children: ReactNode }) {
   const theme = useTheme();
   const toast = useToast();
   const note = whoNote(scope);
+  const themeLabel = theme === "dark" ? t("Switch to the light theme", "Увімкнути світлу тему") : t("Switch to the dark theme", "Увімкнути темну тему");
+  const flipTheme = () => setTheme(theme === "dark" ? "light" : "dark");
+  const leave = () => {
+    if (confirmLeaving()) void signOut();
+  };
 
   return (
-    <div className="app">
-      {/* Wide screens: the sky down the left side, with the sections and the keep. Narrow ones: only the sections, as a strip. */}
-      <div className="rail sky">
-        {brand}
-        <nav className="nav" ref={sections} aria-label={t("Sections", "Розділи")}>
-          {shownSections.map((section) => (
-            <NavLink key={section.to} to={section.to} end={section.end}>
-              {section.label}
-            </NavLink>
-          ))}
-          {/* What the visitor added themselves, in any server or none. A phone's strip shows it
-              right after the overview (styles.css), where it is in view without scrolling. */}
-          {shownSections.length > 0 && <span className="nav-sep" aria-hidden="true" />}
-          <NavLink to={MINE.to} className="nav-mine">
-            {MINE.label}
-          </NavLink>
-        </nav>
-        <KeepScene crop="keep" className="scene rail-scene" />
-      </div>
+    <div className={tabs ? "app with-tabs" : "app"}>
+      {/* The way past the menu from the keyboard: seen only while it has focus. */}
+      <a
+        className="skip"
+        href="#content"
+        onClick={(event) => {
+          // Moves the focus alone: the address stays the page's own.
+          event.preventDefault();
+          focusPageHeading(content.current);
+        }}
+      >
+        {t("Skip the menu", "Пропустити меню")}
+      </a>
       <header className="bar">
         {/* Shown only where there is no rail. */}
         <Drift className="bar-drift" />
@@ -229,47 +229,75 @@ export function Shell({ children }: { children: ReactNode }) {
             <kbd>{isMac ? "⌘K" : "Ctrl K"}</kbd>
           </button>
         )}
-        <div className="bar-tools">
-          {/* Names the theme it switches to; the icon turns with the theme on screen. */}
-          <button
-            type="button"
-            className={`icon-button theme-button ${theme}`}
-            aria-label={theme === "dark" ? t("Switch to the light theme", "Увімкнути світлу тему") : t("Switch to the dark theme", "Увімкнути темну тему")}
-            title={theme === "dark" ? t("Switch to the light theme", "Увімкнути світлу тему") : t("Switch to the dark theme", "Увімкнути темну тему")}
-            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          >
-            <ThemeIcon />
-          </button>
-          <LanguageButton short />
-          {/* Who is signed in, and their role here. A phone shows the picture and the role's
-              sign only; a tap tells the name and what the role allows (no hover on a phone). */}
-          <button
-            type="button"
-            className="who"
-            title={note}
-            onClick={() => toast.info(note ? `${me.name}. ${note}.` : me.name)}
-          >
-            <Avatar src={me.avatar} name={me.name} size={24} />
-            <span className="who-name">{me.name}</span>
-            {scope.role && <RoleBadge role={scope.role} />}
-          </button>
-          {/* A narrow screen shows the door alone; the words stay for screen readers. */}
-          <button
-            type="button"
-            className="link-button sign-out"
-            title={t("Sign out", "Вийти")}
-            onClick={() => {
-              if (confirmLeaving()) void signOut();
-            }}
-          >
-            <SignOutIcon />
-            <span>{t("Sign out", "Вийти")}</span>
-          </button>
-        </div>
+        {!tabs && (
+          <div className="bar-tools">
+            {/* Names the theme it switches to; the icon turns with the theme on screen. */}
+            <button type="button" className={`icon-button theme-button ${theme}`} aria-label={themeLabel} title={themeLabel} onClick={flipTheme}>
+              <ThemeIcon />
+            </button>
+            <LanguageButton short />
+            {/* Who is signed in, and their role here. A narrow screen shows the picture and the
+                role's sign only; a tap tells the name and what the role allows (no hover there). */}
+            <button type="button" className="who" title={note} onClick={() => toast.info(note ? `${me.name}. ${note}.` : me.name)}>
+              <Avatar src={me.avatar} name={me.name} size={24} />
+              <span className="who-name">
+                <PlayerName name={me.name} />
+              </span>
+              {scope.role && <RoleBadge role={scope.role} />}
+            </button>
+            {/* A narrow screen shows the door alone; the words stay for screen readers. */}
+            <button type="button" className="link-button sign-out" title={t("Sign out", "Вийти")} onClick={leave}>
+              <SignOutIcon />
+              <span>{t("Sign out", "Вийти")}</span>
+            </button>
+          </div>
+        )}
       </header>
-      <div className="content" ref={content}>
+      {!tabs && (
+        /* Wide screens: the sky down the left side, with the sections and the keep. Narrow ones: only the sections, as a strip. */
+        <div className="rail sky">
+          {brand}
+          <nav className="nav" ref={sections} aria-label={t("Sections", "Розділи")}>
+            {shownSections.map((section) => (
+              <NavLink key={section.to} to={section.to} end={section.end}>
+                {section.label}
+              </NavLink>
+            ))}
+            {/* What the visitor added themselves, in any server or none. */}
+            {shownSections.length > 0 && <span className="nav-sep" aria-hidden="true" />}
+            <NavLink to={MINE.to}>{MINE.label}</NavLink>
+          </nav>
+          <KeepScene crop="keep" className="scene rail-scene" />
+        </div>
+      )}
+      <div className="content" id="content" ref={content}>
         {children}
       </div>
+      {tabs && (
+        <PhoneTabs sections={shownSections} mine={MINE}>
+          <div className="sheet-who">
+            <Avatar src={me.avatar} name={me.name} size={40} />
+            <p>
+              <span className="primary">
+                <PlayerName name={me.name} />
+              </span>
+              {note && <span className="sub">{note}.</span>}
+            </p>
+            <button type="button" className="button" onClick={leave}>
+              <SignOutIcon />
+              {t("Sign out", "Вийти")}
+            </button>
+          </div>
+          <div className="sheet-tools">
+            {/* The theme last: a second tap on More lands there, and one more takes it back. */}
+            <LanguageButton />
+            <button type="button" className={`button theme-button ${theme}`} aria-label={themeLabel} onClick={flipTheme}>
+              <ThemeIcon />
+              {theme === "dark" ? t("Light theme", "Світла тема") : t("Dark theme", "Темна тема")}
+            </button>
+          </div>
+        </PhoneTabs>
+      )}
       {searching && canSearch && <Palette scope={scope} onClose={() => setSearching(false)} />}
     </div>
   );
@@ -294,13 +322,13 @@ function toHits(results: SearchResults, base: string): Hit[] {
   return [
     ...results.players.map((player) => ({
       group: t("Players", "Гравці"),
-      label: player.name ?? player.playerId,
+      label: shownName(player.name) ?? player.playerId,
       note: [player.playerId, player.kingdom && t(`kingdom ${player.kingdom}`, `королівство ${player.kingdom}`)].filter(Boolean).join(", "),
       to: `${base}/players/${encodeURIComponent(player.playerId)}`,
     })),
     ...results.users.map((user) => ({
       group: t("Users", "Користувачі"),
-      label: user.displayName ?? user.username,
+      label: shownName(user.displayName) ?? user.username,
       note: `@${user.username}`,
       to: `/users/${user.id}`,
     })),
@@ -402,6 +430,12 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
             ref={input}
             value={text}
             role="combobox"
+            // A phone must not "correct" a player's name or a code.
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="go"
             aria-expanded={listed}
             aria-controls={listId}
             aria-autocomplete="list"
@@ -426,6 +460,10 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
               }
             }}
           />
+          {/* A phone has no Escape, and its keyboard leaves nothing beside the search to press. */}
+          <button type="button" className="link-button palette-close" onClick={onClose}>
+            {t("Close", "Закрити")}
+          </button>
         </div>
         {term.length < 2 ? (
           <p className="palette-hint">
@@ -466,7 +504,9 @@ function Palette({ scope, onClose }: { scope: Scope; onClose: () => void }) {
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => open(hit)}
                   >
-                    <span>{hit.label}</span>
+                    <span>
+                      <bdi>{hit.label}</bdi>
+                    </span>
                     <span>{hit.note}</span>
                   </div>
                 ))}

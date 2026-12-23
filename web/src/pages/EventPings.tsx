@@ -11,28 +11,21 @@ import type { CalendarPings, CalendarPingsResult, JobView } from "../types";
 import { ApiError, send, useApi } from "../api";
 import { Failure, Loading, Tag } from "../components/bits";
 import { Button, Checkbox, ConfirmDialog, SelectField, Spinner, TextField, useBottomBarSpace, useToast } from "../components/ui";
-import { channelLabel, gameTime, num, onClock } from "../format";
+import { channelLabel, gameTime, num, onClock, zoneLabel } from "../format";
 import { t } from "../i18n";
 import { useUnsavedChanges } from "../unsaved";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
 import { useScope } from "../me";
-import { EventArt, EventArtStack, artOf } from "../eventArt";
+import { EventArt, artOf } from "../eventArt";
 import { ChannelOptions } from "./ServerSettings";
-
-const CATEGORY_NAMES: Record<string, string> = {
-  WAR: t("War", "Війна"),
-  ALLIANCE: t("Alliance", "Альянс"),
-  GROWTH: t("Growth", "Розвиток"),
-  DEALS: t("Deals", "Знижки"),
-  SPECIAL: t("Other", "Інше"),
-};
+import { CATEGORIES, DAY } from "./calendarTime";
 
 /** The calendar's events under their categories, in the order the names above are listed. */
 function byCategory(choices: CalendarPings["choices"]): { category: string; name: string; choices: CalendarPings["choices"] }[] {
-  const names = Object.keys(CATEGORY_NAMES);
+  const names = Object.keys(CATEGORIES);
   const categories = [...new Set([...names, ...choices.map((choice) => choice.category)])];
   return categories
-    .map((category) => ({ category, name: CATEGORY_NAMES[category] ?? category, choices: choices.filter((choice) => choice.category === category) }))
+    .map((category) => ({ category, name: CATEGORIES[category] ?? category, choices: choices.filter((choice) => choice.category === category) }))
     .filter((group) => group.choices.length > 0);
 }
 
@@ -55,7 +48,7 @@ const FAILURES: Record<string, string> = {
   invalid_lead: t("Pick how many minutes before.", "Оберіть, за скільки хвилин."),
   invalid_events: t("Pick events from the list.", "Оберіть події зі списку."),
   invalid_bear_trap: TRAP_FORMAT,
-  timeout: t("The bot didn't finish in time, so it is not known whether the pings were saved. The page shows them as they are now.", "Бот не встиг завершити, тож невідомо, чи збережено сповіщення. Сторінка показує їх такими, якими вони є зараз."),
+  timeout: t("It is not known whether the pings were saved. The page shows them as they are now.", "Невідомо, чи сповіщення збереглися. Сторінка показує їх такими, якими вони є зараз."),
 };
 
 function warningText(warning: { code: string; message: string }): string {
@@ -251,11 +244,12 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
   if (working && run.phase !== "sending") {
     state = (
       <JobWaiting running={run.phase === "running"} waited={run.waited} working={t("The bot is saving the pings…", "Бот зберігає сповіщення…")}>
-        {t("Usually a few seconds: the bot checks with Discord what you may post and mention in the channel.", "Зазвичай кілька секунд: бот звіряє з Discord, що ви можете писати й згадувати в каналі.")}
+        {t("Usually a few seconds.", "Зазвичай кілька секунд.")}
       </JobWaiting>
     );
   } else if (run.phase === "failed" && run.failure) {
-    state = <JobFailed title={t("The pings were not saved", "Сповіщення не збережено")}>{failureText(run.failure, FAILURES)}</JobFailed>;
+    const unknown = run.failure.code === "timeout" || run.failure.code === "lost";
+    state = <JobFailed title={unknown ? t("The bot's answer didn't arrive", "Відповідь бота не надійшла") : t("The pings were not saved", "Сповіщення не збережено")}>{failureText(run.failure, FAILURES)}</JobFailed>;
   } else if (run.refusal !== undefined && refusedAt === null) {
     const code = run.refusal instanceof ApiError ? run.refusal.code : undefined;
     state = (
@@ -285,6 +279,8 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
   const saveBarStuck = dirty || working;
   useBottomBarSpace(saveBar, saveBarStuck);
 
+  // An example of a dated opening that the bot would take today.
+  const tomorrow = new Date(Date.now() + DAY).toISOString().slice(0, 10);
   const chosenChannel = data?.channels.find((channel) => channel.id === (data.channelId ?? ""));
 
   return (
@@ -292,12 +288,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
       <div className="chart-head">
         <div>
           <h2>{t("Event pings", "Сповіщення про події")}</h2>
-          <p>
-            {t(
-              "Before each start of the calendar events you pick, the bot posts a ping in a channel. The same as /calendar → Event pings in Discord.",
-              "Перед кожним початком обраних подій календаря бот надсилає сповіщення в канал. Те саме, що /calendar → Event pings у Discord.",
-            )}
-          </p>
+          <p>{t("Events that start together share one ping.", "Події, що починаються разом, приходять одним сповіщенням.")}</p>
         </div>
         {data?.enabled && (
           <div className="pings-on">
@@ -321,7 +312,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
         <div className="pings-form">
           {/* Greyed out while the bot saves: an edit made meanwhile would be replaced by what was saved. */}
           <fieldset className="saving-fields" disabled={working}>
-            <PingPart title={t("Where and when", "Де і коли")} text={t("Events that start together share one ping. One that has started already is never pinged late.", "Події, що починаються разом, мають одне сповіщення. Про подію, що вже почалася, бот не сповіщає.")}>
+            <PingPart title={t("Where and when", "Де і коли")}>
               <div className="ping-fields">
                 <SelectField
                   label={t("Channel", "Канал")}
@@ -347,7 +338,6 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                 </SelectField>
                 <SelectField
                   label={t("Mention", "Кого згадати")}
-                  hint={t("Without a role: @everyone, when you may mention everyone there.", "Без ролі: @everyone, якщо ви можете згадувати всіх у цьому каналі.")}
                   value={form.roleId}
                   error={gone.role ? t("This role is not in the server any more. Pick another one, or @everyone.", "Цієї ролі вже немає на сервері. Оберіть іншу або @everyone.") : undefined}
                   onChange={(event) => change((current) => ({ ...current, roleId: event.target.value }))}
@@ -364,7 +354,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
             </PingPart>
             <PingPart
               title={t("Events", "Події")}
-              text={t(`What the calendar lists for your kingdom. Starts are on the server's clock (${data.timeZone}).`, `Те, що є в календарі вашого королівства. Початок — за годинником сервера (${data.timeZone}).`)}
+              text={t(`Server time (${zoneLabel(data.timeZone)}).`, `Час сервера (${zoneLabel(data.timeZone)}).`)}
               count={
                 calendarChoices.length > 0
                   ? t(`${num(calendarPicked)} of ${num(calendarChoices.length)} picked`, `Обрано ${num(calendarPicked)} з ${num(calendarChoices.length)}`)
@@ -389,7 +379,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                           onChange={(on) => toggle(choice.slot, on)}
                           picture={<EventArt art={artOf(choice.slot)} title={choice.title} category={choice.category} small />}
                           label={choice.title}
-                          hint={choice.nextStart ? onClock(choice.nextStart, data.timeZone) : t("no start ahead", "найближчого початку немає")}
+                          hint={choice.nextStart ? onClock(choice.nextStart, data.timeZone) : t("no date yet", "дати ще немає")}
                         />
                       ))}
                     </div>
@@ -400,8 +390,8 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
             <PingPart
               title="Bear Trap"
               text={t(
-                "Each trap opens every two days at the time your R4/R5 set. Type its next opening in game time (UTC), not on the server's clock: 19:30, or 2026-12-11 19:30. Empty means no pings.",
-                "Кожна пастка відкривається раз на два дні в час, який встановили R4/R5. Вкажіть найближче відкриття за ігровим часом (UTC), а не за годинником сервера: 19:30 або 2026-12-11 19:30. Порожнє поле — без сповіщень.",
+                `Write 19:30 or ${tomorrow} 19:30, in game time (UTC).`,
+                `Пишіть 19:30 або ${tomorrow} 19:30, за ігровим часом (UTC).`,
               )}
             >
               <div className="ping-fields">
@@ -426,8 +416,8 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                             ? data.timeZone === "UTC"
                               ? t(`${onClock(at, "UTC")}, then every two days.`, `${onClock(at, "UTC")}, далі раз на два дні.`)
                               : t(
-                                  `UTC ${onClock(at, "UTC", false)} = ${onClock(at, data.timeZone)} on the server's clock (${data.timeZone}), then every two days.`,
-                                  `UTC ${onClock(at, "UTC", false)} = ${onClock(at, data.timeZone)} за годинником сервера (${data.timeZone}), далі раз на два дні.`,
+                                  `${onClock(at, data.timeZone)} server time (${zoneLabel(data.timeZone, at)}), then every two days.`,
+                                  `${onClock(at, data.timeZone)} за часом сервера (${zoneLabel(data.timeZone, at)}), далі раз на два дні.`,
                                 )
                             : undefined
                         }
@@ -489,24 +479,6 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                   "Бот перестане надсилати сповіщення перед подіями, найближчі теж. Обране лишиться у формі: кнопка «Увімкнути сповіщення» поверне їх.",
                 )}
           </ConfirmDialog>
-          {data.upcoming.length > 0 && (
-            <PingPart title={t("Next pings", "Найближчі сповіщення")} text={t("They are in the list above too: open one there to cancel it alone.", "Вони є і в списку вгорі: відкрийте там одне, щоб скасувати лише його.")}>
-              <ul className="mini">
-                {data.upcoming.map((ping) => (
-                  <li key={ping.id} className="next-ping">
-                    <EventArtStack events={ping.events} most={3} />
-                    <span className="next-ping-words">
-                      <span className="primary">{ping.events.length ? ping.events.map((event) => event.title).join(", ") : ping.message.split(" · ")[0].replace(/^⏰\s*/, "")}</span>
-                      <span className="sub">
-                        {ping.channelName ? `#${ping.channelName}` : ping.channelId}, {ping.roles.length ? ping.roles.map((role) => (role.startsWith("@") ? role : `@${role}`)).join(", ") : t("no mention", "без згадки")}
-                      </span>
-                    </span>
-                    <span className="next-ping-when">{onClock(ping.reminderTime, data.timeZone)}</span>
-                  </li>
-                ))}
-              </ul>
-            </PingPart>
-          )}
         </div>
       )}
     </section>
@@ -514,12 +486,12 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
 }
 
 /** One part of the form: what it is about on the left, its controls beside it (under it where there is no room). */
-function PingPart({ title, text, count, children }: { title: string; text: string; count?: string; children: ReactNode }) {
+function PingPart({ title, text, count, children }: { title: string; text?: string; count?: string; children: ReactNode }) {
   return (
     <section className="ping-part">
       <div className="ping-part-head">
         <h3>{title}</h3>
-        <p>{text}</p>
+        {text && <p>{text}</p>}
         {count && <p className="ping-count">{count}</p>}
       </div>
       <div className="ping-part-body">{children}</div>

@@ -213,7 +213,7 @@ ServerOverview {
     redemptionsAlready30d: number                               // code, as DayCount (all, redeemed, already had it)
   },
   redemptionsByDay: DayCount[],   // the last 30 UTC days, oldest first; a day without redemptions is left out
-  recentCodes: CodeRow[],         // newest 6
+  recentCodes: CodeRow[],         // 6: the codes that still work, then the newest others; newest first
   setup: { kingdom: boolean, giftCodeChannel: boolean, calendarChannel: boolean } | null
                                   // which settings are set; for managers and owners, null for a member
 }

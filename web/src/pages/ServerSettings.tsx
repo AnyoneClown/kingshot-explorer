@@ -10,7 +10,7 @@ import { Button, Checkbox, SelectField, TextField, useBottomBarSpace } from "../
 import { allianceName, channelLabel, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
-import { serverLabel, useScope } from "../me";
+import { useScope } from "../me";
 import { useUnsavedChanges } from "../unsaved";
 
 /** The form as it is typed: a channel or role that is not chosen is "", the kingdom is text. */
@@ -326,15 +326,7 @@ export function ServerSettingsPage() {
   return (
     <main className="page settings-page">
       <div className="page-head">
-        <div>
-          <h1>{t("Settings", "Налаштування")}</h1>
-          <p>
-            {t(
-              `How the bot works in ${scope.server ? serverLabel(scope.server) : "this server"}: the same settings as /settings in Discord. Changes are saved together when you press Save, and the bot uses them at once.`,
-              `Як бот працює ${scope.server ? `на сервері ${serverLabel(scope.server)}` : "на цьому сервері"}: ті самі налаштування, що й /settings у Discord. Зміни зберігаються разом, коли ви натискаєте «Зберегти», і бот одразу ними користується.`,
-            )}
-          </p>
-        </div>
+        <h1>{t("Settings", "Налаштування")}</h1>
       </div>
 
       <div ref={top} className="settings-outcome" aria-live="polite">
@@ -343,11 +335,10 @@ export function ServerSettingsPage() {
           <JobFailed title={run.failure.code === "timeout" || run.failure.code === "lost" ? t("The bot's answer didn't arrive", "Відповідь бота не надійшла") : t("The settings were not saved", "Налаштування не збережено")}>
             {failureText(run.failure, {
               timeout: t(
-                "The bot didn't finish in time, so it is not known whether the settings were saved. The form below now shows what is saved: check it, and save again if your changes are missing.",
-                "Бот не встиг завершити, тож невідомо, чи налаштування збережено. Форма нижче тепер показує те, що збережено: перевірте її і збережіть ще раз, якщо ваших змін немає.",
+                "It is not known whether the settings were saved. The form below shows what is saved now: check it, and save again if your changes are missing.",
+                "Невідомо, чи налаштування збереглися. Форма нижче показує те, що збережено зараз: перевірте її і збережіть ще раз, якщо ваших змін немає.",
               ),
             })}
-            {run.failure.code === "lost" && " " + t("The form below shows what is saved now.", "Форма нижче показує те, що збережено зараз.")}
           </JobFailed>
         )}
       </div>
@@ -362,10 +353,7 @@ export function ServerSettingsPage() {
         {/* Greyed out while the bot saves: what it saved replaces the form when it is done, so an
             edit made meanwhile would quietly go back. The save bar stays outside. */}
         <fieldset className="saving-fields" disabled={working}>
-          <Panel
-            title={t("Game", "Гра")}
-            text={t("The kingdom this server plays in. The daily event calendar and player lookups use it.", "Королівство, у якому грає цей сервер. Його використовують щоденний календар подій і пошук гравців.")}
-          >
+          <Panel title={t("Game", "Гра")}>
             <TextField
               label={t("Kingdom", "Королівство")}
               inputMode="numeric"
@@ -374,24 +362,14 @@ export function ServerSettingsPage() {
               value={form.kingdom}
               onChange={(event) => setKingdom(event.target.value)}
               error={whyNot.kingdom}
-              hint={
-                saved.kingdom === null
-                  ? t("A number from 1 to 99999. Once set, it can be changed but not removed.", "Число від 1 до 99999. Задане королівство можна змінити, але не прибрати.")
-                  : t("Can be changed, but not removed. The bot checks a new number with the event calendar.", "Можна змінити, але не прибрати. Новий номер бот звіряє з календарем подій.")
-              }
+              hint={t("The calendar, KvK and rankings follow it.", "За ним бот показує календар, KvK і рейтинги.")}
             />
           </Panel>
 
-          <Panel
-            title={t("Channels", "Канали")}
-            text={t(
-              "Where the bot posts. Text and announcement channels can be chosen; one where the bot can't post now is marked, and you can still choose it and fix its permissions after.",
-              "Куди бот пише. Обрати можна текстові канали й канали оголошень; канал, де бот зараз не може писати, позначено, але його теж можна обрати, а права виправити потім.",
-            )}
-          >
+          <Panel title={t("Channels", "Канали")}>
             <ChannelSelect
               label={t("Gift codes", "Подарункові коди")}
-              hint={t("Summaries of redeemed codes and the gift-code panel go here.", "Сюди надходять підсумки активованих кодів і панель подарункових кодів.")}
+              hint={t("Code summaries and the gift-code panel.", "Підсумки кодів і панель подарункових кодів.")}
               none={t("No channel: no summaries", "Без каналу: підсумків не буде")}
               channels={data.channels}
               value={form.giftCodeChannelId}
@@ -400,13 +378,8 @@ export function ServerSettingsPage() {
             />
             <ChannelSelect
               label={t("Daily event calendar", "Щоденний календар подій")}
-              hint={t("Needs a kingdom. The bot posts the day's events here every day.", "Потрібне королівство. Бот щодня публікує тут події дня.")}
-              more={
-                <>
-                  {t("Pings a few minutes before chosen events are set on the Reminders page:", "Сповіщення за кілька хвилин до обраних подій налаштовують на сторінці нагадувань:")}{" "}
-                  <Link to={`${scope.base}/reminders#event-pings`}>{t("Event pings", "Сповіщення про події")}</Link>
-                </>
-              }
+              hint={t("Every day the bot posts that day's events.", "Щодня бот публікує події цього дня.")}
+              more={<Link to={`${scope.base}/reminders#event-pings`}>{t("Event pings", "Сповіщення про події")}</Link>}
               none={t("No channel: no calendar", "Без каналу: календаря не буде")}
               channels={data.channels}
               value={form.calendarChannelId}
@@ -415,7 +388,6 @@ export function ServerSettingsPage() {
             />
             <ChannelSelect
               label={t("Bot news", "Новини бота")}
-              hint={t("Short notes about what is new in the bot.", "Короткі повідомлення про нове в боті.")}
               none={t("The server's general channel", "Загальний канал сервера")}
               channels={data.channels}
               value={form.updateNewsChannelId}
@@ -437,8 +409,8 @@ export function ServerSettingsPage() {
           <Panel
             title={t("Alliance notices", "Оголошення альянсу")}
             text={t(
-              "When an R4 or R5 writes a new notice in the game, the bot posts it in this server within about ten minutes, translated into the chat languages chosen below.",
-              "Коли R4 або R5 пише в грі нове оголошення, бот приблизно за десять хвилин публікує його на цьому сервері з перекладом мовами чату, обраними нижче.",
+              "The bot posts a new notice from R4 or R5 in the chosen channel in about ten minutes, translated.",
+              "Нове оголошення R4 або R5 бот публікує в обраному каналі приблизно за десять хвилин, з перекладом.",
             )}
           >
             <AllianceSelect
@@ -454,7 +426,7 @@ export function ServerSettingsPage() {
               hint={
                 form.allianceNoticeAid && !form.allianceNoticeChannelId
                   ? t("Choose a channel too: without one nothing is posted.", "Оберіть і канал: без нього нічого не публікується.")
-                  : t("After a new choice is saved, the alliance's current notice appears here in a few minutes.", "Після збереження нового вибору поточне оголошення альянсу з'явиться тут за кілька хвилин.")
+                  : undefined
               }
               none={t("No channel: notices are not posted", "Без каналу: оголошення не публікуються")}
               channels={data.channels}
@@ -464,13 +436,7 @@ export function ServerSettingsPage() {
             />
           </Panel>
 
-          <Panel
-            title={t("Chat translation", "Переклад чату")}
-            text={t(
-              `Messages are translated between the chosen languages, at most ${num(max)}. With none chosen, translation is off.`,
-              `Повідомлення перекладаються між обраними мовами, щонайбільше ${num(max)}. Якщо не обрано жодної, переклад вимкнено.`,
-            )}
-          >
+          <Panel title={t("Chat translation", "Переклад чату")}>
             <Languages
               languages={data.languages}
               max={max}
@@ -480,15 +446,15 @@ export function ServerSettingsPage() {
             />
           </Panel>
 
-          <Panel title={t("Time zone", "Часовий пояс")} text={t("Reminder times are entered and shown on this clock.", "Час нагадувань вводиться й показується за цим годинником.")}>
+          <Panel title={t("Time zone", "Часовий пояс")} text={t("Reminders and the calendar follow it.", "За ним ідуть нагадування і календар.")}>
             <TimeZone zones={data.timeZones} value={form.timeZone} onChange={(value) => set("timeZone", value)} error={whyNot.timeZone} known={zoneKnown} />
           </Panel>
 
           <Panel
             title={t("Who manages the bot", "Хто керує ботом")}
             text={t(
-              "Members with Discord's Manage Server or Administrator permission always manage the bot here and on this site. One more role can be given the same rights.",
-              "Учасники з правом Discord «Керувати сервером» або «Адміністратор» завжди керують ботом тут і на цьому сайті. Такі самі права можна дати ще одній ролі.",
+              "Everyone with Discord's Manage Server permission, and one more role if you choose it.",
+              "Усі, хто має в Discord право «Керувати сервером», і ще одна роль, якщо її обрати.",
             )}
           >
             {data.canChangeManagerRole ? (
@@ -497,7 +463,6 @@ export function ServerSettingsPage() {
                 value={form.managerRoleId}
                 onChange={(event) => set("managerRoleId", event.target.value)}
                 error={whyNot.managerRoleId}
-                hint={t("A role of a bot or an integration can't be chosen.", "Роль бота чи інтеграції обрати не можна.")}
               >
                 <option value="">{t("No extra role: only Manage Server", "Без додаткової ролі: лише «Керувати сервером»")}</option>
                 {data.roles.map((entry) => (
@@ -515,18 +480,18 @@ export function ServerSettingsPage() {
                 <span className="settings-fixed">{role ? `@${role.name}` : saved.managerRoleId ? t(`Role ${saved.managerRoleId}`, `Роль ${saved.managerRoleId}`) : t("No extra role: only Manage Server", "Без додаткової ролі: лише «Керувати сервером»")}</span>
                 <span className="form-hint">
                   {t(
-                    "You manage the bot through this role, so you can't change it: only someone with Discord's Manage Server or Administrator permission can.",
-                    "Ви керуєте ботом завдяки цій ролі, тож не можете її змінити: це може лише той, хто має в Discord право «Керувати сервером» або «Адміністратор».",
+                    "You manage the bot through this role. Only someone with the Manage Server permission can change it.",
+                    "Ви керуєте ботом завдяки цій ролі. Змінити її може лише той, хто має право «Керувати сервером».",
                   )}
                 </span>
               </div>
             )}
           </Panel>
 
-          <Panel title={t("AI replies", "Відповіді ШІ")} text={t("Now and then the bot joins the chat with a short reply written by an AI model.", "Час від часу бот долучається до розмови короткою відповіддю, яку пише модель ШІ.")}>
+          <Panel title={t("AI replies", "Відповіді ШІ")}>
             <Checkbox
               label={t("Let the bot reply in chat by itself", "Дозволити боту самому відповідати в чаті")}
-              hint={t("It reads recent messages of the channel to answer and does not store them.", "Щоб відповісти, він читає останні повідомлення каналу й не зберігає їх.")}
+              hint={t("A short reply now and then. The bot reads the channel's recent messages for it and does not store them.", "Коротка відповідь час від часу. Для неї бот читає останні повідомлення каналу, але не зберігає їх.")}
               checked={form.aiReplies}
               onChange={(on) => set("aiReplies", on)}
             />
@@ -537,7 +502,7 @@ export function ServerSettingsPage() {
           <div className="save-bar-state">
             {run.phase === "waiting" || run.phase === "running" ? (
               <JobWaiting running={run.phase === "running"} waited={run.waited} working={t("The bot is saving the settings…", "Бот зберігає налаштування…")}>
-                {t("Usually a few seconds; a new kingdom is checked with the event calendar first.", "Зазвичай кілька секунд; нове королівство спершу звіряється з календарем подій.")}
+                {t("Usually a few seconds.", "Зазвичай кілька секунд.")}
               </JobWaiting>
             ) : refused ? (
               <span className="form-error" role="alert">
@@ -547,7 +512,7 @@ export function ServerSettingsPage() {
               <span className="form-error">{t("Correct the marked fields first.", "Спершу виправте позначені поля.")}</span>
             ) : changed.length > 0 ? (
               <span>
-                <strong>{plural(changed.length, ["change", "changes"], ["зміна", "зміни", "змін"])}</strong> {t("not saved yet:", "ще не збережено:")}{" "}
+                <strong>{plural(changed.length, ["change", "changes"], ["зміну", "зміни", "змін"])}</strong> {t("not saved yet:", "ще не збережено:")}{" "}
                 {changed.map(fieldLabel).join(", ")}
               </span>
             ) : (
@@ -568,12 +533,12 @@ export function ServerSettingsPage() {
   );
 }
 
-function Panel({ title, text, children }: { title: string; text: string; children: ReactNode }) {
+function Panel({ title, text, children }: { title: string; text?: string; children: ReactNode }) {
   return (
     <section className="panel settings-panel">
       <div className="settings-panel-head">
         <h2>{title}</h2>
-        <p>{text}</p>
+        {text && <p>{text}</p>}
       </div>
       <div className="form">{children}</div>
     </section>
@@ -591,8 +556,8 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
           <strong>{t("Nothing was saved", "Нічого не збережено")}</strong>
           <p>
             {t(
-              "The bot checked the form against the server as it is now and found a problem. No setting was changed: correct the marked fields and save again.",
-              "Бот звірив форму з сервером, яким він є зараз, і знайшов помилку. Жодне налаштування не змінено: виправте позначені поля і збережіть ще раз.",
+              "The bot could not accept the marked fields. Correct them and save again.",
+              "Бот не зміг прийняти позначені поля. Виправте їх і збережіть ще раз.",
             )}
           </p>
         </div>
@@ -655,7 +620,7 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
 
 interface ChannelSelectProps {
   label: string;
-  hint: string;
+  hint?: string;
   /** A line under the field, with links: what else belongs to this setting and where it is. */
   more?: ReactNode;
   /** What "no channel" means for this setting. */
@@ -778,7 +743,7 @@ function AllianceSelect({ api, kingdom, saved, value, onChange, error }: Allianc
           left
             ? t(
                 `${saved.allianceNoticeName ?? "The alliance"} is in kingdom ${saved.kingdom}: choose one of kingdom ${kingdom}, or its notices stop.`,
-                `${saved.allianceNoticeName ?? "Альянс"} — з королівства ${saved.kingdom}: оберіть альянс королівства ${kingdom}, інакше оголошення припиняться.`,
+                `${saved.allianceNoticeName ?? "Цей альянс"} з королівства ${saved.kingdom}. Оберіть альянс королівства ${kingdom}, інакше оголошення припиняться.`,
               )
             : undefined
         }
@@ -828,6 +793,16 @@ function AllianceSelect({ api, kingdom, saved, value, onChange, error }: Allianc
   );
 }
 
+const languageNames = new Intl.DisplayNames(LOCALE, { type: "language", fallback: "none" });
+/** By country the two Chinese scripts would read "Chinese (China)" and "Chinese (Taiwan)". */
+const SCRIPTS: Record<string, string> = { "zh-CN": "zh-Hans", "zh-TW": "zh-Hant" };
+
+/** A language by its own name, then by the visitor's word for it: "Deutsch, German". */
+function languageLabel(language: ServerSettings["languages"][number]): string {
+  const known = languageNames.of(SCRIPTS[language.code] ?? language.code) ?? language.name;
+  return known.toLocaleLowerCase(LOCALE) === language.native.toLocaleLowerCase(LOCALE) ? language.native : `${language.native}, ${known}`;
+}
+
 interface LanguagesProps {
   languages: ServerSettings["languages"];
   max: number;
@@ -852,7 +827,7 @@ function Languages({ languages, max, value, onChange, error }: LanguagesProps) {
           return (
             <Checkbox
               key={language.code}
-              label={`${language.flag} ${language.native}${language.native === language.name ? "" : ` (${language.name})`}`}
+              label={`${language.flag} ${languageLabel(language)}`}
               checked={on}
               disabled={!on && full}
               onChange={(next) => onChange(next ? [...value, language.code] : value.filter((code) => code !== language.code))}
@@ -865,7 +840,7 @@ function Languages({ languages, max, value, onChange, error }: LanguagesProps) {
           {error}
         </span>
       ) : (
-        full && <span className="form-hint">{t("That is the most the bot translates between. Untick one to choose another.", "Це найбільше, між скількома бот перекладає. Зніміть одну, щоб обрати іншу.")}</span>
+        full && <span className="form-hint">{t("Untick one to choose another.", "Щоб обрати іншу, зніміть одну з обраних.")}</span>
       )}
     </fieldset>
   );
@@ -904,7 +879,8 @@ function TimeZone({ zones, value, onChange, error, known }: { zones: string[]; v
   const mine = ownZone(zones);
   const picks = COMMON_ZONES.filter((zone) => zones.includes(zone) && zone !== value.trim() && zone !== mine);
   return (
-    <>
+    // The panel's title is the field's label too; the label itself is only read out.
+    <div className="lone-field">
       <TextField
         label={t("Time zone", "Часовий пояс")}
         list={list}
@@ -939,6 +915,6 @@ function TimeZone({ zones, value, onChange, error, known }: { zones: string[]; v
           </button>
         ))}
       </div>
-    </>
+    </div>
   );
 }

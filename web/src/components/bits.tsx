@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 
-import { dateTime, num, relative } from "../format";
+import { dateTime, num, relative, shownName } from "../format";
 import { OTHER_LANG, switchLanguage, t } from "../i18n";
 // ui.tsx imports pieces from here too; both only use each other inside components, at render.
 import { Button, useToast } from "./ui";
@@ -13,6 +13,14 @@ export function Tag({ tone, children }: { tone?: "good" | "warn" | "bad" | "quie
 /** A Discord role a message calls, drawn as Discord draws it. */
 export function Mention({ name }: { name: string }) {
   return <span className="mention">{name.startsWith("@") ? name : `@${name}`}</span>;
+}
+
+/**
+ * A player's, an alliance's or a Discord name. It keeps its own direction (an Arabic name reads
+ * from the right and is cut at its end), and one nobody can see becomes `none`.
+ */
+export function PlayerName({ name, none = t("No name", "Без імені") }: { name: string | null | undefined; none?: string }) {
+  return <bdi>{shownName(name) ?? none}</bdi>;
 }
 
 /** A relative time whose exact moment shows on hover. */
@@ -297,6 +305,16 @@ export function SortIcon({ descending }: { descending: boolean }) {
   return (
     <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor" aria-hidden="true">
       {descending ? <path d="M1 3h8L5 8z" /> : <path d="M1 7h8L5 2z" />}
+    </svg>
+  );
+}
+
+/** The direction of a phone list's order, apart from the arrow of the select beside it: lines, and which way they run. */
+export function OrderIcon({ descending }: { descending: boolean }) {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {descending ? <path d="M10 5h7.5M10 10h5M10 15h2.5" /> : <path d="M10 5h2.5M10 10h5M10 15h7.5" />}
+      {descending ? <path d="M5 4v12M2.5 13.5 5 16l2.5-2.5" /> : <path d="M5 16V4M2.5 6.5 5 4l2.5 2.5" />}
     </svg>
   );
 }

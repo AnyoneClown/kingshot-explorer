@@ -7,7 +7,7 @@ import { useNavigate } from "react-router";
 import type { JobView } from "./types";
 import { ApiError, access, useJob } from "./api";
 import { Spinner, useToast } from "./components/ui";
-import { plural } from "./format";
+import { allianceName, plural } from "./format";
 import { t } from "./i18n";
 import { useMe } from "./me";
 
@@ -15,45 +15,25 @@ import { useMe } from "./me";
 export function tooManyJobs(problem: unknown): string | undefined {
   if (!(problem instanceof ApiError) || problem.status !== 429) return undefined;
   if (problem.code === "too_many_own") {
-    return t(
-      "The bot is still working on three of your requests (counted over all servers and kinds). Wait until one finishes, then try again.",
-      "Бот іще виконує три ваші запити (рахуються всі сервери й усі види запитів). Дочекайтеся, поки один завершиться, і спробуйте ще раз.",
-    );
+    return t("The bot is still busy with your earlier requests. Try again when one of them is done.", "Бот ще виконує ваші попередні запити. Спробуйте, коли закінчить один із них.");
   }
   if (problem.code === "too_many") {
-    return t(
-      "The bot has twenty requests waiting from everyone together and takes no more for now. Try again in a quarter of a minute.",
-      "У бота вже двадцять запитів від усіх разом, і більше він поки не бере. Спробуйте ще раз за чверть хвилини.",
-    );
+    return t("The bot is busy with other people's requests. Try again in a minute.", "Бот зайнятий запитами інших людей. Спробуйте за хвилину.");
   }
   return undefined;
 }
 
 /** What every kind of job can fail with. A kind's own codes come from the page that asks. */
 const GENERAL: Record<string, string> = {
-  bot_unavailable: t(
-    "The bot didn't take this request: it is probably restarting. Nothing was changed. Try again in a few minutes.",
-    "Бот не взяв цей запит: імовірно, він перезапускається. Нічого не змінено. Спробуйте ще раз за кілька хвилин.",
-  ),
-  timeout: t(
-    "The bot didn't finish in time, so it is not known whether the change was made.",
-    "Бот не встиг завершити, тож невідомо, чи зміну зроблено.",
-  ),
+  bot_unavailable: t("The bot is probably restarting. Nothing was changed; try again in a few minutes.", "Бот, імовірно, перезапускається. Нічого не змінено, спробуйте за кілька хвилин."),
+  timeout: t("The bot didn't answer in time. Check whether the change was made.", "Бот не відповів вчасно. Перевірте, чи зміну зроблено."),
   error: t("Something went wrong in the bot. Try again in a minute.", "У боті щось пішло не так. Спробуйте ще раз за хвилину."),
-  unknown_kind: t(
-    "The bot is older than the site and can't do this yet. It will work after the bot's next update.",
-    "Бот старіший за сайт і ще цього не вміє. Це запрацює після наступного оновлення бота.",
-  ),
+  // A bot older than the site: it learns this kind with its own update.
+  unknown_kind: t("The bot is being updated. Try again later.", "Бот саме оновлюється. Спробуйте пізніше."),
   forbidden: t("This Discord account can't use the bot.", "Цей Discord-акаунт не може користуватися ботом."),
-  not_member: t(
-    "Discord says you are not in this server any more, so nothing was changed.",
-    "За даними Discord вас уже немає на цьому сервері, тож нічого не змінено.",
-  ),
-  not_found: t("The bot is not in this server any more, so nothing was changed.", "Бота вже немає на цьому сервері, тож нічого не змінено."),
-  not_manager: t(
-    "Discord says you don't manage the bot in this server any more, so nothing was changed.",
-    "За даними Discord ви більше не керуєте ботом на цьому сервері, тож нічого не змінено.",
-  ),
+  not_member: t("You are no longer in this Discord server. Nothing was changed.", "Вас уже немає на цьому Discord-сервері. Нічого не змінено."),
+  not_found: t("The bot is no longer in this server. Nothing was changed.", "Бота вже немає на цьому сервері. Нічого не змінено."),
+  not_manager: t("You no longer manage the bot in this server. Nothing was changed.", "Ви більше не керуєте ботом на цьому сервері. Нічого не змінено."),
   invalid: t("The bot didn't accept this request. Reload the page and try again.", "Бот не прийняв цей запит. Оновіть сторінку і спробуйте ще раз."),
 };
 
@@ -320,12 +300,11 @@ function endToast(entry: Tracked): { tone: "good" | "bad" | "info"; text: string
   const added = result.added?.length ?? 0;
   if (adding) {
     return added > 0
-      ? { tone: "good", text: t(`The bot added ${accounts(added)}.`, `Бот додав ${accounts(added)}.`) }
-      : { tone: "bad", text: t("The bot added none of the accounts.", "Бот не додав жодного з акаунтів.") };
+      ? { tone: "good", text: t(`Added ${accounts(added)}.`, `Додано ${accounts(added)}.`) }
+      : { tone: "bad", text: t("Nothing was added.", "Нічого не додано.") };
   }
   if (job.kind === "alliances.import" && result.alliance) {
-    const { tag, name, aid } = result.alliance;
-    const alliance = `${tag ? `[${tag}] ` : ""}${name ?? t(`Alliance ${aid}`, `Альянс ${aid}`)}`;
+    const alliance = allianceName(result.alliance);
     return added > 0
       ? { tone: "good", text: t(`${alliance}: added ${accounts(added)}.`, `${alliance}: додано ${accounts(added)}.`) }
       : { tone: "info", text: t(`${alliance}: nobody new to add.`, `${alliance}: нових акаунтів немає.`) };
@@ -385,26 +364,28 @@ export function JobsProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** Why a job that ended badly did: its own code, a general one, or that it could not be read. */
+/**
+ * Why a job that ended badly did: its own code or a general one. A job that can't be read any
+ * more ("lost") leaves the visitor where a timeout does, so the page's text for one is said.
+ */
 export function failureText(failure: { code: string; message: string | null }, own: Record<string, string> = {}): string {
-  if (failure.code === "lost") return failure.message ?? GENERAL.error;
+  if (failure.code === "lost") return own.timeout ?? failure.message ?? GENERAL.error;
   return whyJobFailed({ error: failure.code, message: failure.message }, own);
 }
 
-/** The bot has the request: waiting to be taken, or in work. */
+/**
+ * The bot has the request. It takes one within a second or two, so `working` is said from the
+ * start; a request nobody took for longer usually means a restart, and that is said instead.
+ */
 export function JobWaiting({ running, waited, working, children }: { running: boolean; waited: number; working: string; children?: ReactNode }) {
+  const stuck = !running && waited >= 8;
   return (
     <div className="job" role="status">
       <Spinner size={22} />
       <div>
-        <strong>{running ? working : t("Waiting for the bot to take the request…", "Чекаю, поки бот візьме запит…")}</strong>
-        {!running && waited >= 8 ? (
-          <p>
-            {t(
-              "This is taking longer than usual: the bot may be restarting. If it doesn't answer within two minutes, the request stops by itself and nothing is changed.",
-              "Це триває довше, ніж зазвичай: можливо, бот перезапускається. Якщо він не відповість за дві хвилини, запит зупиниться сам і нічого не зміниться.",
-            )}
-          </p>
+        <strong>{stuck ? t("Waiting for the bot…", "Чекаю на бота…") : working}</strong>
+        {stuck ? (
+          <p>{t("It may be restarting. If it doesn't answer in two minutes, nothing will change.", "Можливо, він перезапускається. Якщо не відповість за дві хвилини, нічого не зміниться.")}</p>
         ) : (
           children && <p>{children}</p>
         )}
@@ -412,6 +393,9 @@ export function JobWaiting({ running, waited, working, children }: { running: bo
     </div>
   );
 }
+
+/** For a request that outlives its page (useTrackedJob). */
+export const MAY_CLOSE = t("You can close this window: the site will say when the bot is done.", "Вікно можна закрити: сайт скаже, коли бот закінчить.");
 
 /** A request that ended badly, with the reason. */
 export function JobFailed({ title, children }: { title: string; children: ReactNode }) {

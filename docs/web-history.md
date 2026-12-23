@@ -18,12 +18,32 @@ Taken with the owner before the audit's findings were implemented:
 | 7 | The site opens in Ukrainian for a browser that lists Ukrainian, unless a choice is stored | Visitors should not have to find the switch |
 | 8 | The web router becomes a data router around the existing `<Routes>` | `useBlocker` and `ScrollRestoration` exist only there |
 | 9 | Paused accounts: the gift-code channel's post mentions who added each one (`AllowedMentions(users=True)`); someone whose accounts no channel was told about gets a DM with a link to `/me/players` | The fix (correct the ID, press **Switch codes on**) is theirs, and nobody was telling them |
-| 10 | The gift-code panel's **Web site** button opens that server's players page | The panel is in a server; that is where its accounts are added and seen |
+| 10 | The gift-code panel's **Web site** button opens that server's players page (replaced on 2026-12-23: the panel has no link to the site; "My accounts" links to `/me/players`, because it lists a person's accounts from every server) | The panel is in a server; that is where its accounts are added and seen |
 | 11 | Owners: closing the public sign-up asks first; the move dialog names each server's kingdom; a player's drawer has **Move to a server** | Closing affects everyone; a server is chosen by its kingdom |
 | 12 | Event pings have one place on the site, the Reminders page (`#event-pings`); the Calendar page keeps a manager-only link | Two copies of one form; managers look for pings with the reminders |
 | 13 | Someone else's press on a user's panel gets a private copy of it in the same state, as `/calendar` did, not a refusal. The `/leaderboard` browser and **Prep dossier** stay | A refusal left the presser with nothing |
 | 14 | `/giftadmin panel` is removed; the `/settings` button is **Post the gift-code panel**; `/help` says so | One place per action: the panel goes to the server's gift-code channel |
 | 15 | The "FKA" brand is not renamed | — |
+
+## Decisions of the second look over the site and the bot (2026-12-23)
+
+The owner asked for both to adapt to any screen and not to look machine-made. Taken while
+the audit's findings were implemented; the owner has not gone through them one by one:
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | A phone gets a list where a wide screen gets a table; no table is dragged sideways there | Dragging hid the state of a row, the thing the list is opened for |
+| 2 | On a wider screen a table leaves out columns by measure (`roomFor.ts`), not by breakpoints | How wide the columns are depends on the language, the names and an open drawer |
+| 3 | The phone's sections are four tabs at the foot of the window and **More**; the strip under the bar is gone | The strip showed three of nine sections and hid the rest behind a scroll |
+| 4 | An overview answers "is there a code to redeem, what is on today" first, and has no tiles of totals | The totals were the first thing on the page and nobody acts on them |
+| 5 | The identity stays: the winter palette, Ysabeau Office, one amber action, flat rows without boxes | It was the site's own; what looked machine-made was the layout and the wording on top of it |
+| 6 | The bot's **classic** cards take the site's night colors, the Christmas ones keep pine and gold; both take the site's typeface | A card and the page about the same thing should look like one product, but the Christmas look was chosen and announced |
+| 7 | On the Christmas cards the decoration stays in the header | Snow and candy stripes on the data made numbers harder to read |
+| 8 | No picture is taller than about 330 points and no text on one is under 11.5 pt; longer lists go on in another picture (`/scout`: three players each, `/leaderboard`: 12 rows) | Discord scales a tall picture down until it can't be read on a phone |
+| 9 | A picture does not count down and does not repeat the message above it; what must stay true is in the message as a Discord time | A picture is never redrawn after it is posted |
+| 10 | `/settings`, News & notices and "My accounts" are messages made of components: every setting or account beside its own button | With an embed on top and all controls under it, one had to look up which control belongs to what |
+| 11 | The game's and the bot's own technical words (health fields, raw error answers) are for the bot owners; everyone else gets a sentence | Members can't act on them |
+| 12 | `/giftadmin import` takes the alliance first; the kingdom is optional | The server's kingdom is nearly always the one meant |
 
 ## History
 
@@ -52,6 +72,31 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 `/giftadmin roster` lists the accounts added in the server.
 
 ## Verification performed
+
+### The second look over the site and the bot (2026-12-23)
+
+The owner asked for a site and a bot that adapt to any screen and do not look machine-made.
+What changed is in [web.md](web.md) ("On every screen", the pages) and in the decisions above;
+the bot's messages are described in the README and in the files of its features.
+
+Checked over a made-up database and a stand-in for Discord (no production data):
+
+- **The site in a browser**, as an owner, a manager and a member, in Ukrainian and English, the
+  light and the dark theme, at widths from 320 to 1920px: no page scrolls sideways, nothing is
+  cut, no errors in the console. The twelve lists and one with an open drawer fit their place at
+  nine widths from 641 to 1366px in both languages. A phone held sideways (with a cut-out) and
+  turned while a drawer is open.
+- **The bot's messages** were built by the real code and drawn as Discord shows them; the picture
+  cards were looked at in both themes at a phone's size (340 points).
+- **Tests:** the whole Python suite (1,764 passed, 8 skipped), the card, calendar and KvK tests
+  once more with `BOT_THEME=classic`, the site's 44 tests (new: `lists`, `phone`, `game` and
+  `dialogs.test.tsx`), Ruff, the type check and the build.
+- **Two independent reviews** of the finished change, each finding checked by a second reader:
+  what was lost against the version before, the shared parts, the pages seen with fresh eyes,
+  Discord's limits and the wording. What they confirmed is fixed.
+
+Not checked: real Discord (the app on a phone above all), the on-screen keyboard of a real
+phone, a real screen reader, live game data, and how long the Pi takes to draw the new cards.
 
 ### Shifted event pictures and a look over every page (2026-12-23)
 

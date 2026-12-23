@@ -20,6 +20,27 @@ applyStoredTheme();
 document.documentElement.lang = LANG;
 document.title = siteTitle();
 
+// --- what an on-screen keyboard leaves -------------------------------------------------------
+// On an iPhone the keyboard covers the page without changing the window's height, so a dialog
+// sized by the window keeps its buttons under it. While it is open the part still seen goes to
+// the styles (:root[data-keyboard]). Android's browsers shrink the page themselves (the viewport
+// line of index.html). Not while the page is zoomed: then the part seen is the visitor's choice.
+
+const seen = window.visualViewport;
+if (seen) {
+  const measure = () => {
+    const root = document.documentElement;
+    const open = seen.scale < 1.01 && seen.height < window.innerHeight - 120;
+    root.toggleAttribute("data-keyboard", open);
+    if (!open) return;
+    root.style.setProperty("--visible-height", `${Math.round(seen.height)}px`);
+    root.style.setProperty("--visible-top", `${Math.max(Math.round(seen.offsetTop), 0)}px`);
+  };
+  seen.addEventListener("resize", measure);
+  seen.addEventListener("scroll", measure);
+  measure();
+}
+
 // --- where the page is scrolled -------------------------------------------------------------
 // The window scrolls, not a box inside the page, so without help a new page opens as far down
 // as the last one was. <ScrollRestoration> opens a new page at the top and brings Back and

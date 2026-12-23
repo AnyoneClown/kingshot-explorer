@@ -3,12 +3,14 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
 import type { BulkResult, GuildRow, MoveResult, PlayerDetail, PlayerList, PlayerRow, ServerOverview } from "../types";
 import { ApiError, access, get, notify, send, useAddressText, useApi } from "../api";
-import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, Tag, When, pastTheEnd, stuckAbove } from "../components/bits";
+import { Avatar, CopyId, Empty, Failure, Loading, Named, Pager, PlayerName, Tag, When, pastTheEnd, stuckAbove } from "../components/bits";
 import { RedemptionHistory, ResultTag } from "../components/domain";
 import { Drawer } from "../components/Drawer";
-import { type Column, Table } from "../components/Table";
-import { BulkBar, Button, Checkbox, Modal, SelectField, Spinner, Switch, useToast } from "../components/ui";
-import { date, num, plural, townCenter } from "../format";
+import { Filters } from "../components/Filters";
+import { usePhone } from "../components/media";
+import { type Column, type Entry, Table } from "../components/Table";
+import { AS_TYPED, BulkBar, Button, Checkbox, Modal, SelectField, Spinner, Switch, useToast } from "../components/ui";
+import { date, num, ownLimitText, plural, relative, shownName, townCenter } from "../format";
 import { t } from "../i18n";
 import { serverLabel, useMe, useRoleCheck, useScope } from "../me";
 import { usePageTitle } from "../pageTitle";
@@ -26,34 +28,37 @@ const MOST_AT_ONCE = 500;
 const LONGEST_PAGE = 200;
 /** The drawer's "Latest redemptions" holds this many (api/queries.py: get_player_detail). */
 const LATEST_SHOWN = 60;
+/** From how many places left on the server's list the page says so. */
+const FEW_PLACES = 50;
 
 const accounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
-const playerName = (player: { name: string | null; playerId: string }): string => player.name ?? `ID ${player.playerId}`;
+const playerName = (player: { name: string | null; playerId: string }): string => shownName(player.name) ?? `ID ${player.playerId}`;
 const failure = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-// On a phone the table shows the name, whether codes are on and the last code: what a member
-// opens the page for. The rest is for a wide screen; the kingdom moves under the name.
+// The name, whether codes are on and the last code are what a member opens the page for; the
+// rest gives way, what matters least first, where the table has no room (Column `gives`).
 const NAME: Column<PlayerRow> = {
   key: "name",
   header: t("Player", "Гравець"),
   render: (player) => (
-    <Named picture={<Avatar src={player.avatar} name={player.name ?? player.playerId} square fallback={defaultPortrait} />}>
-      <span className="primary">{player.name ?? t("No name", "Без імені")}</span>
+    <Named picture={<Avatar src={player.avatar} name={playerName(player)} square fallback={defaultPortrait} />}>
+      <span className="primary">
+        <PlayerName name={player.name} />
+      </span>
       <span className="sub">ID {player.playerId}</span>
-      {player.kingdom && <span className="sub narrow-only">{t(`Kingdom ${player.kingdom}`, `Кор-во ${player.kingdom}`)}</span>}
     </Named>
   ),
 };
 const KINGDOM: Column<PlayerRow> = {
   key: "kingdom",
   header: t("Kingdom", "Королівство"),
-  narrow: "hide",
+  gives: 2,
   render: (player) => player.kingdom ?? <span className="dim">{t("unknown", "невідоме")}</span>,
 };
 const TOWN_CENTER: Column<PlayerRow> = {
   key: "castle",
   header: t("Town Center", "Ратуша"),
-  narrow: "hide",
+  gives: 1,
   render: (player) => (player.castleLevel ? townCenter(player.castleLevel) : <span className="dim">{t("unknown", "невідомо")}</span>),
 };
 
@@ -63,17 +68,46 @@ function codesColumn(paused: boolean): Column<PlayerRow> {
     key: "enabled",
     header: t("Codes", "Коди"),
     render: (player) =>
-      !player.enabled ? (
-        <Tag tone="quiet">{t("Off", "Вимк.")}</Tag>
-      ) : paused && player.public ? (
-        <span title={t("The bot owners have paused codes for accounts without a server.", "Власники бота призупинили коди для акаунтів без сервера.")}>
-          <Tag tone="warn">{t("Paused", "Призупинено")}</Tag>
-        </span>
-      ) : (
-        <Tag tone="good">{t("On", "Увімк.")}</Tag>
-      ),
+      !player.enabled ? <Tag tone="quiet">{t("Off", "Вимк.")}</Tag> : paused && player.public ? <Paused /> : <Tag tone="good">{t("On", "Увімк.")}</Tag>,
   };
 }
+
+const Paused = () => (
+  <span title={t("The bot owners have paused codes for accounts without a server.", "Власники бота призупинили коди для акаунтів без сервера.")}>
+    <Tag tone="warn">{t("Paused", "Призупинено")}</Tag>
+  </span>
+);
+
+/** What the list is ordered by, beside the ID: a phone has no column for it. */
+const orderedBy: Record<string, (player: PlayerRow) => string | null> = {
+  kingdom: (player) => player.kingdom && `#${player.kingdom}`,
+  castle: (player) => player.castleLevel && t(`Town Center ${townCenter(player.castleLevel)}`, `Ратуша ${townCenter(player.castleLevel)}`),
+  updated: (player) => relative(player.updatedAt),
+};
+
+/**
+ * An account on a phone. One state at its end: codes that don't come (off, paused) or, when
+ * they do, how the last one went.
+ */
+const entryOf =
+  (paused: boolean, sort: string) =>
+  (player: PlayerRow): Entry => ({
+    picture: <Avatar src={player.avatar} name={playerName(player)} square size={40} fallback={defaultPortrait} />,
+    title: <PlayerName name={player.name} />,
+    sub: [`ID ${player.playerId}`, orderedBy[sort]?.(player)].filter(Boolean).join(", "),
+    end: !player.enabled ? (
+      <Tag tone="quiet">{t("Codes off", "Коди вимк.")}</Tag>
+    ) : paused && player.public ? (
+      <Paused />
+    ) : player.lastRedemption ? (
+      <>
+        <ResultTag row={player.lastRedemption} />
+        <span className="sub">{player.lastRedemption.code}</span>
+      </>
+    ) : (
+      <Tag tone="good">{t("Codes on", "Коди увімк.")}</Tag>
+    ),
+  });
 
 /** The last code the bot tried for the account, with its best outcome: did today's code reach it? */
 const LAST_CODE: Column<PlayerRow> = {
@@ -93,11 +127,11 @@ const LAST_CODE: Column<PlayerRow> = {
 const ADDED_BY: Column<PlayerRow> = {
   key: "by",
   header: t("Added by", "Хто додав"),
-  narrow: "hide",
+  gives: 3,
   render: (player) =>
     player.addedById ? (
-      <Named picture={<Avatar src={player.addedByAvatar} name={player.addedByName ?? player.addedById} size={22} />}>
-        <span>{player.addedByName ?? player.addedById}</span>
+      <Named picture={<Avatar src={player.addedByAvatar} name={shownName(player.addedByName) ?? player.addedById} size={22} />}>
+        <PlayerName name={player.addedByName} none={player.addedById} />
       </Named>
     ) : (
       <span className="dim">{t("unknown", "невідомо")}</span>
@@ -106,31 +140,28 @@ const ADDED_BY: Column<PlayerRow> = {
 const WHOSE: Column<PlayerRow> = {
   key: "whose",
   header: t("Added by", "Хто додав"),
-  narrow: "hide",
+  gives: 3,
   render: (player) => (player.mine ? <strong>{t("you", "ви")}</strong> : <span className="dim">{t("another member", "інший учасник")}</span>),
 };
 const SERVER: Column<PlayerRow> = {
   key: "server",
   header: t("Server", "Сервер"),
-  narrow: "hide",
+  gives: 3,
   render: (player) =>
-    player.serverId ? (
-      (player.serverName ?? player.serverId)
-    ) : player.public ? (
-      <Tag tone="quiet">{t("public sign-up", "публічна реєстрація")}</Tag>
-    ) : (
-      <span className="dim">{t("no server", "без сервера")}</span>
-    ),
+    player.serverId ? <PlayerName name={player.serverName} none={player.serverId} /> : <span className="dim">{t("no server", "без сервера")}</span>,
 };
-/** An entry of the owner's server filter: a server, the accounts of none, or the public sign-up's. */
+/**
+ * An entry of the owner's server filter: a server, or the accounts of none. Those are of two
+ * kinds: added by their players without a server, and older than the servers' own lists.
+ */
 function serverFilterLabel(value: string, name: string | null): string {
-  if (value === "none") return t("No server (added before servers)", "Без сервера (додані до серверів)");
-  if (value === "public") return t("Public sign-up", "Публічна реєстрація");
-  return name ?? value;
+  if (value === "public") return t("No server", "Без сервера");
+  if (value === "none") return t("No server, older", "Без сервера, давні");
+  return shownName(name) ?? value;
 }
 
-const CREATED: Column<PlayerRow> = { key: "created", header: t("Added", "Додано"), kind: "dim", narrow: "hide", render: (player) => date(player.createdAt) };
-const UPDATED: Column<PlayerRow> = { key: "updated", header: t("Updated", "Оновлено"), kind: "dim", narrow: "drop", render: (player) => <When iso={player.updatedAt} /> };
+const CREATED: Column<PlayerRow> = { key: "created", header: t("Added", "Додано"), kind: "dim", gives: 4, render: (player) => date(player.createdAt) };
+const UPDATED: Column<PlayerRow> = { key: "updated", header: t("Updated", "Оновлено"), kind: "dim", gives: 5, render: (player) => <When iso={player.updatedAt} /> };
 
 /**
  * The gift-code accounts of one server, of every server at once (an owner), or with `mine`
@@ -219,6 +250,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   if (onlyMine) query.set("mine", "true");
   if (ofServer) query.set("server", ofServer);
   const { data, error, loading, reload } = useApi<PlayerList>(`${api}?${query}`);
+  const count = data && (mine ? accounts(data.total) : plural(data.total, ["player", "players"], ["гравець", "гравці", "гравців"]));
   // The last accounts of the last page were removed: show the page that is last now.
   const lastPage = loading ? null : pastTheEnd(data, offset, PAGE);
   useEffect(() => {
@@ -235,14 +267,22 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   // The list says it too, at every request: a role taken away shows on the next page or search.
   useRoleCheck(mode === "server" ? data?.server?.role : undefined);
 
+  // Whether the visitor has room to add here. When their own limit or the server's list is full,
+  // or members can't add at all, the page says so and offers no button that would only refuse.
+  // (The dialog, still open by its address, says it too.) /me has the member's numbers at once.
+  const limits = overview.data?.limits ?? me.limits;
+  const owned = overview.data?.totals.myOwned ?? me.publicSignup.owned;
+  const listFull = scope.role !== "owner" && overview.data !== undefined && limits.serverLimit !== null && overview.data.totals.limitUsed >= limits.serverLimit;
+  const mayAdd = !(scope.role === "member" && owned >= limits.maxOwned) && !listFull;
+  // Without a server: while the sign-up is open, and only as many as one person may add.
+  const mayAddAlone = canAdd && me.publicSignup.canAdd;
+
   // What stays in the address when a row opens or closes: the filters, not the dialog.
   const kept = new URLSearchParams(params);
   kept.delete("add");
   kept.delete("import");
   const search = kept.toString() ? `?${kept}` : "";
   const filtered = Boolean(params.get("q") || kingdom || state || onlyMine || ofServer);
-  // A member may add here unless members can't add at all on this bot (the dialog says why).
-  const mayAddHere = scope.role !== "member" || (overview.data?.limits.maxOwned ?? 1) > 0;
 
   const refresh = () => {
     reload();
@@ -261,6 +301,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   const [removing, setRemoving] = useState(false);
   const [moving, setMoving] = useState(false);
   const canMove = me.isOwner && mode !== "mine";
+  const phone = usePhone();
   const picking = Boolean(data?.rows.some((row) => row.canManage));
   // "Select all found" counts on the total, which is right only when every row found can be
   // changed. A member on a server's list sees the other members' accounts too but can change
@@ -269,7 +310,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
 
   const tooMany = (): boolean => {
     if (picked.size <= MOST_AT_ONCE) return false;
-    toast.bad(t(`One change takes up to ${MOST_AT_ONCE} accounts. Select fewer.`, `За одну зміну можна обробити до ${MOST_AT_ONCE} акаунтів. Виберіть менше.`));
+    toast.bad(t(`One change takes up to ${MOST_AT_ONCE} accounts. Select fewer.`, `За одну зміну можна обробити до ${MOST_AT_ONCE} акаунтів. Оберіть менше.`));
     return true;
   };
 
@@ -368,146 +409,113 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
     return { publicOnes, noWayBack, lastOnes: noWayBack && me.servers.length === 0 && me.publicSignup.owned <= picked.size };
   })();
 
-  const head =
-    mode === "mine" && me.servers.length === 0 && !me.isOwner
-      ? {
-          title: t("Every KingShot gift code, redeemed for you", "Кожен подарунковий код KingShot активується за вас"),
-          text: t(
-            "Add your Governor ID and the bot redeems every new gift code for your account as soon as it appears, the way it does for the players of its Discord servers. You don't have to join any server. You can switch the codes off or remove the account here at any time.",
-            "Додайте свій ID правителя, і бот активуватиме для вашого акаунта кожен новий подарунковий код, щойно той з'явиться, так само як для гравців своїх Discord-серверів. Приєднуватися до сервера не потрібно. Вимкнути коди або вилучити акаунт можна тут будь-коли.",
-          ),
-        }
-      : mode === "mine" && toServer
-      ? {
-          title: t("My accounts", "Мої акаунти"),
-          text: t(
-            `Every KingShot account you added to the bot's gift-code list, in any server. You can switch codes off or on, or remove accounts here, one at a time or several at once. Add new ones to ${serverLabel(toServer)}: its managers see them, and they get codes with its other accounts.`,
-            `Усі акаунти KingShot, які ви додали до списку подарункових кодів бота, на будь-якому сервері. Тут можна вимкнути чи ввімкнути коди або вилучити акаунти, по одному чи кілька одразу. Нові додавайте на ${serverLabel(toServer)}: їх бачать менеджери сервера, і коди вони отримують разом з іншими його акаунтами.`,
-          ),
-        }
-      : mode === "mine"
-      ? {
-          title: t("My accounts", "Мої акаунти"),
-          text: canAdd
-            ? t(
-                "Every KingShot account you added to the bot's gift-code list, in a server or without one. You can switch codes off or on, or remove accounts here, one at a time or several at once. An account added here belongs to no server; to put one on a server's list, add it from that server's players.",
-                "Усі акаунти KingShot, які ви додали до списку подарункових кодів бота, на сервері чи без нього. Тут можна вимкнути чи ввімкнути коди або вилучити акаунти, по одному чи кілька одразу. Акаунт, доданий тут, не належить жодному серверу; щоб додати його до списку сервера, додайте його зі сторінки гравців цього сервера.",
-              )
-            : t(
-                "Every KingShot account you added to the bot's gift-code list, in any server. You can switch codes off or on, or remove accounts here, one at a time or several at once. To add an account, open the players of a server.",
-                "Усі акаунти KingShot, які ви додали до списку подарункових кодів бота, на будь-якому сервері. Тут можна вимкнути чи ввімкнути коди або вилучити акаунти, по одному чи кілька одразу. Щоб додати акаунт, відкрийте гравців сервера.",
-              ),
-        }
-      : mode === "all"
-        ? {
-            title: t("Players", "Гравці"),
-            text: t(
-              "Every KingShot account on the gift-code list, in all servers and in none. The bot redeems codes for those who have it switched on.",
-              "Усі акаунти KingShot у списку подарункових кодів: на всіх серверах і без сервера. Бот активує коди для тих, у кого це увімкнено.",
-            ),
-          }
-        : {
-            title: t("Players", "Гравці"),
-            text: t(
-              "KingShot accounts added in this server. The bot redeems every new gift code for those who have it switched on.",
-              "Акаунти KingShot, додані на цьому сервері. Бот активує кожен новий подарунковий код для тих, у кого це увімкнено.",
-            ),
-          };
+  // Someone in no server who has added nothing yet reads what this is for, when they can add;
+  // everybody else comes to their list.
+  const newcomer = mode === "mine" && me.servers.length === 0 && !me.isOwner && me.publicSignup.owned === 0 && me.publicSignup.canAdd;
+  const title = newcomer
+    ? t("The bot redeems every KingShot gift code for you", "Бот сам активує кожен подарунковий код KingShot")
+    : mode === "mine"
+      ? t("My accounts", "Мої акаунти")
+      : t("Players", "Гравці");
+  // Nothing to search or filter yet: the page is its button and what it will do.
+  const nothing = data !== undefined && data.total === 0 && !filtered && lastPage === null;
+  const addButton = (primary: boolean, label: string) => (
+    <Button variant={primary ? "primary" : "secondary"} aria-busy={addRunning || undefined} onClick={() => change("add", "1")}>
+      {addRunning && <Spinner />}
+      {addRunning ? t("Adding…", "Додаю…") : label}
+    </Button>
+  );
 
   return (
     <div className={id ? "layout with-drawer" : "layout"}>
       <main className="page">
         <div className="page-head">
           <div>
-            <h1>{head.title}</h1>
-            <p>{head.text}</p>
+            <h1>{title}</h1>
+            {newcomer && <p>{t("Add your Governor ID. The rewards come to your in-game mail.", "Додайте свій ID правителя. Нагороди приходять на ігрову пошту.")}</p>}
           </div>
-          {toServer ? (
-            <div className="page-actions">
-              {canAdd && (
-                <Button aria-busy={addRunning || undefined} onClick={() => change("add", "1")}>
-                  {addRunning && <Spinner />}
-                  {addRunning ? t("Adding…", "Додаю…") : t("Add without a server", "Додати без сервера")}
-                </Button>
-              )}
+          <div className="page-actions">
+            {canImport && (
+              <Button aria-busy={importRunning || undefined} onClick={() => change("import", "1")}>
+                {importRunning && <Spinner />}
+                {importRunning ? t("Importing…", "Імпортую…") : t("Import an alliance", "Імпортувати альянс")}
+              </Button>
+            )}
+            {mode === "server" && (mayAdd || addRunning) && addButton(true, t("Add accounts", "Додати акаунти"))}
+            {mode === "mine" &&
+              (mayAddAlone || addRunning) &&
+              addButton(!toServer || !mayAdd, newcomer ? t("Add my account", "Додати мій акаунт") : t("Add without a server", "Додати без сервера"))}
+            {toServer && mayAdd && (
               <Link
                 className="button primary"
                 to={`${scope.base}/players?add=1`}
                 title={t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
               >
-                <span className="button-label">
-                  {t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
-                </span>
+                <span className="button-label">{t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}</span>
               </Link>
-            </div>
-          ) : (
-            canAdd && (
-              <div className="page-actions">
-                {canImport && (
-                  <Button aria-busy={importRunning || undefined} onClick={() => change("import", "1")}>
-                    {importRunning && <Spinner />}
-                    {importRunning ? t("Importing…", "Імпортую…") : t("Import an alliance", "Імпортувати альянс")}
-                  </Button>
-                )}
-                <Button variant="primary" aria-busy={addRunning || undefined} onClick={() => change("add", "1")}>
-                  {addRunning && <Spinner />}
-                  {addRunning ? t("Adding…", "Додаю…") : t("Add accounts", "Додати акаунти")}
-                </Button>
-              </div>
-            )
-          )}
+            )}
+          </div>
         </div>
         {mode === "server" && overview.data && <LimitsNote overview={overview.data} />}
         {mode === "mine" && <PublicSignupNote />}
-        <div className="toolbar" ref={top}>
-          <input
-            className="field"
-            type="search"
-            placeholder={seesAdders ? t("Name, Governor ID or who added", "Ім'я, ID правителя або хто додав") : t("Name or Governor ID", "Ім'я або ID правителя")}
-            aria-label={t("Search players", "Пошук гравців")}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-          />
-          {mode === "all" && (
-            <select className="field" aria-label={t("Server", "Сервер")} value={ofServer} onChange={(event) => change("server", event.target.value)}>
-              <option value="">{t("All servers", "Усі сервери")}</option>
-              {data?.servers.map((entry) => (
-                <option key={entry.id ?? "none"} value={entry.id ?? "none"}>
-                  {serverFilterLabel(entry.id ?? "none", entry.name)} ({num(entry.players)})
-                </option>
-              ))}
-              {/* The filter in the address stays visible when no account matches it any more. */}
-              {ofServer && data && !data.servers.some((entry) => (entry.id ?? "none") === ofServer) && (
-                <option value={ofServer}>
-                  {serverFilterLabel(ofServer, me.servers.find((server) => server.id === ofServer)?.name ?? null)} (0)
-                </option>
+        {!nothing && (
+          <div className="toolbar" ref={top}>
+            <Filters
+              active={[ofServer, kingdom, state, onlyMine].filter(Boolean).length}
+              search={
+                <input
+                  className="field"
+                  type="search"
+                  {...AS_TYPED}
+                  placeholder={seesAdders ? t("Name, ID or who added", "Ім'я, ID або хто додав") : t("Name or Governor ID", "Ім'я або ID правителя")}
+                  aria-label={t("Search players", "Пошук гравців")}
+                  value={text}
+                  onChange={(event) => setText(event.target.value)}
+                />
+              }
+            >
+              {mode === "all" && (
+                <select className="field" aria-label={t("Server", "Сервер")} value={ofServer} onChange={(event) => change("server", event.target.value)}>
+                  <option value="">{t("All servers", "Усі сервери")}</option>
+                  {data?.servers.map((entry) => (
+                    <option key={entry.id ?? "none"} value={entry.id ?? "none"}>
+                      {serverFilterLabel(entry.id ?? "none", entry.name)} ({num(entry.players)})
+                    </option>
+                  ))}
+                  {/* The filter in the address stays visible when no account matches it any more. */}
+                  {ofServer && data && !data.servers.some((entry) => (entry.id ?? "none") === ofServer) && (
+                    <option value={ofServer}>
+                      {serverFilterLabel(ofServer, me.servers.find((server) => server.id === ofServer)?.name ?? null)} (0)
+                    </option>
+                  )}
+                </select>
               )}
-            </select>
-          )}
-          <select className="field" aria-label={t("Kingdom", "Королівство")} value={kingdom} onChange={(event) => change("kingdom", event.target.value)}>
-            <option value="">{t("All kingdoms", "Усі королівства")}</option>
-            {data?.kingdoms.map((entry) => (
-              <option key={entry.kingdom} value={entry.kingdom}>
-                {entry.kingdom} ({num(entry.players)})
-              </option>
-            ))}
-          </select>
-          <select className="field" aria-label={t("Codes state", "Стан кодів")} value={state} onChange={(event) => change("state", event.target.value)}>
-            <option value="">{t("Any state", "Будь-який стан")}</option>
-            <option value="on">{t("Codes on", "Коди увімк.")}</option>
-            <option value="off">{t("Codes off", "Коди вимк.")}</option>
-          </select>
-          <select className="field" aria-label={t("Order", "Порядок")} value={sort} onChange={(event) => change("sort", event.target.value)}>
-            <option value="created">{t("Newest first", "Спершу нові")}</option>
-            <option value="updated">{t("Recently updated", "Нещодавно оновлені")}</option>
-            <option value="name">{t("By name", "За іменем")}</option>
-            <option value="kingdom">{t("By kingdom", "За королівством")}</option>
-            <option value="castle">{t("Lowest Town Center first", "Найнижча Ратуша першою")}</option>
-          </select>
-          {mode === "server" && <Checkbox label={t("Only mine", "Лише мої")} checked={onlyMine} onChange={(on) => change("mine", on ? "true" : "")} />}
-          <span className="spacer" />
-          {data && <span className="count">{plural(data.total, ["player", "players"], ["гравець", "гравці", "гравців"])}</span>}
-        </div>
+              <select className="field" aria-label={t("Kingdom", "Королівство")} value={kingdom} onChange={(event) => change("kingdom", event.target.value)}>
+                <option value="">{t("All kingdoms", "Усі королівства")}</option>
+                {data?.kingdoms.map((entry) => (
+                  <option key={entry.kingdom} value={entry.kingdom}>
+                    {entry.kingdom} ({num(entry.players)})
+                  </option>
+                ))}
+              </select>
+              <select className="field" aria-label={t("Codes state", "Стан кодів")} value={state} onChange={(event) => change("state", event.target.value)}>
+                <option value="">{t("Any state", "Будь-який стан")}</option>
+                <option value="on">{t("Codes on", "Коди увімк.")}</option>
+                <option value="off">{t("Codes off", "Коди вимк.")}</option>
+              </select>
+              <select className="field" aria-label={t("Order", "Порядок")} value={sort} onChange={(event) => change("sort", event.target.value)}>
+                <option value="created">{t("Newest first", "Спершу нові")}</option>
+                <option value="updated">{t("Recently updated", "Нещодавно оновлені")}</option>
+                <option value="name">{t("By name", "За іменем")}</option>
+                <option value="kingdom">{t("By kingdom", "За королівством")}</option>
+                <option value="castle">{t("Lowest Town Center first", "Найнижча Ратуша першою")}</option>
+              </select>
+              {mode === "server" && <Checkbox label={t("Only mine", "Лише мої")} checked={onlyMine} onChange={(on) => change("mine", on ? "true" : "")} />}
+            </Filters>
+            <span className="spacer" />
+            {count && <span className="count">{count}</span>}
+          </div>
+        )}
         {error && !data ? (
           <Failure message={error} retry={reload} />
         ) : !data || lastPage !== null ? (
@@ -517,91 +525,18 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
             // "Added by you: 0" on the overview leads here: the next step, not "clear the filters".
             <Empty
               title={t("You haven't added an account in this server", "Ви ще не додали акаунт на цьому сервері")}
-              actions={
-                <>
-                  <Button onClick={() => change("mine", "")}>{t("Show every account", "Показати всі акаунти")}</Button>
-                  {mayAddHere && (
-                    <Button variant="primary" onClick={() => change("add", "1")}>
-                      {t("Add my account", "Додати мій акаунт")}
-                    </Button>
-                  )}
-                </>
-              }
-            >
-              {mayAddHere
-                ? t(
-                    "Add your KingShot account by its Governor ID and the bot will redeem every new gift code for it.",
-                    "Додайте свій акаунт KingShot за ID правителя, і бот активуватиме для нього кожен новий подарунковий код.",
-                  )
-                : t(
-                    "On this bot members can't add accounts themselves. Ask a manager of the server to add yours.",
-                    "На цьому боті учасники не можуть самі додавати акаунти. Попросіть менеджера сервера додати ваш.",
-                  )}
-            </Empty>
+              actions={<Button onClick={() => change("mine", "")}>{t("Show every account", "Показати всі акаунти")}</Button>}
+            />
           ) : filtered ? (
-            <Empty title={t("No players found", "Гравців не знайдено")} actions={<Button onClick={clearFilters}>{t("Clear the filters", "Зняти фільтри")}</Button>}>
-              {t("Change the search or clear the filters.", "Змініть пошук або зніміть фільтри.")}
-            </Empty>
+            <Empty title={t("No players found", "Гравців не знайдено")} actions={<Button onClick={clearFilters}>{t("Clear filters", "Скинути фільтри")}</Button>} />
           ) : mode === "server" ? (
-            <Empty
-              title={t("No accounts on this server's list yet", "У списку цього сервера ще немає акаунтів")}
-              actions={
-                mayAddHere && (
-                  <Button variant="primary" onClick={() => change("add", "1")}>
-                    {t("Add accounts", "Додати акаунти")}
-                  </Button>
-                )
-              }
-            >
-              {t(
-                "Add a KingShot account by its Governor ID and the bot will redeem every new gift code for it.",
-                "Додайте акаунт KingShot за ID правителя, і бот активуватиме для нього кожен новий подарунковий код.",
-              )}
-            </Empty>
-          ) : mode === "mine" && toServer ? (
-            <Empty
-              title={t("You haven't added an account yet", "Ви ще не додали жодного акаунта")}
-              actions={
-                <Link
-                  className="button primary"
-                  to={`${scope.base}/players?add=1`}
-                  title={t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
-                >
-                  <span className="button-label">
-                    {t(`Add to ${serverLabel(toServer)}`, `Додати на ${serverLabel(toServer)}`)}
-                  </span>
-                </Link>
-              }
-            >
-              {t(
-                `Add your KingShot account by its Governor ID in ${serverLabel(toServer)}, and the bot will redeem every new gift code for it.`,
-                `Додайте свій акаунт KingShot за ID правителя на ${serverLabel(toServer)}, і бот активуватиме для нього кожен новий подарунковий код.`,
-              )}
+            <Empty title={t("No accounts on this server's list yet", "У списку цього сервера ще немає акаунтів")}>
+              {mayAdd && t("Add one by its Governor ID and the bot will redeem every new code for it.", "Додайте акаунт за ID правителя, і бот активуватиме для нього кожен новий код.")}
             </Empty>
           ) : mode === "mine" ? (
-            <Empty
-              title={t("You haven't added an account yet", "Ви ще не додали жодного акаунта")}
-              actions={
-                canAdd ? (
-                  <Button variant="primary" onClick={() => change("add", "1")}>
-                    {t("Add my account", "Додати мій акаунт")}
-                  </Button>
-                ) : scope.kind === "server" ? (
-                  <Link className="button primary" to={`${scope.base}/players?add=1`}>
-                    {t("Add accounts", "Додати акаунти")}
-                  </Link>
-                ) : undefined
-              }
-            >
-              {canAdd
-                ? t(
-                    "Add a KingShot account by its Governor ID and the bot will redeem every new gift code for it.",
-                    "Додайте акаунт KingShot за ID правителя, і бот активуватиме для нього кожен новий подарунковий код.",
-                  )
-                : t(
-                    "An account is added in a server: open a server's players and add it by its Governor ID.",
-                    "Акаунт додають на сервері: відкрийте гравців сервера і додайте його за ID правителя.",
-                  )}
+            <Empty title={t("You haven't added an account yet", "Ви ще не додали жодного акаунта")}>
+              {/* A newcomer has read it over the button. */}
+              {!newcomer && ((toServer && mayAdd) || mayAddAlone) && t("Add yours by its Governor ID and the bot will redeem every new code for it.", "Додайте свій за ID правителя, і бот активуватиме для нього кожен новий код.")}
             </Empty>
           ) : (
             <Empty title={t("The list is empty", "Список порожній")}>{t("Nobody has added an account yet.", "Ще ніхто не додав жодного акаунта.")}</Empty>
@@ -609,10 +544,12 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
         ) : (
           <>
             <Table
-              label={head.title}
+              label={title}
               columns={columns}
               rows={data.rows}
               rowKey={(player) => player.playerId}
+              entry={entryOf(paused, sort)}
+              count={count}
               selectedKey={id}
               stale={loading}
               rowHref={(player) => `${page}/${encodeURIComponent(player.playerId)}${search}`}
@@ -620,6 +557,7 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
               onPick={picking ? setPicked : undefined}
               pickLabel={playerName}
               canPick={(player) => player.canManage}
+              pickSome={t("Select mine", "Вибрати мої")}
             />
             <BulkBar
               count={picking ? picked.size : 0}
@@ -630,21 +568,22 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
                 data.total > data.rows.length &&
                 picked.size < Math.min(data.total, MOST_AT_ONCE) &&
                 data.rows.every((row) => !row.canManage || picked.has(row.playerId)) && (
-                <Button small busy={working === "all"} disabled={Boolean(working)} onClick={selectAll}>
+                <Button small className="bulk-all" busy={working === "all"} disabled={Boolean(working)} onClick={selectAll}>
                   {data.total > MOST_AT_ONCE
                     ? t(`Select the first ${MOST_AT_ONCE}`, `Вибрати перші ${MOST_AT_ONCE}`)
-                    : t(`Select all ${num(data.total)} found`, `Вибрати всі знайдені: ${num(data.total)}`)}
+                    : t(`Select all ${num(data.total)}`, `Вибрати всі ${num(data.total)}`)}
                 </Button>
               )}
-              <Button small busy={working === "enable"} disabled={Boolean(working)} onClick={() => switchPicked("enable")}>
-                {t("Switch codes on", "Увімкнути коди")}
+              {/* A phone has them in one row of equal cells: one word each, the whole name for a screen reader. */}
+              <Button small busy={working === "enable"} disabled={Boolean(working)} aria-label={t("Switch codes on", "Увімкнути коди")} onClick={() => switchPicked("enable")}>
+                {phone ? t("Switch on", "Увімкнути") : t("Switch codes on", "Увімкнути коди")}
               </Button>
-              <Button small busy={working === "disable"} disabled={Boolean(working)} onClick={() => switchPicked("disable")}>
-                {t("Switch codes off", "Вимкнути коди")}
+              <Button small busy={working === "disable"} disabled={Boolean(working)} aria-label={t("Switch codes off", "Вимкнути коди")} onClick={() => switchPicked("disable")}>
+                {phone ? t("Switch off", "Вимкнути") : t("Switch codes off", "Вимкнути коди")}
               </Button>
               {canMove && (
-                <Button small disabled={Boolean(working)} onClick={() => !tooMany() && setMoving(true)}>
-                  {t("Move to a server", "Перенести на сервер")}
+                <Button small className="bulk-move" disabled={Boolean(working)} aria-label={t("Move to a server", "Перенести на сервер")} onClick={() => !tooMany() && setMoving(true)}>
+                  {phone ? t("Move", "Перенести") : t("Move to a server", "Перенести на сервер")}
                 </Button>
               )}
               <Button small variant="destructive" disabled={Boolean(working)} onClick={() => !tooMany() && setRemoving(true)}>
@@ -728,58 +667,36 @@ export function PlayersPage({ mine = false }: { mine?: boolean }) {
   );
 }
 
-/** How much of the two limits is used: the visitor's own (a member's) and the server's. */
+/**
+ * Where a limit stands: the visitor's own (a member's), which counts their accounts in every
+ * server, and the server's, once it is running out.
+ */
 function LimitsNote({ overview }: { overview: ServerOverview }) {
   const scope = useScope();
   const { totals, limits } = overview;
-  const lines: string[] = [];
-  if (scope.role === "member") {
-    lines.push(
-      limits.maxOwned === 0
-        ? t("Members can't add accounts themselves on this bot: ask a manager of the server.", "На цьому боті учасники не можуть самі додавати акаунти: зверніться до менеджера сервера.")
-        : t(
-            `You have added ${num(totals.myOwned)} of the ${num(limits.maxOwned)} accounts a member may add, counted over all servers.`,
-            `Ви додали ${num(totals.myOwned)} з ${num(limits.maxOwned)} акаунтів, дозволених учаснику, разом на всіх серверах.`,
-          ),
-    );
+  const member = scope.role === "member";
+  if (member && limits.maxOwned === 0) {
+    return <p className="limits">{t("The server's managers add accounts here. Ask one to add yours.", "Акаунти тут додають менеджери сервера. Попросіть додати ваш.")}</p>;
   }
-  const listFull = limits.serverLimit !== null && totals.limitUsed >= limits.serverLimit;
-  if (limits.serverLimit !== null) {
-    lines.push(
-      t(
-        `This server's list holds ${num(totals.limitUsed)} of ${num(limits.serverLimit)} accounts.`,
-        `У списку цього сервера ${num(totals.limitUsed)} з ${num(limits.serverLimit)} акаунтів.`,
-      ),
-    );
-    // What over the limit does (services/player_registry_service.py: cap_per_server): the
-    // accounts members added last wait for room, and nobody adds more.
-    if (totals.limitUsed > limits.serverLimit) {
-      lines.push(
-        t(
-          `Over the limit, the bot redeems codes only for the first ${num(limits.serverLimit)} switched-on accounts, by when they were added: the newest wait without codes, and nobody can add more, until accounts are removed.`,
-          `Понад ліміт бот активує коди лише для перших ${num(limits.serverLimit)} увімкнених акаунтів за часом додавання: найновіші чекають без кодів, і ніхто не може додати більше, доки акаунти не вилучать.`,
-        ),
-      );
-    } else if (listFull) {
-      lines.push(t("Nobody can add more until accounts are removed.", "Ніхто не може додати більше, доки акаунти не вилучать."));
-    }
-    if (scope.role === "owner") lines.push(t("Accounts added by the bot owners don't count.", "Акаунти, додані власниками бота, не рахуються."));
-  }
-  if (lines.length === 0) return null;
-  const full = (scope.role === "member" && limits.maxOwned > 0 && totals.myOwned >= limits.maxOwned) || listFull;
+  const ownFull = member && totals.myOwned >= limits.maxOwned;
+  const left = limits.serverLimit === null ? Infinity : limits.serverLimit - totals.limitUsed;
+  if (!member && left > FEW_PLACES) return null;
   return (
-    <p className={full ? "limits full" : "limits"}>
-      {lines.join(" ")}
-      {listFull && scope.role !== "member" && (
-        <>
-          {" "}
-          <CleanupLink />
-        </>
-      )}
+    <p className={ownFull || left <= 0 ? "limits full" : "limits"}>
+      {member && (ownFull ? ownLimitText(totals.myOwned, limits.maxOwned) : t(`Your accounts in total: ${num(totals.myOwned)} of ${num(limits.maxOwned)}.`, `Усього ваших акаунтів: ${num(totals.myOwned)} з ${num(limits.maxOwned)}.`))}{" "}
+      {/* The limit counts every server, so the way to make room is the list of them all. */}
+      {ownFull && <Link to="/me/players">{t("Show my accounts", "Показати мої акаунти")}</Link>}{" "}
+      {/* What over the limit does (services/player_registry_service.py: cap_per_server): the
+          accounts members added last wait for room, and nobody adds more. */}
+      {left < 0
+        ? t("The server's list is over its limit: the newest accounts wait without codes.", "Список сервера переповнено: найновіші акаунти чекають без кодів.")
+        : left === 0
+          ? t("The server's list is full.", "Список сервера заповнено.")
+          : left <= FEW_PLACES && t(`Places left on the server's list: ${num(left)}.`, `Вільних місць у списку сервера: ${num(left)}.`)}{" "}
+      {left <= 0 && (member ? !ownFull && t("Ask a manager to make room.", "Попросіть менеджера звільнити місце.") : <CleanupLink />)}
     </p>
   );
 }
-
 
 interface MoveProps {
   open: boolean;
@@ -825,7 +742,7 @@ function MoveAccounts({ open, ids, players, onClose, onMoved }: MoveProps) {
           setError(
             t(
               `That server's list has room for ${accounts(room)} more added by members. Nothing was moved: select fewer, or raise the server's limit.`,
-              `У списку цього сервера є місце ще на ${plural(room, ["", ""], ["акаунт, доданий учасником", "акаунти, додані учасниками", "акаунтів, доданих учасниками"])}. Нічого не перенесено: виберіть менше або збільште ліміт сервера.`,
+              `У списку цього сервера є місце ще на ${plural(room, ["", ""], ["акаунт, доданий учасником", "акаунти, додані учасниками", "акаунтів, доданих учасниками"])}. Нічого не перенесено: оберіть менше або збільште ліміт сервера.`,
             ),
           );
         } else if (problem instanceof ApiError && problem.status === 404) {
@@ -886,8 +803,8 @@ function MoveAccounts({ open, ids, players, onClose, onMoved }: MoveProps) {
         {target === "none" && (
           <p className="form-notice">
             {t(
-              "Accounts added through the public sign-up return to it; the others join the old accounts without a server. Only the bot owners and whoever added them see these.",
-              "Акаунти з публічної реєстрації повернуться до неї; інші стануть старими акаунтами без сервера. Їх бачать лише власники бота і той, хто додав.",
+              "Only the bot owners and whoever added an account see one without a server.",
+              "Акаунт без сервера бачать лише власники бота і той, хто його додав.",
             )}
           </p>
         )}
@@ -918,7 +835,7 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
   const scope = useScope();
   const toast = useToast();
   const address = `${api}/${encodeURIComponent(id)}`;
-  const { data, error, reload } = useApi<PlayerDetail>(address);
+  const { data, error, missing, reload } = useApi<PlayerDetail>(address);
   const player = data?.player.playerId === id ? data.player : undefined;
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -992,57 +909,80 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
 
   return (
     <Drawer
-      title={player ? (player.name ?? t("No name", "Без імені")) : t("Player", "Гравець")}
-      picture={player && <Avatar src={player.avatar} name={player.name ?? player.playerId} size={44} square fallback={defaultPortrait} />}
-      subtitle={`ID ${id}`}
+      title={player ? <PlayerName name={player.name} /> : t("Player", "Гравець")}
+      picture={player && <Avatar src={player.avatar} name={playerName(player)} size={44} square fallback={defaultPortrait} />}
+      subtitle={
+        <>
+          ID <CopyId value={id} />
+        </>
+      }
       onClose={onClose}
     >
-      {error && !player ? (
+      {missing ? (
+        <Empty title={t("This player is not on the list", "Цього гравця немає у списку")} />
+      ) : error && !player ? (
         <Failure message={error} retry={reload} />
       ) : !player || !data ? (
         <Loading />
       ) : (
         <>
+          {/* First what the drawer is opened for: the switch. Moving and removing follow the facts. */}
+          {player.canManage ? (
+            <div className="manage">
+              <Switch
+                label={t("Redeem gift codes", "Активувати подарункові коди")}
+                hint={
+                  player.enabled && paused
+                    ? t(
+                        "Paused: the bot owners have stopped codes for accounts without a server. It gets them again once that is back on.",
+                        "Призупинено: власники бота зупинили коди для акаунтів без сервера. Він знову отримуватиме їх, щойно це ввімкнуть.",
+                      )
+                    : undefined
+                }
+                checked={player.enabled}
+                busy={saving}
+                onChange={flip}
+              />
+            </div>
+          ) : (
+            <p className="manage-note">
+              {player.enabled && paused
+                ? t("Codes are paused: the bot owners have stopped them for accounts without a server.", "Коди призупинено: власники бота зупинили їх для акаунтів без сервера.")
+                : player.enabled
+                  ? t("Codes are on. Whoever added the account or a manager can switch them off.", "Коди увімкнено. Вимкнути їх може той, хто додав акаунт, або менеджер.")
+                  : t("Codes are off. Whoever added the account or a manager can switch them on.", "Коди вимкнено. Увімкнути їх може той, хто додав акаунт, або менеджер.")}
+            </p>
+          )}
+
           <dl className="props">
-            <dt>{t("Governor ID", "ID правителя")}</dt>
-            <dd>
-              <CopyId value={player.playerId} />
-            </dd>
-            {player.playerUid && (
-              <>
-                <dt>UID</dt>
-                <dd>
-                  <CopyId value={player.playerUid} />
-                </dd>
-              </>
-            )}
             <dt>{t("Kingdom", "Королівство")}</dt>
             <dd>{player.kingdom ?? t("unknown", "невідоме")}</dd>
             <dt>{t("Town Center", "Ратуша")}</dt>
             <dd>{player.castleLevel ? townCenter(player.castleLevel) : t("unknown", "невідомо")}</dd>
+            <dt>{t("Codes so far", "Коди досі")}</dt>
+            <dd>
+              {/* Codes, each once with its best outcome: "already had it" has the reward, so it is no failure. */}
+              {t(
+                `${num(data.ok)} redeemed, ${num(data.already)} already had it, ${num(data.failed)} failed.`,
+                `Активовано: ${num(data.ok)}, вже мав: ${num(data.already)}, не вдалося: ${num(data.failed)}.`,
+              )}{" "}
+              {logBase !== null && <Link to={`${logBase}/redemptions?player=${encodeURIComponent(player.playerId)}`}>{t("All redemptions", "Усі активації")}</Link>}
+            </dd>
             {mode !== "server" && (
               <>
                 <dt>{t("Server", "Сервер")}</dt>
                 <dd>
-                  {!player.serverId && player.public ? (
-                    <>
-                      <Tag tone="quiet">{t("public sign-up", "публічна реєстрація")}</Tag>
-                      <span className="sub">
-                        {t(
-                          "Belongs to no server: its codes come after every server's accounts.",
-                          "Не належить жодному серверу: коди для нього йдуть після акаунтів усіх серверів.",
-                        )}
-                      </span>
-                    </>
-                  ) : !player.serverId ? (
+                  {!player.serverId ? (
                     <>
                       {t("no server", "без сервера")}
-                      <span className="sub">{t("Added before accounts belonged to servers.", "Додано до того, як акаунти стали належати серверам.")}</span>
+                      {player.public && <span className="sub">{t("Codes come after the servers' accounts.", "Коди приходять після акаунтів серверів.")}</span>}
                     </>
                   ) : me.servers.some((server) => server.id === player.serverId) ? (
-                    <Link to={`/s/${player.serverId}/players`}>{player.serverName ?? player.serverId}</Link>
+                    <Link to={`/s/${player.serverId}/players`}>
+                      <PlayerName name={player.serverName} none={player.serverId} />
+                    </Link>
                   ) : (
-                    (player.serverName ?? player.serverId)
+                    <PlayerName name={player.serverName} none={player.serverId} />
                   )}
                 </dd>
               </>
@@ -1053,9 +993,11 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
                 t("you", "ви")
               ) : player.addedById ? (
                 me.isOwner ? (
-                  <Link to={`/users/${player.addedById}`}>{player.addedByName ?? player.addedById}</Link>
+                  <Link to={`/users/${player.addedById}`}>
+                    <PlayerName name={player.addedByName} none={player.addedById} />
+                  </Link>
                 ) : (
-                  (player.addedByName ?? player.addedById)
+                  <PlayerName name={player.addedByName} none={player.addedById} />
                 )
               ) : (
                 t("another member", "інший учасник")
@@ -1071,57 +1013,27 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
                 </dd>
               </>
             )}
-            <dt>{t("Gift codes", "Подарункові коди")}</dt>
-            <dd>
-              {/* Codes, each once with its best outcome: "already had it" has the reward, so it is no failure. */}
-              {t(
-                `${num(data.ok)} redeemed, ${num(data.already)} already had it, ${num(data.failed)} failed.`,
-                `Активовано: ${num(data.ok)}, вже мав: ${num(data.already)}, не вдалося: ${num(data.failed)}.`,
-              )}{" "}
-              {logBase !== null && <Link to={`${logBase}/redemptions?player=${encodeURIComponent(player.playerId)}`}>{t("Full log", "Увесь журнал")}</Link>}
-            </dd>
+            {/* The player's number inside the game's own services: only the bot's owners look anything up by it. */}
+            {me.isOwner && player.playerUid && (
+              <>
+                <dt>UID</dt>
+                <dd>
+                  <CopyId value={player.playerUid} />
+                </dd>
+              </>
+            )}
           </dl>
-
-          {player.canManage ? (
-            <div className="manage">
-              <Switch
-                label={t("Redeem gift codes for this account", "Активувати подарункові коди для цього акаунта")}
-                hint={
-                  player.enabled && paused
-                    ? t(
-                        "On, but paused: the bot owners have paused codes for accounts without a server. It gets codes again once that is back on.",
-                        "Увімкнено, але призупинено: власники бота призупинили коди для акаунтів без сервера. Він знову отримуватиме коди, щойно це ввімкнуть.",
-                      )
-                    : player.enabled
-                      ? t("On: the bot redeems every new code for it.", "Увімкнено: бот активує для нього кожен новий код.")
-                      : t("Off: the bot skips it until you switch it back on.", "Вимкнено: бот пропускає його, доки ви не ввімкнете знову.")
-                }
-                checked={player.enabled}
-                busy={saving}
-                onChange={flip}
-              />
-              <div className="manage-actions">
-                {me.isOwner && (
-                  <Button small onClick={() => setMoving(true)}>
-                    {t("Move to a server", "Перенести на сервер")}
-                  </Button>
-                )}
-                <Button variant="destructive" small onClick={() => setRemoving(true)}>
-                  {t("Remove from the list", "Вилучити зі списку")}
+          {player.canManage && (
+            <div className="manage-actions">
+              {me.isOwner && (
+                <Button small onClick={() => setMoving(true)}>
+                  {t("Move to a server", "Перенести на сервер")}
                 </Button>
-              </div>
+              )}
+              <Button variant="destructive" small onClick={() => setRemoving(true)}>
+                {t("Remove from the list", "Вилучити зі списку")}
+              </Button>
             </div>
-          ) : (
-            <p className="manage-note">
-              {player.enabled && paused
-                ? t(
-                    "Codes are paused: the bot owners have paused codes for accounts without a server.",
-                    "Коди призупинено: власники бота призупинили коди для акаунтів без сервера.",
-                  )
-                : player.enabled
-                ? t("The bot redeems codes for this account. Whoever added it, or a manager of the server, can switch that off.", "Бот активує коди для цього акаунта. Вимкнути це може той, хто його додав, або менеджер сервера.")
-                : t("Codes are switched off for this account. Whoever added it, or a manager of the server, can switch them on.", "Коди для цього акаунта вимкнено. Увімкнути їх може той, хто його додав, або менеджер сервера.")}
-            </p>
           )}
 
           <h3>{t("Latest redemptions", "Останні активації")}</h3>

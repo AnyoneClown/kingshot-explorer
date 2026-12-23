@@ -2,15 +2,16 @@
 // game, so the page hands it a job and follows it: POST …/players, then GET …/jobs/{id} every
 // two seconds until it is done or failed (docs/web.md, "Adding accounts"). The job is kept in
 // the tab (jobs.tsx, useTrackedJob), so its result waits for the visitor on another page too.
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 
 import type { AddPlayersResult, JobView, PublicSignup, ServerOverview } from "../types";
 import { ApiError, access, send } from "../api";
-import { Button, Modal, Spinner, TextArea, useToast } from "../components/ui";
-import { date, num, plural } from "../format";
+import { PlayerName, Tag } from "../components/bits";
+import { AS_TYPED, Button, Modal, TextArea, useToast } from "../components/ui";
+import { date, num, ownLimitText, plural } from "../format";
 import { t } from "../i18n";
-import { tooManyJobs, useTrackedJob, whyJobFailed } from "../jobs";
+import { JobFailed, JobWaiting, MAY_CLOSE, failureText, tooManyJobs, useTrackedJob } from "../jobs";
 import { serverLabel, useMe, useScope } from "../me";
 
 /** The bot takes this many IDs of one request (services/player_enrollment_service.py). */
@@ -18,8 +19,12 @@ const AT_A_TIME = 50;
 /** The API refuses a request with more IDs, or with a longer one. */
 const MOST_IDS = 500;
 const LONGEST_ID = 32;
+/** With this many places left or fewer, a server's list says how many. */
+const FEW_PLACES = 50;
 
 const accounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
+/** After "of": "3 з 5 акаунтів", "3 з 21 акаунта". */
+const ofAccounts = (count: number): string => plural(count, ["account", "accounts"], ["акаунта", "акаунтів", "акаунтів"]);
 
 interface Props {
   /** Start of the API addresses: "/servers/<id>" for a server's list, "/me" for the public sign-up. */
@@ -50,29 +55,17 @@ function parse(text: string): { ids: string[]; skipped: string[] } {
   return { ids, skipped };
 }
 
-/** What the general failures mean for this request (the codes are in docs/web-api.md, "Jobs"). */
+/** What some failures mean for this request (the codes are in docs/web-api.md, "Jobs"). */
 const OWN_FAILURES: Record<string, string> = {
-  bot_unavailable: t(
-    "The bot didn't take this request: it is probably restarting. Nothing was added. Try again in a few minutes.",
-    "Бот не взяв цей запит: імовірно, він перезапускається. Нічого не додано. Спробуйте ще раз за кілька хвилин.",
-  ),
-  timeout: t(
-    "The bot didn't finish in time. Some of the accounts may have been added: the list on the page is loaded again, so look at it, then add the missing ones once more.",
-    "Бот не встиг завершити. Частину акаунтів, можливо, додано: список на сторінці завантажено наново, тож перегляньте його і додайте відсутні ще раз.",
-  ),
-  not_member: t("Discord says you are not in this server any more, so nothing was added.", "За даними Discord вас уже немає на цьому сервері, тож нічого не додано."),
-  not_found: t("The bot is not in this server any more, so nothing was added.", "Бота вже немає на цьому сервері, тож нічого не додано."),
-  signup_closed: t(
-    "The bot owners have closed the sign-up without a server for now, so nothing was added. Try again later.",
-    "Власники бота поки що закрили реєстрацію без сервера, тож нічого не додано. Спробуйте пізніше.",
-  ),
-  account_too_new: t(
-    "Your Discord account is too new to add accounts without a server, so nothing was added.",
-    "Ваш Discord-акаунт ще надто новий, щоб додавати акаунти без сервера, тож нічого не додано.",
-  ),
+  timeout: t("Some accounts may have been added. Check the list and add the missing ones.", "Частину акаунтів могло бути додано. Перевірте список і додайте тих, кого бракує."),
+  signup_closed: t("Sign-up without a server is closed for now. Nothing was added.", "Реєстрацію без сервера поки закрито. Нічого не додано."),
+  account_too_new: t("Your Discord account is too new to add accounts without a server. Nothing was added.", "Ваш Discord-акаунт ще надто новий, щоб додавати акаунти без сервера. Нічого не додано."),
 };
 
-/** What a public sign-up job's refusal means for someone in a server: theirs takes the account. */
+/** For a member of a server: their server takes the account the sign-up refuses. */
+const FROM_YOUR_SERVER = t("You can add this account in your server's players.", "Цей акаунт можна додати на сторінці гравців вашого сервера.");
+
+/** What a public sign-up job's refusal means for someone in a server. */
 const inServerFailures = (inServer: boolean): Record<string, string> =>
   inServer
     ? {
@@ -82,11 +75,8 @@ const inServerFailures = (inServer: boolean): Record<string, string> =>
       }
     : OWN_FAILURES;
 
-/** For a member of a server: their server takes the account the sign-up refuses. */
-const FROM_YOUR_SERVER = t(
-  "Your server takes the same Governor ID: add it from your server's players instead.",
-  "Ваш сервер прийме цей самий ID правителя: додайте його зі сторінки гравців свого сервера.",
-);
+/** Where the bot lets only managers add accounts. */
+const MANAGERS_ADD = t("The server's managers add accounts here. Ask one to add yours.", "Акаунти тут додають менеджери сервера. Попросіть додати ваш.");
 
 /**
  * Why the visitor can't add an account without a server now, in words; undefined when they can.
@@ -96,29 +86,23 @@ const FROM_YOUR_SERVER = t(
 function publicBlock(signup: PublicSignup, owner: boolean, inServer: boolean): string | undefined {
   if (owner) return undefined;
   if (!signup.open) {
+    const closed = t("Sign-up without a server is closed for now.", "Реєстрацію без сервера поки закрито.");
     return inServer
-      ? `${t(
-          "The bot owners have closed the sign-up without a server for now. Accounts already added keep getting codes.",
-          "Власники бота поки що закрили реєстрацію без сервера. Уже додані акаунти й далі отримують коди.",
-        )} ${FROM_YOUR_SERVER}`
-      : t(
-          "The bot owners have closed the sign-up without a server for now. Accounts already added keep getting codes. To add one now, join a Discord server that has the bot and add it there.",
-          "Власники бота поки що закрили реєстрацію без сервера. Уже додані акаунти й далі отримують коди. Щоб додати акаунт зараз, приєднайтеся до Discord-сервера з ботом і додайте його там.",
-        );
+      ? `${closed} ${FROM_YOUR_SERVER}`
+      : `${closed} ${t(
+          "Accounts already added keep getting codes. To add one, join a Discord server that has the bot.",
+          "Уже додані акаунти отримують коди далі. Щоб додати новий, приєднайтеся до Discord-сервера з ботом.",
+        )}`;
   }
   if (new Date(signup.accountAllowedFrom).getTime() > Date.now()) {
+    const days = plural(signup.minAccountDays, ["day", "days"], ["день", "дні", "днів"]);
     const tooNew = t(
-      `To keep out throwaway accounts, a Discord account must be at least ${signup.minAccountDays} days old to sign up without a server. Yours can from ${date(signup.accountAllowedFrom)}.`,
-      `Щоб відсіяти одноразові акаунти, Discord-акаунт для реєстрації без сервера має існувати щонайменше ${signup.minAccountDays} днів. Ваш зможе з ${date(signup.accountAllowedFrom)}.`,
+      `Adding without a server needs a Discord account at least ${days} old. Yours will do from ${date(signup.accountAllowedFrom)}.`,
+      `Додавати без сервера можна з Discord-акаунта, якому щонайменше ${days}. Ваш підійде з ${date(signup.accountAllowedFrom)}.`,
     );
     return inServer ? `${tooNew} ${FROM_YOUR_SERVER}` : tooNew;
   }
-  if (signup.owned >= signup.maxAccounts) {
-    return t(
-      `You have added ${accounts(signup.owned)}, and one person may add ${num(signup.maxAccounts)}, counted with those added in servers. Remove one you no longer need to add another.`,
-      `Ви додали ${accounts(signup.owned)}, а одна людина може додати ${num(signup.maxAccounts)}, разом із доданими на серверах. Щоб додати інший, вилучіть непотрібний.`,
-    );
-  }
+  if (signup.owned >= signup.maxAccounts) return ownLimitText(signup.owned, signup.maxAccounts);
   return undefined;
 }
 
@@ -128,59 +112,62 @@ function publicBlock(signup: PublicSignup, owner: boolean, inServer: boolean): s
  */
 export function PublicSignupNote() {
   const me = useMe();
+  const scope = useScope();
   const signup = me.publicSignup;
   if (me.isOwner) return null;
   const inServer = me.servers.length > 0;
-  const blocked = publicBlock(signup, false, inServer);
+  // The server whose button stands beside this line.
+  const manages = scope.role !== "member";
+  const { maxOwned } = me.limits;
+  // With the sign-up closed someone in a server adds there, and only that server's limit counts.
+  const full =
+    inServer && !signup.open && signup.owned >= maxOwned ? (maxOwned === 0 ? MANAGERS_ADD : ownLimitText(signup.owned, maxOwned)) : undefined;
+  const blocked = full ?? publicBlock(signup, false, inServer);
+  // A manager adds in their server without a limit of their own: the button beside this line
+  // works, so nothing holds them up. The same for a member with room left there.
+  const silent = inServer && (manages ? Boolean(blocked) : !signup.open && !full);
   return (
     <>
       {!signup.redeem && (
-        <p className="form-notice warn">
-          {t(
-            "The bot owners have paused the codes for accounts added without a server. They stay on the list and get codes again once it is back on.",
-            "Власники бота призупинили коди для акаунтів, доданих без сервера. Вони лишаються у списку й знову отримуватимуть коди, щойно це ввімкнуть.",
-          )}
+        <p className="limits full">
+          {t("The bot owners have paused codes for accounts without a server.", "Власники бота призупинили коди для акаунтів без сервера.")}
         </p>
       )}
-      {blocked && (signup.open || signup.owned > 0) ? (
-        // Someone in a server whose sign-up is closed adds in their server: nothing to explain.
-        !(inServer && !signup.open) && <p className="form-notice">{blocked}</p>
-      ) : (
-        signup.open && (
-          <p className="form-notice">
-            {inServer
+      {!silent && (
+        <p className={blocked ? "limits full" : "limits"}>
+          {blocked ??
+            (inServer
               ? t(
-                  `Adding without a server: its codes come after every server's accounts, the Town Center must be level ${num(signup.minCastleLevel)} or higher, and your Discord account at least ${num(signup.minAccountDays)} days old. You have added ${num(signup.owned)} of ${num(signup.maxAccounts)}.`,
-                  `Додавання без сервера: коди для таких акаунтів ідуть після акаунтів усіх серверів, Ратуша має бути рівня ${num(signup.minCastleLevel)} і вище, а вашому Discord-акаунту — щонайменше ${num(signup.minAccountDays)} днів. Ви додали ${num(signup.owned)} з ${num(signup.maxAccounts)}.`,
+                  `Accounts without a server need Town Center ${num(signup.minCastleLevel)} or higher and get codes after the servers' accounts. You have ${num(signup.owned)} of ${ofAccounts(signup.maxAccounts)}.`,
+                  `Акаунту без сервера потрібна Ратуша від ${num(signup.minCastleLevel)} рівня, а коди він отримує після серверних. У вас ${num(signup.owned)} з ${ofAccounts(signup.maxAccounts)}.`,
                 )
               : t(
-                  `You have added ${num(signup.owned)} of ${num(signup.maxAccounts)}. The bot takes accounts with a Town Center of level ${num(signup.minCastleLevel)} or higher.`,
-                  `Ви додали ${num(signup.owned)} з ${num(signup.maxAccounts)}. Бот приймає акаунти з Ратушею рівня ${num(signup.minCastleLevel)} і вище.`,
-                )}
-          </p>
-        )
+                  `You have ${num(signup.owned)} of ${ofAccounts(signup.maxAccounts)}. The Town Center has to be level ${num(signup.minCastleLevel)} or higher.`,
+                  `У вас ${num(signup.owned)} з ${ofAccounts(signup.maxAccounts)}. Потрібна Ратуша від ${num(signup.minCastleLevel)} рівня.`,
+                ))}
+        </p>
       )}
     </>
   );
 }
 
-
-/** One line for a toast when the dialog is closed. */
+/** What it came to in one line: the dialog's title when the result is in, and the toast when it is closed. */
 function summary(result: AddPlayersResult): string {
-  const rest =
-    result.alreadyHere.length +
-    result.alreadyElsewhere.length +
-    result.overLimit.length +
-    result.overServerLimit.length +
-    result.notFound.length +
-    (result.castleTooLow?.length ?? 0) +
-    result.unchecked.length +
-    result.invalid.length +
-    result.ignored.length;
-  if (result.selfRegistrationOff) return t("Nothing was added: members can't add accounts on this bot.", "Нічого не додано: на цьому боті учасники не можуть додавати акаунти.");
-  if (result.added.length === 0) return t(`Nothing was added: ${accounts(rest)} could not be.`, `Нічого не додано: не вдалося додати ${accounts(rest)}.`);
-  const added = t(`Added ${accounts(result.added.length)}.`, `Додано: ${accounts(result.added.length)}.`);
-  return rest > 0 ? `${added} ${t(`${num(rest)} were not added.`, `Не додано: ${num(rest)}.`)}` : added;
+  const added = result.added.length;
+  if (added === 0) return t("Nothing was added", "Нічого не додано");
+  const rest = [
+    result.alreadyHere,
+    result.alreadyElsewhere,
+    result.overLimit,
+    result.overServerLimit,
+    result.notFound,
+    result.castleTooLow ?? [],
+    result.unchecked,
+    result.invalid,
+    result.ignored,
+  ].reduce((sum, ids) => sum + ids.length, 0);
+  if (rest > 0) return t(`${num(added)} of ${accounts(added + rest)} added`, `Додано ${num(added)} з ${ofAccounts(added + rest)}`);
+  return added === 1 ? t("Account added", "Акаунт додано") : t(`${accounts(added)} added`, `Додано ${accounts(added)}`);
 }
 
 export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview, onChanged, onRunning }: Props) {
@@ -198,13 +185,14 @@ export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview
   const started = job ?? null;
   const { ids, skipped } = useMemo(() => parse(text), [text]);
   const inServer = me.servers.length > 0 && !me.isOwner;
-  const whyFailed = (ended: JobView<AddPlayersResult>): string => whyJobFailed(ended, publicSignup ? inServerFailures(inServer) : OWN_FAILURES);
+  const whyFailed = (): string =>
+    failureText(lost ? { code: "lost", message: lost } : { code: job?.error ?? "error", message: job?.message ?? null }, publicSignup ? inServerFailures(inServer) : OWN_FAILURES);
 
   const finished = kept.ended;
   const running = Boolean(started) && !finished;
   useEffect(() => onRunning?.(running), [running, onRunning]);
 
-  // How long the bot has had the job: a long wait before it starts usually means a restart.
+  // How long the bot has had the job (JobWaiting says when that is too long).
   const [waited, setWaited] = useState(0);
   useEffect(() => {
     if (!running) return;
@@ -226,10 +214,10 @@ export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview
     if (openNow.current) return;
     const details = { action: { label: t("Details", "Докладніше"), onClick: onOpen } };
     if (job?.status === "done" && job.result) {
-      if (job.result.added.length > 0) toast.good(summary(job.result), details);
-      else toast.bad(summary(job.result), details);
+      if (job.result.added.length > 0) toast.good(`${summary(job.result)}.`, details);
+      else toast.bad(`${summary(job.result)}.`, details);
     } else {
-      toast.bad(lost ?? (job ? whyFailed(job) : ""), details);
+      toast.bad(whyFailed(), details);
     }
     // Reported once per job, when it ends.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -273,121 +261,99 @@ export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview
   const limits = overview?.limits;
   const ownRoom = member && limits && overview ? Math.max(0, limits.maxOwned - overview.totals.myOwned) : null;
   const serverRoom = scope.role !== "owner" && limits && overview && limits.serverLimit !== null ? Math.max(0, limits.serverLimit - overview.totals.limitUsed) : null;
-  const blocked = publicSignup ? publicBlock(publicSignup, me.isOwner, inServer) : undefined;
-  const cannot = publicSignup ? Boolean(blocked) : member && limits?.maxOwned === 0;
-  // A server's list with no room left: the bot would only answer "over the limit", so the form
-  // is not offered. (The public sign-up looks IDs up until the room is filled: not this.)
-  const full = !publicSignup && !cannot && (ownRoom === 0 || serverRoom === 0);
-  const room = full || publicSignup ? null : Math.min(ownRoom ?? Infinity, serverRoom ?? Infinity);
+  const room = publicSignup ? Infinity : Math.min(ownRoom ?? Infinity, serverRoom ?? Infinity);
 
+  // Why nothing can be added now: the form is not offered then. (The bot would only answer
+  // "over the limit". The public sign-up's room is counted by the server, in publicBlock.)
+  let blocked: ReactNode;
+  if (publicSignup) {
+    blocked = publicBlock(publicSignup, me.isOwner, inServer);
+  } else if (member && limits?.maxOwned === 0) {
+    blocked = MANAGERS_ADD;
+  } else if (serverRoom === 0) {
+    const full = t(`This server's list is full: ${accounts(limits?.serverLimit ?? 0)}.`, `Список цього сервера повний: ${accounts(limits?.serverLimit ?? 0)}.`);
+    blocked = member ? (
+      `${full} ${t("Ask a manager to make room.", "Попросіть менеджера звільнити місце.")}`
+    ) : (
+      <>
+        {full} {t("Remove the ones nobody plays any more.", "Вилучіть ті, якими вже не грають.")} <CleanupLink />
+      </>
+    );
+  } else if (ownRoom === 0 && limits && overview) {
+    blocked = (
+      <>
+        {ownLimitText(overview.totals.myOwned, limits.maxOwned)} {t("Or ask a manager to add this one.", "Або попросіть менеджера додати цей.")}{" "}
+        <Link to="/me/players">{t("Show my accounts", "Показати мої акаунти")}</Link>
+      </>
+    );
+  }
+
+  let title =
+    publicSignup && inServer
+      ? t("Add accounts without a server", "Додати акаунти без сервера")
+      : publicSignup
+        ? t("Add your KingShot accounts", "Додати свої акаунти KingShot")
+        : scope.server
+          ? t(`Add accounts to ${serverLabel(scope.server)}`, `Додати акаунти на ${serverLabel(scope.server)}`)
+          : t("Add accounts to this server's list", "Додати акаунти до списку цього сервера");
   let body: ReactNode;
   let footer: ReactNode;
 
-  if (!started) {
+  if (!started && blocked) {
+    body = <p>{blocked}</p>;
+    footer = <Button onClick={close}>{t("Close", "Закрити")}</Button>;
+  } else if (!started) {
+    // Few and their own, most often one: the number pad fits. A list of others' IDs is pasted
+    // and corrected, with separators the number pad does not have.
+    const own = member || (publicSignup !== undefined && !me.isOwner);
+    const tooMany = ids.length > MOST_IDS;
     body = (
       <div className="form">
-        {cannot ? (
-          <p className="form-notice warn">
-            {blocked ??
-              t(
-                "On this bot members can't add accounts themselves. Ask a manager of your server to add yours.",
-                "На цьому боті учасники не можуть самі додавати акаунти. Попросіть менеджера свого сервера додати ваш.",
-              )}
+        <TextArea
+          label={t("Governor ID (player ID)", "ID правителя (ID гравця)")}
+          hint={
+            own
+              ? t("In the game tap your avatar: the number is under your name. You can paste several IDs at once.", "У грі натисніть на свій аватар: число під іменем. Можна вставити кілька ID одразу.")
+              : t("The number under the name in a player's profile. Separate several with spaces.", "Число під іменем у профілі гравця. Кілька ID розділяйте пробілом.")
+          }
+          // Too many blocks sending; words among the IDs only fall out, so they are a warning.
+          error={tooMany ? t(`Up to ${num(MOST_IDS)} IDs at a time; this is ${num(ids.length)}.`, `За раз можна до ${num(MOST_IDS)} ID, а тут ${num(ids.length)}.`) : undefined}
+          warning={
+            !tooMany && skipped.length > 0
+              ? t(`Not an ID, will be skipped: ${skipped.slice(0, 6).join(", ")}${skipped.length > 6 ? "…" : ""}`, `Це не ID, бот пропустить: ${skipped.slice(0, 6).join(", ")}${skipped.length > 6 ? "…" : ""}`)
+              : undefined
+          }
+          rows={own ? 2 : 4}
+          inputMode={own ? "numeric" : "text"}
+          {...AS_TYPED}
+          placeholder="12345678"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          data-autofocus=""
+        />
+        {publicSignup && !me.isOwner ? (
+          <p className="form-hint">
+            {t(
+              `You can add ${num(publicSignup.maxAccounts - publicSignup.owned)} more. The Town Center has to be level ${num(publicSignup.minCastleLevel)} or higher.`,
+              `Можна додати ще ${num(publicSignup.maxAccounts - publicSignup.owned)}. Потрібна Ратуша від ${num(publicSignup.minCastleLevel)} рівня.`,
+            )}
+            {inServer &&
+              ` ${t("Codes come after every server's accounts, and your server's managers don't see the account.", "Коди приходять після акаунтів усіх серверів, а менеджери вашого сервера такого акаунта не бачать.")}`}
           </p>
-        ) : (
-          <>
-            {!full && (
-              <TextArea
-                label={t("Governor IDs", "ID правителів")}
-                hint={t(
-                  "The Governor ID (also called player ID) from the game: tap your avatar, the number is under your name. Several at once: separate them with spaces, commas or new lines.",
-                  "ID правителя (його ще називають ID гравця) з гри: натисніть на свій аватар, число під іменем. Кілька одразу: розділіть пробілами, комами або новими рядками.",
-                )}
-                // Too many blocks sending; words among the IDs only fall out, so they are a warning.
-                error={ids.length > MOST_IDS ? t(`One request takes up to ${MOST_IDS} IDs; this is ${num(ids.length)}.`, `Один запит приймає до ${MOST_IDS} ID; тут ${num(ids.length)}.`) : undefined}
-                warning={
-                  ids.length <= MOST_IDS && skipped.length > 0
-                    ? t(
-                        `Not Governor IDs, they will be left out: ${skipped.slice(0, 6).join(", ")}${skipped.length > 6 ? "…" : ""}`,
-                        `Це не ID правителя, їх буде пропущено: ${skipped.slice(0, 6).join(", ")}${skipped.length > 6 ? "…" : ""}`,
-                      )
-                    : undefined
-                }
-                rows={4}
-                inputMode="text"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="12345678"
-                value={text}
-                onChange={(event) => setText(event.target.value)}
-                data-autofocus=""
-              />
+        ) : tooMany ? null : ids.length > room ? (
+          <p className="form-warning">
+            {t(`There is room for ${num(room)} more: the bot will add the first ${num(room)}.`, `Місця ще на ${num(room)}: бот додасть перші ${num(room)}.`)}
+          </p>
+        ) : ids.length > AT_A_TIME ? (
+          <p className="form-hint">
+            {t(
+              `The bot adds ${AT_A_TIME} at a time. The other ${num(ids.length - AT_A_TIME)} can go right after.`,
+              `Бот додає по ${AT_A_TIME} за раз. Решту, ${num(ids.length - AT_A_TIME)}, можна надіслати одразу після цього.`,
             )}
-            {!full && ids.length > AT_A_TIME && ids.length <= MOST_IDS && (
-              <p className="form-notice">
-                {t(
-                  `The bot takes ${AT_A_TIME} IDs at a time: the first ${AT_A_TIME} are added now, and the dialog will offer the rest after.`,
-                  `Бот бере по ${AT_A_TIME} ID за раз: перші ${AT_A_TIME} буде додано зараз, решту діалог запропонує після цього.`,
-                )}
-              </p>
-            )}
-            {publicSignup && !me.isOwner && (
-              <p className="form-notice">
-                {t(
-                  `You can add ${num(Math.max(0, publicSignup.maxAccounts - publicSignup.owned))} more. The bot takes accounts with a Town Center of level ${num(publicSignup.minCastleLevel)} or higher; it checks each one in the game.`,
-                  `Ви можете додати ще ${num(Math.max(0, publicSignup.maxAccounts - publicSignup.owned))}. Бот приймає акаунти з Ратушею рівня ${num(publicSignup.minCastleLevel)} і вище; кожен він перевіряє в грі.`,
-                )}
-                {inServer &&
-                  ` ${t(
-                    "Accounts without a server get codes after every server's accounts, and your server's managers won't see them.",
-                    "Акаунти без сервера отримують коди після акаунтів усіх серверів, і менеджери вашого сервера їх не бачать.",
-                  )}`}
-              </p>
-            )}
-            {room !== null && room !== Infinity && ids.length > room && (
-              <p className="form-notice warn">
-                {t(
-                  `You have room for ${num(room)} more: the bot adds the first ${num(room)} new ones and lists the rest as over the limit. IDs already on this list need no room.`,
-                  `Місця ще на ${num(room)}: бот додасть перші ${num(room)} нові, а решту покаже як понад ліміт. ID, які вже є в цьому списку, місця не потребують.`,
-                )}
-              </p>
-            )}
-            {ownRoom !== null && limits && overview && (
-              <p className={ownRoom === 0 ? "form-notice warn" : "form-notice"}>
-                {ownRoom === 0
-                  ? t(
-                      `You have added ${accounts(overview.totals.myOwned)}, and a member may add ${num(limits.maxOwned)}, counted over all servers. Remove one you no longer need, or ask a manager to add this one.`,
-                      `Ви додали ${accounts(overview.totals.myOwned)}, а учасник може додати ${num(limits.maxOwned)}, разом на всіх серверах. Вилучіть непотрібний або попросіть менеджера додати цей.`,
-                    )
-                  : t(
-                      `You can add ${num(ownRoom)} more: a member may add ${accounts(limits.maxOwned)}, counted over all servers, and you have ${num(overview.totals.myOwned)}.`,
-                      `Ви можете додати ще ${num(ownRoom)}: учасник може додати ${accounts(limits.maxOwned)}, разом на всіх серверах, а у вас ${num(overview.totals.myOwned)}.`,
-                    )}
-              </p>
-            )}
-            {serverRoom !== null && limits && (ownRoom === null || serverRoom < ownRoom || serverRoom === 0) && (
-              <p className={serverRoom === 0 ? "form-notice warn" : "form-notice"}>
-                {serverRoom === 0
-                  ? member
-                    ? t(
-                        `This server's list is full: ${accounts(limits.serverLimit ?? 0)}. A manager of the server can remove accounts nobody plays any more to make room.`,
-                        `Список цього сервера заповнено: ${accounts(limits.serverLimit ?? 0)}. Менеджер сервера може звільнити місце, вилучивши акаунти, якими вже не грають.`,
-                      )
-                    : t(
-                        `This server's list is full: ${accounts(limits.serverLimit ?? 0)}. Remove accounts nobody plays any more to make room.`,
-                        `Список цього сервера заповнено: ${accounts(limits.serverLimit ?? 0)}. Щоб звільнити місце, вилучіть акаунти, якими вже не грають.`,
-                      )
-                  : t(`This server's list has room for ${num(serverRoom)} more.`, `У списку цього сервера є місце ще на ${num(serverRoom)}.`)}
-                {serverRoom === 0 && !member && (
-                  <>
-                    {" "}
-                    <CleanupLink />
-                  </>
-                )}
-              </p>
-            )}
-          </>
-        )}
+          </p>
+        ) : ownRoom !== null || room <= FEW_PLACES ? (
+          <p className="form-hint">{t(`You can add ${num(room)} more.`, `Можна додати ще ${num(room)}.`)}</p>
+        ) : null}
       </div>
     );
     footer = (
@@ -400,53 +366,39 @@ export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview
         <Button disabled={sending} onClick={close}>
           {t("Cancel", "Скасувати")}
         </Button>
-        {!cannot && !full && (
-          <Button variant="primary" busy={sending} disabled={ids.length === 0 || ids.length > MOST_IDS} onClick={submit}>
-            {ids.length > 1 ? t(`Add ${accounts(Math.min(ids.length, AT_A_TIME))}`, `Додати: ${accounts(Math.min(ids.length, AT_A_TIME))}`) : t("Add account", "Додати акаунт")}
-          </Button>
-        )}
+        <Button variant="primary" busy={sending} disabled={ids.length === 0 || tooMany} onClick={submit}>
+          {ids.length > 1 ? t(`Add ${num(Math.min(ids.length, AT_A_TIME))}`, `Додати ${num(Math.min(ids.length, AT_A_TIME))}`) : t("Add account", "Додати акаунт")}
+        </Button>
       </>
     );
   } else if (!finished) {
     // After a reload the typed IDs are gone: the job is still followed, without its count.
     const sent = Math.min(ids.length, AT_A_TIME);
     body = (
-      <div className="job" role="status">
-        <Spinner size={22} />
-        <div>
-          <strong>
-            {job?.status !== "running"
-              ? t("Waiting for the bot to take the request…", "Чекаю, поки бот візьме запит…")
-              : sent > 0
-                ? t(`The bot is looking up ${accounts(sent)} in the game…`, `Бот шукає у грі: ${accounts(sent)}…`)
-                : t("The bot is looking up the accounts in the game…", "Бот шукає акаунти у грі…")}
-          </strong>
-          <p>
-            {job?.status !== "running" && waited >= 8
-              ? t(
-                  "This is taking longer than usual: the bot may be restarting. If it doesn't answer within two minutes, the request stops by itself and nothing is added.",
-                  "Це триває довше, ніж зазвичай: можливо, бот перезапускається. Якщо він не відповість за дві хвилини, запит зупиниться сам і нічого не буде додано.",
-                )
-              : t(
-                  "Usually a few seconds, about one per ID. You can close this window and keep using the site: the result will show up here.",
-                  "Зазвичай кілька секунд, приблизно одна на ID. Це вікно можна закрити й далі користуватися сайтом: результат з'явиться тут.",
-                )}
-          </p>
-        </div>
-      </div>
+      <JobWaiting
+        running={job?.status === "running"}
+        waited={waited}
+        working={sent > 0 ? t(`The bot is looking up ${accounts(sent)} in the game…`, `Бот шукає у грі ${accounts(sent)}…`) : t("The bot is looking up the accounts in the game…", "Бот шукає акаунти у грі…")}
+      >
+        {t("About a second for each ID.", "Приблизно секунда на кожен ID.")} {MAY_CLOSE}
+      </JobWaiting>
     );
-    footer = <Button onClick={onClose}>{t("Close and keep going", "Закрити і продовжити")}</Button>;
+    footer = <Button onClick={onClose}>{t("Close", "Закрити")}</Button>;
   } else if (job?.status === "done" && job.result) {
     const result = job.result;
     const retry = [...result.unchecked, ...result.ignored];
+    title = summary(result);
     body = <Result result={result} isPublic={Boolean(publicSignup)} />;
     footer = (
       <>
-        {retry.length > 0 ? (
-          <Button onClick={() => again(retry)}>{t(`Try the other ${num(retry.length)}`, `Спробувати решту: ${num(retry.length)}`)}</Button>
-        ) : (
-          <Button onClick={() => again()}>{t("Add more", "Додати ще")}</Button>
-        )}
+        {/* The key makes it a new button: the focus was on Close in its place, and goes on to Done. */}
+        <Button key="more" onClick={() => (retry.length > 0 ? again(retry) : again())}>
+          {retry.length === 0
+            ? t("Add more", "Додати ще")
+            : retry.length === 1
+              ? t("Try again", "Спробувати ще раз")
+              : t(`Try the other ${num(retry.length)}`, `Спробувати ще ${num(retry.length)}`)}
+        </Button>
         <Button variant="primary" onClick={close} data-autofocus="">
           {t("Done", "Готово")}
         </Button>
@@ -454,24 +406,15 @@ export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview
     );
   } else {
     body = (
-      <div className="job failed" role="alert">
-        <svg width="22" height="22" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-          <circle cx="8" cy="8" r="6.2" />
-          <path d="M8 4.6v4M8 11.2v.2" />
-        </svg>
-        <div>
-          <strong>
-            {job?.error === "timeout" || lost
-              ? t("The bot's answer didn't arrive", "Відповідь бота не надійшла")
-              : t("The accounts were not added", "Акаунти не додано")}
-          </strong>
-          <p>{lost ?? (job ? whyFailed(job) : "")}</p>
-        </div>
-      </div>
+      <JobFailed title={job?.error === "timeout" || lost ? t("The bot's answer didn't arrive", "Відповідь бота не надійшла") : t("The accounts were not added", "Акаунти не додано")}>
+        {whyFailed()}
+      </JobFailed>
     );
     footer = (
       <>
-        <Button onClick={close}>{t("Close", "Закрити")}</Button>
+        <Button key="close" onClick={close}>
+          {t("Close", "Закрити")}
+        </Button>
         <Button variant="primary" onClick={() => again(ids)} data-autofocus="">
           {t("Try again", "Спробувати ще раз")}
         </Button>
@@ -480,142 +423,141 @@ export function AddAccounts({ api, publicSignup, open, onOpen, onClose, overview
   }
 
   return (
-    <Modal
-      open={open}
-      wide
-      title={
-        publicSignup && inServer
-          ? t("Add accounts without a server", "Додати акаунти без сервера")
-          : publicSignup
-            ? t("Add your KingShot accounts", "Додати свої акаунти KingShot")
-            : scope.server
-              ? t(`Add accounts to ${serverLabel(scope.server)}`, `Додати акаунти на ${serverLabel(scope.server)}`)
-              : t("Add accounts to this server's list", "Додати акаунти до списку цього сервера")
-      }
-      onClose={() => !sending && close()}
-      footer={footer}
-    >
+    <Modal open={open} wide title={title} onClose={() => !sending && close()} footer={footer}>
       {body}
     </Modal>
   );
 }
 
-/** What became of each ID: every one the visitor sent is in exactly one group. */
+/** What became of each ID, every one in exactly one answer: what needs doing first, then the rest. */
 function Result({ result, isPublic }: { result: AddPlayersResult; isPublic: boolean }) {
-  const scope = useScope();
-  if (result.selfRegistrationOff) {
+  if (result.selfRegistrationOff) return <p>{MANAGERS_ADD}</p>;
+  return (
+    <ul className="outcome">
+      <Answer ids={result.notFound} tone="bad" label={t("Not found in the game", "Немає у грі")}>
+        {t("Check the number in the game's profile.", "Перевірте число у профілі гри.")}
+      </Answer>
+      <Answer ids={result.invalid} tone="bad" label={t("Not a Governor ID", "Не ID правителя")} />
+      <Answer ids={result.castleTooLow ?? []} tone="warn" label={t("Town Center too low", "Замала Ратуша")}>
+        {t(`It has to be level ${num(result.minCastleLevel ?? 0)} or higher.`, `Потрібен рівень ${num(result.minCastleLevel ?? 0)} або вищий.`)}
+      </Answer>
+      <Answer ids={result.overLimit} tone="warn" label={t("Over your limit", "Понад ваш ліміт")}>
+        {result.maxOwned !== null &&
+          `${t(`Your limit is ${accounts(result.maxOwned)} over all servers.`, `Ваш ліміт: ${accounts(result.maxOwned)} на всіх серверах.`)} ${
+            isPublic
+              ? t("Remove one you no longer play to add another.", "Щоб додати інший, вилучіть той, яким уже не граєте.")
+              : t("Remove one you no longer play, or ask a manager.", "Вилучіть той, яким уже не граєте, або попросіть менеджера.")
+          }`}
+      </Answer>
+      <NoRoom ids={result.overServerLimit} limit={result.serverLimit} />
+      <Answer ids={result.unchecked} tone="warn" label={t("Not checked", "Не перевірено")}>
+        {t("The game stopped answering. Try again in a few minutes.", "Гра перестала відповідати. Спробуйте ще раз за кілька хвилин.")}
+      </Answer>
+      <Answer ids={result.ignored} tone="quiet" label={t("Not sent yet", "Ще не надіслано")} />
+      <Elsewhere ids={result.alreadyElsewhere} isPublic={isPublic} />
+      <Added people={result.added}>
+        {codesNote(result.catchingUp)}
+        {result.ownedAfter !== null &&
+          result.maxOwned !== null &&
+          ` ${t(`You now have ${num(result.ownedAfter)} of ${ofAccounts(result.maxOwned)}.`, `Тепер у вас ${num(result.ownedAfter)} з ${ofAccounts(result.maxOwned)}.`)}`}
+      </Added>
+      <Answer ids={result.alreadyHere} tone="quiet" label={isPublic ? t("Already yours", "Вже серед ваших") : t("Already on the list", "Вже у списку")} />
+    </ul>
+  );
+}
+
+// --- the result's list, also of an alliance import ----------------------------------------------
+
+/** An answer for more accounts than this is one line that opens: a whole alliance is a page of numbers. */
+const SHOWN_AT_ONCE = 12;
+
+/** The accounts of a line: as they are, or counted and opened by a press. */
+function Many({ count, children }: { count: number; children: ReactNode }) {
+  if (count <= SHOWN_AT_ONCE) return <div className="outcome-who">{children}</div>;
+  return (
+    <details className="outcome-who">
+      <summary>{accounts(count)}</summary>
+      {children}
+    </details>
+  );
+}
+
+/** One answer: whose it is (IDs, or names where there is no ID), the answer, and what to do about it. */
+export function Answer({ ids, tone, label, children }: { ids: string[]; tone: "good" | "warn" | "bad" | "quiet"; label: string; children?: ReactNode }) {
+  if (ids.length === 0) return null;
+  return (
+    <li>
+      <Many count={ids.length}>
+        {ids.map((id, at) => (
+          // Two members of an alliance may have the same name.
+          <Fragment key={at}>
+            {at > 0 && ", "}
+            <PlayerName name={id} />
+          </Fragment>
+        ))}
+      </Many>
+      <Tag tone={tone}>{label}</Tag>
+      {children && <p>{children}</p>}
+    </li>
+  );
+}
+
+/** The accounts that were added, a line each: the name tells whether the number was the right one. */
+export function Added({ people, children }: { people: { playerId: string; name: string | null; kingdom?: string | null }[]; children: ReactNode }) {
+  if (people.length === 0) return null;
+  const tag = <Tag tone="good">{t("Added", "Додано")}</Tag>;
+  const lines = people.map((player) => (
+    <Fragment key={player.playerId}>
+      <span className="primary">
+        <PlayerName name={player.name} />
+      </span>
+      <span className="sub">
+        ID {player.playerId}
+        {player.kingdom && t(`, kingdom ${player.kingdom}`, `, королівство ${player.kingdom}`)}
+      </span>
+    </Fragment>
+  ));
+  if (people.length > SHOWN_AT_ONCE) {
     return (
-      <p className="form-notice warn">
-        {t(
-          "Nothing was added: on this bot members can't add accounts themselves. Ask a manager of your server.",
-          "Нічого не додано: на цьому боті учасники не можуть самі додавати акаунти. Зверніться до менеджера свого сервера.",
-        )}
-      </p>
+      <li>
+        <Many count={people.length}>{lines}</Many>
+        {tag}
+        <p>{children}</p>
+      </li>
     );
   }
+  return lines.map((line, at) => (
+    <li key={people[at].playerId}>
+      <div className="outcome-who">{line}</div>
+      {tag}
+      {at === lines.length - 1 && <p>{children}</p>}
+    </li>
+  ));
+}
+
+/** When the accounts just added get their codes. */
+export const codesNote = (catchingUp: boolean): string =>
+  catchingUp ? t("The codes valid now are being redeemed.", "Чинні коди вже активуються.") : t("New codes will be redeemed by themselves.", "Нові коди активуватимуться самі.");
+
+/** Accounts another list has: one of another server, or one of none. Nothing more is told about them. */
+export function Elsewhere({ ids, isPublic = false }: { ids: string[]; isPublic?: boolean }) {
   return (
-    <div className="outcome">
-      {result.added.length > 0 && (
-        <section className="outcome-group good">
-          <h3>{t(`Added: ${num(result.added.length)}`, `Додано: ${num(result.added.length)}`)}</h3>
-          <ul>
-            {result.added.map((player) => (
-              <li key={player.playerId}>
-                <span className="primary">{player.name ?? t("No name", "Без імені")}</span>
-                <span className="sub">
-                  ID {player.playerId}
-                  {player.kingdom ? t(`, kingdom ${player.kingdom}`, `, королівство ${player.kingdom}`) : ""}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <p>
-            {result.catchingUp
-              ? t("The bot is redeeming the codes that are valid now for them.", "Бот уже активує для них коди, чинні зараз.")
-              : t("The bot will redeem every new code for them.", "Бот активуватиме для них кожен новий код.")}
-            {result.ownedAfter !== null && result.maxOwned !== null
-              ? ` ${t(`You have now added ${num(result.ownedAfter)} of ${num(result.maxOwned)}.`, `Тепер ви додали ${num(result.ownedAfter)} з ${num(result.maxOwned)}.`)}`
-              : ""}
-          </p>
-        </section>
-      )}
-      <Group
-        ids={result.alreadyHere}
-        title={isPublic ? t("Already among your accounts", "Уже серед ваших акаунтів") : t("Already on this server's list", "Уже у списку цього сервера")}
-        note={t("Nothing to do: the bot redeems codes for them if they are switched on.", "Нічого робити не треба: бот активує для них коди, якщо їх увімкнено.")}
-      />
-      <Group
-        tone="warn"
-        ids={result.alreadyElsewhere}
-        title={t("Already on another list", "Уже в іншому списку")}
-        note={isPublic ? t(
-          "Someone else already added this account to the bot's list, so codes are redeemed for it all the same. Nothing more is shown about it.",
-          "Хтось інший уже додав цей акаунт до списку бота, тож коди для нього активуються й так. Більше про нього нічого не показано.",
-        ) : t(
-          "An account can be on one list only, and this one was added from another Discord server or before lists belonged to servers. Codes are redeemed for it all the same. If it should be on this server's list, whoever added it can remove it there and add it here, or a bot owner can move it.",
-          "Акаунт може бути лише в одному списку, а цей додано з іншого Discord-сервера або до того, як списки стали належати серверам. Коди для нього активуються так само. Якщо він має бути у списку цього сервера, той, хто його додав, може вилучити його там і додати тут, або власник бота може його перенести.",
-        )}
-      />
-      <Group
-        tone="warn"
-        ids={result.overLimit}
-        title={t("Over your limit", "Понад ваш ліміт")}
-        note={
-          result.maxOwned !== null && isPublic
-            ? t(
-                `One person may add ${accounts(result.maxOwned)}, counted with those added in servers. Remove one you no longer need to add another.`,
-                `Одна людина може додати ${accounts(result.maxOwned)}, разом із доданими на серверах. Щоб додати інший, вилучіть непотрібний.`,
-              )
-            : result.maxOwned !== null
-            ? t(
-                `A member may add ${accounts(result.maxOwned)}, counted over all servers. Remove one you no longer need, or ask a manager of this server to add these.`,
-                `Учасник може додати ${accounts(result.maxOwned)}, разом на всіх серверах. Вилучіть непотрібний або попросіть менеджера цього сервера додати ці.`,
-              )
-            : undefined
-        }
-      />
-      <Group
-        tone="warn"
-        ids={result.overServerLimit}
-        title={t("No room on this server's list", "У списку цього сервера немає місця")}
-        note={
-          result.serverLimit !== null
-            ? t(
-                `The limit of the list is ${accounts(result.serverLimit)}. ${scope.role === "member" ? "A manager can remove" : "Remove"} accounts nobody plays any more to make room.`,
-                `Ліміт списку: ${accounts(result.serverLimit)}. Щоб звільнити місце, ${scope.role === "member" ? "менеджер може вилучити" : "вилучіть"} акаунти, якими вже не грають.`,
-              )
-            : undefined
-        }
-        action={scope.role !== "member" && <CleanupLink />}
-      />
-      <Group
-        tone="warn"
-        ids={result.castleTooLow ?? []}
-        title={t("Town Center too low", "Замала Ратуша")}
-        note={t(
-          `The bot takes accounts with a Town Center of level ${num(result.minCastleLevel ?? 0)} or higher. Add this one once it gets there.`,
-          `Бот приймає акаунти з Ратушею рівня ${num(result.minCastleLevel ?? 0)} і вище. Додайте цей, щойно він його досягне.`,
-        )}
-      />
-      <Group
-        tone="bad"
-        ids={result.notFound}
-        title={t("Not found in the game", "Не знайдено у грі")}
-        note={t("The game has no player with such a Governor ID. Check the number in the game's profile.", "У грі немає гравця з таким ID правителя. Перевірте число у профілі гри.")}
-      />
-      <Group
-        tone="bad"
-        ids={result.unchecked}
-        title={t("Not checked", "Не перевірено")}
-        note={t("The game stopped answering the bot before it got to these. Nothing is wrong with the IDs: try them again in a few minutes.", "Гра перестала відповідати боту раніше, ніж він дійшов до цих. З ID усе гаразд: спробуйте їх ще раз за кілька хвилин.")}
-      />
-      <Group tone="bad" ids={result.invalid} title={t("Not Governor IDs", "Це не ID правителя")} note={t("A Governor ID is a number.", "ID правителя — це число.")} />
-      <Group
-        ids={result.ignored}
-        title={t("Not sent yet", "Ще не надіслано")}
-        note={t(`The bot takes ${AT_A_TIME} IDs at a time. Send these next.`, `Бот бере по ${AT_A_TIME} ID за раз. Надішліть ці наступними.`)}
-      />
-    </div>
+    <Answer ids={ids} tone="quiet" label={t("On another list", "В іншому списку")}>
+      {isPublic
+        ? t("Someone else added it before, and its codes are redeemed already.", "Його раніше додав хтось інший, і коди для нього вже активуються.")
+        : t("Codes are redeemed there too. A bot owner, or whoever added the account, can move it here.", "Коди активуються й там. Перенести акаунт сюди може власник бота або той, хто його додав.")}
+    </Answer>
+  );
+}
+
+/** Accounts a full server's list has no place for. */
+export function NoRoom({ ids, limit }: { ids: string[]; limit: number | null }) {
+  const scope = useScope();
+  return (
+    <Answer ids={ids} tone="warn" label={t("No room on the list", "Немає місця у списку")}>
+      {limit !== null && t(`The list holds ${accounts(limit)}.`, `У списку вміщається ${accounts(limit)}.`)}{" "}
+      {scope.role === "member" ? t("Ask a manager to make room.", "Попросіть менеджера звільнити місце.") : <CleanupLink />}
+    </Answer>
   );
 }
 
@@ -625,20 +567,5 @@ function Result({ result, isPublic }: { result: AddPlayersResult; isPublic: bool
  */
 export function CleanupLink() {
   const scope = useScope();
-  return <Link to={`${scope.base}/players?sort=castle`}>{t("Show the lowest Town Centers first", "Показати найнижчі Ратуші першими")}</Link>;
-}
-
-/** One group of a result: its IDs, what it means, and where to act on it (`action`, a link). */
-export function Group({ ids, title, note, tone, action }: { ids: string[]; title: string; note?: string; tone?: "warn" | "bad"; action?: ReactNode }) {
-  if (ids.length === 0) return null;
-  return (
-    <section className={tone ? `outcome-group ${tone}` : "outcome-group"}>
-      <h3>
-        {title}: {num(ids.length)}
-      </h3>
-      <p className="outcome-ids">{ids.join(", ")}</p>
-      {note && <p>{note}</p>}
-      {action && <p>{action}</p>}
-    </section>
-  );
+  return <Link to={`${scope.base}/players?sort=castle`}>{t("Show the lowest Town Centers", "Показати найнижчі Ратуші")}</Link>;
 }

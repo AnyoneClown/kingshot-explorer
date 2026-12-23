@@ -13,26 +13,8 @@ import { onClock, plural, relative, sameClockDay, yourTime, zoneLabel } from "..
 import { GameStatus, NoGameData, NoKingdom, useGameData } from "../game";
 import { LOCALE, t } from "../i18n";
 import { useScope } from "../me";
+import { CATEGORIES, DAY, at, dayKey, isPack, milestone, resetToReset, span, startOfDay } from "./calendarTime";
 import "./calendar.css";
-
-const CATEGORIES: Record<string, string> = {
-  WAR: t("War", "Війна"),
-  ALLIANCE: t("Alliance", "Альянс"),
-  GROWTH: t("Growth", "Розвиток"),
-  DEALS: t("Deals", "Знижки"),
-  SPECIAL: t("Special", "Особлива"),
-  PACK: t("Pack", "Набір"),
-};
-
-const DAY = 86_400_000;
-const MINUTE = 60_000;
-
-const startOfDay = (moment: number): number => Math.floor(moment / DAY) * DAY;
-const dayKey = (moment: number): string => new Date(moment).toISOString().slice(0, 10);
-const at = (iso: string): number => Date.parse(iso);
-const isPack = (event: CalendarEventRow): boolean => event.category === "PACK";
-/** Runs from one daily reset to another (00:00 UTC): its days say it all, no hour needed. */
-const resetToReset = (event: CalendarEventRow): boolean => event.dayOnly || (at(event.start) % DAY === 0 && at(event.end) % DAY === 0);
 
 // Game days are UTC days.
 const weekdayFormat = new Intl.DateTimeFormat(LOCALE, { weekday: "long", timeZone: "UTC" });
@@ -63,19 +45,6 @@ function weekdayClock(iso: string, zone: string): string {
   return format.format(new Date(iso));
 }
 
-/** A time span as a countdown reads it: "4 days", "1 day 21 h", "5 h 12 min", "12 min". */
-function span(ms: number): string {
-  const minutes = Math.max(1, Math.round(ms / MINUTE));
-  const days = Math.floor(minutes / (24 * 60));
-  const hours = Math.floor((minutes % (24 * 60)) / 60);
-  const rest = minutes % 60;
-  const dayWords = (count: number) => plural(count, ["day", "days"], ["день", "дні", "днів"]);
-  if (days >= 3) return dayWords(days);
-  if (days >= 1) return hours ? `${dayWords(days)} ${hours} ${t("h", "год")}` : dayWords(days);
-  if (hours >= 1) return rest ? `${hours} ${t("h", "год")} ${rest} ${t("min", "хв")}` : `${hours} ${t("h", "год")}`;
-  return `${rest} ${t("min", "хв")}`;
-}
-
 /** How long an event runs: "3 days", or "5 h" for one that does not run whole days. */
 const duration = (event: CalendarEventRow): string =>
   resetToReset(event) ? plural(Math.round((at(event.end) - at(event.start)) / DAY), ["day", "days"], ["день", "дні", "днів"]) : span(at(event.end) - at(event.start));
@@ -90,14 +59,12 @@ function useNow(): number {
   return now;
 }
 
-/** Which clock the page's times are on, once, for every section: the days are game days either way. */
+/** Which clock the page's times are on, once, for every section: a game day starts at 00:00 UTC either way. */
 function clockSentence(zone: string): string {
-  if (zone === "UTC" || zone === "Etc/UTC") return t("Days start at the reset, 00:00 UTC. Times in UTC.", "Дні починаються зі скидання о 00:00 UTC. Час за UTC.");
   const label = zoneLabel(zone);
-  return t(
-    `Days start at the reset, 00:00 UTC. Times are on the server's clock, ${zone} (${label}).`,
-    `Дні починаються зі скидання о 00:00 UTC. Час — за годинником сервера, ${zone} (${label}).`,
-  );
+  return label === "UTC"
+    ? t("Times in UTC; the game day starts at 00:00.", "Час за UTC, новий день у грі о 00:00.")
+    : t(`Server time (${label}); the game day starts at 00:00 UTC.`, `Час сервера (${label}), новий день у грі о 00:00 UTC.`);
 }
 
 export function CalendarPage() {
@@ -110,19 +77,11 @@ export function CalendarPage() {
       <div className="page-head">
         <div>
           <h1>{t("Event calendar", "Календар подій")}</h1>
-          <p>
-            {data?.kingdom
-              ? t(
-                  `What runs in kingdom ${data.kingdom} now and over the coming days, from kingshot.net: the same calendar as /calendar in Discord.`,
-                  `Що триває в королівстві ${data.kingdom} зараз і що почнеться найближчими днями, із kingshot.net: той самий календар, що й /calendar у Discord.`,
-                )
-              : t("The events of the server's kingdom, as /calendar shows them in Discord.", "Події королівства сервера, як їх показує /calendar у Discord.")}{" "}
-            {data?.data && clockSentence(data.timeZone)}
-          </p>
-          {/* Pings before events are set in one place, the server's Reminders page; this only leads there. */}
-          {manages && data?.kingdom && (
+          {data?.data && (
             <p>
-              <Link to={`${scope.base}/reminders#event-pings`}>{t("Pings before events are set on the Reminders page.", "Сповіщення перед подіями налаштовуються на сторінці «Нагадування».")}</Link>
+              {t(`Kingdom ${data.kingdom}.`, `Королівство ${data.kingdom}.`)} {clockSentence(data.timeZone)}{" "}
+              {/* Pings before events are set in one place, the server's Reminders page; this only leads there. */}
+              {manages && <Link to={`${scope.base}/reminders#event-pings`}>{t("Set up event pings", "Налаштувати сповіщення")}</Link>}
             </p>
           )}
         </div>
@@ -183,35 +142,15 @@ function Content({ calendar, zone }: { calendar: KingdomCalendar; zone: string }
   );
 }
 
-// The phases by the names the game's data gives them; one it adds later is shown as it is named there.
-const PHASES: Record<string, string> = {
-  preparation: t("Preparation", "Підготовка"),
-  battle: t("Battle", "Битва"),
-  "pre-transfer": t("Pre-transfer", "Перед переселенням"),
-  invitational: t("By invitation", "За запрошенням"),
-  open: t("Open transfer", "Вільне переселення"),
-  countdown: t("Not started yet", "Ще не почалося"),
-};
-
 /** The KvK or the transfer: which one, and when its next step comes, in a sentence. */
 function Milestone({ status, zone }: { status: CalendarStatus; zone: string }) {
-  const kvk = status.kind === "kvk";
-  const name = kvk ? t("KvK", "KvK") : t("Transfer", "Переселення");
-  const counting = status.phase === "countdown";
-  const phase = PHASES[status.phase] ?? status.phaseName;
-  const when = status.target
-    ? counting
-      ? t(`starts ${relative(status.target)}`, `почнеться ${relative(status.target)}`)
-      : kvk && status.phase === "preparation"
-        ? t(`battle ${relative(status.target)}`, `битва ${relative(status.target)}`)
-        : t(`ends ${relative(status.target)}`, `закінчиться ${relative(status.target)}`)
-    : null;
+  const { kvk, name, counting, phase, when } = milestone(status);
   return (
     <div className="cal-milestone">
       <EventArt art={kvk ? "kingdom-of-power" : "kingdom-transfer"} title={name} category={kvk ? "WAR" : "SPECIAL"} />
       <div>
         <p className="cal-milestone-name">
-          {status.number ? `${name} #${status.number}` : name}
+          {name}
           {!counting && phase && <Tag tone="good">{phase}</Tag>}
         </p>
         {when ? <p className="cal-milestone-when">{when}</p> : <p className="cal-milestone-when">{phase}</p>}
@@ -232,8 +171,8 @@ function Now({ running, shop, now, zone, next }: { running: CalendarEventRow[]; 
   const endingToday = running.filter((event) => at(event.end) <= startOfDay(now) + DAY).length;
   const count = plural(running.length, ["event", "events"], ["подія", "події", "подій"]);
   const summary = endingToday
-    ? t(`${count}, ${endingToday} of them on the last day. Ending soonest first.`, `${count}, з них ${endingToday} в останній день. Спершу ті, що закінчуються раніше.`)
-    : t(`${count}. Ending soonest first.`, `${count}. Спершу ті, що закінчуються раніше.`);
+    ? `${count}, ${plural(endingToday, ["ends today", "end today"], ["закінчується сьогодні", "закінчуються сьогодні", "закінчуються сьогодні"])}`
+    : count;
   return (
     <section className="cal-now" aria-labelledby="cal-now-title">
       <div className="cal-head">
@@ -286,7 +225,7 @@ function RunningRow({ event, now, zone }: { event: CalendarEventRow; now: number
         <p className={event.main ? "cal-name main" : "cal-name"}>{event.title}</p>
         <p className="cal-meta">
           <span>{CATEGORIES[event.category] ?? event.category}</span>
-          {finalDay ? <Tag tone="warn">{t("Last day", "Останній день")}</Tag> : start >= today && <Tag tone="good">{t("New today", "Нова сьогодні")}</Tag>}
+          {finalDay ? <Tag tone="warn">{t("Last day", "Останній день")}</Tag> : start >= today && <Tag tone="good">{t("Started today", "Почалася сьогодні")}</Tag>}
           {event.estimated && <Tag tone="quiet">{t("estimated", "орієнтовно")}</Tag>}
         </p>
       </div>

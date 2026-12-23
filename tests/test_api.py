@@ -506,7 +506,9 @@ async def test_an_owner_cancels_a_reminder_for_good(api, db):
     assert (cancelled.json()["message"], cancelled.json()["isActive"], again.json()["isActive"]) == (
         "Bear trap", False, False,
     )
-    assert (await stored(db, ScheduledReminder, message="Bear trap")).is_active is False
+    ended = await stored(db, ScheduledReminder, message="Bear trap")
+    # Its last error goes too: with one, the lists would say that the bot gave up on it.
+    assert (ended.is_active, ended.last_error) == (False, None)
     assert (await get(api, "/overview"))["totals"]["remindersActive"] == 0
     for unknown in ("999999", "abc"):
         assert (await api.post(f"/api/reminders/{unknown}/cancel", headers=FROM_SITE)).status_code == 404

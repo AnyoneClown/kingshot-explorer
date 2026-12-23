@@ -9,7 +9,7 @@ import { useSearchParams } from "react-router";
 
 import type { GameData } from "../types";
 import { CopyId, Empty, Failure, Mention, Pager, Tag } from "../components/bits";
-import { type Column, Table } from "../components/Table";
+import { type Column, type Entry, Table } from "../components/Table";
 import {
   BulkBar,
   Button,
@@ -58,8 +58,7 @@ const ROWS: Row[] = [
 
 const codesTag = (row: Row) => (row.on ? <Tag tone="good">{t("Codes on", "Коди увімк.")}</Tag> : <Tag tone="quiet">{t("Codes off", "Коди вимк.")}</Tag>);
 
-// The name first (it stays on a phone and is the row's link), then what matters on a phone;
-// the kingdom is for a wide screen only and moves under the name on a phone.
+// The name first (it is the row's link); the kingdom gives way where there is no room.
 const COLUMNS: Column<Row>[] = [
   {
     key: "name",
@@ -68,13 +67,14 @@ const COLUMNS: Column<Row>[] = [
       <>
         <span className="primary">{row.name}</span>
         <span className="sub">ID {row.id}</span>
-        <span className="sub narrow-only">{t(`Kingdom ${row.kingdom}`, `Кор-во ${row.kingdom}`)}</span>
       </>
     ),
   },
   { key: "on", header: t("Codes", "Коди"), render: codesTag },
-  { key: "kingdom", header: t("Kingdom", "Королівство"), narrow: "hide", sort: (row) => row.kingdom, render: (row) => row.kingdom },
+  { key: "kingdom", header: t("Kingdom", "Королівство"), gives: 1, sort: (row) => row.kingdom, render: (row) => row.kingdom },
 ];
+
+const entry = (row: Row): Entry => ({ title: row.name, sub: `ID ${row.id}`, end: codesTag(row) });
 
 const HOUR = 3600 * 1000;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -226,6 +226,7 @@ export default function KitPage() {
           columns={COLUMNS}
           rows={ROWS}
           rowKey={(row) => row.id}
+          entry={entry}
           rowHref={(row) => `/kit?player=${row.id}`}
           selectedKey={params.get("player") ?? undefined}
           picked={picked}
@@ -300,8 +301,25 @@ export default function KitPage() {
             <div className="outcome-group bad">
               <h3>{t("No such player in the game (1)", "Такого гравця в грі немає (1)")}</h3>
             </div>
-            <blockquote className="reminder-text">{t("Bear Trap opens in 10 minutes!", "Пастка на ведмедя відкриється за 10 хвилин!")}</blockquote>
           </div>
+        </section>
+
+        <section className="section">
+          <div className="section-head">
+            <h2>{t("An answer, account by account", "Відповідь по акаунтах")}</h2>
+          </div>
+          <ul className="outcome">
+            <li>
+              <div className="outcome-who">123456789</div>
+              <Tag tone="bad">{t("Not found in the game", "Немає у грі")}</Tag>
+              <p>{t("Check the number in the game's profile.", "Перевірте число у профілі гри.")}</p>
+            </li>
+            <li>
+              <div className="outcome-who">Frost Queen, Lord 795</div>
+              <Tag tone="good">{t("Added", "Додано")}</Tag>
+            </li>
+          </ul>
+          <blockquote className="reminder-text">{t("Bear Trap opens in 10 minutes!", "Пастка на ведмедя відкриється за 10 хвилин!")}</blockquote>
         </section>
 
         <section className="section">

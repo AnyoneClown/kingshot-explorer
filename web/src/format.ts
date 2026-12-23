@@ -1,3 +1,4 @@
+import type { Outcome } from "./types";
 import { LANG, LOCALE, t } from "./i18n";
 
 const numberFormat = new Intl.NumberFormat(LOCALE);
@@ -57,9 +58,12 @@ export function relative(iso: string): string {
   return t("just now", "щойно");
 }
 
+/** A name as it can be shown: null for none, and for one made only of characters nobody sees. */
+export const shownName = (name: string | null | undefined): string | null => (name && !/^[\s\p{Cf}\u115F\u1160\u3164\u2800\uFFA0]*$/u.test(name) ? name : null);
+
 /** "[TAG] Name", or the alliance's number while the game gives no name. */
 export const allianceName = (alliance: { tag: string | null; name: string | null; aid: string }): string =>
-  `${alliance.tag ? `[${alliance.tag}] ` : ""}${alliance.name ?? t(`Alliance ${alliance.aid}`, `Альянс ${alliance.aid}`)}`;
+  `${alliance.tag ? `[${alliance.tag}] ` : ""}${shownName(alliance.name) ?? t(`Alliance ${alliance.aid}`, `Альянс ${alliance.aid}`)}`;
 
 /** A count with its noun: plural(3, ["player", "players"], ["гравець", "гравці", "гравців"]) → "3 players" or "3 гравці". */
 export function plural(count: number, en: [string, string], uk: [string, string, string]): string {
@@ -71,6 +75,14 @@ export function plural(count: number, en: [string, string], uk: [string, string,
 export function percent(part: number, whole: number): string {
   if (whole === 0) return "0%";
   return `${Math.round((part / whole) * 100)}%`;
+}
+
+/** A person's own limit, reached or passed: how many they have and how many to remove before the next one fits. */
+export function ownLimitText(owned: number, most: number): string {
+  if (owned <= most) return t(`You have ${num(owned)} of ${num(most)} accounts. Remove one to add another.`, `У вас ${num(owned)} з ${num(most)} акаунтів. Щоб додати новий, вилучіть один.`);
+  const have = plural(owned, ["account", "accounts"], ["акаунт", "акаунти", "акаунтів"]);
+  const spare = num(owned - most + 1);
+  return t(`You have ${have}; the limit is ${num(most)}. Remove at least ${spare} to add another.`, `У вас ${have}, ліміт ${num(most)}. Щоб додати новий, вилучіть щонайменше ${spare}.`);
 }
 
 /**
@@ -144,8 +156,19 @@ export const errorGroup = (code: string | null): ErrorGroup => (code ? ERROR_NOT
 export const errorLabel = (code: string | null): string =>
   errorNote(code) ?? (code ? t(`error ${code}`, `помилка ${code}`) : t("no error code", "без коду помилки"));
 
-/** The groups in the order a breakdown lists them, most actionable first, with their names. */
-export const ERROR_GROUPS: { group: ErrorGroup; label: string; hint: string }[] = [
+/**
+ * What the game said, word for word, for the one kind of failure whose reason above says too
+ * little ("refused by the game", "error 40099"). Every other answer is already in our words, in
+ * the page's language; the stored text would only repeat it in English.
+ */
+export const gameAnswer = (attempt: { outcome: Outcome; errorCode: string | null; message: string | null }): string | null =>
+  attempt.outcome === "failed" && errorGroup(attempt.errorCode) === "other" ? attempt.message : null;
+
+/**
+ * The groups in the order a breakdown lists them, most actionable first, with their names. A
+ * `hint` says what to do or what happens next; a group whose reasons say it all has none.
+ */
+export const ERROR_GROUPS: { group: ErrorGroup; label: string; hint?: string }[] = [
   {
     group: "account",
     label: t("Account problem", "Проблема з акаунтом"),
@@ -154,22 +177,20 @@ export const ERROR_GROUPS: { group: ErrorGroup; label: string; hint: string }[] 
   {
     group: "requirement",
     label: t("Not eligible", "Не відповідає умовам"),
-    hint: t("The account doesn't meet this code's conditions.", "Акаунт не відповідає умовам цього коду."),
   },
   {
     group: "code",
     label: t("Code no longer works", "Код більше не діє"),
-    hint: t("The game refuses this code for everyone.", "Гра відхиляє цей код для всіх."),
   },
   {
     group: "temporary",
     label: t("Temporary", "Тимчасово"),
-    hint: t("The game was busy; the bot tries again on its next run.", "Гра була перевантажена; бот спробує знову під час наступного запуску."),
+    hint: t("The bot tries again on its next run.", "Бот спробує ще раз під час наступного запуску."),
   },
   {
     group: "other",
     label: t("Other", "Інше"),
-    hint: t("The game refused the bot's request. The bot owners can look into it.", "Гра відхилила запит бота. Власники бота можуть це перевірити."),
+    hint: t("The bot owners can look into it.", "Це можуть перевірити власники бота."),
   },
   {
     group: "already",
@@ -181,6 +202,14 @@ export const ERROR_GROUPS: { group: ErrorGroup; label: string; hint: string }[] 
 /** Accounts that have the reward: redeemed now or had it already. What a success rate counts, as the bot's cards do. */
 export const done = (counts: { ok: number; already?: number }): number => counts.ok + (counts.already ?? 0);
 
+/** A code's results in words, for a phone: it has no room for the bar, and nowhere to explain its colours. */
+export const reach = (code: { ok: number; already?: number; failed: number; players: number }): string =>
+  code.failed > 0
+    ? t(`${num(done(code))} have it, ${num(code.failed)} don't`, `${num(done(code))} мають, ${num(code.failed)} ні`)
+    : code.players === 1
+      ? t("1 account has it", "1 акаунт має")
+      : t(`all ${num(code.players)} have it`, `усі ${num(code.players)} мають`);
+
 /** A server by its kingdom, for a server whose Discord name the bot has not saved. */
 export function serverName(kingdomId: number | null): string {
   return kingdomId == null ? t("Server without a kingdom", "Сервер без королівства") : t(`Kingdom ${kingdomId}`, `Королівство ${kingdomId}`);
@@ -188,7 +217,7 @@ export function serverName(kingdomId: number | null): string {
 
 /** A server by its Discord name, else by its kingdom. */
 export function serverTitle(guild: { name: string | null; kingdomId: number | null }): string {
-  return guild.name ?? serverName(guild.kingdomId);
+  return shownName(guild.name) ?? serverName(guild.kingdomId);
 }
 
 /** A channel as Discord shows it: "#name" for text channels. */

@@ -533,16 +533,19 @@ game:
   (until 2026-12-13 it was `busy` too, which blamed other people's requests for an outage):
   the copy there is still served, and the page says the bot cannot be asked right now and
   how old the copy it shows is ("Showing the copy saved …").
-- Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock,
-  and the page head says so in one sentence. An agenda hour that falls on another day of
+- Days on the Calendar page are game days (from 00:00 UTC); times are on the server's clock.
+  One line under the title names the kingdom, the clock and the start of the game day, with a
+  link to Event pings for managers. An agenda hour that falls on another day of
   the server's clock than its game day shows that weekday; the KvK and transfer times name
   the zone and add the visitor's own time (`zoneLabel`, `yourTime`, `sameClockDay` in
   `web/src/format.ts`).
   The page is one timeline with no tabs: the KvK and the transfer ahead; **On now**, the
   running events ending soonest first, each with the time left (a countdown that moves every
-  half minute), how far it has gone and a *Last day* or *New today* mark, then the packs on sale;
+  half minute), how far it has gone and a *Last day* or *Started today* mark (the heading
+  counts how many end today), then the packs on sale;
   **Coming up**, each game day to the end of next week with the events that start on it and
   its packs on one line. Hours are written only for an event that does not run reset to reset.
+  The names of the categories are in `web/src/pages/calendarTime.ts`, shared with Event pings.
 - Each event on the Calendar page shows its artwork on a tile in its category color: the
   same `images/events/<event id>.png` the bot draws on its cards, built into the site as
   static files (`web/src/eventArt.tsx`, `import.meta.glob`; the Dockerfile copies
@@ -551,17 +554,18 @@ game:
   class names all start with `event-art`: a bare `alliance` also matched the rows of the
   alliance picker and pushed the picture off its tile (a test keeps it so). The
   Reminders page uses the same pictures: beside each event and Bear Trap under Event pings,
-  in "Next pings", and in the reminders list for a calendar ping (a reminder's `events`:
+  and in the reminders list for a calendar ping (a reminder's `events`:
   `art`, `title`, `category`, from the ping's stored details or, for an older ping, from its
   event ids).
-- The Rankings page is one list: the first three large (by type size, no boxes), then the
-  rest as rows with the alliance tag apart from the name, a quiet bar for the size of the
+- The Rankings page is one list: the first three large (by type size, no boxes) and named in
+  full, with the alliance tag above the name, then the rest as rows with the alliance tag apart from the name, a quiet bar for the size of the
   score (wide screens) and how far each is behind the one above (not for Town Center levels,
   which are steps, not amounts). The visitor's own accounts are marked "you" and a line above
   the list says where the best one stands: the page asks `…/players?mine=true&kingdom=<the
   server's kingdom>&limit=200` and matches by name, on players' rankings of the server's
   kingdom only (a ranking of all kingdoms has no kingdom per entry, so a name could be
   someone else's). A name changed in the game since the account was added is not matched.
+  A name the game does not give is "name unknown".
   Board names and score words are translated in the page; the trials' and towers' names stay
   as the game writes them. Scores use the page's number format (`3 019` in Ukrainian,
   `3,019` in English), the same as every other number of the site.
@@ -572,17 +576,19 @@ points by day and each preparation day's top. History rows carry `prepPoints` an
 `opponentPrepPoints` where known.
 
 The KvK page leads with a "This KvK" / "Next KvK" / "Last KvK" scoreboard: the server's
-kingdom on the left, the opponent on the right, the outcome between them (won or lost the
-castle battle; while the preparation runs, ahead or behind on points). The block stays up to
-21 days after the event; after that, or without details, the newest kingshot.net history row
+kingdom on the left, the opponent on the right, and between them the preparation score while it
+runs (and who is ahead), "Battle" during the castle battle, then the outcome. The block stays up
+to 21 days after the event; after that, or without details, the newest kingshot.net history row
 takes its place. The phase is computed in the browser from the stage times, so a copy up to
-30 minutes old still shows the right one; times are on the server's clock. Under it, the
-preparation by day as paired bars (ours to the left, theirs to the right, the day's winner
-marked) with the totals, and a day's top: the first 10 players of each kingdom side by side,
-switched by day. When the API has no castle winner yet, kingshot.net's row of the same KvK
-gives it. Then the record over every KvK (castle results as a row of marks, the win counts,
-the history table, whose date column is the battle day) and the comparison with another
-kingdom. The castle-battle marks can be tapped (not only hovered) to name the battle. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
+30 minutes old still shows the right one; times are on the server's clock. Under it the
+preparation days are a table on the same grid: our points, the day with won, lost or level (the
+day still running says ahead or behind), their points, and a bar for each side; the total is a
+row above them once the preparation is over. Then a day's top: the first 10 players of each
+kingdom, switched by day, beside the match only on a wide page. When the API has no castle
+winner yet, kingshot.net's row of the same KvK gives it. Then the record over every KvK (castle
+results as a row of marks, the win counts, the history table, whose date column is the battle
+day) and the comparison with another kingdom. The castle-battle marks can be tapped (not only
+hovered) to name the battle. See [KingShot Data API, "KvK details"](kingshot-data-api.md#kvk-details).
 
 **The comparison's score matches its rows** (decided with the owner on 2026-12-13: the score
 of `services/kvk_service.py` was not changed, the page was). `kvk_service` scores eight
@@ -599,7 +605,7 @@ the calendar-channel hint on the Settings page links there too. In Discord they 
 `/reminders` → **Event pings** and `/calendar` → **Event pings**; see
 [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the
 reminders list with `fromCalendar: true` and can be cancelled one by one there; editing one
-answers `409 calendar_ping`.
+answers `409 calendar_ping`. So the pings to come are only in that list: the form has none of its own.
 
 ## Gift-code results on the site
 
@@ -624,8 +630,8 @@ everyone, and a retried account counted twice.
 - **Reasons in plain words.** The page names every error code the bot logs and groups it as
   the bot does (`ERROR_NOTES` in `web/src/format.ts`): already had it, an account problem
   (wrong ID or kingdom), not eligible (level or spend), the code no longer works, temporary
-  (the bot tries again), other. Each group says what to do. A code the page does not know
-  is shown as the code.
+  (the bot tries again), other. Each group says what to do. The game's own answer is shown
+  only under a failure the site has no words for.
 - **Codes the game refused for everyone** (decided with the owner on 2026-12-13). A code
   without an expiry date used to look valid forever. When a run or a member's code check
   meets a global refusal (`GIFT_CODE_EXPIRED`, `GIFT_CODE_NOT_FOUND`,
@@ -653,7 +659,8 @@ everyone, and a retried account counted twice.
   filters the log by those exact codes, so the index still serves it); the result filter
   has redeemed, already had it and failed; the reason filter applies only to failures and
   is cleared for the other two; `mine=1` keeps the visitor's own accounts; an empty result
-  names the filters that are on. Times are on the visitor's clock, said in the page's intro.
+  names the filters that are on. Times are on the visitor's clock, said in the column's
+  header.
 
 ## The pages: navigation, forms and jobs
 
@@ -666,9 +673,11 @@ Added on 2026-12-13 with the UI/UX overhaul.
   to the previous page of results; a changed filter replaces the entry. The pager under a
   list (Players, the redemption log) brings the top of the list back into view once the
   next page is shown, after the router has put back the saved position. Whatever is
-  scrolled to (that list top, `…/reminders#event-pings`, the settings outcome) stops below
-  the sticky bar, and below 1024px below the strip of sections too (`--sticky-height`). On a
-  page change, focus moves to the page's heading.
+  scrolled to or takes focus stops clear of what is stuck at the top and the foot of the window
+  (scroll margins from `--sticky-height`, `--tabs-height` and `--bottom-bar-space`; not
+  `scroll-padding` on `html`, which makes the browser scroll when the bar's own buttons take
+  focus). On a page change, focus moves to the page's heading. The first Tab stop of every page
+  is **Skip the menu**, which goes to that heading; the bar comes before the menu.
 - **Unsaved changes.** A page that holds unsaved changes calls `useUnsavedChanges(dirty)`
   (`web/src/unsaved.ts`). One router blocker, mounted once at the root, then asks before
   moving to another page or another server (the router allows one active blocker, so pages
@@ -682,7 +691,8 @@ Added on 2026-12-13 with the UI/UX overhaul.
   the tab's `sessionStorage` (`kingshot-web-jobs`, per signed-in visitor, up to the 7 days
   the API keeps a job). `JobsProvider` (`web/src/jobs.tsx`) follows them on any page; when
   the page that started one is closed, a toast with **Details** reports the end. The add
-  dialog says the window can be closed meanwhile. A reload keeps them too.
+  dialog and the import say that the window can be closed meanwhile. A reload keeps them
+  too. A reminder's job is not kept: its answer is waited for in the open form.
 - **When something fails, the page says what.** A 503 is the database, or the bot's job
   queue when its `code` is `queue_unavailable` (also for a change); a 502 or 504 is the site
   restarting or unreachable; a 500 or anything else is a fault of the site. A read that
@@ -700,36 +710,22 @@ Added on 2026-12-13 with the UI/UX overhaul.
 - **A search box follows its address** (`useAddressText`): Back or a link of the menu
   changes the box too. A page past the end of a list (its last rows were removed) moves to
   the last page there is.
-- **The sign-in page** promises "no server needed" only while the public sign-up is open.
-  A visitor who is in no server sees a "My accounts" link when the sign-up is open or they
-  already have accounts.
+- **The sign-in page** says what the bot does and asks for a Governor ID once. It does not say
+  whether a server is needed: before the sign-in it cannot know whether the public sign-up is
+  open, and a refused sign-in explains it. Someone in no server with the bot can check again,
+  add the bot to a server, or open "My accounts" when the sign-up is open or they already have
+  accounts.
 - **Theme.** Picking the system's theme forgets the stored choice, so the page follows the
   system again. `public/theme.js` applies a stored theme before the first paint; it is a
   file, not an inline script, because of the Content-Security-Policy.
-- **Phones.** On narrow screens the menu strip scrolls with a hint that there is more, and
-  the visitor's picture and role stay visible (the name is read out by screen readers;
-  a tap says it; below 400px the role's sign stands in for the picture, so the server
-  switcher keeps room). A long server name in a button ("Add to …") is cut with an
-  ellipsis instead of widening the page. Toasts rise above a bar stuck to the foot of the
-  window: the selection bar and the save bars of the settings and the event pings. Tables keep the name column (and the checkbox,
-  when rows can be picked) in view; a column marked `narrow: "hide"` is left out on phones,
-  and what it held moves under the name where it matters (the Players list shows Name,
-  Codes and Last code; the redemption log puts the player first and the game's answer under
-  the result). A row that opens something has a link in its first cell; rows themselves
-  are not tab stops and sort buttons have no `aria-pressed`. Below 1280px the drawer is a
-  modal dialog (the page behind is inert) and the search palette is a modal `<dialog>`.
-- **Tables that don't fit.** A table wider than its place fades out at the right edge until it
-  is scrolled to the end (`useScrollEdges` in `web/src/components/scrollEdges.ts`, shared
-  with the strip of sections; not over a column of buttons, which stays in view). A column
-  marked `narrow: "drop"` is left out where the table has less than 1240px (a laptop, or a
-  drawer beside the list), so what it says must also be in the row's drawer: "Updated" of
-  the players, the time zone and reminders of the owners' servers list.
+- **Phones, tablets, laptops** have a part of their own below ("On every screen").
 - **The look.** Amber is for the main action and the current place; a main button that can't
   be pressed yet is grey, not dimmed amber. A button that removes something is red in its
   words and edge on a page, where it only opens a question, and filled red in the dialog
   that asks. A switch that is on is
   ice-blue. Notes come in a few kinds of boxed callout. Empty and failed game data use one
-  block (`GameUnavailable`). `/kit` shows all of these in their states.
+  block (`GameUnavailable`). An address with nothing behind it (`missing` of `useApi`, a 404)
+  says so without "Try again", which only a failed load offers. `/kit` shows all of these in their states.
 
 What the pages do since that day, briefly:
 
@@ -741,11 +737,18 @@ What the pages do since that day, briefly:
   accounts, Town Center 10+, a Discord account 30+ days old). People in no server keep the
   public dialog as before. When the sign-up refuses, the dialog says the same Governor ID
   can be added from their server's players.
-- **Adding accounts.** The field is "Governor IDs" (the hint says once "also called player
-  ID"). A leading `ID:` is dropped from pasted text, and words that are not IDs are a
-  warning, not an error. With no room left (the person's or the server's), the form is
-  replaced by the limit notice; with more IDs than room, a notice says the first N new ones
-  are added.
+- **Adding accounts.** The field is "Governor ID (player ID)". A leading `ID:` is dropped
+  from pasted text, and words that are not IDs are named under the field and skipped. With
+  no room left (the person's or the server's) there is no form: one sentence says how many
+  accounts to remove and links to them. The bot adds 50 at a time; the rest can be sent
+  right after. The add button is hidden when the visitor's own limit or the server's list is
+  full, or when only managers add accounts: the page says why and links a member to "My
+  accounts". The answer is one list, what needs doing first, under a title that counts
+  ("2 of 7 accounts added"); more than 12 accounts in one answer are a count that opens.
+- **Alliance import.** The dialog opens with the alliances of the server's own kingdom,
+  asked for once by itself and not again after a failure; "Another kingdom" asks for a
+  number. Only an alliance visible in the list can be imported; a whole tag of three
+  characters that is not in the list can be asked for. The button names the alliance.
 - **The Players list.** Columns: Name, Codes, Last code, Kingdom, Town Center, then the
   rest; a member's view of a server has no "Updated". The Codes tag reads "Paused" for a
   public account while the owners pause the public accounts' codes. A sort "Lowest Town
@@ -755,26 +758,31 @@ What the pages do since that day, briefly:
 - **Removing.** Removing an account of the public sign-up while it is closed warns that it
   cannot be added back and offers "Switch codes off instead"; removing the last account of
   someone in no server adds that they could not sign in again.
-- **A player's drawer** says where the account belongs ("public sign-up": its codes come
-  after every server's accounts), and "Showing the latest 60" when the list is full. Owners
-  get **Move to a server**; the move dialog names each server's kingdom.
+- **A player's drawer** has the ID under the name, then the codes switch, the facts, and
+  **Move** and **Remove** (owners also see the UID). It says where the account belongs ("no
+  server": its codes come after every server's accounts), and "Showing the latest 60" when the
+  list is full. Owners get **Move to a server**; the move dialog names each server's kingdom.
 - **A server's overview.** While the visitor has added nothing there, **Add my account**
-  (members) or **Add accounts** (managers) is at the top, and the "Added by you" tile opens
-  the add dialog. A server with no accounts shows only its empty state. Managers see which
-  channels are still missing (a gift-code channel, a calendar channel; from
-  `ServerOverview.setup`, which also says whether the kingdom is set, but the game pages ask
-  for the kingdom themselves) with a link to Settings. A member at their limit sees "(N of M
-  used)", and "Their codes" links to the log with `mine=1`.
+  (members) or **Add accounts** (managers) is at the top. Managers see one sentence that names
+  what the bot has nowhere to post (gift codes, the calendar; from `ServerOverview.setup`, which
+  also says whether the kingdom is set, but the game pages ask for the kingdom themselves) with
+  a link to Settings.
 - **Owners.** Turning "Open to new accounts" off asks first. A reminder row of the owners'
   list opens on its server's Reminders page; Cancel there asks in a dialog. The server
   drawer links to that server's Settings, Reminders and Players and names its manager role
   and chat languages (`GuildDetail.languages`).
 - **Settings.** The time zone must be one from the list; the page checks it before saving,
-  offers **Use my time zone** and common zones in one tap. The calendar-channel hint links
-  to the event pings.
+  offers **Use my time zone** and common zones in one tap. A translation language has its own
+  name and the name in the reader's language. The calendar-channel hint links to the event
+  pings.
 - **Reminders.** A closed reminder dialog keeps its draft until Cancel or a save. The form
-  shows the typed time on the visitor's clock too and refuses a past time at once. A line
-  above the list leads to the event pings.
+  has two steps: **Next** shows what the bot will post, whom it will mention and what it
+  will leave out, then **Create** or **Save**. Times are on the server's clock with its
+  zone, and the visitor's own time stands beside them only when it differs; a past time is
+  refused at once. A refusal stands at its field, or above the buttons when it belongs to
+  none. The channel of a saved reminder can't be changed. A reminder is Scheduled, Error (it
+  will be tried again), Sent, Not sent or Cancelled. The line above the list has the server's time, with links to change the zone and to
+  the event pings.
 - **Event pings.** The form goes from where and when, to the events under their categories
   (a picked one is on ice, with a count of the picks), to the Bear Traps; each part says on
   the left what it is about, as the settings do. The save bar stays at the foot of the window while
@@ -783,13 +791,62 @@ What the pages do since that day, briefly:
   they are off; **Turn off**, beside the "on" mark at the top, asks first, and the picks stay in the form. A channel or role
   deleted in Discord is shown as deleted and must be replaced before saving. Bear Trap times are
   checked while typing (`HH:MM`, or `YYYY-MM-DD HH:MM` within 60 days, game time UTC) and
-  shown on the server's clock; a time the API refuses is shown under its own trap (the
+  shown on the server's clock in the line under it; a time the API refuses is shown under its own trap (the
   `422 invalid_bear_trap` names it in `trap`, and in `reason` whether it can't be read,
   `format`, or is more than 60 days away, `too_far`).
 - **Codes, log, calendar.** "Valid until" and "Found" on the Codes page are on the visitor's
   clock and say so; the server-clock pages (calendar, KvK, reminders, event pings) name the
   server's zone. Category and status colours of the calendar match the bot's cards
   (alliance tiles are blue).
+
+### On every screen
+
+Since 2026-12-23 the site is laid out for the room it has, not one layout squeezed.
+
+- **A phone (up to 640px)** has tabs at the foot of the screen, under the thumb: the four
+  sections used most and **More**, which opens a sheet with the other sections, the visitor's
+  name and role, the theme, the language and **Sign out** (`components/PhoneTabs.tsx`; a
+  section becomes a tab through `tab` in `Shell.tsx`). Sign out stands beside the name, not at
+  the bottom, where a second tap on More would press it. The bar keeps the server and the search.
+  Someone in no server has one section, so no tabs.
+- **A tablet and a small laptop (up to 1023px)** have the sections as a strip under the bar,
+  which fades at an edge with more to scroll to. Wider windows have the menu at the side. Above
+  about 1720px the page stops growing.
+- **Lists.** `Table` draws a table on a wide window and a list on a phone, from the same rows:
+  each page says with `entry` what one row is there (picture, title, what is under it, what
+  stands at the end). Sorting and "select all" move above the list ("Select mine" where the
+  visitor may change only some of the rows). A code's results are in
+  words there ("78 have it, 8 don't"), because the bar has no room to explain its colours.
+- **Columns give way.** A table never needs sideways scrolling: a column marked `gives` is left
+  out when the table does not fit, the highest number first (`components/roomFor.ts` measures
+  the columns once and then follows the width, also beside an open drawer). So what such a
+  column says must also be in the row's drawer.
+- **Filters** (`components/Filters.tsx`) stand beside the search, and on a phone behind one
+  button that says how many are on.
+- **Touch.** Buttons and fields are 44px high (small ones 40px) where the pointer is a finger,
+  36px and 30px for a mouse: `--control` and `--control-small`. A sortable column shows its
+  arrow where there is no mouse to hover with.
+- **The on-screen keyboard** covers a page without changing the window's height. `main.tsx`
+  tells while it is open and how much is left (`data-keyboard`, `--visible-height`,
+  `--visible-top` on `html`), and dialogs and the search fit into that, so a form's button
+  stays above the keyboard. Android's browsers shrink the page themselves
+  (`interactive-widget` in `index.html`).
+- **Over the page.** Below 1280px an open drawer dims the list and makes everything behind it
+  inert; a press beside it closes it. The page under a drawer or a dialog does not scroll.
+  Toasts rise above whatever is stuck to the foot of the window, and inside a dialog they
+  stand under its buttons.
+
+### Overview
+
+Both overviews (`pages/home.tsx` holds what they share) answer first what people open the site
+for. On the left the codes that work now (up to four, then how many more there are; an older code
+that still works comes before a newer one that is over, `_recent_codes` in `api/queries.py`),
+large, copied with a press, with their end and how many of the accounts shown have each; on the
+right the kingdom's day (the next KvK step, what starts within a day, what ends soonest, from
+the saved calendar, left out without one) and the accounts as a short list of counts. The codes of the last 30 days, day by day, come last. On a
+phone it is one column in that order. Counts that say nothing are not shown: accounts without
+codes only when there are some, places on the list only when 50 or fewer are left. An owner's
+overview has the bot's counts, the commands and the public sign-up instead of the kingdom's day.
 
 ## The site and the bot in two languages
 
@@ -802,10 +859,11 @@ not mapped to Ukrainian: the site is written in English and Ukrainian only.
 **The bot** answers one person in their Discord client's language (decided with the owner
 on 2026-12-13): Ukrainian when `interaction.locale` is Ukrainian, English otherwise
 (`handlers/i18n.py`, `tr`). That covers private (ephemeral) replies, forms, `/help`,
-error and permission messages, the private `/gift` panel and "My accounts", the add and
+error and permission messages, `/status`, the private `/gift` panel and "My accounts", the add and
 code replies and the **Translate** frame. What a channel sees stays English: panels posted
-in a channel, picture cards, gift-code announcements, reminders, calendar posts and update
-news (the latter are translated into the server's chat languages by their own path). A
+in a channel, picture cards, gift-code announcements, reminders and calendar posts. Bot news is
+translated into the server's chat languages by its own path; a Ukrainian note names a button in
+Ukrainian with the English name after it (`UKRAINIAN_NAMES` in `handlers/update_news_handler.py`). A
 message posted once cannot follow each reader's language, and the cards are drawn for
 English text. Command and option **names** stay English (people type them, and `/help`
 and the site name them); their descriptions and choices are given to Discord in Ukrainian
@@ -820,10 +878,21 @@ and the **Translate** context menu appears as «Перекласти».
 | Town Center | Ратуша | The level. KvK's castle battle stays a castle |
 | Codes on / Codes off | Коди увімк. / Коди вимк. | Whether an account gets gift codes; the buttons "Switch codes on/off" |
 | Already had it | Вже мав | A neutral result, never a failure |
+| Redeemed | Активовано | The bot redeemed it for the account |
+| Failed | Не вдалося | The account did not get it |
+| Expired | Прострочений | A code past its date |
 | No longer valid | Більше не діє | A code the game refuses for everyone |
 | not stated | не вказано | An unknown expiry |
 | gift-code panel | панель подарункових кодів | The `/gift` panel, also when posted |
+| no server | без сервера | An account added without a server, through the public sign-up |
+| bot news | новини бота | What is new in the bot; the files and the code still say "update news" |
+| manager role | роль менеджера | The role that may manage the bot in a server |
+| time zone | часовий пояс | Two words in English |
+| Other | Інше | The event category `SPECIAL` |
 | bot owners | власники бота | `ADMIN_USER_IDS`; the site's owners |
+
+`tests/test_i18n.py` fails when a name the bot no longer uses returns to `handlers/`
+(`RETIRED_NAMES`).
 
 The "FKA" brand is not renamed (decided 2026-12-13).
 
@@ -858,7 +927,7 @@ The "FKA" brand is not renamed (decided 2026-12-13).
 | `web/src/unsaved.ts` | `useUnsavedChanges(dirty)`: asking before unsaved changes are thrown away |
 | `web/src/pageTitle.ts` | `usePageTitle(title)`: the tab's title, "Section · Server · FKA" |
 | `web/src/jobs.tsx` | The jobs' texts, and `JobsProvider`: add and import jobs kept in the tab and followed on any page |
-| `web/src/format.ts`, `web/src/components/domain.tsx` | Shared helpers: the redemption outcome tag (`ResultTag`), the bot's error codes in plain words grouped by what to do (`ERROR_NOTES`), a code's state ("No longer valid", expiry "not stated"), clocks (`zoneLabel`, `yourTime`, `sameClockDay`) |
+| `web/src/format.ts`, `web/src/components/domain.tsx` | Shared helpers: the redemption outcome tag (`ResultTag`), the bot's error codes in plain words grouped by what to do (`ERROR_NOTES`), a code's state ("No longer valid", expiry "not stated"), a reminder's state (`ReminderWords`), the limit of one person (`ownLimitText`), the game's own answer (`gameAnswer`, `GameAnswer`), clocks (`zoneLabel`, `yourTime`, `sameClockDay`) |
 | `handlers/i18n.py` | The bot's two languages: `tr(interaction, en, uk)` for what one person sees, and `BotTranslator`, the Ukrainian command descriptions |
 | `web/src/` | Pages, components, styles; `components/SignIn.tsx` is the page before sign-in |
 

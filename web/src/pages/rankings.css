@@ -73,10 +73,18 @@
 }
 
 .page.rankings-page .entry-text {
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* Cut on the name itself: one read from the right (Arabic) loses its end, not its beginning,
+   and still starts at the column's edge. */
+.page.rankings-page .entry-text > bdi {
   min-width: 0;
   overflow: hidden;
+  text-align: left;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* --- the first three ------------------------------------------------------------------ */
@@ -96,7 +104,7 @@
   align-content: start;
   column-gap: 14px;
   min-width: 0;
-  padding: 2px 24px 0;
+  padding: 2px 16px 0;
 }
 
 .page.rankings-page .place:first-child {
@@ -139,6 +147,26 @@
 
 .page.rankings-page .place-who .entry-tag {
   font-size: 14px;
+}
+
+/* The three best are named in full: the tag stands over the name, and a long name takes a
+   second line. */
+.page.rankings-page .place .entry-name {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
+.page.rankings-page .place .entry-tag {
+  flex-basis: 100%;
+}
+
+.page.rankings-page .place .entry-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.page.rankings-page .place .entry-text > bdi {
+  overflow: visible;
 }
 
 .page.rankings-page .place-score {

@@ -8,9 +8,10 @@ import { Link, useSearchParams } from "react-router";
 
 import type { GameData, PlayerList, Ranking } from "../types";
 import { useApi } from "../api";
-import { Empty, Failure, Loading } from "../components/bits";
+import { Empty, Failure, Loading, PlayerName } from "../components/bits";
+import { usePhone } from "../components/media";
 import { Button } from "../components/ui";
-import { compact, num, plural, scoreText } from "../format";
+import { compact, num, plural, scoreText, shownName } from "../format";
 import { GameStatus, GameUnavailable, type GameProblemWords, useGameData } from "../game";
 import { t } from "../i18n";
 import { useScope } from "../me";
@@ -99,14 +100,18 @@ function gapTo(entry: Entry, above: Entry | undefined, read: Reading): { text: s
   return { text: read.exact ? num(gap) : compact(gap), tied: false };
 }
 
-/** "151M behind 1st" under a place on the podium. */
+// The hyphen of "2‑го" and "12‑му" in Ukrainian: one a line can't be broken after.
+const HYPHEN = "\u2011";
+
+/** "151M behind 1st" under a place on the podium; the place is never alone on a second line. */
 function behind(gap: { text: string; tied: boolean }, above: Entry): string {
-  if (gap.tied) return t(`tied with ${ordinal(above.rank)}`, `нарівні з ${num(above.rank)}-м`);
-  return t(`${gap.text} behind ${ordinal(above.rank)}`, `на ${gap.text} позаду ${num(above.rank)}-го`);
+  if (gap.tied) return t(`tied with\u00a0${ordinal(above.rank)}`, `нарівні з\u00a0${num(above.rank)}${HYPHEN}м`);
+  return t(`${gap.text} behind\u00a0${ordinal(above.rank)}`, `${gap.text} до\u00a0${num(above.rank)}${HYPHEN}го`);
 }
 
 export function LeaderboardPage() {
   const scope = useScope();
+  const phone = usePhone();
   const [params, setParams] = useSearchParams();
   const board = params.get("board") ?? DEFAULT_BOARD;
   const everywhere = params.get("scope") === "all";
@@ -134,15 +139,7 @@ export function LeaderboardPage() {
   return (
     <main className="page rankings-page">
       <div className="page-head">
-        <div>
-          <h1>{t("Rankings", "Рейтинги")}</h1>
-          <p>
-            {t(
-              "Who leads in the game: the top 100 of each ranking, as /leaderboard shows them in Discord.",
-              "Хто попереду в грі: перша сотня кожного рейтингу, як її показує /leaderboard у Discord.",
-            )}
-          </p>
-        </div>
+        <h1>{t("Rankings", "Рейтинги")}</h1>
       </div>
       {error && !data ? (
         <Failure message={error} retry={reload} />
@@ -164,7 +161,8 @@ export function LeaderboardPage() {
               value={everywhere ? "all" : "kingdom"}
               onChange={(event) => pick({ scope: event.target.value === "all" ? "all" : null })}
             >
-              <option value="kingdom">{data.kingdom ? t(`Kingdom ${data.kingdom}`, `Королівство ${data.kingdom}`) : t("The server's kingdom", "Королівство сервера")}</option>
+              {/* As players write it: on a phone the word would push the number out of the box. */}
+              <option value="kingdom">{data.kingdom ? (phone ? `#${data.kingdom}` : t(`Kingdom ${data.kingdom}`, `Королівство ${data.kingdom}`)) : t("The server's kingdom", "Королівство сервера")}</option>
               <option value="all">{t("All kingdoms", "Усі королівства")}</option>
             </select>
           </div>
@@ -220,6 +218,7 @@ function Board({
   const unit = unitWord(ranking.board, ranking.unit);
   const mine = ownChecked && !outdated ? entries.filter((entry) => ownNames.has(nameKey(entry.name))) : [];
   const isMine = (entry: Entry) => mine.includes(entry);
+  const places = plural(entries.length, ["place", "places"], ["місце", "місця", "місць"]);
 
   return (
     <>
@@ -233,7 +232,7 @@ function Board({
             </Button>
           }
         >
-          {t("Seasonal rankings are empty between seasons. Pick another ranking above.", "Сезонні рейтинги порожні між сезонами. Виберіть інший рейтинг вище.")}
+          {t("Seasonal rankings are empty between seasons. Pick another ranking above.", "Сезонні рейтинги порожні між сезонами. Оберіть інший рейтинг вище.")}
         </Empty>
       ) : (
         <section className={outdated && loading ? "standings stale" : "standings"} aria-busy={outdated && loading} aria-labelledby="ranking-title">
@@ -257,7 +256,8 @@ function Board({
                   </span>
                   <span className="place-score">
                     <b>{score(entry, ranking, read)}</b>
-                    {entry.value !== null && <span className="place-unit"> {unit.toLocaleLowerCase()}</span>}
+                    {/* Once is enough: the column under the three is headed with the same word. */}
+                    {index === 0 && entry.value !== null && <span className="place-unit"> {unit.toLocaleLowerCase()}</span>}
                   </span>
                   {gap && <span className="place-gap">{behind(gap, above)}</span>}
                 </li>
@@ -314,7 +314,7 @@ function Board({
           )}
           {entries.length < 100 && entries.length > 3 && (
             <p className="standings-end">
-              {t(`The game lists ${entries.length} in this ranking.`, `Гра показує ${entries.length} у цьому рейтингу.`)}
+              {t(`The game shows only ${places} in this ranking.`, `У цьому рейтингу гра показує лише ${places}.`)}
             </p>
           )}
         </section>
@@ -336,9 +336,9 @@ function Name({ entry, alliance }: { entry: Entry; alliance: boolean }) {
           </>
         ) : null}
       </span>
-      {entry.name ? (
+      {shownName(entry.name) ? (
         <span className="entry-text" title={entry.name}>
-          {entry.name}
+          <PlayerName name={entry.name} />
         </span>
       ) : (
         <span className="entry-text dim">{alliance ? t("alliance name unknown", "назва альянсу невідома") : t("name unknown", "ім'я невідоме")}</span>
@@ -358,15 +358,21 @@ function WhereYouStand({ entries, mine, ranking, read }: { entries: Entry[]; min
   const above = entries[entries.indexOf(best) - 1];
   const gap = gapTo(best, above, read);
   const others = mine.length - 1;
-  let first: string;
+  // The names stand in the sentence with their own direction, as <PlayerName> gives it elsewhere.
+  const isolated = (entry: Entry): string | null => {
+    const name = shownName(entry.name);
+    return name && `\u2068${name}\u2069`;
+  };
+  const who = isolated(best) ?? t("Your account", "Ваш акаунт");
   const value = score(best, ranking, read);
-  if (best.rank === 1) first = t(`${best.name} leads this ranking with ${value}.`, `${best.name} очолює цей рейтинг: ${value}.`);
+  let first: string;
+  if (best.rank === 1) first = t(`${who} leads this ranking with ${value}.`, `${who} очолює цей рейтинг: ${value}.`);
   else if (gap && !gap.tied)
     first = t(
-      `${best.name} is ${ordinal(best.rank)} with ${value}, ${gap.text} behind ${above.name || ordinal(above.rank)}.`,
-      `${best.name} на ${num(best.rank)}-му місці (${value}), на ${gap.text} позаду ${above.name || `${num(above.rank)}-го`}.`,
+      `${who} is ${ordinal(best.rank)} with ${value}, ${gap.text} behind ${isolated(above) ?? ordinal(above.rank)}.`,
+      `${who} на ${num(best.rank)}${HYPHEN}му місці (${value}), відстає від ${isolated(above) ?? `${num(above.rank)}${HYPHEN}го місця`} на ${gap.text}.`,
     );
-  else first = t(`${best.name} is ${ordinal(best.rank)} with ${value}.`, `${best.name} на ${num(best.rank)}-му місці (${value}).`);
+  else first = t(`${who} is ${ordinal(best.rank)} with ${value}.`, `${who} на ${num(best.rank)}${HYPHEN}му місці (${value}).`);
   return (
     <p className="where-you-stand">
       <span className="your-mark" aria-hidden="true" />
@@ -386,7 +392,7 @@ function WhereYouStand({ entries, mine, ranking, read }: { entries: Entry[]; min
 const RANKING_WORDS: GameProblemWords = {
   empty: [
     t("This ranking is empty right now", "Цей рейтинг зараз порожній"),
-    t("Seasonal rankings are empty between seasons. Pick another ranking above.", "Сезонні рейтинги порожні між сезонами. Виберіть інший рейтинг вище."),
+    t("Seasonal rankings are empty between seasons. Pick another ranking above.", "Сезонні рейтинги порожні між сезонами. Оберіть інший рейтинг вище."),
   ],
   unavailable: [
     t("The game didn't answer", "Гра не відповіла"),
@@ -413,14 +419,8 @@ function NoKingdomHere({ onAll }: { onAll: () => void }) {
       }
     >
       {manages
-        ? t(
-            "Rankings show the server's kingdom. Set it in the settings or with /settings in Discord, or see the rankings of all kingdoms meanwhile.",
-            "Рейтинги показують королівство сервера. Вкажіть його в налаштуваннях або командою /settings у Discord, а поки можна переглянути рейтинги всіх королівств.",
-          )
-        : t(
-            "Rankings show the server's kingdom. Ask a manager of the server to set it with /settings, or see the rankings of all kingdoms meanwhile.",
-            "Рейтинги показують королівство сервера. Попросіть менеджера сервера вказати його через /settings, а поки можна переглянути рейтинги всіх королівств.",
-          )}
+        ? t("The rankings of all kingdoms work without it.", "Рейтинги всіх королівств доступні й без цього.")
+        : t("Ask a manager of the server to set it. The rankings of all kingdoms work without it.", "Попросіть менеджера сервера вказати його. Рейтинги всіх королівств доступні й без цього.")}
     </Empty>
   );
 }

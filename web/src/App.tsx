@@ -4,7 +4,7 @@ import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 import type { Me } from "./types";
 import { access, outdated, session, signOut, useApi } from "./api";
 import { t } from "./i18n";
-import { Empty, Failure, Loading } from "./components/bits";
+import { Empty, Failure, Loading, PlayerName } from "./components/bits";
 import { PageBoundary, openPage } from "./components/Broken";
 import { useToast } from "./components/ui";
 import { JobsProvider } from "./jobs";
@@ -199,10 +199,7 @@ function ManagersOnly() {
           </Link>
         }
       >
-        {t(
-          "The settings and reminders of a server are for those who manage the bot there: members with Discord's Manage Server permission or the server's manager role. If you were given that just now, the site notices within a few minutes: reload the page then.",
-          "Налаштування й нагадування сервера відкриті тим, хто керує там ботом: учасникам із правом Discord «Керувати сервером» або з роллю менеджера цього сервера. Якщо вам щойно дали таке право, сайт помітить це за кілька хвилин: тоді оновіть сторінку.",
-        )}
+        {t("If you were given access just now, reload the page in a few minutes.", "Якщо права вам дали щойно, оновіть сторінку за кілька хвилин.")}
       </Empty>
     </main>
   );
@@ -245,9 +242,7 @@ function NoSuchPage() {
             {t("Open the overview", "Відкрити огляд")}
           </Link>
         }
-      >
-        {t("The link may be old or typed with a mistake. Open the overview, or pick a section in the menu.", "Можливо, посилання застаріле або в ньому помилка. Відкрийте огляд або оберіть розділ у меню.")}
-      </Empty>
+      />
     </main>
   );
 }
@@ -264,12 +259,7 @@ function OwnersOnly() {
           </Link>
         }
       >
-        {scope.kind === "none"
-          ? t("Your own accounts are under “My accounts” in the menu.", "Ваші власні акаунти є в розділі «Мої акаунти» в меню.")
-          : t(
-              "You can open the overview, players, codes and redemptions of your server from the menu.",
-              "Вам відкриті огляд, гравці, коди та активації вашого сервера: вони в меню.",
-            )}
+        {scope.kind === "none" && t("Your own accounts are under “My accounts” in the menu.", "Ваші власні акаунти є в розділі «Мої акаунти» в меню.")}
       </Empty>
     </main>
   );
@@ -286,6 +276,9 @@ function NoServer() {
             <button type="button" className="button primary" onClick={() => window.location.reload()}>
               {t("Check again", "Перевірити ще раз")}
             </button>
+            <a className="button" href="/auth/invite">
+              {t("Add the bot to a server", "Додати бота на сервер")}
+            </a>
             <Link className="button" to="/me/players">
               {t("My accounts", "Мої акаунти")}
             </Link>
@@ -293,8 +286,8 @@ function NoServer() {
         }
       >
         {t(
-          "The site shows the gift-code list of each Discord server you share with the bot. Join a server that has the bot, or ask an admin of your server to add it. The bot notices a new member within a few minutes: then check again.",
-          "Сайт показує список подарункових кодів кожного Discord-сервера, де є і ви, і бот. Приєднайтеся до сервера з ботом або попросіть адміністратора свого сервера додати його. Бот помічає нового учасника за кілька хвилин: тоді перевірте ще раз.",
+          "Join a server with the bot, or add it to yours. The site notices in a few minutes.",
+          "Приєднайтеся до сервера з ботом або додайте бота на свій. Сайт помітить це за кілька хвилин.",
         )}
       </Empty>
     </main>
@@ -309,11 +302,11 @@ function NoServer() {
 function NotInServer() {
   const me = useMe();
   const ownAccounts = me.publicSignup.open || me.publicSignup.owned > 0;
-  usePageTitle(t("Server not open to you", "Сервер вам не відкрито"));
+  usePageTitle(t("Server not open to you", "Сервер вам недоступний"));
   return (
     <main className="page">
       <Empty
-        title={t("You can't open this server", "Цей сервер вам не відкрито")}
+        title={t("You can't open this server", "Цей сервер вам недоступний")}
         actions={
           <>
             {me.servers.length > 0 ? (
@@ -340,11 +333,13 @@ function NotInServer() {
       >
         <p>
           {t(
-            "The link leads to a Discord server you are not in, or one the bot has left. If you joined it just now, the bot notices within a few minutes: reload the page then.",
-            "Посилання веде на Discord-сервер, де вас немає або звідки бот пішов. Якщо ви щойно приєдналися, бот помітить це за кілька хвилин: тоді оновіть сторінку.",
+            "You are not in this Discord server, or the bot has left it. If you joined just now, reload the page in a few minutes.",
+            "Вас немає на цьому Discord-сервері, або бот із нього пішов. Якщо ви щойно приєдналися, оновіть сторінку за кілька хвилин.",
           )}
         </p>
-        <p>{t(`You are signed in as ${me.name}.`, `Ви увійшли як ${me.name}.`)}</p>
+        <p>
+          {t("You are signed in as", "Ви увійшли як")} <PlayerName name={me.name} />.
+        </p>
       </Empty>
     </main>
   );

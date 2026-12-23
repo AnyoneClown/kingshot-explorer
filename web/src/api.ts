@@ -5,6 +5,8 @@ import type { JobView, SettingsProblem } from "./types";
 export interface ApiState<T> {
   data: T | undefined;
   error: string | undefined;
+  /** The server answered that there is nothing at this address: asking again won't change it. */
+  missing: boolean;
   /** True while a request is running; `data` may still hold the previous answer. */
   loading: boolean;
   reload: () => void;
@@ -284,7 +286,7 @@ const passing = (error: unknown): boolean => !(error instanceof ApiError) || err
  * (with `error` set) when the new one can't be had for a moment. `reload()` always asks.
  */
 export function useApi<T>(path: string | null): ApiState<T> {
-  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; path: string | null }>(() => ({
+  const [state, setState] = useState<{ data?: T; error?: string; missing?: boolean; loading: boolean; path: string | null }>(() => ({
     data: path ? cached<T>(path) : undefined,
     loading: Boolean(path),
     path,
@@ -323,7 +325,7 @@ export function useApi<T>(path: string | null): ApiState<T> {
         const message = error instanceof Error ? error.message : String(error);
         const old = passing(error) && shown.current?.path === path ? shown.current.data : undefined;
         if (old !== undefined) outdated.say(message);
-        setState({ data: old, error: message, loading: false, path });
+        setState({ data: old, error: message, missing: error instanceof ApiError && error.status === 404, loading: false, path });
       });
     return () => {
       current = false;
@@ -335,8 +337,8 @@ export function useApi<T>(path: string | null): ApiState<T> {
     setAttempt((value) => value + 1);
   }, []);
   // The address changed in this very render: what is held is still about the one before.
-  if (state.path !== path) return { data: path ? state.data : undefined, error: undefined, loading: Boolean(path), reload };
-  return { data: state.data, error: state.error, loading: state.loading, reload };
+  if (state.path !== path) return { data: path ? state.data : undefined, error: undefined, missing: false, loading: Boolean(path), reload };
+  return { data: state.data, error: state.error, missing: state.missing ?? false, loading: state.loading, reload };
 }
 
 /** The value, a little later: for search boxes that should not query on every keystroke. */

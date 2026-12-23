@@ -1,12 +1,13 @@
-// KvK (Kingdom vs Kingdom) for the server's kingdom: the latest match first (who won, and the
-// preparation day by day), then its record over every KvK, then a side-by-side comparison with
-// another kingdom, as /kvk shows them in Discord. Read-only, for every member.
+// KvK (Kingdom vs Kingdom) for the server's kingdom: the latest match first (one scoreboard of
+// the two kingdoms with the preparation day by day), then its record over every KvK, then a
+// side-by-side comparison with another kingdom, as /kvk shows them in Discord. Read-only, for
+// every member. The words speak from the server's side: "we" is its kingdom.
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import type { KvkBoardEntry, KvkComparison, KvkDetails, KvkMatch, KvkPrepDay, KvkRecord } from "../types";
-import { Failure, Loading, Tag } from "../components/bits";
-import { type Column, Table } from "../components/Table";
+import { Failure, Loading, PlayerName, Tag } from "../components/bits";
+import { type Column, type Entry, Table } from "../components/Table";
 import { Button } from "../components/ui";
 import { compact, num, onClock, plural, relative, yourTime, zoneLabel } from "../format";
 import { GameStatus, GameUnavailable, type GameProblemWords, NoKingdom, useGameData } from "../game";
@@ -26,13 +27,13 @@ function Outcome({ value }: { value: string }) {
   return <Tag tone="quiet">{t("not decided", "не визначено")}</Tag>;
 }
 
-const SIDES: Record<string, string> = { attacker: t("attacked", "атакувало"), defender: t("defended", "оборонялося") };
+const SIDES: Record<string, string> = { attacker: t("attacking", "в атаці"), defender: t("defending", "в обороні") };
 
 /** What became of the castle, as the side the kingdom played saw it. */
 function castleNote(match: KvkMatch): string | null {
-  if (match.side === "attacker" && match.castle === "win" && match.castleCaptured) return t("took their castle", "захопило їхній замок");
+  if (match.side === "attacker" && match.castle === "win" && match.castleCaptured) return t("took their castle", "захопили їхній замок");
   if (match.side === "defender" && match.castleCaptured) return t("our castle fell", "наш замок захопили");
-  if (match.side === "defender" && match.castle === "win") return t("held the castle", "утримало замок");
+  if (match.side === "defender" && match.castle === "win") return t("held the castle", "утримали замок");
   return null;
 }
 
@@ -81,6 +82,32 @@ function historyColumns(rows: KvkMatch[]): Column<KvkMatch>[] {
   ];
 }
 
+/** What the outcomes of a past KvK leave out: the preparation points and what became of the castle. */
+function historyNote(match: KvkMatch): string {
+  const points =
+    match.prepPoints != null && match.opponentPrepPoints != null && t(`points ${compact(match.prepPoints)} : ${compact(match.opponentPrepPoints)}`, `очки ${compact(match.prepPoints)} : ${compact(match.opponentPrepPoints)}`);
+  return [points, castleNote(match)].filter(Boolean).join(", ");
+}
+
+/** A KvK on a phone: who it was against, and both of its outcomes. */
+const historyEntry = (match: KvkMatch): Entry => ({
+  title: match.opponent ? t(`against #${match.opponent}`, `проти #${match.opponent}`) : t("opponent unknown", "суперник невідомий"),
+  sub: [match.date && gameDay(match.date), SIDES[match.side]].filter(Boolean).join(", "),
+  end: (
+    <dl className="kvk-entry">
+      <dt>{t("Preparation", "Підготовка")}</dt>
+      <dd>
+        <Outcome value={match.prep} />
+      </dd>
+      <dt>{t("Castle", "Замок")}</dt>
+      <dd>
+        <Outcome value={match.castle} />
+      </dd>
+    </dl>
+  ),
+  foot: historyNote(match) && <span className="sub">{historyNote(match)}</span>,
+});
+
 // The KvK record's words for `GameUnavailable`; the rest are the bot's and read the same everywhere.
 const RECORD_WORDS: GameProblemWords = {
   not_tracked: [t("No KvK record yet", "Ще немає даних про KvK"), t("kingshot.net does not follow this kingdom yet. It usually starts a few weeks after a kingdom opens.", "kingshot.net ще не стежить за цим королівством. Зазвичай це починається за кілька тижнів після його відкриття.")],
@@ -108,17 +135,7 @@ export function KvkPage() {
   return (
     <main className="page kvk-page">
       <div className="page-head">
-        <div>
-          <h1>KvK</h1>
-          <p>
-            {data?.kingdom
-              ? t(
-                  `How Kingdom ${data.kingdom} does in Kingdom vs Kingdom: the latest match, every one before it, and how it measures up to any other kingdom.`,
-                  `Як королівство ${data.kingdom} виступає в KvK: останній матч, усі попередні й порівняння з будь-яким іншим королівством.`,
-                )
-              : t("The server's kingdom in Kingdom vs Kingdom, as /kvk shows it in Discord.", "Королівство сервера в битвах KvK, як його показує /kvk у Discord.")}
-          </p>
-        </div>
+        <h1>KvK</h1>
       </div>
       {record.error && !data ? (
         <Failure message={record.error} retry={record.reload} />
@@ -189,63 +206,94 @@ function Latest({ record, kingdom, timeZone }: { record: KvkRecord; kingdom: num
   if (!match) return null;
   return (
     <section className="kvk-match" aria-labelledby="kvk-latest">
-      <Scoreboard
-        heading={t("Last KvK", "Останній KvK")}
-        when={match.date ? t(`Castle battle on ${gameDay(match.date)}.`, `Битва за замок ${gameDay(match.date)}.`) : null}
-        kingdom={kingdom}
-        opponent={match.opponent}
-        ourRole={match.side === "attacker" ? t("attacked", "атакувало") : match.side === "defender" ? t("defended", "оборонялося") : null}
-        theirRole={match.side === "attacker" ? t("defended", "оборонялося") : match.side === "defender" ? t("attacked", "атакувало") : null}
-        verdict={castleVerdict(match.castle === "win" ? kingdom : match.castle === "loss" ? match.opponent : null, kingdom, castleNote(match))}
-      />
-      {match.prepPoints != null && match.opponentPrepPoints != null && (
-        <p className="kvk-prep-line">
-          {prepSentence(kingdom, match.opponent, match.prepPoints, match.opponentPrepPoints, true)}
-        </p>
-      )}
+      <div className="kvk-duel">
+        <Scoreboard
+          heading={t("Last KvK", "Останній KvK")}
+          when={match.date ? t(`Castle battle on ${gameDay(match.date)}.`, `Битва за замок ${gameDay(match.date)}.`) : null}
+          kingdom={kingdom}
+          opponent={match.opponent}
+          attacking={match.side === "attacker" ? true : match.side === "defender" ? false : null}
+          past
+          verdict={castleVerdict(match.castle === "win" ? kingdom : match.castle === "loss" ? match.opponent : null, kingdom, castleNote(match))}
+        />
+        {match.prepPoints != null && match.opponentPrepPoints != null && (
+          <Preparation kingdom={kingdom} opponent={match.opponent} total={[match.prepPoints, match.opponentPrepPoints]} days={[]} />
+        )}
+      </div>
     </section>
   );
 }
 
+/** What stands between the two kingdoms: the outcome in a word, or the score while it is still being made. */
 interface Verdict {
-  word: string;
-  tone: "good" | "bad" | "warn" | "quiet" | "plain";
-  sub: string;
+  main: ReactNode;
+  tone?: "good" | "bad" | "warn" | "quiet";
+  sub?: ReactNode;
 }
 
 function castleVerdict(winner: number | null | undefined, kingdom: number, note?: string | null): Verdict {
-  if (winner == null) return { word: t("Not decided yet", "Ще не визначено"), tone: "quiet", sub: t("castle battle result", "результат битви за замок") };
+  if (winner == null) return { main: t("No result yet", "Результату ще немає"), tone: "quiet", sub: t("castle battle", "битва за замок") };
   return winner === kingdom
-    ? { word: t("Won", "Перемога"), tone: "good", sub: note ?? t("the castle battle", "у битві за замок") }
-    : { word: t("Lost", "Поразка"), tone: "bad", sub: note ?? t("the castle battle", "у битві за замок") };
+    ? { main: t("Won", "Перемога"), tone: "good", sub: note ?? t("the castle battle", "у битві за замок") }
+    : { main: t("Lost", "Поразка"), tone: "bad", sub: note ?? t("the castle battle", "у битві за замок") };
 }
 
-/** While the preparation runs: ahead or behind on points, and by how much. */
+/** Three figures at most: two scores side by side fit a phone, and nobody compares the fourth. */
+const points = (value: number): string => compact(Number(value.toPrecision(3)));
+
+/** Which of two numbers is the larger one; the larger is written in full ink. */
+const ink = (own: number | null, other: number | null): string | undefined => (own != null && other != null && own < other ? "less" : undefined);
+
+/** While the preparation runs: its score, and by how much we are ahead or behind. */
 function prepVerdict(ours: number | null, theirs: number | null): Verdict {
-  if (ours == null || theirs == null) return { word: t("vs", "проти"), tone: "plain", sub: t("preparation under way", "підготовка триває") };
-  const margin = compact(Math.abs(ours - theirs));
-  if (ours === theirs) return { word: t("Level", "Нарівні"), tone: "quiet", sub: t("in preparation points", "за очками підготовки") };
-  return ours > theirs
-    ? { word: t("Ahead", "Попереду"), tone: "good", sub: t(`by ${margin} in preparation`, `на ${margin} у підготовці`) }
-    : { word: t("Behind", "Позаду"), tone: "bad", sub: t(`by ${margin} in preparation`, `на ${margin} у підготовці`) };
+  if (ours == null || theirs == null) return { main: t("vs", "проти"), sub: t("no points yet", "очок ще немає") };
+  const margin = points(Math.abs(ours - theirs));
+  return {
+    main: (
+      <>
+        <span className="visually-hidden">{t("Preparation points: ", "Очки підготовки: ")}</span>
+        <span className={ink(ours, theirs)}>{points(ours)}</span> <span className="kvk-colon">:</span> <span className={ink(theirs, ours)}>{points(theirs)}</span>
+      </>
+    ),
+    sub:
+      ours === theirs ? (
+        <Tag tone="quiet">{t("Level", "Нарівні")}</Tag>
+      ) : ours > theirs ? (
+        <Tag tone="good">{t(`Ahead by ${margin}`, `Випереджаємо на ${margin}`)}</Tag>
+      ) : (
+        <Tag tone="bad">{t(`Behind by ${margin}`, `Відстаємо на ${margin}`)}</Tag>
+      ),
+  };
 }
 
-/** Our kingdom on the left, theirs on the right, the outcome between them. */
+/** What a kingdom does in the castle battle, said from the server's side: "we" is its kingdom. */
+function roleWords(ours: boolean, attacks: boolean | null, past: boolean): string {
+  if (attacks == null) return ours ? t("our kingdom", "наше королівство") : t("opponent", "суперник");
+  if (ours) {
+    if (attacks) return past ? t("we attacked", "ми атакували") : t("we attack", "ми атакуємо");
+    return past ? t("we defended", "ми оборонялися") : t("we defend", "ми обороняємося");
+  }
+  if (attacks) return past ? t("they attacked", "атакували") : t("they attack", "атакують");
+  return past ? t("they defended", "оборонялися") : t("they defend", "обороняються");
+}
+
+/** Our kingdom at the left edge, theirs at the right, the outcome or the score between them. */
 function Scoreboard({
   heading,
   when,
   kingdom,
   opponent,
-  ourRole,
-  theirRole,
+  attacking,
+  past,
   verdict,
 }: {
   heading: string;
   when: ReactNode;
   kingdom: number;
   opponent: number | null;
-  ourRole: string | null;
-  theirRole: string | null;
+  /** Whether our kingdom attacks the castle; null while the sides are not known. */
+  attacking: boolean | null;
+  past: boolean;
   verdict: Verdict;
 }) {
   return (
@@ -255,158 +303,147 @@ function Scoreboard({
         {when && <p>{when}</p>}
       </div>
       <div className="kvk-board">
-        <div className="kvk-side ours">
-          <span className="kvk-kingdom">#{kingdom}</span>
-          <span className="kvk-role">{ourRole ? t(`Our kingdom, ${ourRole}`, `Наше королівство, ${ourRole}`) : t("Our kingdom", "Наше королівство")}</span>
-        </div>
-        <div className={`kvk-verdict ${verdict.tone}`}>
-          <strong>{verdict.word}</strong>
-          <span>{verdict.sub}</span>
-        </div>
-        <div className="kvk-side theirs">
-          <span className="kvk-kingdom">{opponent ? `#${opponent}` : "?"}</span>
-          <span className="kvk-role">{opponent ? (theirRole ?? t("opponent", "суперник")) : t("opponent not known yet", "суперник ще невідомий")}</span>
-        </div>
+        <p className="kvk-side ours">
+          <strong>#{kingdom}</strong>
+          <span>{roleWords(true, attacking, past)}</span>
+        </p>
+        <p className={verdict.tone ? `kvk-verdict ${verdict.tone}` : "kvk-verdict"}>
+          <strong>{verdict.main}</strong>
+          {verdict.sub && <span>{verdict.sub}</span>}
+        </p>
+        <p className="kvk-side theirs">
+          <strong>{opponent ? `#${opponent}` : "?"}</strong>
+          <span>{opponent ? roleWords(false, attacking == null ? null : !attacking, past) : t("not known yet", "ще невідомо хто")}</span>
+        </p>
       </div>
     </>
   );
 }
 
-/** "#793 won the preparation by 3.17B" or, while it runs, "#795 leads by 120M". */
-function prepSentence(kingdom: number, opponent: number | null, ours: number, theirs: number, over: boolean): string {
-  const them = opponent ? `#${opponent}` : t("The opponent", "Суперник");
-  const margin = compact(Math.abs(ours - theirs));
-  if (ours === theirs) return over ? t("The preparation ended level.", "Підготовка завершилася нарівні.") : t("The preparation is level so far.", "Поки що в підготовці нарівні.");
-  if (over) {
-    return ours > theirs
-      ? t(`#${kingdom} won the preparation by ${margin}.`, `#${kingdom} виграло підготовку з перевагою ${margin}.`)
-      : t(`${them} won the preparation by ${margin}.`, `${them} виграло підготовку з перевагою ${margin}.`);
-  }
-  return ours > theirs
-    ? t(`#${kingdom} leads the preparation by ${margin}.`, `#${kingdom} веде в підготовці з перевагою ${margin}.`)
-    : t(`${them} leads the preparation by ${margin}.`, `${them} веде в підготовці з перевагою ${margin}.`);
-}
-
 function LatestKvk({ details, kingdom, phase, now, timeZone }: { details: KvkDetails; kingdom: number; phase: Phase; now: number; timeZone: string }) {
-  const opponent = details.opponent;
   const prep = details.prep;
-  const days = (prep?.days ?? []).filter((day) => day.points != null || day.opponentPoints != null);
   const past = phase === "after" || phase === "ended";
-  const prepOver = phase !== "matchmaking" && phase !== "preparation";
-  const prepDay = details.prepStart ? Math.min(5, Math.max(1, Math.floor((now - Date.parse(details.prepStart)) / DAY_MS) + 1)) : null;
-  const daysWon = days.filter((day) => day.leader === kingdom).length;
-  const daysLost = days.filter((day) => day.leader != null && day.leader !== kingdom).length;
+  const running = phase === "preparation";
+  const prepDay = running && details.prepStart ? Math.min(5, Math.max(1, Math.floor((now - Date.parse(details.prepStart)) / DAY_MS) + 1)) : null;
 
   const heading =
     phase === "matchmaking" ? t("Next KvK", "Наступний KvK") : phase === "ended" || phase === "unknown" ? t("Last KvK", "Останній KvK") : t("This KvK", "Цей KvK");
   // On the server's clock, as the calendar and the bot's pings give times, with the clock
   // named, and the visitor's own time beside it when theirs reads differently.
   const clock = (iso: string) => [onClock(iso, timeZone), zoneLabel(timeZone, iso), yourTime(iso, timeZone)].filter(Boolean).join(" ");
-  const battle = details.battleAt ? clock(details.battleAt) : null;
-  const when =
-    phase === "matchmaking"
-      ? details.prepStart
-        ? t(`Preparation starts ${relative(details.prepStart)}, ${clock(details.prepStart)}.`, `Підготовка почнеться ${relative(details.prepStart)}, ${clock(details.prepStart)}.`)
-        : null
-      : phase === "preparation"
-        ? battle
-          ? t(`Preparation day ${prepDay} of 5. Castle battle on ${battle}.`, `${prepDay}-й день підготовки з 5. Битва за замок ${battle}.`)
-          : t(`Preparation day ${prepDay} of 5.`, `${prepDay}-й день підготовки з 5.`)
-        : phase === "battle"
-          ? t("The castle battle is on now.", "Битва за замок триває зараз.")
-          : battle
-            ? t(`Castle battle on ${battle}.`, `Битва за замок ${battle}.`)
-            : null;
-
-  const attacks = details.attackSide == null ? null : details.attackSide === kingdom;
-  const role = (attacking: boolean | null) =>
-    attacking == null ? null : attacking ? (past ? t("attacked", "атакувало") : t("attacking", "атакує")) : past ? t("defended", "оборонялося") : t("defending", "обороняється");
+  const battle = details.battleAt ? t(`Castle battle on ${clock(details.battleAt)}.`, `Битва за замок ${clock(details.battleAt)}.`) : null;
+  let when: string | null = battle;
+  if (phase === "matchmaking") {
+    when = details.prepStart && t(`Preparation starts ${relative(details.prepStart)}, ${clock(details.prepStart)}.`, `Підготовка почнеться ${relative(details.prepStart)}, ${clock(details.prepStart)}.`);
+  } else if (running) {
+    when = [t(`Preparation: day ${prepDay} of 5.`, `Підготовка: день ${prepDay} з 5.`), battle].filter(Boolean).join(" ");
+  } else if (phase === "battle" && details.battleEnd) {
+    when = t(`The castle battle ends on ${clock(details.battleEnd)}.`, `Битва за замок триває до ${clock(details.battleEnd)}.`);
+  }
 
   let verdict: Verdict;
-  if (phase === "matchmaking") verdict = { word: t("vs", "проти"), tone: "plain", sub: t("preparation not started", "підготовка ще не почалася") };
-  else if (phase === "preparation") verdict = prepVerdict(prep?.points ?? null, prep?.opponentPoints ?? null);
-  else if (phase === "battle") verdict = { word: t("Battle", "Битва"), tone: "warn", sub: t("under way", "триває") };
+  if (phase === "matchmaking") verdict = { main: t("vs", "проти") };
+  else if (running) verdict = prepVerdict(prep?.points ?? null, prep?.opponentPoints ?? null);
+  else if (phase === "battle") verdict = { main: t("Battle", "Битва"), tone: "warn", sub: t("under way", "триває зараз") };
   else verdict = castleVerdict(details.winner, kingdom);
 
   return (
     <section className="kvk-match" aria-labelledby="kvk-latest">
-      <Scoreboard
-        heading={heading}
-        when={when}
-        kingdom={kingdom}
-        opponent={opponent}
-        ourRole={role(attacks)}
-        theirRole={role(attacks == null ? null : !attacks)}
-        verdict={verdict}
-      />
-      {prep?.points != null && prep.opponentPoints != null && days.length > 0 && (
-        <div className="kvk-prep">
-          <h3>{t("Preparation", "Підготовка")}</h3>
-          <p className="kvk-prep-line">
-            {/* While it runs, the scoreboard already says who leads and by how much. */}
-            {prepOver ? `${prepSentence(kingdom, opponent, prep.points, prep.opponentPoints, true)} ` : null}
-            {prepOver || daysWon + daysLost > 0
-              ? t(`Days won: ${num(daysWon)} to ${num(daysLost)}.`, `Виграні дні: ${num(daysWon)} проти ${num(daysLost)}.`)
-              : null}
-          </p>
-          <PrepDays days={days} kingdom={kingdom} opponent={opponent} total={[prep.points, prep.opponentPoints]} />
-        </div>
-      )}
+      <div className="kvk-duel">
+        <Scoreboard
+          heading={heading}
+          when={when}
+          kingdom={kingdom}
+          opponent={details.opponent}
+          attacking={details.attackSide == null ? null : details.attackSide === kingdom}
+          past={past}
+          verdict={verdict}
+        />
+        {prep && (
+          <Preparation
+            kingdom={kingdom}
+            opponent={details.opponent}
+            days={prep.days.filter((day) => day.points != null || day.opponentPoints != null)}
+            today={prepDay}
+            // While it runs, the scoreboard above says the total.
+            total={!running && prep.points != null && prep.opponentPoints != null ? [prep.points, prep.opponentPoints] : null}
+          />
+        )}
+      </div>
       <DayTops details={details} kingdom={kingdom} />
     </section>
   );
 }
 
-/** Each preparation day as two bars facing each other: ours to the left, theirs to the right. */
-function PrepDays({ days, kingdom, opponent, total }: { days: KvkPrepDay[]; kingdom: number; opponent: number | null; total: [number, number] }) {
-  const top = Math.max(1, ...days.flatMap((day) => [day.points ?? 0, day.opponentPoints ?? 0]));
-  const width = (value: number | null) => `${((value ?? 0) / top) * 100}%`;
+/**
+ * The preparation on the scoreboard's own grid: our points under our kingdom, theirs under
+ * theirs, and between them the day and who took it, in a word with a shape. Two bars grow from
+ * the middle, the longest one of the best day. `today` is the day still running: it is led, not won.
+ *
+ * The rows are laid out as grids, so the table's roles are written out: a browser may drop them
+ * from a table that is not displayed as one.
+ */
+function Preparation({
+  kingdom,
+  opponent,
+  days,
+  today = null,
+  total,
+}: {
+  kingdom: number;
+  opponent: number | null;
+  days: KvkPrepDay[];
+  today?: number | null;
+  total: [number, number] | null;
+}) {
+  if (days.length === 0 && !total) return null;
   const them = opponent ? `#${opponent}` : t("Opponent", "Суперник");
-  const value = (points: number | null, won: boolean) =>
-    points == null ? (
-      <span className="dim">–</span>
-    ) : (
-      <span className={won ? "kvk-val won" : "kvk-val"}>
-        {won && <span className="visually-hidden">{t("won the day: ", "виграло день: ")}</span>}
-        {compact(points)}
-      </span>
-    );
+  const top = Math.max(1, ...days.flatMap((day) => [day.points ?? 0, day.opponentPoints ?? 0]));
+  const bar = (value: number | null) => ({ width: `${((value ?? 0) / top) * 100}%` });
+  // By the points beside the word; the game's own word for who led only where a side has none.
+  const lead = (ours: number | null, theirs: number | null, leader: number | null = null): number | null =>
+    ours != null && theirs != null ? ours - theirs : leader == null ? null : leader === kingdom ? 1 : -1;
+  const row = (key: string, name: string, ours: number | null, theirs: number | null, margin: number | null, running: boolean, bars: boolean) => (
+    <tr key={key} role="row" className={bars ? undefined : "total"}>
+      <td role="cell" className={ink(ours, theirs)}>
+        {ours == null ? "–" : points(ours)}
+      </td>
+      <th role="rowheader" scope="row">
+        <span>{name}</span>
+        {margin === null ? null : margin === 0 ? (
+          <Tag tone="quiet">{t("level", "нарівні")}</Tag>
+        ) : margin > 0 ? (
+          <Tag tone="good">{running ? t("ahead", "ведемо") : t("won", "виграли")}</Tag>
+        ) : (
+          <Tag tone="bad">{running ? t("behind", "відстаємо") : t("lost", "програли")}</Tag>
+        )}
+      </th>
+      <td role="cell" className={ink(theirs, ours)}>
+        {theirs == null ? "–" : points(theirs)}
+      </td>
+      {bars && (
+        <td role="presentation" className="kvk-bars" aria-hidden="true">
+          <i style={bar(ours)} />
+          <i style={bar(theirs)} />
+        </td>
+      )}
+    </tr>
+  );
   return (
-    <table className="kvk-days">
-      <caption className="visually-hidden">{t(`Preparation points by day, #${kingdom} against ${them}`, `Очки підготовки по днях, #${kingdom} проти ${them}`)}</caption>
-      <thead>
-        <tr>
-          <th scope="col" className="num">#{kingdom}</th>
-          <th scope="col" aria-hidden="true" />
-          <th scope="col" className="kvk-mid">{t("Day", "День")}</th>
-          <th scope="col" aria-hidden="true" />
-          <th scope="col">{them}</th>
+    <table className="kvk-days" role="table" aria-label={t("Preparation points by day", "Очки підготовки за днями")}>
+      <thead className="visually-hidden" role="rowgroup">
+        <tr role="row">
+          <th role="columnheader" scope="col">#{kingdom}</th>
+          <th role="columnheader" scope="col">{t("Day", "День")}</th>
+          <th role="columnheader" scope="col">{them}</th>
         </tr>
       </thead>
-      <tbody>
-        {days.map((day) => (
-          <tr key={day.day}>
-            <td className="num">{value(day.points, day.leader === kingdom)}</td>
-            <td className="kvk-bar ours" aria-hidden="true">
-              <i style={{ width: width(day.points) }} />
-            </td>
-            <th scope="row" className="kvk-mid">{num(day.day)}</th>
-            <td className="kvk-bar theirs" aria-hidden="true">
-              <i style={{ width: width(day.opponentPoints) }} />
-            </td>
-            <td>{value(day.opponentPoints, day.leader != null && day.leader !== kingdom)}</td>
-          </tr>
-        ))}
+      <tbody role="rowgroup">
+        {total && row("total", t("Preparation", "Підготовка"), total[0], total[1], lead(total[0], total[1]), false, false)}
+        {days.map((day) =>
+          row(String(day.day), t(`Day ${day.day}`, `День ${day.day}`), day.points, day.opponentPoints, lead(day.points, day.opponentPoints, day.leader), day.day === today, true),
+        )}
       </tbody>
-      <tfoot>
-        <tr>
-          <td className="num">{value(total[0], total[0] > total[1])}</td>
-          <td aria-hidden="true" />
-          <th scope="row" className="kvk-mid">{t("Total", "Разом")}</th>
-          <td aria-hidden="true" />
-          <td>{value(total[1], total[1] > total[0])}</td>
-        </tr>
-      </tfoot>
     </table>
   );
 }
@@ -421,13 +458,12 @@ function DayTops({ details, kingdom }: { details: KvkDetails; kingdom: number })
   const day = picked != null && boardDays.includes(picked) ? picked : (boardDays[boardDays.length - 1] ?? null);
   if (day == null) return null;
   const board = details.boards[String(day)];
-  const opponent = details.opponent;
 
   return (
     <div className="kvk-tops">
       <div className="kvk-tops-head">
         <h3>
-          {t(`Top players, day ${day}`, `Найкращі гравці, ${day}-й день`)} {!board.final && <Tag tone="warn">{t("still running", "ще триває")}</Tag>}
+          {t(`Top players, day ${day}`, `Найкращі гравці, день ${day}`)} {!board.final && <Tag tone="warn">{t("still running", "ще триває")}</Tag>}
         </h3>
         {boardDays.length > 1 && (
           <div className="kvk-pick" role="group" aria-label={t("Preparation day", "День підготовки")}>
@@ -441,28 +477,23 @@ function DayTops({ details, kingdom }: { details: KvkDetails; kingdom: number })
         )}
       </div>
       <div className="kvk-tops-sides">
-        {[kingdom, opponent].map((side) => (
+        {[kingdom, details.opponent].map((side) => (
           <TopList
             key={String(side)}
-            title={side === kingdom ? `#${kingdom}` : side ? `#${side}` : t("Opponent", "Суперник")}
-            note={side === kingdom ? t("our kingdom", "наше королівство") : null}
+            title={side ? `#${side}` : t("Opponent", "Суперник")}
             entries={board.entries.filter((row) => row.kingdom === side).slice(0, SIDE_TOP)}
           />
         ))}
       </div>
-      <p className="kvk-note">
-        {t("The number before a name is the player's place among both kingdoms that day.", "Число перед іменем — місце гравця серед обох королівств того дня.")}
-      </p>
+      <p className="kvk-note">{t("Places are among the players of both kingdoms.", "Місця рахуються серед гравців обох королівств.")}</p>
     </div>
   );
 }
 
-function TopList({ title, note, entries }: { title: string; note: string | null; entries: KvkBoardEntry[] }) {
+function TopList({ title, entries }: { title: string; entries: KvkBoardEntry[] }) {
   return (
     <div className="kvk-top">
-      <h4>
-        {title} {note && <span className="dim">{note}</span>}
-      </h4>
+      <h4>{title}</h4>
       {entries.length === 0 ? (
         <p className="dim">{t("No one from this kingdom made the top that day.", "Ніхто з цього королівства не потрапив до топу того дня.")}</p>
       ) : (
@@ -471,8 +502,8 @@ function TopList({ title, note, entries }: { title: string; note: string | null;
             <li key={row.uid}>
               <span className="kvk-rank">{num(row.rank)}</span>
               <span className="kvk-who">
-                {row.tag && <span className="dim">[{row.tag}] </span>}
-                {row.name ?? t(`Player ${row.uid}`, `Гравець ${row.uid}`)}
+                {row.tag && <span className="dim">[{row.tag}]</span>}
+                <PlayerName name={row.name} none={t(`Player ${row.uid}`, `Гравець ${row.uid}`)} />
               </span>
               <span className="kvk-points">{row.score != null ? compact(row.score) : "–"}</span>
             </li>
@@ -488,7 +519,7 @@ function streakText(streak: string): string | null {
   const match = /^([WL])(\d+)$/.exec(streak);
   if (!match) return null;
   const count = Number(match[2]);
-  if (count === 1) return match[1] === "W" ? t("Won the last one.", "Останню виграло.") : t("Lost the last one.", "Останню програло.");
+  if (count === 1) return match[1] === "W" ? t("Won the last one.", "Останню виграли.") : t("Lost the last one.", "Останню програли.");
   return match[1] === "W"
     ? t(`${plural(count, ["win", "wins"], ["перемога", "перемоги", "перемог"])} in a row.`, `${plural(count, ["win", "wins"], ["перемога", "перемоги", "перемог"])} поспіль.`)
     : t(`${plural(count, ["loss", "losses"], ["поразка", "поразки", "поразок"])} in a row.`, `${plural(count, ["loss", "losses"], ["поразка", "поразки", "поразок"])} поспіль.`);
@@ -580,14 +611,14 @@ function Record({ record }: { record: KvkRecord }) {
   const oldestFirst = [...record.history].reverse();
   const streak = streakText(record.currentStreak);
   const first = oldestFirst.find((match) => match.date)?.date;
+  const matches = plural(record.matchCount, ["match", "matches"], ["матч", "матчі", "матчів"]);
   const columns = historyColumns(record.history);
 
-  const stat = (label: string, value: number, of: number, note: string | null) => (
+  const total = (label: string, value: number, of: number) => (
     <div>
       <dt>{label}</dt>
       <dd>
-        <span className="kvk-figure">{num(value)}</span> <span className="kvk-of">{t(`of ${num(of)}`, `з ${num(of)}`)}</span>
-        {note && <span className="kvk-stat-note">{note}</span>}
+        <b>{num(value)}</b> {t(`of ${num(of)}`, `з ${num(of)}`)}
       </dd>
     </div>
   );
@@ -598,26 +629,21 @@ function Record({ record }: { record: KvkRecord }) {
         <h2 id="kvk-record">{t("Every KvK", "Усі KvK")}</h2>
         <span className="count">
           {first
-            ? t(`${num(record.matchCount)} since ${gameDay(first)}`, `${num(record.matchCount)} з ${gameDay(first)}`)
-            : num(record.matchCount)}
+            ? t(`${num(record.matchCount)} since ${gameDay(first)}`, `${matches}, перший ${gameDay(first)}`)
+            : matches}
         </span>
       </div>
       <FormMarks matches={oldestFirst} streak={streak} />
       <dl className="kvk-stats">
-        {stat(t("Castle battles won", "Виграні битви за замок"), record.wins, decided, decided ? pct(record.winRate) : null)}
-        {stat(t("Preparations won", "Виграні підготовки"), record.prepWins, prepDecided, prepDecided ? pct(record.prepWinRate) : null)}
-        {stat(t("Castles taken", "Захоплені замки"), record.castleCaptures, record.attacks, t("when attacking", "в атаці"))}
-        {stat(t("Castles held", "Утримані замки"), record.defensesHeld, record.defenses, t("when defending", "в обороні"))}
+        {total(t("Castle battles won", "Виграні битви за замок"), record.wins, decided)}
+        {total(t("Preparations won", "Виграні підготовки"), record.prepWins, prepDecided)}
+        {total(t("Castles taken when attacking", "Захоплені замки в атаці"), record.castleCaptures, record.attacks)}
+        {total(t("Castles held when defending", "Утримані замки в обороні"), record.defensesHeld, record.defenses)}
       </dl>
       <div className="kvk-history">
-        <Table label={t("KvK history", "Історія KvK")} columns={columns} rows={record.history} rowKey={(match) => `${match.season}-${match.opponent}-${match.date}`} initialSort={{ key: "date", descending: true }} />
+        <Table label={t("KvK history", "Історія KvK")} columns={columns} rows={record.history} rowKey={(match) => `${match.season}-${match.opponent}-${match.date}`} entry={historyEntry} initialSort={{ key: "date", descending: true }} />
       </div>
-      <p className="kvk-note">
-        {t(
-          "The history is kingshot.net's; preparation points and the daily tops come from the KingShot Data API.",
-          "Історія — з kingshot.net; очки підготовки й топи днів — з KingShot Data API.",
-        )}
-      </p>
+      <p className="kvk-note">{t("Data: kingshot.net, KingShot Data API.", "Дані: kingshot.net, KingShot Data API.")}</p>
     </section>
   );
 }
@@ -653,7 +679,7 @@ const rate =
 const METRICS: Metric[] = [
   { key: "winRate", label: t("Castle battle win rate", "Частка виграних битв за замок"), value: rate("winRate", "wins", "losses"), format: pct },
   { key: "wins", label: t("Castle battles won", "Виграні битви за замок"), value: field("wins"), format: num },
-  { key: "losses", label: t("Castle battles lost", "Програні битви за замок"), hint: t("fewer is better", "менше — краще"), value: field("losses"), format: num },
+  { key: "losses", label: t("Castle battles lost", "Програні битви за замок"), hint: t("fewer is better", "що менше, то краще"), value: field("losses"), format: num },
   { key: "prepWinRate", label: t("Preparation win rate", "Частка виграних підготовок"), value: rate("prepWinRate", "prepWins", "prepLosses"), format: pct },
   { key: "prepWins", label: t("Preparations won", "Виграні підготовки"), value: field("prepWins"), format: num },
   { key: "castleCaptures", label: t("Castles taken", "Захоплені замки"), value: field("castleCaptures"), format: num },
@@ -687,7 +713,8 @@ function Compare({
   const valid = /^\d{1,5}$/.test(typed) && Number(typed) >= 1 && Number(typed) !== kingdom;
   const comparison = useGameData<KvkComparison>(opponent ? `${scope.api}/kvk/${encodeURIComponent(opponent)}` : null);
   const data = comparison.data;
-  const example = suggestion && suggestion !== kingdom ? suggestion : kingdom === 1 ? 2 : kingdom - 1;
+  const offered = suggestion && suggestion !== kingdom ? suggestion : null;
+  const example = offered ?? (kingdom === 1 ? 2 : kingdom - 1);
   const own = typed !== "" && Number(typed) === kingdom;
 
   const submit = (event: FormEvent) => {
@@ -706,7 +733,7 @@ function Compare({
           inputMode="numeric"
           aria-label={t("Kingdom number", "Номер королівства")}
           aria-invalid={own || undefined}
-          placeholder={t(`Kingdom number, e.g. ${example}`, `Номер королівства, напр. ${example}`)}
+          placeholder={t(`for example ${example}`, `наприклад ${example}`)}
           value={typed}
           onChange={(event) => setTyped(event.target.value.trim())}
         />
@@ -727,37 +754,21 @@ function Compare({
       {own ? (
         <p className="kvk-note bad">{t("That is this server's own kingdom. Enter another one.", "Це королівство самого сервера. Введіть інше.")}</p>
       ) : !opponent ? (
-        <p className="kvk-note">
-          {suggestion && suggestion !== kingdom ? (
-            <>
-              {t("Compare with ", "Порівняйте з ")}
-              <button
-                type="button"
-                className="link-button"
-                onClick={() => {
-                  setTyped(String(suggestion));
-                  onPick(String(suggestion));
-                }}
-              >
-                #{suggestion}
-              </button>
-              {suggestionRunning
-                ? t(
-                    ", this KvK's opponent, or enter any other kingdom to see both records side by side and every time they met.",
-                    ", суперником цього KvK, або введіть будь-яке інше королівство, щоб побачити обидва підсумки поруч і всі їхні зустрічі.",
-                  )
-                : t(
-                    ", the last opponent, or enter any other kingdom to see both records side by side and every time they met.",
-                    ", останнім суперником, або введіть будь-яке інше королівство, щоб побачити обидва підсумки поруч і всі їхні зустрічі.",
-                  )}
-            </>
-          ) : (
-            t(
-              "Enter the kingdom you meet next, or any other, to see both records side by side and every time they met.",
-              "Введіть королівство наступного суперника чи будь-яке інше, щоб побачити обидва підсумки поруч і всі їхні зустрічі.",
-            )
-          )}
-        </p>
+        offered !== null && (
+          <p className="kvk-note">
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setTyped(String(offered));
+                onPick(String(offered));
+              }}
+            >
+              {t(`Compare with #${offered}`, `Порівняти з #${offered}`)}
+            </button>
+            {suggestionRunning ? t(", this KvK's opponent", ", суперником цього KvK") : t(", the last opponent", ", останнім суперником")}
+          </p>
+        )
       ) : comparison.error && !data ? (
         <Failure message={comparison.error} retry={comparison.reload} />
       ) : !data ? (
@@ -809,10 +820,7 @@ function Comparison({ comparison }: { comparison: KvkComparison }) {
         <span>#{b.kingdom}</span>
       </p>
       <p className="kvk-note">
-        {t(
-          `Categories where each kingdom is ahead, out of ${categories}; a tie counts for neither. The better figure is marked, as on the /kvk card in Discord.`,
-          `Категорії, де кожне королівство попереду, з ${categories}; нічия не йде нікому. Краще значення позначене, як на картці /kvk у Discord.`,
-        )}
+        {t(`Categories each kingdom leads, out of ${categories}.`, `У скількох категоріях із ${categories} веде кожне королівство.`)}
       </p>
       <table className="kvk-tape">
         <thead>
@@ -847,14 +855,9 @@ function Comparison({ comparison }: { comparison: KvkComparison }) {
       ) : head.matches.length === 0 ? (
         <p className="empty-line">{t("They have not met in KvK yet.", "Вони ще не зустрічалися в KvK.")}</p>
       ) : (
-        <>
-          <p className="kvk-note">
-            {t(`#${a.kingdom} won ${num(head.winsA)}, #${b.kingdom} won ${num(head.winsB)}.`, `#${a.kingdom} виграло ${num(head.winsA)}, #${b.kingdom} виграло ${num(head.winsB)}.`)}
-          </p>
-          <div className="kvk-history">
-            <Table label={t("Their meetings", "Їхні зустрічі")} columns={historyColumns(head.matches)} rows={head.matches} rowKey={(match) => `${match.season}-${match.date}`} initialSort={{ key: "date", descending: true }} />
-          </div>
-        </>
+        <div className="kvk-history">
+          <Table label={t("Their meetings", "Їхні зустрічі")} columns={historyColumns(head.matches)} rows={head.matches} rowKey={(match) => `${match.season}-${match.date}`} entry={historyEntry} initialSort={{ key: "date", descending: true }} />
+        </div>
       )}
     </>
   );

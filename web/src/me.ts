@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect } from "react";
 
 import { access } from "./api";
+import { shownName } from "./format";
 import { t } from "./i18n";
 import type { Me, ServerRef, ServerRole } from "./types";
 
@@ -121,7 +122,7 @@ export function sectionOf(pathname: string): string {
 
 /** A server by its Discord name; by its id until the bot has saved the name. */
 export function serverLabel(server: { id: string; name: string | null }): string {
-  return server.name ?? t(`Server ${server.id}`, `Сервер ${server.id}`);
+  return shownName(server.name) ?? t(`Server ${server.id}`, `Сервер ${server.id}`);
 }
 
 /**

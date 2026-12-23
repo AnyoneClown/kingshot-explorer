@@ -1,9 +1,10 @@
 /*
   The KvK page (pages/Kvk.tsx). Every rule hangs under .kvk-page so nothing reaches another page.
 
-  The latest match leads: the two kingdoms face each other across the outcome, ours on the
-  left, theirs on the right, and the preparation below keeps the same sides (our bars grow
-  to the left, theirs to the right). Then the record over every KvK, then the comparison.
+  The latest match leads, as one scoreboard: our kingdom at the left edge, theirs at the right,
+  and between them the outcome or the score. The preparation's days go on under it on the same
+  three columns, so every number stands under the kingdom that made it. Then the record over
+  every KvK, then the comparison.
 */
 
 .page.kvk-page {
@@ -23,58 +24,30 @@
   color: var(--bad);
 }
 
-.kvk-page .game-status + .kvk-match,
-.kvk-page .game-status + .state {
-  margin-top: 4px;
-}
-
 /* --- the latest match ------------------------------------------------------------- */
 
-/* One column of reading width: the match, the record and the comparison line up. */
-.kvk-page :is(.kvk-match, .kvk-record, .kvk-compare, .state) {
-  max-width: 760px;
+.kvk-page .kvk-duel {
+  container: duel / inline-size;
 }
 
-/* A wide screen gets two columns: the scoreboard across both, the preparation beside the
-   day's top players, and the record over every KvK beside the comparison. */
-@container kvk (min-width: 1080px) {
-  .kvk-page :is(.kvk-match, .kvk-lower) {
-    max-width: 1480px;
-  }
-
-  .kvk-page .kvk-match {
+/* A wide screen gets two columns: the scoreboard beside the day's top players, and the record
+   over every KvK beside the comparison. */
+@container kvk (min-width: 1200px) {
+  .kvk-page :is(.kvk-match:has(> .kvk-tops), .kvk-lower:has(> .kvk-record)) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    column-gap: 48px;
+    column-gap: 56px;
     align-items: start;
   }
 
-  .kvk-page .kvk-match > :not(.kvk-prep, .kvk-tops),
-  .kvk-page .kvk-match:not(:has(> .kvk-prep)) > .kvk-tops {
-    grid-column: 1 / -1;
+  .kvk-page .kvk-match > .kvk-tops {
+    margin-top: 0;
   }
+}
 
-  .kvk-page .kvk-kingdom {
-    font-size: 76px;
-  }
-
-  .kvk-page .kvk-verdict strong {
-    font-size: 48px;
-  }
-
-  .kvk-page .kvk-lower {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    column-gap: 48px;
-    align-items: start;
-  }
-
-  .kvk-page .kvk-lower > :is(.kvk-record, .kvk-compare) {
-    max-width: none;
-  }
-
-  .kvk-page .kvk-lower > :only-child {
-    grid-column: 1 / -1;
+/* On its own, the comparison is a form and a table of two numbers: reading width is enough. */
+@container kvk (max-width: 1199px) {
+  .kvk-page .kvk-compare {
     max-width: 760px;
   }
 }
@@ -88,63 +61,62 @@
   color: var(--muted);
 }
 
+/* The sizes follow the board's own width: two kingdoms of five figures and a score of five
+   each stand in one line on a 320px phone too. */
 .kvk-page .kvk-board {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: end;
-  gap: 8px 28px;
-  padding: 22px 0 24px;
-  border-bottom: 1px solid var(--line);
+  grid-template-columns: minmax(min-content, 1fr) auto minmax(min-content, 1fr);
+  align-items: start;
+  column-gap: clamp(8px, 2.5cqi, 28px);
+  padding: 20px 0 18px;
+  border-bottom: 1px solid var(--line-strong);
 }
 
-.kvk-page .kvk-side {
+.kvk-page :is(.kvk-side, .kvk-verdict) {
   display: grid;
   gap: 6px;
   min-width: 0;
+  color: var(--muted);
+  font-size: clamp(14px, 4.2cqi, 16px);
+  line-height: 1.3;
 }
 
-.kvk-page .kvk-side.ours {
-  text-align: right;
-}
-
-.kvk-page .kvk-kingdom {
-  font: var(--heading) 60px/0.95 var(--font-ui);
+/* One height for the three of them, so the kingdoms and the score share a line. */
+.kvk-page .kvk-board strong {
+  display: flex;
+  align-items: center;
+  height: clamp(34px, 9cqi, 60px);
+  color: var(--text);
+  font: var(--heading) clamp(23px, 8.2cqi, 56px) / 1 var(--font-ui);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
 
-.kvk-page .theirs .kvk-kingdom {
-  color: var(--muted);
-}
-
-.kvk-page .kvk-role {
-  color: var(--muted);
-  font-size: 15px;
-  line-height: 1.3;
+.kvk-page .kvk-side.theirs {
+  justify-items: end;
+  text-align: right;
 }
 
 .kvk-page .kvk-verdict {
-  display: grid;
   justify-items: center;
-  gap: 6px;
-  padding-bottom: 2px;
   text-align: center;
 }
 
 .kvk-page .kvk-verdict strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font: var(--heading) 40px/1 var(--font-ui);
-  font-variant-numeric: tabular-nums;
+  gap: 0.28em;
+  font-size: clamp(17px, 6.6cqi, 42px);
   white-space: nowrap;
+  letter-spacing: -0.01em;
 }
 
-.kvk-page .kvk-verdict span {
-  max-width: 16ch;
+.kvk-page .kvk-verdict .tag {
+  white-space: normal;
+}
+
+/* The smaller of two scores, here and by day. */
+.kvk-page .less,
+.kvk-page .kvk-colon {
   color: var(--muted);
-  font-size: 15px;
-  line-height: 1.3;
 }
 
 /* The outcome's shape, as the tags draw it: a dot for a win, a cross for a loss, a
@@ -152,8 +124,8 @@
 .kvk-page .kvk-verdict:is(.good, .bad, .warn, .quiet) strong::before {
   content: "";
   flex: none;
-  width: 14px;
-  height: 14px;
+  width: 0.36em;
+  height: 0.36em;
   background: currentColor;
 }
 
@@ -178,12 +150,13 @@
 }
 
 .kvk-page .kvk-verdict.warn strong::before {
-  width: 16px;
+  width: 0.4em;
   clip-path: var(--shape-triangle);
 }
 
 .kvk-page .kvk-verdict.quiet strong {
   color: var(--muted);
+  font-size: clamp(16px, 5cqi, 28px);
 }
 
 .kvk-page .kvk-verdict.quiet strong::before {
@@ -192,110 +165,135 @@
   border-radius: 50%;
 }
 
-.kvk-page .kvk-prep-line {
-  margin-top: 4px;
-  max-width: 62ch;
+/* The preparation by day. A row: our points, the day and who took it, theirs; under them two
+   bars that grow from the middle, out to the numbers they stand for. */
+.kvk-page .kvk-days {
+  display: block;
 }
 
-.kvk-page .kvk-match > .kvk-prep-line {
-  margin-top: 14px;
+.kvk-page .kvk-days tbody {
+  display: grid;
 }
 
-.kvk-page .kvk-prep,
+.kvk-page .kvk-days tbody tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 5px 8px;
+  padding: 9px 0 11px;
+  border-bottom: 1px solid var(--line);
+}
+
+.kvk-page .kvk-days :is(th, td) {
+  height: auto;
+  padding: 0;
+  border: 0;
+  font-size: 16px;
+}
+
+.kvk-page .kvk-days td {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.kvk-page .kvk-days td.less {
+  font-weight: 400;
+}
+
+.kvk-page .kvk-days td:nth-child(3) {
+  text-align: right;
+}
+
+/* The day ends and its word begins at the middle of the board, in every row. */
+.kvk-page .kvk-days tbody th {
+  display: grid;
+  grid-template-columns: repeat(2, clamp(78px, 24cqi, 6em));
+  align-items: baseline;
+  gap: 12px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.kvk-page .kvk-days tbody th > span:first-child {
+  text-align: right;
+}
+
+.kvk-page .kvk-days .total {
+  padding: 12px 0;
+}
+
+.kvk-page .kvk-days .total td {
+  font-size: clamp(17px, 5.6cqi, 20px);
+}
+
+.kvk-page .kvk-days .total th > span:first-child {
+  font-weight: 600;
+}
+
+.kvk-page .kvk-days .kvk-bars {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 2px;
+}
+
+.kvk-page .kvk-bars i {
+  height: 6px;
+  min-width: 2px;
+  background: var(--kvk-theirs);
+  border-radius: 0 3px 3px 0;
+}
+
+.kvk-page .kvk-bars i:first-child {
+  justify-self: end;
+  background: var(--kvk-ours);
+  border-radius: 3px 0 0 3px;
+}
+
 .kvk-page .kvk-tops {
-  margin-top: 26px;
+  margin-top: 34px;
 }
 
-.kvk-page .kvk-prep h3,
 .kvk-page .kvk-tops h3,
 .kvk-page .kvk-sub {
   font: var(--heading) 18px/1.3 var(--font-ui);
 }
 
-/* Preparation by day: two bars facing each other across the day. */
-.kvk-page .kvk-days {
-  width: 100%;
-  margin-top: 12px;
-  table-layout: fixed;
-}
+/* A board with room for it: the bars stand in the row, between the numbers and the day. */
+@container duel (min-width: 700px) {
+  .kvk-page .kvk-days tbody tr:not(.total) {
+    grid-template-columns: 4.5em minmax(0, 1fr) auto minmax(0, 1fr) 4.5em;
+    align-items: center;
+    column-gap: 14px;
+    padding: 9px 0;
+  }
 
-.kvk-page .kvk-days :is(th, td) {
-  height: 32px;
-  padding: 0 6px;
-  border: 0;
-  font-size: 15px;
-  font-weight: 400;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
+  .kvk-page .kvk-days tr:not(.total) > * {
+    grid-row: 1;
+  }
 
-.kvk-page .kvk-days thead th {
-  height: 26px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--muted);
-}
+  .kvk-page .kvk-days tr:not(.total) > td:nth-child(3) {
+    grid-column: 5;
+  }
 
-.kvk-page .kvk-days thead th:first-child,
-.kvk-page .kvk-days thead th:last-child {
-  color: var(--text);
-}
+  .kvk-page .kvk-days tr:not(.total) > th {
+    grid-column: 3;
+  }
 
-.kvk-page .kvk-days :is(th, td):first-child,
-.kvk-page .kvk-days :is(th, td):last-child {
-  width: 84px;
-}
+  .kvk-page .kvk-days .kvk-bars {
+    display: contents;
+  }
 
-.kvk-page .kvk-days .kvk-mid {
-  width: 64px;
-  text-align: center;
-  color: var(--muted);
-}
+  .kvk-page .kvk-bars i {
+    grid-row: 1;
+    grid-column: 4;
+    height: 12px;
+  }
 
-.kvk-page .kvk-days .kvk-bar i {
-  display: block;
-  height: 14px;
-  min-width: 2px;
-}
-
-.kvk-page .kvk-days .kvk-bar.ours i {
-  margin-left: auto;
-  background: var(--kvk-ours);
-  border-radius: 4px 0 0 4px;
-}
-
-.kvk-page .kvk-days .kvk-bar.theirs i {
-  background: var(--kvk-theirs);
-  border-radius: 0 4px 4px 0;
-}
-
-.kvk-page .kvk-days tfoot :is(th, td) {
-  height: 40px;
-  border-top: 1px solid var(--line);
-  font-weight: 600;
-}
-
-/* A day's (or the total's) winner: bold, with a dot before the number. Every value keeps
-   the dot's room, so the numbers on the right-hand side stay in line. */
-.kvk-page .kvk-val {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.kvk-page .kvk-val::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-
-.kvk-page .kvk-val.won {
-  font-weight: 700;
-}
-
-.kvk-page .kvk-val.won::before {
-  background: currentColor;
+  .kvk-page .kvk-bars i:first-child {
+    grid-column: 2;
+  }
 }
 
 /* --- the day's top players -------------------------------------------------------- */
@@ -326,7 +324,7 @@
 
 .kvk-page .kvk-pick button {
   min-width: 36px;
-  height: 32px;
+  height: var(--control-small);
   padding: 0 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -362,12 +360,6 @@
   border-bottom: 1px solid var(--line-strong);
 }
 
-.kvk-page .kvk-top h4 .dim {
-  margin-left: 4px;
-  font-weight: 400;
-  font-size: 14px;
-}
-
 .kvk-page .kvk-top > p {
   padding: 10px 0;
   font-size: 15px;
@@ -390,9 +382,17 @@
 }
 
 .kvk-page .kvk-top .kvk-who {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* Cut on the name itself: one read from the right (Arabic) loses its end, not its beginning. */
+.kvk-page .kvk-who bdi {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .kvk-page .kvk-top .kvk-points {
@@ -482,49 +482,29 @@
 /* Four figures in one row, or two and two: never three and one left over. */
 .kvk-page .kvk-stats {
   display: grid;
-  grid-template-columns: repeat(4, auto);
-  justify-content: space-between;
-  gap: 18px 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 36px;
   margin-bottom: 26px;
 }
 
-@container kvk (min-width: 1080px) and (max-width: 1320px) {
-  .kvk-page .kvk-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.kvk-page .kvk-stats dt {
-  color: var(--muted);
-  font-size: 15px;
+.kvk-page .kvk-stats > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .kvk-page .kvk-stats dd {
-  margin-top: 2px;
-}
-
-/* A big figure, as the overview's (.facts .figure). */
-.kvk-page .kvk-stats .kvk-figure {
-  font: var(--heading) var(--text-figure)/1.05 var(--font-ui);
+  flex: none;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
-.kvk-page .kvk-stats .kvk-of {
-  color: var(--muted);
+.kvk-page .kvk-stats b {
+  color: var(--text);
   font-size: 18px;
-}
-
-.kvk-page .kvk-stats .kvk-stat-note {
-  display: block;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 14px;
-}
-
-/* A table only as wide as what is in it. */
-.kvk-page .kvk-history table {
-  width: auto;
-  min-width: min(100%, 560px);
 }
 
 .kvk-page .kvk-history td {
@@ -532,13 +512,38 @@
   padding-block: 5px;
 }
 
-/* Six columns in half a laptop's page: they stand a little closer than in the site's other tables. */
-.kvk-page .kvk-history :is(th, td):not(:first-child) {
-  padding-left: 7px;
+/* Six columns in half a wide page: they stand a little closer than in the site's other tables. */
+@container kvk (min-width: 1200px) {
+  .kvk-page .kvk-history :is(th, td):not(:first-child) {
+    padding-left: 7px;
+  }
+
+  .kvk-page .kvk-history :is(th, td):not(:last-child) {
+    padding-right: 7px;
+  }
 }
 
-.kvk-page .kvk-history :is(th, td):not(:last-child) {
-  padding-right: 7px;
+/* A KvK on a phone: its two outcomes one under the other, the words and the shapes in line. */
+.kvk-page .kvk-entry {
+  display: grid;
+  grid-template-columns: auto minmax(5.4em, auto);
+  align-items: baseline;
+  gap: 1px 12px;
+}
+
+.kvk-page .kvk-entry dt {
+  color: var(--muted);
+  font-size: var(--text-meta);
+}
+
+.kvk-page .kvk-entry dd {
+  text-align: left;
+}
+
+@container kvk (max-width: 300px) {
+  .kvk-page .kvk-entry {
+    column-gap: 7px;
+  }
 }
 
 /* --- comparison ------------------------------------------------------------------- */
@@ -547,8 +552,18 @@
   margin-bottom: 14px;
 }
 
-.kvk-page .kvk-compare-form .field {
-  width: min(100%, 260px);
+/* The number and its button on one line, on a phone too. */
+.kvk-page .kvk-compare-form {
+  flex-wrap: nowrap;
+}
+
+.kvk-page .kvk-compare-form > .field {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+
+.kvk-page .kvk-compare-form > .button {
+  flex: none;
 }
 
 .kvk-page .kvk-compare-form + .kvk-note {
@@ -638,81 +653,28 @@
   background: currentColor;
 }
 
-.kvk-page .kvk-sub + .kvk-note {
-  margin-top: 4px;
-}
-
 /* --- narrow screens --------------------------------------------------------------- */
 
-@media (max-width: 640px) {
-  /* The outcome on top, the two kingdoms under it, still facing each other. */
-  .kvk-page .kvk-board {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: "verdict verdict" "ours theirs";
-    align-items: start;
-    gap: 16px 28px;
-    padding: 18px 0 20px;
+@container kvk (max-width: 700px) {
+  .kvk-page .kvk-stats {
+    grid-template-columns: minmax(0, 1fr);
   }
+}
 
-  .kvk-page .kvk-verdict {
-    grid-area: verdict;
-  }
-
-  .kvk-page .kvk-side.ours {
-    grid-area: ours;
-  }
-
-  .kvk-page .kvk-side.theirs {
-    grid-area: theirs;
-  }
-
-  .kvk-page .kvk-kingdom {
-    font-size: 38px;
-  }
-
-  .kvk-page .kvk-verdict strong {
-    gap: 8px;
-    font-size: 32px;
-  }
-
-  .kvk-page .kvk-verdict strong::before {
-    width: 10px;
-    height: 10px;
-  }
-
-  .kvk-page .kvk-verdict.warn strong::before {
-    width: 11px;
-  }
-
-  .kvk-page .kvk-role,
-  .kvk-page .kvk-verdict span {
-    font-size: 14px;
-  }
-
-  .kvk-page .kvk-verdict span {
-    max-width: none;
-  }
-
-  .kvk-page .kvk-days :is(th, td):first-child,
-  .kvk-page .kvk-days :is(th, td):last-child {
-    width: 82px;
-  }
-
-  .kvk-page .kvk-days .kvk-mid {
-    width: 36px;
-  }
-
-  .kvk-page .kvk-days :is(th, td) {
-    padding: 0 4px;
-  }
-
+@container kvk (max-width: 560px) {
   .kvk-page .kvk-tops-sides {
     grid-template-columns: minmax(0, 1fr);
   }
+}
 
-  .kvk-page .kvk-stats {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 18px 24px;
+/* A finger's room for the day buttons and the marks. */
+@media (pointer: coarse) {
+  .kvk-page .kvk-pick button {
+    min-width: 44px;
+  }
+
+  .kvk-page .kvk-form-marks button {
+    width: 32px;
+    height: 40px;
   }
 }

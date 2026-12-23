@@ -4,10 +4,10 @@ import type { ChannelRow, GuildDetail, GuildRow, LanguageChoice } from "../types
 import { useApi } from "../api";
 import { Avatar, CopyId, Empty, Failure, Loading, Named, Tag, When } from "../components/bits";
 import { CommandBars } from "../components/charts";
-import { ReminderState, reminderSchedule } from "../components/domain";
+import { ReminderState, reminderSchedule, reminderWords } from "../components/domain";
 import { Drawer } from "../components/Drawer";
-import { type Column, Table } from "../components/Table";
-import { channelLabel, date, messageText, num, plural, serverName, serverTitle, shortDay } from "../format";
+import { type Column, type Entry, Table } from "../components/Table";
+import { channelLabel, date, num, plural, serverName, serverTitle, shortDay, shownName } from "../format";
 import { t } from "../i18n";
 import { useMe } from "../me";
 
@@ -34,7 +34,7 @@ function Languages({ value, named }: { value: string | null; named?: LanguageCho
 
 /** What else tells the server apart: its kingdom when it has a name, whether settings were saved, whether the bot is still there. */
 function serverNote(guild: GuildRow): string {
-  const parts = [guild.name ? serverName(guild.kingdomId) : guild.id];
+  const parts = [shownName(guild.name) ? serverName(guild.kingdomId) : guild.id];
   if (!guild.configured) parts.push(t("no settings", "без налаштувань"));
   if (guild.botPresent === false) parts.push(t("bot removed", "бота видалено"));
   return parts.join(", ");
@@ -47,7 +47,9 @@ const COLUMNS: Column<GuildRow>[] = [
     sort: (guild) => serverTitle(guild).toLowerCase(),
     render: (guild) => (
       <Named picture={<Avatar src={guild.icon} name={serverTitle(guild)} square />}>
-        <span className="primary">{serverTitle(guild)}</span>
+        <span className="primary">
+          <bdi>{serverTitle(guild)}</bdi>
+        </span>
         <span className="sub">{serverNote(guild)}</span>
       </Named>
     ),
@@ -56,13 +58,15 @@ const COLUMNS: Column<GuildRow>[] = [
     key: "members",
     header: t("Members", "Учасників"),
     kind: "num",
+    gives: 1,
     sort: (guild) => guild.memberCount,
     render: (guild) => (guild.memberCount === null ? <span className="dim">?</span> : num(guild.memberCount)),
   },
-  { key: "languages", header: t("Chat translation", "Переклад чату"), render: (guild) => <Languages value={guild.translationLanguages} /> },
+  { key: "languages", header: t("Chat translation", "Переклад чату"), gives: 4, render: (guild) => <Languages value={guild.translationLanguages} /> },
   {
     key: "features",
     header: t("Enabled", "Увімкнено"),
+    gives: 3,
     render: (guild) => {
       const on = [
         guild.giftCodeChannelId && t("codes", "коди"),
@@ -73,23 +77,37 @@ const COLUMNS: Column<GuildRow>[] = [
       return on.length ? on.join(", ") : <span className="dim">{t("nothing", "нічого")}</span>;
     },
   },
-  { key: "tz", header: t("Time zone", "Часовий пояс"), kind: "dim", narrow: "drop", render: (guild) => guild.timeZone ?? "UTC" },
+  { key: "tz", header: t("Time zone", "Часовий пояс"), kind: "dim", gives: 5, render: (guild) => guild.timeZone ?? "UTC" },
   { key: "roster", header: t("Players", "Гравців"), kind: "num", sort: (guild) => guild.rosterPlayers, render: (guild) => num(guild.rosterPlayers) },
-  { key: "reminders", header: t("Reminders", "Нагадувань"), kind: "num", narrow: "drop", sort: (guild) => guild.reminders, render: (guild) => num(guild.reminders) },
+  { key: "reminders", header: t("Reminders", "Нагадувань"), kind: "num", gives: 6, sort: (guild) => guild.reminders, render: (guild) => num(guild.reminders) },
   { key: "uses", header: t("Commands in 30 days", "Команд за 30 днів"), kind: "num", sort: (guild) => guild.uses30d, render: (guild) => num(guild.uses30d) },
   {
     key: "last",
     header: t("Last command", "Остання команда"),
     kind: "dim",
+    gives: 2,
     sort: (guild) => guild.lastUsedOn,
     render: (guild) => (guild.lastUsedOn ? shortDay(guild.lastUsedOn) : t("none", "немає")),
   },
 ];
 
+const entry = (guild: GuildRow): Entry => ({
+  picture: <Avatar src={guild.icon} name={serverTitle(guild)} square size={40} />,
+  title: <bdi>{serverTitle(guild)}</bdi>,
+  sub: serverNote(guild),
+  end: (
+    <>
+      <span>{plural(guild.rosterPlayers, ["player", "players"], ["гравець", "гравці", "гравців"])}</span>
+      <span className="sub">{plural(guild.uses30d, ["command", "commands"], ["команда", "команди", "команд"])}</span>
+    </>
+  ),
+});
+
 export function ServersPage() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { data, error, reload } = useApi<GuildRow[]>("/servers");
+  const count = data && plural(data.length, ["server", "servers"], ["сервер", "сервери", "серверів"]);
 
   return (
     <div className={id ? "layout with-drawer" : "layout"}>
@@ -97,14 +115,8 @@ export function ServersPage() {
         <div className="page-head">
           <div>
             <h1>{t("Servers", "Сервери")}</h1>
-            <p>
-              {t(
-                "Discord servers where the bot runs, by the names Discord gives them, with the kingdom chosen in /settings.",
-                "Discord-сервери, де працює бот, з назвами з Discord і королівством, обраним у /settings.",
-              )}
-            </p>
           </div>
-          {data && <span className="count">{plural(data.length, ["server", "servers"], ["сервер", "сервери", "серверів"])}</span>}
+          {count && <span className="count">{count}</span>}
         </div>
         {error && !data ? (
           <Failure message={error} retry={reload} />
@@ -118,6 +130,8 @@ export function ServersPage() {
             columns={COLUMNS}
             rows={data}
             rowKey={(guild) => guild.id}
+            entry={entry}
+            count={count}
             selectedKey={id}
             initialSort={{ key: "uses", descending: true }}
             rowHref={(guild) => `/servers/${guild.id}`}
@@ -169,7 +183,7 @@ function ChannelList({ channels }: { channels: ChannelRow[] }) {
 }
 
 function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
-  const { data, error, reload } = useApi<GuildDetail>(`/servers/${id}`);
+  const { data, error, missing, reload } = useApi<GuildDetail>(`/servers/${id}`);
   const guild = data?.guild.id === id ? data.guild : undefined;
   const channels = new Map((data?.channels ?? []).map((channel) => [channel.id, channel]));
   // The server's own pages are where its settings and reminders are changed: an owner can
@@ -179,19 +193,21 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
 
   return (
     <Drawer
-      title={guild ? serverTitle(guild) : t("Server", "Сервер")}
+      title={guild ? <bdi>{serverTitle(guild)}</bdi> : t("Server", "Сервер")}
       picture={guild && <Avatar src={guild.icon} name={serverTitle(guild)} size={44} square />}
-      subtitle={guild?.name ? `${serverName(guild.kingdomId)}, ID ${id}` : `ID ${id}`}
+      subtitle={guild && shownName(guild.name) ? serverName(guild.kingdomId) : undefined}
       onClose={onClose}
     >
-      {error && !guild ? (
+      {missing ? (
+        <Empty title={t("This server is not on the list", "Цього сервера немає у списку")} />
+      ) : error && !guild ? (
         <Failure message={error} retry={reload} />
       ) : !guild || !data ? (
         <Loading />
       ) : (
         <>
           {reachable && (
-            <div className="manage-actions server-links">
+            <div className="manage-actions">
               <Link className="button small" to={`/s/${id}/settings`}>
                 {t("Settings", "Налаштування")}
               </Link>
@@ -269,7 +285,9 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <dd>{num(data.translations)}</dd>
           </dl>
 
-          <h3>{t("Channels,", "Канали,")} {num(data.channels.filter((channel) => channel.kind !== "category").length)}</h3>
+          <h3>
+            {t("Channels:", "Канали:")} {num(data.channels.filter((channel) => channel.kind !== "category").length)}
+          </h3>
           {data.channels.length === 0 ? (
             <p className="count">
               {guild.botPresent === false
@@ -280,14 +298,18 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <ChannelList channels={data.channels} />
           )}
 
-          <h3>{t("Commands, all time,", "Команди за весь час,")} {num(guild.usesTotal)}</h3>
+          <h3>
+            {t("Commands of all time:", "Команди за весь час:")} {num(guild.usesTotal)}
+          </h3>
           {data.commands.length === 0 ? (
             <p className="count">{t("No commands were used on this server.", "На цьому сервері командами не користувалися.")}</p>
           ) : (
             <CommandBars commands={data.commands} />
           )}
 
-          <h3>{t("Reminders,", "Нагадування,")} {num(data.reminders.length)}</h3>
+          <h3>
+            {t("Reminders:", "Нагадування:")} {num(data.reminders.length)}
+          </h3>
           {data.reminders.length === 0 ? (
             <p className="count">{t("No reminders.", "Нагадувань немає.")}</p>
           ) : (
@@ -298,7 +320,7 @@ function ServerDrawer({ id, onClose }: { id: string; onClose: () => void }) {
                     <span>{reminderSchedule(reminder)}</span>
                     <ReminderState reminder={reminder} />
                   </div>
-                  <div className="detail">{messageText(reminder.message)}</div>
+                  <div className="detail">{reminderWords(reminder)}</div>
                 </li>
               ))}
             </ul>
