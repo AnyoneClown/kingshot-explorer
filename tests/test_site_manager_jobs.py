@@ -331,6 +331,7 @@ async def test_a_settings_form_is_saved_through_the_bots_own_service_with_what_f
         "update_news_channel_id": str(GIFTS), "update_news_enabled": True, "translation_languages": ["en", "uk"],
         "time_zone": "Europe/Kyiv", "manager_role_id": str(STEWARD_ROLE), "ai_replies": True,
         "alliance_notice_aid": None, "alliance_notice_name": None, "alliance_notice_channel_id": None,
+        "kvk_post_channel_id": None,
     }
     # Today's calendar is posted once the daily post has a kingdom and a channel, as after /settings.
     assert result.calendar.model_dump() == {"posted": True, "message": "Today's calendar is posted."}

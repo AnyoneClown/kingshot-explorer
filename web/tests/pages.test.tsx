@@ -6,7 +6,7 @@ import { asked, channel, later, me, overview, pause, player, players, refuse, si
 const channels = [channel("10", "old-channel"), channel("11", "new-channel")];
 const choice = (slot: string, title: string) => ({ slot, title, category: "WAR", nextStart: null });
 const settings = (kingdom: number) => ({
-  settings: { kingdom, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: [], timeZone: "UTC", managerRoleId: null, aiReplies: false, allianceNoticeAid: null as string | null, allianceNoticeName: null as string | null, allianceNoticeChannelId: null as string | null },
+  settings: { kingdom, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: [], timeZone: "UTC", managerRoleId: null, aiReplies: false, allianceNoticeAid: null as string | null, allianceNoticeName: null as string | null, allianceNoticeChannelId: null as string | null, kvkPostChannelId: null as string | null },
   canChangeManagerRole: true, channels, roles: [], languages: [], maxLanguages: 3, timeZones: ["UTC"],
 });
 const pings = (more: object) => ({
@@ -72,6 +72,23 @@ test("an alliance for the notices is chosen from its kingdom's list and goes wit
   fireEvent.change(select("Channel for the notices"), { target: { value: "11" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(asked.find((request) => request.method === "PATCH")?.body).toEqual({ kingdom: 831, allianceNoticeAid: "8310", allianceNoticeChannelId: "11" }));
+});
+
+test("a channel for the KvK news is sent alone, and says that it needs the kingdom", async () => {
+  const saved = settings(830);
+  const { container } = site("/s/1/settings", (path, method) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/settings")) return method === "PATCH" ? refuse(503) : saved;
+  });
+  await waitFor(() => expect(select("KvK news").value).toBe(""));
+  fireEvent.change(select("KvK news"), { target: { value: "11" } });
+  const kingdom = container.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
+  fireEvent.change(kingdom, { target: { value: "" } });
+  screen.getByText(/Enter the kingdom too/);
+  fireEvent.change(kingdom, { target: { value: "830" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(asked.find((request) => request.method === "PATCH")?.body).toEqual({ kvkPostChannelId: "11" }));
 });
 
 test("a deleted role or channel is named as such and must be replaced before saving", async () => {

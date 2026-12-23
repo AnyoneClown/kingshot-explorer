@@ -141,7 +141,7 @@ async def server_job(job_id: str, request: Request):
 _NO_SUCH_ID = -1
 _ID_SETTINGS = (
     "gift_code_channel_id", "calendar_channel_id", "update_news_channel_id", "manager_role_id",
-    "alliance_notice_aid", "alliance_notice_channel_id",
+    "alliance_notice_aid", "alliance_notice_channel_id", "kvk_post_channel_id",
 )
 # Settings that are not taken away, only changed: null is the same as not sent.
 _VALUE_SETTINGS = ("update_news_enabled", "translation_languages", "time_zone", "ai_replies")

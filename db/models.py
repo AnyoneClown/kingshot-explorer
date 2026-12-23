@@ -455,6 +455,10 @@ class GuildConfiguration(Base):
     alliance_notice_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # Which notice was posted last (``AllianceNotice.marker``); unset: the current one is due.
     alliance_notice_last: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Where the news of the server's KvK is posted (``handlers.kvk_posts``); unset: nowhere.
+    kvk_post_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # What was posted last (``kingdom:season:stage``); unset: the current stage is due.
+    kvk_post_last: Mapped[str | None] = mapped_column(String(40), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

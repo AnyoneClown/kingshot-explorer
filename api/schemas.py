@@ -716,6 +716,8 @@ class SettingsValues(ApiModel):
     alliance_notice_aid: str | None
     alliance_notice_name: str | None
     alliance_notice_channel_id: str | None
+    # Where the news of the kingdom's KvK is posted; null: nowhere.
+    kvk_post_channel_id: str | None
     # Codes of the languages chat is translated between; empty: translation is off.
     translation_languages: list[str]
     time_zone: str
@@ -755,6 +757,7 @@ class SettingsChange(ApiModel):
     update_news_enabled: bool | None = None
     alliance_notice_aid: str | None = None
     alliance_notice_channel_id: str | None = None
+    kvk_post_channel_id: str | None = None
     translation_languages: Annotated[list[Annotated[str, Field(max_length=10)]], Field(max_length=30)] | None = None
     time_zone: Annotated[str, Field(max_length=64)] | None = None
     manager_role_id: str | None = None

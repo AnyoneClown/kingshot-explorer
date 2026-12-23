@@ -416,6 +416,7 @@ export interface SettingsValues {
   allianceNoticeAid: string | null; // the alliance whose in-game notice is posted; of the server's kingdom
   allianceNoticeName: string | null; // "[TAG] Name" when it was picked; read only
   allianceNoticeChannelId: string | null; // nothing is posted without both
+  kvkPostChannelId: string | null; // where the news of the kingdom's KvK is posted
   translationLanguages: string[]; // language codes, at most maxLanguages; []: translation is off
   timeZone: string; // IANA name; reminder times are entered in it
   managerRoleId: string | null; // null: only members with Manage Server manage the bot

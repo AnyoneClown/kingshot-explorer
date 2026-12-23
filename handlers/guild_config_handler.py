@@ -31,6 +31,7 @@ from services.server_settings import (
     ROLE_NOT_ASSIGNABLE,
     alliance_notice_changes,
     alliance_notice_channel_changes,
+    kvk_post_channel_changes,
     check_kingdom,
     kingdom_changes,
     may_change_manager_role,
@@ -91,6 +92,12 @@ def _alliance_notice_summary(settings, locale=None) -> str:
     if not channel_id:
         return tr(locale, f"{name}, no channel yet", f"{name}, ще без каналу")
     return tr(locale, f"{name} in <#{channel_id}>", f"{name} у <#{channel_id}>")
+
+
+def _kvk_news_summary(settings, locale=None) -> str:
+    """Where the KvK news go, for the settings list."""
+    channel_id = getattr(settings, "kvk_post_channel_id", None)
+    return tr(locale, f"in <#{channel_id}>", f"у <#{channel_id}>") if channel_id else tr(locale, "off", "вимкнено")
 
 
 # Messages the shared settings code (``services.server_settings``, the calendar) writes in
@@ -447,6 +454,7 @@ class GuildConfigView(SettingsLayout):
                     tr(locale, "News & notices", "Новини й оголошення"),
                     tr(locale, "Bot news", "Новини бота") + f": {describe_destination(self._guild, settings, locale)}",
                     tr(locale, "Alliance notices", "Оголошення альянсу") + f": {_alliance_notice_summary(settings, locale)}",
+                    tr(locale, "KvK news", "Новини KvK") + f": {_kvk_news_summary(settings, locale)}",
                 ),
                 accessory=self.news_button,
             ),
@@ -534,6 +542,11 @@ class GuildConfigView(SettingsLayout):
                 "news",
                 tr(locale, "Alliance notices. ", "Оголошення альянсу. "),
                 self._channel_warning(notice_channel) if getattr(settings, "alliance_notice_aid", None) else None,
+            ),
+            (
+                "news",
+                tr(locale, "KvK news. ", "Новини KvK. "),
+                self._channel_warning(getattr(settings, "kvk_post_channel_id", None), pictures=True),
             ),
         ):
             if warning:
@@ -838,10 +851,10 @@ class GuildConfigView(SettingsLayout):
 
 
 class NewsView(SettingsLayout):
-    """What the bot tells a server by itself: its own news, and the notices of the server's
-    alliance in the game.
+    """What the bot tells a server by itself: its own news, the notices of the server's
+    alliance in the game, and the news of its KvK.
 
-    Opened from the settings panel, which has no room for three more menus; every change
+    Opened from the settings panel, which has no room for four more menus; every change
     here is shown there too.
     """
 
@@ -860,6 +873,7 @@ class NewsView(SettingsLayout):
         self.channel_select = self._channel_menu(self._pick_news_channel)
         self.alliance_select = self._menu(discord.ui.Select(min_values=0, max_values=1), self._pick_alliance)
         self.notice_channel_select = self._channel_menu(self._pick_notice_channel)
+        self.kvk_channel_select = self._channel_menu(self._pick_kvk_channel)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await self._parent.interaction_check(interaction)
@@ -924,7 +938,12 @@ class NewsView(SettingsLayout):
         self.toggle_button.label = tr(locale, "Turn off", "Вимкнути") if enabled else tr(locale, "Turn on", "Увімкнути")
         news_channel = getattr(settings, "update_news_channel_id", None)
         notice_channel = getattr(settings, "alliance_notice_channel_id", None)
-        for select, channel_id in ((self.channel_select, news_channel), (self.notice_channel_select, notice_channel)):
+        kvk_channel = getattr(settings, "kvk_post_channel_id", None)
+        for select, channel_id in (
+            (self.channel_select, news_channel),
+            (self.notice_channel_select, notice_channel),
+            (self.kvk_channel_select, kvk_channel),
+        ):
             select.default_values = parent._defaults(
                 parent._selectable_channel(channel_id), discord.SelectDefaultValueType.channel
             )
@@ -932,6 +951,7 @@ class NewsView(SettingsLayout):
         for key, warning in (
             ("news", parent._channel_warning(news_channel) if enabled else None),
             ("notices", parent._channel_warning(notice_channel)),
+            ("kvk", parent._channel_warning(kvk_channel, pictures=True)),
         ):
             if warning:
                 self._warn(key, warning)
@@ -976,24 +996,48 @@ class NewsView(SettingsLayout):
             ),
             discord.ui.ActionRow(self.alliance_select),
             discord.ui.ActionRow(self.notice_channel_select),
+            discord.ui.Separator(),
+            self._text(
+                "kvk",
+                tr(locale, "KvK news", "Новини KvK"),
+                tr(
+                    locale,
+                    "The opponent after the draw, the score and the top players after each preparation day, and who "
+                    "won the castle battle.",
+                    "Суперник після жеребкування, рахунок і найкращі гравці після кожного дня підготовки та хто "
+                    "виграв битву за замок.",
+                ),
+                None
+                if getattr(settings, "kingdom_id", None)
+                else tr(
+                    locale,
+                    "Set the server's kingdom too: the news are about it.",
+                    "Вкажіть і королівство сервера: новини будуть про нього.",
+                ),
+                parent._not_in_the_menu(kvk_channel) if kvk_channel else None,
+            ),
+            discord.ui.ActionRow(self.kvk_channel_select),
         )
 
     async def _save(self, interaction: discord.Interaction, key: str, **changes) -> None:
         if not interaction.response.is_done():
             await interaction.response.defer()
         settings = await self._parent._guild_config_service.update_for_guild(self._parent._guild_id, **changes)
-        channel_id = getattr(settings, "alliance_notice_channel_id", None)
-        starts = "alliance_notice_last" in changes and channel_id and getattr(settings, "alliance_notice_aid", None)
-        self._saved(
-            key,
-            tr(
+        follows = ""
+        notice_channel = getattr(settings, "alliance_notice_channel_id", None)
+        if "alliance_notice_last" in changes and notice_channel and getattr(settings, "alliance_notice_aid", None):
+            follows = tr(
                 self.locale,
-                f"The current notice appears in <#{channel_id}> in a few minutes, then every new one.",
-                f"Поточне оголошення з'явиться в <#{channel_id}> за кілька хвилин, далі кожне нове.",
+                f"The current notice appears in <#{notice_channel}> in a few minutes, then every new one.",
+                f"Поточне оголошення з'явиться в <#{notice_channel}> за кілька хвилин, далі кожне нове.",
             )
-            if starts
-            else "",
-        )
+        elif changes.get("kvk_post_channel_id"):
+            follows = tr(
+                self.locale,
+                "During a KvK its latest news appears there in a few minutes, otherwise after the next draw.",
+                "Під час KvK остання новина з'явиться там за кілька хвилин, інакше після наступного жеребкування.",
+            )
+        self._saved(key, follows)
         await self._show(interaction)
         await self._parent.redraw()
 
@@ -1020,6 +1064,10 @@ class NewsView(SettingsLayout):
     async def _pick_notice_channel(self, interaction: discord.Interaction) -> None:
         values = self.notice_channel_select.values
         await self._save(interaction, "notices", **alliance_notice_channel_changes(values[0].id if values else None))
+
+    async def _pick_kvk_channel(self, interaction: discord.Interaction) -> None:
+        values = self.kvk_channel_select.values
+        await self._save(interaction, "kvk", **kvk_post_channel_changes(values[0].id if values else None))
 
     async def _toggle_news(self, interaction: discord.Interaction) -> None:
         settings = await self._parent._settings()

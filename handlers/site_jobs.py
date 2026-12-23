@@ -82,6 +82,7 @@ PROGRESS_EVERY_SECONDS = 1.0
 # The settings that name a channel the bot posts in.
 CHANNEL_SETTINGS = (
     "gift_code_channel_id", "calendar_channel_id", "update_news_channel_id", "alliance_notice_channel_id",
+    "kvk_post_channel_id",
 )
 
 # As long as the column that keeps the name.

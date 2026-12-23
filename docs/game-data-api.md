@@ -146,7 +146,9 @@ winner only while `results_published` is true (it was false for season 24).
   preparation attacks, so it is taken over only once the preparation has ended; until then nobody is
   called the attacker. If the host never comes, `prep_winner` of the record decides.
 - `board=1` to `5` is a day's top with both sides mixed: 200 rows in season 24, 100 in season 21. It
-  becomes final 5 to 45 minutes after the day closes. We keep the first ten of each side.
+  becomes final 5 to 45 minutes after the day closes. We keep every player of our own kingdom
+  (for the sums by alliance in the KvK news) and the first ten of the opponent; `/kvk` and the
+  site get ten of each side. Tops kept before 24 December 2026 have ten of each.
 - 0 points on both sides mean "not read yet". A day that is running, or was last read before it
   closed, has no leader.
 - Without `season` it answers for the newest season **with preparation data**. Between the draw and
@@ -170,6 +172,52 @@ days and the attacker, but no daily tops.
 The **Prep dossier** of `/kvk` makes three requests per kingdom: the kingdom (its `grade`, which is
 absent when there is none, and its alliances and players by power), ranking 4 and the record. They
 are kept 10 minutes, or 1 minute when a part failed.
+
+## KvK news
+
+Added 2026-12-24. A server manager picks a channel under `/settings` → **News & notices** or on
+the site's settings page; the worker (`handlers/kvk_posts.py`) posts the news of the KvK of the
+server's kingdom there. There are seven in a KvK:
+
+| News | Posted when | What it says |
+|---|---|---|
+| `draw` | The opponent is known | When the preparation and the battle are, earlier meetings, each kingdom's grade and record, a card with the top alliances and players by power |
+| `day1` to `day5` | The day's points are decided and its top is final, usually within an hour of the day's end | The day's score, the score so far, days won, our alliances' shares of the day's top, a card with the top five of each side. The fifth also says who won the preparation |
+| `result` | The winner of the battle is known | Who took or held the castle, how the preparation ended, when the next draw is |
+
+All of it is read from `kvk_seasons`, so it costs no requests. Only `draw` asks for the prep
+dossier: six requests, once per KvK and kingdom. The worker looks every 5 minutes, and every 30
+between two KvKs.
+
+Decisions:
+
+- **One piece of news is fresh at a time**, until the next stage ends (`fresh_news`). A server
+  that picks a channel on day 3, or a worker that was down for two days, gets the newest one and
+  no pile of old ones. The winner stays news for 4 days.
+- `guild_configurations.kvk_post_last` (migration `20261223200000`) holds
+  `kingdom:season:news` of the last post. It is claimed before posting and given back when the
+  post fails, as for the alliance notices. A new channel clears it, so during a KvK the fresh
+  news appears there at once and shows that the channel works. A new kingdom needs no clearing:
+  its marker differs.
+- A day whose top is not final 3 hours after its end is posted with the top as it is, or without
+  one. A day whose points are not decided is not posted.
+- A comparison that did not load is asked for again twice, 10 minutes apart, then the opponent is
+  posted with what there is.
+- The shares by alliance cover only our players in the API's list for the day (200 rows with both
+  kingdoms mixed), and the post says so. They are not the alliance's whole contribution.
+- Off until a channel is picked. Nobody is pinged: event pings before a KvK are in `/reminders`.
+
+Known limits:
+
+- The pairs are read hourly after the draw, so the opponent can be up to an hour late. A winner
+  the API learns later than a day after the battle is noticed once a day.
+- A kingdom that sits the KvK out gets no post.
+- A channel where the bot may not attach files gets the card's rankings as text.
+
+Verification (2026-12-24): `tests/test_kvk_posts.py` runs a whole KvK (season 24 of kingdom 830)
+through SQLite with a fake Discord: each stage once, across restarts, failed posts, late data, a
+new channel; `tests/test_guild_config_handler.py`, `tests/test_api_manager.py` and
+`web/tests/pages.test.tsx` cover the setting. Not verified: a post in a real Discord server.
 
 ## The next KvK
 
@@ -347,4 +395,4 @@ Looked at on 2026-12-23 with live reads for kingdom 830.
 | `/battle-sim/simulate`, `/battle-sim/catalog` | later | Needs a long form, so only the site could offer it. See [jeabslist/battle-sim-api.md](jeabslist/battle-sim-api.md). |
 | `/players/{id}/island…`, `/islands/leaderboard` | no | Visits are days old and cover few islands (46 in kingdom 830). Island Prosperity is ranking 18. See [jeabslist/island-api.md](jeabslist/island-api.md). |
 | `/kingdoms/{kid}/map` | no | 40 scans a day, and only banners without `kinds=`. |
-| `/me/trackers`, `/alliances/{aid}/tracker…` | no | A separate subscription for one alliance. |
+| `/me/trackers`, `/alliances/{aid}/tracker…` | no | A separate subscription (Alliance Boost) for one alliance, which its owner can share with our account. Bear Hunt damage, attendance, time online, troops, rallies and chat are only there: a game character inside the alliance reads them. Members, ranks, names and power are in `/alliances/{aid}` too, so daily copies of it would show who joined, left, was promoted or grew, from the first copy on. |

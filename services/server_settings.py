@@ -45,6 +45,7 @@ SETTING_NAMES = frozenset(
         "update_news_enabled",
         "alliance_notice_aid",
         "alliance_notice_channel_id",
+        "kvk_post_channel_id",
         "translation_languages",
         "time_zone",
         "manager_role_id",
@@ -61,6 +62,7 @@ SETTING_FIELDS = {
     "update_news_enabled": "updateNewsEnabled",
     "alliance_notice_aid": "allianceNoticeAid",
     "alliance_notice_channel_id": "allianceNoticeChannelId",
+    "kvk_post_channel_id": "kvkPostChannelId",
     "translation_languages": "translationLanguages",
     "time_zone": "timeZone",
     "manager_role_id": "managerRoleId",
@@ -150,6 +152,7 @@ def settings_values(settings: Any) -> dict[str, Any]:
         # Read only: "[TAG] Name" as it was when the alliance was picked.
         "allianceNoticeName": getattr(settings, "alliance_notice_name", None),
         "allianceNoticeChannelId": text(getattr(settings, "alliance_notice_channel_id", None)),
+        "kvkPostChannelId": text(getattr(settings, "kvk_post_channel_id", None)),
         "translationLanguages": [
             language.code for language in languages_from_setting(getattr(settings, "translation_languages", None))
         ],
@@ -205,6 +208,11 @@ def alliance_notice_changes(aid: int | None, name: str | None) -> dict[str, Any]
 def alliance_notice_channel_changes(channel_id: int | None) -> dict[str, Any]:
     """The current notice is due in a new channel at once: it shows that it works."""
     return {"alliance_notice_channel_id": channel_id, "alliance_notice_last": None}
+
+
+def kvk_post_channel_changes(channel_id: int | None) -> dict[str, Any]:
+    """During a KvK its latest news is due in a new channel at once, for the same reason."""
+    return {"kvk_post_channel_id": channel_id, "kvk_post_last": None}
 
 
 def _channel(plan: SettingsPlan, name: str, value: Any, facts: ServerFacts) -> tuple[bool, int | None]:
@@ -297,6 +305,10 @@ def plan_settings_change(requested: dict[str, Any], *, current: GuildSettings, f
         )
         if accepted and channel_id != current.alliance_notice_channel_id:
             plan.changes.update(alliance_notice_channel_changes(channel_id))
+    if "kvk_post_channel_id" in requested:
+        accepted, channel_id = _channel(plan, "kvk_post_channel_id", requested["kvk_post_channel_id"], facts)
+        if accepted and channel_id != current.kvk_post_channel_id:
+            plan.changes.update(kvk_post_channel_changes(channel_id))
 
     if "translation_languages" in requested:
         codes = _codes(requested["translation_languages"])

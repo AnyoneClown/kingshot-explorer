@@ -168,6 +168,7 @@ async def test_the_settings_page_gets_the_settings_and_this_servers_choices(site
         "kingdom": 830, "giftCodeChannelId": str(A_CHANNEL), "calendarChannelId": None, "updateNewsChannelId": None,
         "updateNewsEnabled": True, "translationLanguages": ["en", "uk"], "timeZone": "Europe/Kyiv",
         "allianceNoticeAid": None, "allianceNoticeName": None, "allianceNoticeChannelId": None,
+        "kvkPostChannelId": None,
         "managerRoleId": str(A_ROLE), "aiReplies": False,
     }
     assert [(row["id"], row["name"], row["kind"], row["botCanPost"]) for row in page["channels"]] == [
@@ -209,7 +210,7 @@ async def test_a_settings_form_goes_to_the_bot_as_it_was_sent(site):
         "kingdom": 831, "giftCodeChannelId": str(A_NEWS), "calendarChannelId": str(A_CHANNEL),
         "updateNewsChannelId": None, "updateNewsEnabled": False, "translationLanguages": ["de"],
         "timeZone": "america/new_york", "aiReplies": True,
-        "allianceNoticeAid": "84000001", "allianceNoticeChannelId": str(A_NEWS),
+        "allianceNoticeAid": "84000001", "allianceNoticeChannelId": str(A_NEWS), "kvkPostChannelId": str(A_NEWS),
         # Only shown: the bot gets an alliance's name from the game.
         "allianceNoticeName": "[BAD] Made up",
         # Sent unchanged with the rest of the form by someone who may not change it.
@@ -223,6 +224,7 @@ async def test_a_settings_form_goes_to_the_bot_as_it_was_sent(site):
             "update_news_channel_id": None, "update_news_enabled": False, "translation_languages": ["de"],
             "time_zone": "america/new_york", "ai_replies": True, "manager_role_id": A_ROLE,
             "alliance_notice_aid": 84000001, "alliance_notice_channel_id": A_NEWS,
+            "kvk_post_channel_id": A_NEWS,
         },
         "visitorName": "manager of A",
     })]

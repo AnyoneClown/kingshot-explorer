@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from handlers.kvk_handler import KVKCompareView, KVKHandler
+from handlers.kvk_text import compact, direct_matchups, ranked_rows
 from handlers.ui import EmbedColors
 from services.card_drawing import compact_number
 from services.kvk_tracker import KvkRecord
@@ -170,7 +171,7 @@ def test_comparison_says_how_often_the_two_met_and_who_won():
 
         def text(count, matches=(), available=True):
             data = {"available": available, "matches": list(matches), "kingdom_a": {"matchCount": count}}
-            return handler._build_direct_matchups(830, 831, data)
+            return direct_matchups(830, 831, data)
 
         assert text(2, _history(2), available=False) == "Their direct matches did not load."
         assert text(0) == "They have not met in a KvK yet."
@@ -408,7 +409,7 @@ def test_a_player_without_a_name_is_a_governor_id_and_never_the_internal_number(
         {"rank": 3, "name": "\ua9c1", "abbr": None, "player_id": "7", "score": 1},
     ]
     section = {"ok": True, "data": rows, "error": None}
-    first, second, third = KVKHandler._ranked_rows(section, "score")
+    first, second, third = ranked_rows(section, "score")
     assert (first.name, second.name) == ("ID 125276803", "No name")
     assert (third.stand_in, second.stand_in) == ("ID 7", "")
     handler = KVKHandler(SimpleNamespace(), object())
@@ -651,4 +652,4 @@ def test_a_finished_kvk_is_told_in_the_past():
     [(999, "999"), (999_994, "999.99K"), (999_999, "1M"), (999_999_999, "1B"), (12_400_000_000, "12.4B"), (-1500, "-1.5K")],
 )
 def test_large_numbers_never_read_1000k(value, text):
-    assert compact_number(value) == text and KVKHandler._compact_number(value) == text
+    assert compact_number(value) == text and compact(value) == text

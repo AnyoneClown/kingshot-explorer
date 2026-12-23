@@ -22,6 +22,7 @@ interface Form {
   updateNewsEnabled: boolean;
   allianceNoticeAid: string;
   allianceNoticeChannelId: string;
+  kvkPostChannelId: string;
   translationLanguages: string[];
   timeZone: string;
   managerRoleId: string;
@@ -36,6 +37,7 @@ const toForm = (settings: SettingsValues): Form => ({
   updateNewsEnabled: settings.updateNewsEnabled,
   allianceNoticeAid: settings.allianceNoticeAid ?? "",
   allianceNoticeChannelId: settings.allianceNoticeChannelId ?? "",
+  kvkPostChannelId: settings.kvkPostChannelId ?? "",
   translationLanguages: settings.translationLanguages,
   timeZone: settings.timeZone,
   managerRoleId: settings.managerRoleId ?? "",
@@ -50,6 +52,7 @@ const FIELD_LABELS: Record<SettingName, string> = {
   updateNewsEnabled: t("bot news", "новини бота"),
   allianceNoticeAid: t("alliance for notices", "альянс для оголошень"),
   allianceNoticeChannelId: t("alliance notice channel", "канал оголошень альянсу"),
+  kvkPostChannelId: t("KvK news channel", "канал новин KvK"),
   translationLanguages: t("translation languages", "мови перекладу"),
   timeZone: t("time zone", "часовий пояс"),
   managerRoleId: t("manager role", "роль менеджера"),
@@ -146,7 +149,7 @@ function planOf(
     changes.kingdom = Number(kingdom);
   }
 
-  for (const name of ["giftCodeChannelId", "calendarChannelId", "updateNewsChannelId", "allianceNoticeAid", "allianceNoticeChannelId"] as const) {
+  for (const name of ["giftCodeChannelId", "calendarChannelId", "updateNewsChannelId", "allianceNoticeAid", "allianceNoticeChannelId", "kvkPostChannelId"] as const) {
     const value = form[name] || null;
     if (value !== saved[name]) changes[name] = value;
   }
@@ -385,6 +388,19 @@ export function ServerSettingsPage() {
               value={form.calendarChannelId}
               onChange={(value) => set("calendarChannelId", value)}
               error={whyNot.calendarChannelId}
+            />
+            <ChannelSelect
+              label={t("KvK news", "Новини KvK")}
+              hint={
+                form.kvkPostChannelId && !typedKingdom
+                  ? t("Enter the kingdom too: the news are about it.", "Введіть і королівство: новини будуть про нього.")
+                  : t("The opponent, the score after each preparation day, and who won the castle battle.", "Суперник, рахунок після кожного дня підготовки та хто виграв битву за замок.")
+              }
+              none={t("No channel: no KvK news", "Без каналу: новин KvK не буде")}
+              channels={data.channels}
+              value={form.kvkPostChannelId}
+              onChange={(value) => set("kvkPostChannelId", value)}
+              error={whyNot.kvkPostChannelId}
             />
             <ChannelSelect
               label={t("Bot news", "Новини бота")}

@@ -61,7 +61,8 @@ PREP_EVERY = timedelta(hours=1)
 RETRY_FIRST_DAY = timedelta(hours=1)
 RETRY_LATER = timedelta(hours=24)
 RETRY_UNTIL = timedelta(days=7)
-# Players of each side kept from a day's top; the API lists both sides together.
+# Players of each side a page shows from a day's top, and all that is kept of the opponent's.
+# Of the kingdom's own players everybody in it is kept: the KvK news add them up by alliance.
 TOP_PER_SIDE = 10
 # The worker writes every followed kingdom at least every six hours. A KvK that is not over and
 # was not written for this long is of a kingdom nobody follows any more: the API knows better.
@@ -295,8 +296,8 @@ def parse_older_seasons(kingdom: int, data: Any) -> list[Matchup]:
 def parse_board(kingdom: int, opponent: int, day: int, raw: Any) -> dict[str, Any] | None:
     """A day's top as ``kvk_seasons.boards`` keeps it, or None when it is empty or not this day's.
 
-    The API ranks the players of both kingdoms together, up to 200. The weaker side may have
-    its tenth player far down, so the first ten of each side are taken out of all of them.
+    The API ranks the players of both kingdoms together, up to 200. All of the kingdom's own
+    are kept and the first ten of the opponent's, however far down the weaker side's are.
     """
     raw = _dict(raw)
     sides = [_int(kid) for kid in raw["kids"]] if isinstance(raw.get("kids"), list) else [kingdom, opponent]
@@ -305,12 +306,12 @@ def parse_board(kingdom: int, opponent: int, day: int, raw: Any) -> dict[str, An
     ranked = [row for row in _rows(raw.get("entries")) if _int(row.get("rank")) is not None]
     ranked.sort(key=lambda row: _int(row["rank"]))
     entries = []
-    taken = {kingdom: 0, opponent: 0}
+    opponents = 0
     for row in ranked:
         side = _int(row.get("kingdom_id"))
-        if side not in taken or taken[side] >= TOP_PER_SIDE:
+        if side not in (kingdom, opponent) or (side == opponent and opponents >= TOP_PER_SIDE):
             continue
-        taken[side] += 1
+        opponents += side == opponent
         entry = {"rank": _int(row["rank"]), "kingdom": side, "score": _int(row.get("score"))}
         # A player the API has not linked yet has no Governor ID, name or tag.
         for name, given in (("playerId", "player_id"), ("name", "name"), ("tag", "alliance")):
@@ -319,7 +320,13 @@ def parse_board(kingdom: int, opponent: int, day: int, raw: Any) -> dict[str, An
         entries.append(entry)
     if not entries:
         return None
-    return {"capturedAt": _iso(_time(raw.get("captured_at"))), "final": raw.get("final") is True, "entries": entries}
+    return {
+        "capturedAt": _iso(_time(raw.get("captured_at"))),
+        "final": raw.get("final") is True,
+        # How long the API's list was: 200 rows, in older seasons 100.
+        "ranked": len(ranked),
+        "entries": entries,
+    }
 
 
 def parse_result(record: KvkRecord, data: Any) -> Matchup | None:
@@ -473,6 +480,16 @@ class KvkSeasonStore:
                 )
             ).scalars().all()
         return [KvkRecord.from_row(row) for row in rows]
+
+    async def newest(self, kingdom: int) -> KvkRecord | None:
+        """The kingdom's newest season on record."""
+        async with self._db.read_session() as session:
+            row = (
+                await session.execute(
+                    select(KvkSeason).where(KvkSeason.kingdom == kingdom).order_by(KvkSeason.season.desc()).limit(1)
+                )
+            ).scalar_one_or_none()
+        return KvkRecord.from_row(row) if row is not None else None
 
     async def _change(self, kingdom: int, season: int, change: Callable[[KvkSeason], None]) -> None:
         async def operation(session) -> None:
@@ -772,7 +789,7 @@ class KvkTracker:
             board = _dict(latest.boards.get(str(day)))
             kept = board.get("final") and _has_player_ids(board)
             if day == PREP_DAYS:
-                kept = kept and latest.attack_side is not None and _day_is_decided(latest.prep, day)
+                kept = kept and latest.attack_side is not None and day_is_decided(latest.prep, day)
             key = ("day", latest.kingdom, latest.season, day)
             if not kept and self._due_until_settled(key, latest, end):
                 self._settle(key, latest, await self._read_prep(key, latest, day))
@@ -801,7 +818,7 @@ class KvkTracker:
             self._settled.add(key)
 
 
-def _day_is_decided(prep: dict[str, Any] | None, day: int) -> bool:
+def day_is_decided(prep: dict[str, Any] | None, day: int) -> bool:
     """Whether the kept points of a day are its final ones: only a day read after its end has a
     leader (or level points). ``prep_observed_at`` does not tell: the pairs move it too, and
     they have totals only."""
@@ -964,6 +981,17 @@ def fill_result(record: KvkRecord | None, history: Iterable[dict[str, Any]]) -> 
             return
 
 
+def _first_of_each_side(entries: Any) -> list[dict[str, Any]]:
+    shown: dict[Any, int] = {}
+    first = []
+    for entry in _rows(entries):
+        side = entry.get("kingdom")
+        shown[side] = shown.get(side, 0) + 1
+        if shown[side] <= TOP_PER_SIDE:
+            first.append(entry)
+    return first
+
+
 def details_payload(record: KvkRecord | None, now: datetime | None = None) -> dict[str, Any] | None:
     """One season's details for the site and ``/kvk`` (JSON)."""
     if record is None:
@@ -978,7 +1006,8 @@ def details_payload(record: KvkRecord | None, now: datetime | None = None) -> di
                 # Tops kept before December 2026 have the game's internal number, which
                 # people would take for a Governor ID.
                 "entries": [
-                    {name: value for name, value in entry.items() if name != "uid"} for entry in _rows(board["entries"])
+                    {name: value for name, value in entry.items() if name != "uid"}
+                    for entry in _first_of_each_side(board["entries"])
                 ],
             }
     return {

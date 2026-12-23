@@ -453,6 +453,7 @@ SettingsValues {
   allianceNoticeAid: string | null,     // the alliance whose in-game notice is posted, one of the server's kingdom
   allianceNoticeName: string | null,    // "[TAG] Name" when it was picked; read only, ignored when sent
   allianceNoticeChannelId: string | null, // where; nothing is posted without both an alliance and a channel
+  kvkPostChannelId: string | null,      // where the news of the kingdom's KvK is posted; null: nowhere
   translationLanguages: string[],       // language codes, at most maxLanguages; []: translation is off
   timeZone: string,                     // IANA name; reminder times are entered in it
   managerRoleId: string | null,         // null: only members with Manage Server manage the bot
@@ -496,6 +497,7 @@ SettingsChange {
   updateNewsEnabled?: boolean,
   allianceNoticeAid?: string | null,    // an "aid" of POST …/alliances/lookup for the kingdom of this form (or the saved one); null: off
   allianceNoticeChannelId?: string | null,
+  kvkPostChannelId?: string | null,
   translationLanguages?: string[],      // [] switches translation off
   timeZone?: string,                    // matched as /settings does: case is ignored, "Kyiv" finds Europe/Kyiv
   managerRoleId?: string | null,        // null: back to Manage Server only

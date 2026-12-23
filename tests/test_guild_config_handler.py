@@ -328,7 +328,7 @@ FULL = {
     "kingdom_id": 795, "gift_code_channel_id": 444, "calendar_channel_id": 555, "manager_role_id": 5,
     "time_zone": "America/Argentina/ComodRivadavia", "translation_languages": "en,uk,ko",
     "update_news_channel_id": 666, "alliance_notice_aid": 7, "alliance_notice_channel_id": 777,
-    "alliance_notice_name": "[FKA] Fearless Knights of the Ancient Kingdom",
+    "alliance_notice_name": "[FKA] Fearless Knights of the Ancient Kingdom", "kvk_post_channel_id": 888,
 }
 
 
@@ -386,8 +386,8 @@ def test_both_panels_fit_in_a_message_for_a_new_server_a_full_one_and_one_with_e
     async def run_test():
         gift = SimpleNamespace(post_panel=None, look_up_alliances=None)
         gift.post_panel = lambda channel: None
-        full = _guild(444, 555, 666, 777)
-        broken = _guild(444, 555, 666, 777, closed=(444, 555, 666, 777), roles=())
+        full = _guild(444, 555, 666, 777, 888)
+        broken = _guild(444, 555, 666, 777, 888, closed=(444, 555, 666, 777, 888), roles=())
         counts = []
         for guild, values in ((full, {}), (full, FULL), (broken, FULL)):
             view = GuildConfigView(
@@ -461,6 +461,7 @@ def test_a_finished_setup_reads_as_plain_settings():
         "**News & notices**",
         "Bot news: the server's general channel",
         "Alliance notices: off",
+        "KvK news: off",
         # Event pings have no control here, so the settings say where they are.
         "**Event pings**",
         "Set them up in `/reminders`.",
@@ -512,7 +513,7 @@ def test_settings_say_whether_event_pings_are_on_and_in_which_channel():
 
 def test_a_channel_or_role_that_is_gone_or_closed_is_said_under_its_setting():
     async def run_test():
-        values = {**FULL, "calendar_channel_id": 1, "alliance_notice_channel_id": 2}
+        values = {**FULL, "calendar_channel_id": 1, "alliance_notice_channel_id": 2, "kvk_post_channel_id": 3}
         view = GuildConfigView(
             guild_id=999, author_id=111, guild_config_service=CalendarConfigService(**values),
             guild=_guild(444, 666, closed=(444,), roles=()),
@@ -526,7 +527,10 @@ def test_a_channel_or_role_that_is_gone_or_closed_is_said_under_its_setting():
     ]
     # Not "posted every day" about a channel that is gone.
     assert block(view, "Daily event calendar")[1:] == ["⚠️ The channel was deleted. Pick another one."]
-    assert block(view, "News & notices")[-1] == "⚠️ Alliance notices. The channel was deleted. Pick another one."
+    assert block(view, "News & notices")[-2:] == [
+        "⚠️ Alliance notices. The channel was deleted. Pick another one.",
+        "⚠️ KvK news. The channel was deleted. Pick another one.",
+    ]
     assert block(view, "Manager role")[1:] == ["⚠️ The role was deleted. Pick another one."]
     assert view.calendar_channel_select.default_values == [] and view.manager_role_select.default_values == []
 
@@ -1100,6 +1104,33 @@ def test_an_alliance_and_a_channel_switch_its_notices_on_and_clearing_it_switche
     assert "To stop them, clear the alliance." in both
     assert on.endswith(" in <#777>") and chosen == ["83900001"]
     assert off == "Alliance notices: off"
+
+
+def test_a_channel_for_the_kvk_news_is_saved_and_shown_in_both_panels():
+    service = CalendarConfigService(kingdom_id=830)
+
+    async def run_test():
+        view, _, news = await _open_notices(service, FakeGift())
+        picked = await _pick(news, news.kvk_channel_select, [SimpleNamespace(id=777)])
+        on = block(view, "News & notices")[3], [value.id for value in news.kvk_channel_select.default_values]
+        cleared = await _pick(news, news.kvk_channel_select, [])
+        return picked.shown, on, cleared.shown, block(view, "News & notices")[3]
+
+    picked, on, cleared, off = asyncio.run(run_test())
+
+    # The fresh news is due in a new channel: it shows that the channel works.
+    assert service.updates == [
+        {"kvk_post_channel_id": 777, "kvk_post_last": None}, {"kvk_post_channel_id": None, "kvk_post_last": None},
+    ]
+    assert "-# Saved. During a KvK its latest news appears there in a few minutes" in picked
+    assert "-# Saved." in cleared and "latest news appears" not in cleared
+    assert on == ("KvK news: in <#777>", [777]) and off == "KvK news: off"
+    assert "Set the server's kingdom too" not in picked
+
+    async def without_a_kingdom():
+        return text_of((await _open_notices(CalendarConfigService(), FakeGift()))[2])
+
+    assert "Set the server's kingdom too: the news are about it." in asyncio.run(without_a_kingdom())
 
 
 def test_the_alliance_menu_says_why_it_is_empty_and_still_lets_a_saved_alliance_be_cleared():

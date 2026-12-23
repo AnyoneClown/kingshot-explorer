@@ -38,6 +38,8 @@ EDITABLE_GUILD_SETTINGS = frozenset(
         "alliance_notice_name",
         "alliance_notice_channel_id",
         "alliance_notice_last",
+        "kvk_post_channel_id",
+        "kvk_post_last",
     }
 )
 
@@ -114,6 +116,10 @@ class GuildSettings:
     alliance_notice_name: str | None = None
     alliance_notice_channel_id: int | None = None
     alliance_notice_last: str | None = None
+    # Where the news of the server's KvK is posted (``handlers.kvk_posts``), and what was
+    # posted last.
+    kvk_post_channel_id: int | None = None
+    kvk_post_last: str | None = None
 
     @classmethod
     def from_model(cls, model) -> GuildSettings:
@@ -332,6 +338,10 @@ class GuildConfigurationService:
     async def claim_alliance_notice(self, guild_id: int, seen: str | None, new: str | None) -> bool:
         """The same for the marker of the alliance notice posted last."""
         return await self._claim(guild_id, "alliance_notice_last", seen, new)
+
+    async def claim_kvk_post(self, guild_id: int, seen: str | None, new: str | None) -> bool:
+        """The same for the marker of the KvK news posted last."""
+        return await self._claim(guild_id, "kvk_post_last", seen, new)
 
     async def _claim(self, guild_id: int, marker: str, seen: str | None, new: str | None) -> bool:
         async def operation(session):

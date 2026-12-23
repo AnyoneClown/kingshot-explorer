@@ -276,6 +276,7 @@ def make_worker(redis):
         (CALENDAR, worker.calendar_handler, "start_daily_task"),
         ("news", worker.update_news_handler, "start"),
         ("notices", worker.alliance_notice_handler, "start"),
+        ("kvk", worker.kvk_post_handler, "start"),
     ):
         setattr(handler, method, lambda name=name: started.append(name))
     worker.event_handler.shutdown_scheduler = AsyncMock()
@@ -297,7 +298,7 @@ async def test_a_second_worker_waits_and_runs_nothing_until_the_first_one_stops(
     waiting = asyncio.create_task(second.start())
     await asyncio.sleep(0.05)
 
-    assert first_started == [REMINDERS, GIFT_CODES, CALENDAR, "news", "notices"]
+    assert first_started == [REMINDERS, GIFT_CODES, CALENDAR, "news", "notices", "kvk"]
     assert second_started == [] and not waiting.done()
     assert await redis.get("ds:lease:worker") == first.lease.token
     assert await redis.get(STATUS_KEY) is not None  # the first one's report
@@ -306,7 +307,7 @@ async def test_a_second_worker_waits_and_runs_nothing_until_the_first_one_stops(
     await first.shutdown()
     first.event_handler.shutdown_scheduler.assert_awaited_once()
     await asyncio.wait_for(waiting, timeout=2)
-    assert second_started == [REMINDERS, GIFT_CODES, CALENDAR, "news", "notices"]
+    assert second_started == [REMINDERS, GIFT_CODES, CALENDAR, "news", "notices", "kvk"]
     assert await redis.get("ds:lease:worker") == second.lease.token
 
     await second.shutdown()

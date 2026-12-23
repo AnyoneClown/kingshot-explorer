@@ -18,7 +18,7 @@ from services.kvk_tracker import (
     KvkSeasonStore,
     KvkTracker,
     Matchup,
-    _day_is_decided,
+    day_is_decided,
     add_prep_points,
     details_payload,
     fill_result,
@@ -319,19 +319,24 @@ def test_the_older_seasons_of_a_preparation_answer_have_their_totals():
     assert KvkRecord.from_matchup(older).battle_at == at("2026-11-07T10:00")
 
 
-def test_a_days_top_keeps_the_first_ten_of_each_side_however_far_down():
+def test_a_days_top_keeps_every_own_player_and_the_opponents_first_ten():
     # Day 1 of season 24: the tenth player of kingdom 830 was 88th of 200.
     ours = {6, 12, 20, 30, 46, 57, 68, 70, 85, 88, 92, 93}
     rows = [player(rank, KINGDOM if rank in ours else OPPONENT, 1000 - rank) for rank in range(1, 201)]
     board = parse_board(KINGDOM, OPPONENT, 1, top(1, rows, captured=1796084546))
 
     assert board["final"] is True and board["capturedAt"] == "2026-12-01T00:22:26+00:00"
-    assert [entry["rank"] for entry in board["entries"] if entry["kingdom"] == KINGDOM] == sorted(ours)[:10]
+    assert [entry["rank"] for entry in board["entries"] if entry["kingdom"] == KINGDOM] == sorted(ours)
     assert [entry["rank"] for entry in board["entries"] if entry["kingdom"] == OPPONENT] == [1, 2, 3, 4, 5, 7, 8, 9, 10, 11]
     # The Governor ID, never the game's internal number.
     assert board["entries"][5] == {
         "rank": 6, "kingdom": KINGDOM, "score": 994, "playerId": "100000006", "name": "P6", "tag": "KOR",
     }
+    # A page gets ten of each side: the rest is for the sums by alliance.
+    record = KvkRecord(kingdom=KINGDOM, season=SEASON, opponent=OPPONENT, boards={"1": board})
+    shown = details_payload(record)["boards"]["1"]["entries"]
+    assert [entry["rank"] for entry in shown if entry["kingdom"] == KINGDOM] == sorted(ours)[:10]
+    assert len(shown) == 20
 
 
 def test_a_player_the_api_has_not_linked_is_kept_without_an_id_or_a_name():
@@ -1012,8 +1017,8 @@ async def test_a_refused_total_does_not_make_the_kept_one_look_newer():
         ({"points": 548, "opponentPoints": None, "leader": KINGDOM}, False),
     ],
 )
-def test_a_day_is_decided_only_with_the_points_of_both_sides(day, decided):
-    assert _day_is_decided({"days": [{"day": 5} | day]}, 5) is decided
+def test_aday_is_decided_only_with_the_points_of_both_sides(day, decided):
+    assert day_is_decided({"days": [{"day": 5} | day]}, 5) is decided
 
 
 @pytest.mark.asyncio

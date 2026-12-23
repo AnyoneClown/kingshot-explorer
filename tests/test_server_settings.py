@@ -232,3 +232,11 @@ def test_a_reminder_whose_time_was_not_touched_keeps_its_stored_moment():
 def test_pings_are_shown_as_plain_labels():
     assert ping_labels(["everyone"]) == ["@everyone"] and ping_labels([]) == ["@everyone"]
     assert ping_labels(["nobody"]) == [] and ping_labels(["@here", "Fans", "@Fans"]) == ["@here", "@Fans"]
+
+
+def test_a_new_channel_for_the_kvk_news_gets_the_fresh_one_again():
+    chosen = replace(CURRENT, kvk_post_channel_id=1, kvk_post_last="830:25:day2")
+
+    assert plan({"kvk_post_channel_id": 2}, current=chosen).changes == {"kvk_post_channel_id": 2, "kvk_post_last": None}
+    assert plan({"kvk_post_channel_id": 1}, current=chosen).changes == {}
+    assert [(p.field, p.code) for p in plan({"kvk_post_channel_id": 9}).problems] == [("kvk_post_channel_id", "unknown_channel")]

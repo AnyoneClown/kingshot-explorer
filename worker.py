@@ -3,7 +3,7 @@
     uv run python worker.py
 
 What it runs: the gift-code polling and redemption runs, the reminders, the daily
-calendar post, the alliances' notices and the update news after a deploy. It posts to
+calendar post, the alliances' notices, the KvK news and the update news after a deploy. It posts to
 Discord over the REST API with the bot's token
 (``services/discord_rest.py``) and never opens a gateway connection: the bot holds the
 only one. It also takes the jobs that reach the gift-code runs (``handlers/gift_runs.py``)
@@ -36,6 +36,7 @@ from handlers.alliance_notices import AllianceNoticeHandler
 from handlers.calendar_handler import CalendarHandler
 from handlers.event_handler import EventHandler
 from handlers.gift_code_handler import GiftCodeHandler
+from handlers.kvk_posts import KvkPostHandler
 from handlers.update_news_handler import UpdateNewsHandler
 from handlers.gift_runs import WorkerGiftJobs
 from handlers.permissions import AccessPolicy
@@ -58,6 +59,8 @@ from services.player_registry_service import PlayerRegistryService
 from services.translation_service import TranslationService, usable_translation
 from services.calendar_ping_service import CalendarPingService
 from services.discord_rest import RestDiscord
+from services.kvk_dossier_service import KvKDossierService
+from services.kvk_service import KVKService
 from services.kvk_tracker import PASS_SECONDS as KVK_PASS_SECONDS
 from services.kvk_tracker import KvkTracker
 from services.gift_code_service import fetch_proxy_list
@@ -169,6 +172,8 @@ class Worker:
         # KvK pairs, prep points, each prep day's top and the castle winner, kept for the
         # kingdoms servers play in (services/kvk_tracker.py).
         self.kvk_tracker = KvkTracker(db, self.kingshot_data_service)
+        self.kvk_service = KVKService()
+        self._clients.append(("KvK history client", self.kvk_service))
 
         self.event_handler = EventHandler(
             self.event_scheduler_service,
@@ -200,6 +205,13 @@ class Worker:
         )
         self.alliance_notice_handler = AllianceNoticeHandler(
             discord_client, self.guild_configuration_service, self.alliance_notice_source, self.translation_service
+        )
+        # Tells what the tracker found out; only the opponent's comparison asks the APIs.
+        self.kvk_post_handler = KvkPostHandler(
+            discord_client,
+            self.guild_configuration_service,
+            self.kvk_tracker.store,
+            KvKDossierService(self.kingshot_data_service, self.kvk_service),
         )
         WorkerGiftJobs(self.gift_code_handler).register(self.runner)
         self.heartbeat = WorkerHeartbeat(
@@ -259,13 +271,14 @@ class Worker:
         # What changed since the last deploy, told once to every server.
         self.update_news_handler.start()
         self.alliance_notice_handler.start()
+        self.kvk_post_handler.start()
         self._every(JOB_POLL_SECONDS, self.runner.run_once, "worker-jobs")
         self._every(BEAT_SECONDS, self.heartbeat.beat, "worker-status")
         if self.config.gift_proxy_list_url:
             self._every(PROXY_LIST_SECONDS, self._refresh_proxy_list, "worker-proxies")
         self._every(KVK_PASS_SECONDS, self.kvk_tracker.run_once, "worker-kvk")
         logger.info(
-            "Worker started: reminders, gift codes, daily calendar, update news, alliance notices, KvK details "
+            "Worker started: reminders, gift codes, daily calendar, update news, alliance notices, KvK news and details "
             "and their jobs"
         )
 
@@ -286,6 +299,7 @@ class Worker:
             self.calendar_handler.shutdown(),
             self.update_news_handler.stop(),
             self.alliance_notice_handler.stop(),
+            self.kvk_post_handler.stop(),
         )
         await self.event_scheduler_service.close()
         # Registered on the client by the handlers: the gift-code runs, their API clients.
