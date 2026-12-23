@@ -66,18 +66,18 @@ def row(player_id, *, success=False, error_code=None, user_id=99):
 
 def test_one_label_map_covers_every_category():
     assert STATUS_LABELS == {
-        STATUS_SUCCESS: "✅ Success",
-        STATUS_ALREADY_REDEEMED: "🔄 Already redeemed",
-        STATUS_API_REJECTED: "🚫 API rejected",
-        STATUS_INVALID_ID: "🆔 Invalid ID",
-        STATUS_SKIPPED: "⏭️ Skipped",
+        STATUS_SUCCESS: "Received",
+        STATUS_ALREADY_REDEEMED: "Already had it",
+        STATUS_API_REJECTED: "Rejected",
+        STATUS_INVALID_ID: "Invalid ID",
+        STATUS_SKIPPED: "Skipped",
     }
     # Kingdom mismatches and lookup failures are the same "Invalid ID" category everywhere.
     assert categorize_result({"error_code": "KINGDOM_MISMATCH"}) == STATUS_INVALID_ID
     assert categorize_result({"error_code": "PLAYER_LOOKUP_FAILED"}) == STATUS_INVALID_ID
     counts = format_status_counts([{"status_category": STATUS_INVALID_ID}, {"status_category": "unknown"}])
-    assert "**🆔 Invalid ID:** 1" in counts and "**🚫 API rejected:** 1" in counts
-    assert format_status_counts([], hide_zero=True) == ""
+    assert sorted(counts.splitlines()) == ["Invalid ID: 1", "Rejected: 1"]
+    assert format_status_counts([]) == ""
 
 
 @pytest.mark.asyncio

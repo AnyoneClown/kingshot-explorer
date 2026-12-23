@@ -17,45 +17,57 @@ from urllib.parse import quote
 import discord
 
 from handlers.setup_prompts import bot_can_attach
-from handlers.i18n import plural
 from handlers.ui import EmbedColors, site_button, site_view
 from services import gift_card_renderer
 from services.card_drawing import AMBER, BLUE, GOOD, MUTED
 from services.gift_redemption_service import (
+    STATUS_ALREADY_REDEEMED,
     STATUS_SKIPPED,
+    STATUS_SUCCESS,
     CodeJobGuard,
+    count_statuses,
     format_status_counts,
     has_success,
     is_global_code_rejection,
     is_retryable_result,
-)
-from handlers.gift_common import (
-    REDEEM_HOW_TO,
-    RERUN_NOTE,
 )
 from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
 
+# What a post says after "got it before", by the answer that ended the code for everyone.
+CODE_ENDED = {
+    "GIFT_CODE_EXPIRED": "it expired",
+    "GIFT_CODE_CLAIM_LIMIT_REACHED": "its claim limit was reached",
+}
+CODE_ENDED_OTHERWISE = "the game stopped accepting it"
+
+
 def announcement_view(gift_code: str, channel: Any) -> discord.ui.View:
-    """The buttons under a code's summary: the site's sign-up, where anyone can get codes for
+    """The buttons under a code's post: the site's sign-up, where anyone can get codes for
     any account, and, in a server, this code's page in that server's part of the site (who
     got it, who did not and why)."""
-    view = site_view("Get codes for any account", "/me/players")
+    view = site_view("Add an account", "/me/players")
     guild_id = getattr(getattr(channel, "guild", None), "id", None)
     if isinstance(guild_id, int):
-        view.add_item(site_button("This code on the site", f"/s/{guild_id}/codes/{quote(gift_code, safe='')}"))
+        view.add_item(site_button("All results", f"/s/{guild_id}/codes/{quote(gift_code, safe='')}"))
     return view
+
+
+def _have_the_reward(have: int, total: int) -> str:
+    """The main sentence of a finished run: "**55 of 63** accounts have the reward"."""
+    if have and have == total:
+        return "**1 account** has the reward" if total == 1 else f"**All {total} accounts** have the reward"
+    noun = "account" if total == 1 else "accounts"
+    verb = "has" if have == 1 or total == 1 else "have"
+    return f"**{have} of {total}** {noun} {verb} the reward"
 
 
 class GiftAnnouncementsMixin:
     """Builds, posts and updates the summaries of automatic runs."""
 
     # -------------------------------------------------------- announcements
-
-    # How a server's summary names the accounts it covers.
-    SERVER_SCOPE = "this server's accounts"
 
     @staticmethod
     def _servers_of(players: Sequence[Any] | None) -> dict[str, Any]:
@@ -78,7 +90,7 @@ class GiftAnnouncementsMixin:
         return {str(player.player_id): getattr(player, "kingdom", None) for player in players or ()}
 
     @staticmethod
-    def _code_field(gift_code: str, expires_at: Any = None) -> str:
+    def _code_line(gift_code: str, expires_at: Any = None) -> str:
         """The code as copyable text, with its expiry when one is known and in the future."""
         value = f"`{gift_code}`"
         if isinstance(expires_at, datetime):
@@ -108,15 +120,13 @@ class GiftAnnouncementsMixin:
     def _auto_card_style(
         cls, results: list[dict[str, Any]], *, final: bool, rejection: dict[str, Any] | None = None
     ) -> tuple[str, Any]:
-        """Title and accent color of the result card, matching the embed's headline."""
-        if cls._code_rejection(results, rejection) is not None:
-            return "Gift code partly redeemed", AMBER
+        """Title and accent color of the result card. The post above it has the headline, so
+        the title only says what the numbers are."""
         if not final:
-            retrying = sum(1 for result in results if is_retryable_result(result))
-            return (f"Redeeming · retrying {retrying}" if retrying else "Redeeming…"), BLUE
-        if not has_success(results):
-            return "No new rewards", MUTED
-        return "Gift code redeemed", GOOD
+            return "Result so far", BLUE
+        if cls._code_rejection(results, rejection) is not None:
+            return "Result", AMBER
+        return "Result", GOOD if has_success(results) else MUTED
 
     async def _render_auto_card(
         self,
@@ -125,10 +135,12 @@ class GiftAnnouncementsMixin:
         kingdoms: dict[str, Any] | None,
         *,
         final: bool,
-        expires_at: Any = None,
         rejection: dict[str, Any] | None = None,
     ) -> bytes | None:
-        """The result card as PNG bytes, or None when it cannot be drawn (the text summary stays)."""
+        """The result card as PNG bytes, or None when it cannot be drawn (the counts stay as text).
+
+        The expiry is not on it: the post has it as a timestamp in each reader's own time zone.
+        """
         if not results:
             return None
         try:
@@ -139,7 +151,6 @@ class GiftAnnouncementsMixin:
                 stats,
                 title=title,
                 accent=accent,
-                expires_at=expires_at if isinstance(expires_at, datetime) else None,
             )
         except Exception:
             logger.warning("Could not draw the result card of gift code '%s'", gift_code, exc_info=True)
@@ -151,55 +162,59 @@ class GiftAnnouncementsMixin:
         total_players: int,
         results: list[dict[str, Any]],
         *,
-        scope: str = "every registered player",
         final: bool = True,
         expires_at: Any = None,
         note: str | None = None,
         rejection: dict[str, Any] | None = None,
+        run_again: bool = False,
     ) -> discord.Embed:
-        global_code_error = self._code_rejection(results, rejection)
-        retrying = 0 if final else sum(1 for result in results if is_retryable_result(result))
-        if global_code_error is None and retrying:
-            title = "🎁 New gift code redeemed!"
-            description = (
-                f"Auto-redemption reached {scope}. {plural(retrying, 'player')} hit temporary gift-code server "
-                "errors and are retried automatically; this message is updated when it finishes."
-            )
-            color = EmbedColors.SUCCESS
-        elif global_code_error is not None:
-            title = "⚠️ Gift code partly redeemed"
-            description = (
-                f"Auto-redemption reached {scope} until the code stopped working: "
-                f"{global_code_error.get('message') or 'the gift code was rejected.'}"
-            )
+        """The post about a run: the code, and in one sentence who has its reward now.
+
+        ``total_players`` counts every account the run is for, so accounts it has not
+        reached show up as missing. ``run_again`` is the fresh post of a run a manager
+        asked for: the code is not new there.
+        """
+        counts = count_statuses(results)
+        have = counts[STATUS_SUCCESS] + counts[STATUS_ALREADY_REDEEMED]
+        # Asked about without an answer, or not asked about at all.
+        unanswered = max(0, total_players - len(results)) + sum(1 for result in results if is_retryable_result(result))
+        ended = self._code_rejection(results, rejection)
+        color = EmbedColors.SUCCESS if has_success(results) else EmbedColors.INFO
+        if ended is not None:
+            reason = CODE_ENDED.get(str(ended.get("error_code") or ""), CODE_ENDED_OTHERWISE)
+            who = f"**{have} of {total_players}** accounts" if have else "No account"
+            text = f"{who} got it before {reason}."
             color = EmbedColors.WARNING
-        elif not final:
-            # The pass ended early (temporary gift-code server errors); players without
-            # a result are still to come, so nothing here may say "finished".
-            title = "🎁 New gift code redeemed!" if has_success(results) else "🎁 New gift code — redeeming…"
-            description = (
-                f"Auto-redemption for {scope} was interrupted by temporary gift-code server errors. "
-                "It continues automatically; this message is updated when it finishes."
+        elif final and not total_players:
+            text = "No account of this server has codes on."
+        elif not final and have:
+            again = "it" if unanswered == 1 else "them"
+            text = (
+                f"{_have_the_reward(have, total_players)}. "
+                f"The game did not answer for {unanswered}; the bot tries {again} again by itself."
             )
-            color = EmbedColors.SUCCESS if has_success(results) else EmbedColors.INFO
-        elif not has_success(results):
-            title = "ℹ️ Gift code finished without new rewards"
-            description = f"Auto-redemption finished for {scope}; nobody received a new reward."
-            color = EmbedColors.INFO
+        elif not final:
+            text = "The game is not answering. The bot tries again by itself."
+        elif note and unanswered:
+            text = f"{_have_the_reward(have, total_players)}. {note}"
+        elif has_success(results):
+            text = f"{_have_the_reward(have, total_players)}. Look in your in-game mail."
+        elif have and have == total_players:
+            text = "Every account already had it."
+        elif have:
+            text = f"{_have_the_reward(have, total_players)}, nobody new this time."
         else:
-            title = "🎁 New gift code redeemed!"
-            description = f"Auto-redemption finished for {scope}."
-            color = EmbedColors.SUCCESS
-        if note:
-            description = f"{description}\n{note}"
-        embed = discord.Embed(title=title, description=description[:4096], color=color)
-        embed.add_field(name="Gift code", value=self._code_field(gift_code, expires_at), inline=False)
-        embed.add_field(
-            name="Results",
-            value=f"{format_status_counts(results)}\n**👥 Total players:** {total_players}",
-            inline=False,
+            text = f"{_have_the_reward(have, total_players)}."
+        if final and unanswered and ended is None and not note:
+            text += f" The game never answered for {unanswered}."
+        embed = discord.Embed(
+            title="Gift code run again" if run_again else "New gift code",
+            description=f"{self._code_line(gift_code, expires_at)}\n{text}"[:4096],
+            color=color,
         )
-        embed.set_footer(text="Check in-game mail for successfully redeemed codes!")
+        # The result picture takes the place of this field (``_post_or_update_announcement``).
+        if results:
+            embed.add_field(name="Results", value=format_status_counts(results), inline=False)
         return embed
 
     def _build_auto_progress_embed(
@@ -208,26 +223,26 @@ class GiftAnnouncementsMixin:
         total_players: int,
         results: list[dict[str, Any]],
         *,
-        scope: str,
         finish: int | None,
         expires_at: Any = None,
     ) -> discord.Embed:
-        """The announcement shown while an automatic run is still going."""
-        lines = [f"Redeeming for {scope}: **{len(results)}/{total_players}** players processed."]
-        if finish is not None:
-            lines.append(f"The whole run should finish <t:{finish}:R>.")
-        embed = discord.Embed(
-            title="🎁 New gift code — redeeming…", description="\n".join(lines), color=EmbedColors.INFO
+        """The same post while the run is still going; ``finish`` is when the whole run should end."""
+        done = len(results)
+        by = f" by about <t:{finish}:t>" if finish is not None else ""
+        everyone = "1 account" if total_players == 1 else f"{total_players} accounts"
+        if not done:
+            text = f"**{everyone}** waiting for {'its' if total_players == 1 else 'their'} turn"
+            text += f", done{by}." if by else "."
+        elif done < total_players:
+            text = f"**{done} of {total_players}** accounts done" + (f", the rest{by}." if by else ".")
+        else:
+            # A server's accounts can be through while the run goes on for the others.
+            text = f"**{everyone}** done" + (f", the result comes{by}." if by else ".")
+        return discord.Embed(
+            title="New gift code",
+            description=f"{self._code_line(gift_code, expires_at)}\n{text}",
+            color=EmbedColors.INFO,
         )
-        embed.add_field(name="Gift code", value=self._code_field(gift_code, expires_at), inline=False)
-        embed.add_field(
-            name="Results so far",
-            value=format_status_counts(results, hide_zero=True) or "Waiting for this roster's turn.",
-            inline=False,
-        )
-        embed.add_field(name="Don't want to wait?", value=REDEEM_HOW_TO, inline=False)
-        embed.set_footer(text="This message is updated during the run and becomes the summary.")
-        return embed
 
     def _guild_gift_channel(self, settings: Any) -> Any:
         """The server's configured gift-code channel, or None when it is unusable."""
@@ -282,8 +297,7 @@ class GiftAnnouncementsMixin:
         guild_settings = await self._guild_gift_settings()
         for channel_id, channel in self._legacy_announcement_channels(guild_settings):
             embed = self._build_auto_progress_embed(
-                gift_code, len(targets), results, scope="every registered player", finish=finish,
-                expires_at=expires_at,
+                gift_code, len(targets), results, finish=finish, expires_at=expires_at
             )
             try:
                 await self._post_or_update_announcement(gift_code, channel_id, channel, embed)
@@ -299,7 +313,7 @@ class GiftAnnouncementsMixin:
                 continue
             embed = self._build_auto_progress_embed(
                 gift_code, guild_targets, self._of_server(results, servers, settings.guild_id),
-                scope=self.SERVER_SCOPE, finish=finish, expires_at=expires_at,
+                finish=finish, expires_at=expires_at,
             )
             try:
                 await self._post_or_update_announcement(gift_code, settings.gift_code_channel_id, channel, embed)
@@ -326,8 +340,8 @@ class GiftAnnouncementsMixin:
         away; later passes of the same code edit that message instead of posting
         another one. Message IDs are stored, so this also holds across restarts.
 
-        ``players`` (the run's targets) say which server each account belongs to, and
-        its stored kingdom for the result card's breakdown.
+        ``players`` (the run's targets) say which server each account belongs to, how many
+        accounts there are in all, and their stored kingdoms for the result card's breakdown.
 
         A ``rerun`` (a finished code run again for accounts added later) only updates
         the summaries that already exist; the servers of a manager who asked for the
@@ -337,7 +351,7 @@ class GiftAnnouncementsMixin:
         try:
             await self._send_auto_redemption_announcement(
                 gift_code=gift_code,
-                total_players=len(results),
+                total_players=len(players) if players is not None else len(results),
                 results=results,
                 final=final,
                 expires_at=expires_at,
@@ -428,7 +442,7 @@ class GiftAnnouncementsMixin:
         With ``update_only`` nothing new is posted: a channel without an editable
         summary of this code is left alone ("skipped").
 
-        ``card`` is the result picture: it replaces the text "Results" field where the
+        ``card`` is the result picture: it replaces the "Results" field where the
         bot may attach files. Without one, a picture left by an earlier summary is removed.
         """
         if card is not None and not bot_can_attach(channel):
@@ -510,8 +524,8 @@ class GiftAnnouncementsMixin:
             if announce_new or channel_id in existing
         ]
         card = (
-            await self._render_auto_card(gift_code, results, kingdoms, final=final, expires_at=expires_at)
-            if channels
+            await self._render_auto_card(gift_code, results, kingdoms, final=final)
+            if channels and len(results) == total_players
             else None
         )
         for channel_id, channel in channels:
@@ -555,6 +569,9 @@ class GiftAnnouncementsMixin:
         rejection = self._code_rejection(results)
         for settings in settings_list:
             subset = self._of_server(results, servers, settings.guild_id)
+            total = sum(1 for guild_id in servers.values() if guild_id == settings.guild_id)
+            # A pass that goes on for other servers' accounts can be over for this one's.
+            settled = final or (len(subset) == total and not any(map(is_retryable_result, subset)))
             fresh = settings.guild_id in fresh_guilds
             if (
                 not fresh
@@ -572,12 +589,16 @@ class GiftAnnouncementsMixin:
             if channel is None:
                 continue
             embed = self._build_auto_redemption_embed(
-                gift_code, len(subset), subset, scope=self.SERVER_SCOPE, final=final, expires_at=expires_at,
-                note=note or (RERUN_NOTE if fresh else None), rejection=rejection,
+                gift_code, total, subset, final=settled, expires_at=expires_at,
+                note=note, rejection=rejection, run_again=fresh,
             )
-            card = await self._render_auto_card(
-                gift_code, subset, kingdoms, final=final, expires_at=expires_at, rejection=rejection
-            )
+            card = None
+            if len(subset) == total:
+                # The picture counts the answers only: with accounts still missing, it would
+                # contradict the sentence above it.
+                card = await self._render_auto_card(
+                    gift_code, subset, kingdoms, final=settled, rejection=rejection
+                )
             try:
                 action = await self._post_or_update_announcement(
                     gift_code, settings.gift_code_channel_id, channel, embed, card,

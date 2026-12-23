@@ -1,22 +1,37 @@
-# Update news: what the bot tells every server after a deploy.
+# Update news (the bot calls it "Bot news"): what the bot tells every server after a deploy.
 #
 # Each [[update]] is one post. The bot posts the entries a server has not seen yet,
-# once, in the server's update-news channel (see /settings), translated into the
+# once, in the server's bot-news channel (see /settings), translated into the
 # server's languages. Rules:
 #
 # - Add new entries at the BOTTOM: the order of this file is the order of publication.
 # - Never change the id of an entry that was deployed: it is how the bot knows what a
 #   server has seen. Fixing a typo in the text is fine; it is not posted again.
-# - Write for players, in plain English: what they can do now, not how it was built.
-#   Put command names and button labels in backticks (`/settings`, `News & notices`): what
-#   is in backticks is posted as written in every language, and the bot's buttons are
-#   in English.
-# - title: up to 80 characters. text: up to 900 characters, Discord markdown allowed.
+# - Write for players, in plain English: what they can do now, not how it was built. No
+#   model names, no words of the code.
+# - Keep it short: a server with three languages gets the text three times in one post.
+#   title: up to 80 characters. text: up to 2 paragraphs and 400 characters; the first
+#   says what changed, the second how to switch it on, when that takes a manager.
+#   (Entries up to 2026-12-alliance-notices are older than this rule and longer.)
+# - Put command names and the names of settings and buttons in backticks (`/settings`,
+#   `News & notices`): what is in backticks is posted as written in every language. A
+#   Ukrainian text gets the Ukrainian name in front of it, from UKRAINIAN_NAMES in
+#   handlers/update_news_handler.py: add a name there when it is missing.
 # - pictures (optional): up to 4 names of PNG files in assets/update_news/, shown under
 #   the text. A server whose kingdom has its own version (kvk-site-777.png) gets that
 #   one, every other server the general one (kvk-site.png).
 #
-# A server that is new to update news gets only the newest entry, never the history.
+# An example of the length and the order:
+#
+#   When an R4 or R5 writes a new alliance notice in the game, the bot posts it here in
+#   this server's languages within about 10 minutes.
+#
+#   To switch it on, a server manager runs `/settings`, opens `News & notices` and picks
+#   the alliance and a channel.
+#
+# A server that is new to bot news gets only the newest entry, never the history.
+#
+# tests/test_update_news.py checks these rules.
 
 [[update]]
 id = "2026-11-christmas-look"

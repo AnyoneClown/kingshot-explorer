@@ -5,6 +5,7 @@ import pytest
 from PIL import Image
 
 from services import calendar_card_renderer as renderer
+from services import card_drawing
 from services.kingshot_calendar_service import CalendarEvent, build_digest, build_week
 
 
@@ -42,67 +43,139 @@ def colors(image):
     return {color for _, color in image.convert("RGB").getcolors(maxcolors=1 << 24)}
 
 
-def test_today_is_two_cards_of_the_same_width():
-    cards = renderer.render_today_cards(build_digest(EVENTS, NOW), NOW)
+@pytest.fixture
+def drawn(monkeypatch):
+    """Every text put on a card."""
+    texts = []
+    text = card_drawing.Card.text
 
-    running, more = (opened(card) for card in cards)
-    width = round(renderer.CARD_WIDTH * renderer.SCALE)
-    assert running.format == more.format == "PNG"
-    assert running.width == more.width == width
-    # Four running events: a header and two rows of the grid.
-    assert running.height == round((renderer.HEADER_HEIGHT + 2 * renderer.CELL_HEIGHT) * renderer.SCALE)
-    # "Up next" (one event) and "Packs" (two): two headers and two compact rows.
-    assert more.height == round((2 * renderer.HEADER_HEIGHT + 2 * renderer.COMPACT_CELL_HEIGHT) * renderer.SCALE)
-    # Wider than tall, so Discord's embed box is filled by width.
-    assert running.width > running.height and more.width > more.height
-    # Progress bars use the category colors.
-    assert {renderer.CATEGORY_COLORS["WAR"], renderer.CATEGORY_COLORS["ALLIANCE"], renderer.GOOD} <= colors(running)
+    def recording(self, x, y, value, *args, **kwargs):
+        texts.append(value)
+        return text(self, x, y, value, *args, **kwargs)
+
+    monkeypatch.setattr(card_drawing.Card, "text", recording)
+    return texts
 
 
-def test_today_leaves_out_empty_cards():
-    only_running = renderer.render_today_cards(build_digest(EVENTS[:2], NOW), NOW)
-    only_packs = renderer.render_today_cards(build_digest(EVENTS[6:8], NOW), NOW)
+def today_height(*sections, more=0):
+    """The height of a card with these numbers of rows under its headings."""
+    rows = sum(sections) * renderer.TODAY_ROW_HEIGHT
+    points = len(sections) * renderer.HEADER_HEIGHT + rows + more * renderer.MORE_HEIGHT + renderer.CARD_BOTTOM
+    return round(points * renderer.SCALE)
 
-    assert len(only_running) == 1 and len(only_packs) == 1
+
+def test_today_lists_every_event_once_under_what_its_date_means(drawn):
+    (card,) = (opened(card) for card in renderer.render_today_cards(build_digest(EVENTS[:-1], NOW), NOW))
+
+    assert card.format == "PNG" and card.width == round(renderer.CARD_WIDTH * renderer.SCALE)
+    assert card.height == today_height(1, 3, 1, 2)
+    # The end is the last full day: the season that ends at the reset of Dec 15 runs through Dec 14.
+    assert drawn == [
+        "Ends today", "game time (UTC)", "at reset", "Officer Project",
+        "Running until", "Fri 13", "Champion's Way", "new", "Sun 15, 12:00", "Alliance Brawl",
+        "Dec 14", "Swordland Summit League",
+        "Starts soon", "Fri 13", "Mystic Divination", "estimated",
+        "Packs on sale until", "at reset", "Custom Selection", "Thu 12", "Master's Collection", "new",
+    ]  # fmt: skip
+
+
+def test_today_never_shows_the_time_that_is_left(drawn):
+    """The post is drawn once in the morning and read all day."""
+    digest = build_digest(EVENTS, NOW)
+    morning = renderer.render_today_cards(digest, NOW)
+    texts = list(drawn)
+    evening = renderer.render_today_cards(digest, NOW + timedelta(hours=14))
+
+    assert morning == evening and drawn == texts * 2
+
+
+def test_an_event_that_starts_later_today_is_listed_as_coming(drawn):
+    later = [
+        event("castle-battle", "Castle Battle", "WAR", utc(11, 12), utc(11, 17)),
+        event("festival", "Festival", "SPECIAL", utc(12), utc(14), estimated=True, day_precision=True),
+        event("lucky-chip-pack", "Lucky Chip Pack", "PACK", utc(11, 18), utc(13)),
+    ]
+
+    renderer.render_today_cards(build_digest(later, NOW), NOW)
+
+    assert drawn == [
+        "Starts soon", "game time (UTC)", "today, 12:00", "Castle Battle",
+        "Thu 12", "Festival", "estimated", "hour unknown",
+        "Packs on sale until", "from 18:00", "Lucky Chip Pack",
+    ]  # fmt: skip
+
+
+def test_no_card_without_events():
     assert renderer.render_today_cards(build_digest([], NOW), NOW) == []
 
 
-def test_an_event_that_starts_later_today_is_listed_as_coming():
-    later = [event("castle-battle", "Castle Battle", "WAR", utc(11, 12), utc(11, 17))]
+def test_a_long_day_goes_on_in_another_picture_under_the_same_heading(drawn):
+    many = [event(f"event-{index}", f"Event {index}", "GROWTH", utc(9), utc(20)) for index in range(40)]
 
-    cards = renderer.render_today_cards(build_digest(later, NOW), NOW)
+    first, second = (opened(card) for card in renderer.render_today_cards(build_digest(many, NOW), NOW))
 
-    # Not running yet: only the "Up next" card, one compact row.
-    assert len(cards) == 1
-    assert opened(cards[0]).height == round(
-        (renderer.HEADER_HEIGHT + renderer.COMPACT_CELL_HEIGHT) * renderer.SCALE
-    )
-
-
-def test_long_lists_are_capped_with_a_note():
-    many = [
-        event(f"event-{index}", f"Event {index}", "GROWTH", utc(9), utc(20)) for index in range(40)
-    ]
-
-    (card,) = renderer.render_today_cards(build_digest(many, NOW), NOW)
-
-    rows = renderer.MAX_RUNNING // renderer.COLUMNS
-    assert opened(card).height == round(
-        (renderer.HEADER_HEIGHT + rows * renderer.CELL_HEIGHT + 18) * renderer.SCALE
-    )
+    # Fourteen at most, then how many more there are.
+    assert first.height == today_height(11) and second.height == today_height(3, more=1)
+    assert max(first.height, second.height) <= round(renderer.MAX_CARD_HEIGHT * renderer.SCALE)
+    assert drawn.count("Running until") == 2 and drawn[-1] == "and 26 more"
 
 
-def test_week_is_a_timeline_for_events_and_one_for_packs():
+@pytest.mark.parametrize("counts", [(3, 8, 6, 6), (0, 14, 6, 6), (10, 4, 1, 1), (1, 1, 1, 1), (9, 0, 2, 6)])
+def test_pictures_are_never_too_tall_and_lose_no_row(counts):
+    row = (EVENTS[0], "at reset")
+    sections = [renderer._Section(f"Section {index}", (row,) * count, count) for index, count in enumerate(counts) if count]
+
+    pages = renderer._pages(sections)
+
+    assert all(sum(part.height for part in page) <= renderer.MAX_CARD_HEIGHT - renderer.CARD_BOTTOM for page in pages)
+    for section in sections:
+        parts = [part for page in pages for part in page if part.title == section.title]
+        assert sum(len(part.rows) for part in parts) == len(section.rows) and all(part.rows for part in parts)
+        # How many are left out is said once, at the end.
+        assert [part.hidden for part in parts] == [0] * (len(parts) - 1) + [section.hidden]
+
+
+def test_a_title_keeps_its_place_before_the_words_after_it(drawn):
+    long = event("x", "Alliance Championship Finals", "WAR", utc(12), utc(14), estimated=True, day_precision=True)
+
+    renderer.render_today_cards(build_digest([long], NOW), NOW)
+
+    assert drawn[2:] == ["Thu 12", "Alliance Championship Finals", "estimated"]
+
+
+def test_week_is_a_timeline_for_events_and_one_for_packs(drawn):
     week = build_week(EVENTS, NOW)
 
     events_card, packs_card = (opened(card) for card in renderer.render_week_cards(week, NOW))
 
     # Officer Project runs twice this week but takes one row: six rows for seven events.
     header = renderer.HEADER_HEIGHT + renderer.TIMELINE_DAYS_HEIGHT
-    assert events_card.height == round((header + 6 * renderer.TIMELINE_ROW_HEIGHT + 18) * renderer.SCALE)
-    assert packs_card.height == round((header + 2 * renderer.TIMELINE_ROW_HEIGHT + 6) * renderer.SCALE)
+    rows = header + 6 * renderer.TIMELINE_ROW_HEIGHT + renderer.TIMELINE_LEGEND_HEIGHT + renderer.TIMELINE_BOTTOM
+    assert events_card.height == round(rows * renderer.SCALE)
+    # Every color on a card is named; the packs have only one.
+    assert drawn.count("War") == drawn.count("Alliance") == drawn.count("Growth") == drawn.count("Deals") == 1
+    assert "Other" not in drawn and drawn.count("estimated") == 1
+    assert packs_card.height == round((header + 2 * renderer.TIMELINE_ROW_HEIGHT + renderer.TIMELINE_BOTTOM) * renderer.SCALE)
     assert renderer.AMBER in colors(packs_card)
-    assert renderer.AMBER not in colors(events_card)
+
+
+def test_a_busy_week_is_cut_into_even_pictures(drawn):
+    many = [event(f"event-{index}", f"Event {index:02}", "WAR", utc(9), utc(14)) for index in range(23)]
+
+    cards = [opened(card) for card in renderer.render_week_cards(build_week(many, NOW), NOW)]
+
+    assert len(cards) == 2 and max(card.height for card in cards) <= round(renderer.MAX_CARD_HEIGHT * renderer.SCALE)
+    # Twenty rows at most; the second picture has the days again but not the title.
+    assert drawn.count("This week") == 1 and drawn.count("Wed") == 2 and drawn[-1] == "and 3 more"
+    shown = [text for text in drawn if text.startswith("Event ")]
+    assert len(shown) == len(set(shown)) == renderer.MAX_TIMELINE_ROWS
+
+
+def test_no_category_is_drawn_as_if_it_were_over():
+    assert renderer.MUTED not in renderer.CATEGORY_COLORS.values()
+    # Packs have a timeline of their own, so they may share a color.
+    events_only = {category: color for category, color in renderer.CATEGORY_COLORS.items() if category != "PACK"}
+    assert len(set(events_only.values())) == len(events_only) == len(renderer.CATEGORY_NAMES)
 
 
 def test_week_cards_for_an_empty_week():
@@ -148,31 +221,15 @@ def test_event_keys_cannot_leave_the_artwork_folder(key):
     assert renderer._bundled_icon(key, 32) is None
 
 
-@pytest.mark.parametrize(
-    ("delta", "text"),
-    [
-        (timedelta(days=33, hours=4, minutes=59), "33d 4h"),
-        (timedelta(days=1), "1d 0h"),
-        (timedelta(hours=5, minutes=2, seconds=59), "5h 2m"),
-        (timedelta(minutes=42), "42m"),
-        (timedelta(seconds=-5), "0m"),
-    ],
-)
-def test_durations_read_like_the_site(delta, text):
-    assert renderer.format_duration(delta) == text
-
-
-def test_moments_are_as_short_as_they_can_be():
-    assert renderer._moment_label(utc(11, 12), NOW) == "today, 12:00"
-    assert renderer._moment_label(utc(13), NOW) == "Fri 13, 00:00"
-    assert renderer._moment_label(utc(15, month=12), NOW) == "Dec 15, 00:00"
-    assert renderer._day_label(utc(12), NOW) == "Tomorrow"
-    assert renderer._day_label(utc(13), NOW) == "Fri, Nov 13"
-
-
 def test_span_notes_show_only_unusual_hours():
-    assert renderer._span_note(EVENTS[2]) == ""
-    assert renderer._span_note(EVENTS[1]) == "until 12:00"
-    assert renderer._span_note(EVENTS[8]) == "12:00–17:00"
-    assert renderer._span_note(event("x", "X", "WAR", utc(14, 10), utc(15))) == "from 10:00"
-    assert renderer._span_note(event("x", "X", "WAR", utc(14), utc(15), day_precision=True)) == ""
+    def note(*args, now=NOW, **kwargs):
+        return renderer._span_note(event("x", "X", "WAR", *args, **kwargs), now)
+
+    assert note(utc(10), utc(12)) == ""
+    assert note(utc(9), utc(15, 12)) == "until 12:00"
+    assert note(utc(14, 12), utc(14, 17)) == "12:00–17:00"
+    assert note(utc(14, 10), utc(15)) == "from 10:00"
+    assert note(utc(14), utc(15), day_precision=True) == ""
+    # A run of three days from 02:00 to 02:00 is not "02:00–02:00".
+    assert note(utc(12, 2), utc(15, 2)) == "from 02:00"
+    assert note(utc(12, 2), utc(15, 2), now=utc(13)) == "until 02:00"

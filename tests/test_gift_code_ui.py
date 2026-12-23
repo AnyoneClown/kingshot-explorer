@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import discord
 import pytest
 
 from handlers.gift_code_handler import GiftCodeHandler
@@ -50,12 +51,18 @@ async def test_roster_pages_filters_and_searches():
     view = PlayerListPaginationView(handler, [player(i) for i in range(24)], 123, guild_id=GUILD)
     action = interaction()
     assert view.page_count == 3
-    assert "Town Center: Unavailable" in view.build_embed().description
+    text = view.build_embed().description
+    assert text.startswith("Accounts: 24, codes are on for 12.\n\n")
+    # What is not known (the Town Center here) is left out, and so are codes that are on.
+    assert "**Player 0** `0`\nKingdom 830, added by <@7>\n**Player 1** `1` · codes off\n" in text
     # The dead "View player" and the separate "Clear search" buttons are gone.
     assert sorted(item.label for item in view.children if hasattr(item, "label")) == [
-        "Next", "Previous", "Remove", "Roster health", "Search", "Switch codes off",
+        "Next", "Previous", "Remove", "Roster health", "Search", "Switch codes off", "Table on the site",
     ]
+    link = next(item for item in view.children if getattr(item, "url", None))
+    assert link.url.endswith(f"/s/{GUILD}/players")
     await view.next_button.callback(action)
+    assert view.build_embed().footer.text == "Page 2 of 3"
     view.player_select._values = ["2"]
     await view.player_select.callback(action)
     assert view.selected_player.player_id == "12"
@@ -72,6 +79,8 @@ async def test_roster_pages_filters_and_searches():
     await modal.on_submit(action)
     assert [value.player_id for value in view.filtered_players] == ["21"]
     assert view.prev_button.disabled and view.next_button.disabled
+    found = view.build_embed()
+    assert "Found: 1 (“PLAYER 21”, codes off)" in found.description and not found.footer
 
     modal.query._value = "no-match"
     await modal.on_submit(action)
@@ -132,53 +141,119 @@ def accounts_handler(entries):
     return handler
 
 
+def accounts_text(view):
+    """Everything "My accounts" says, one text under another."""
+    return "\n".join(item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay))
+
+
+def account_button(view, custom_id):
+    return next(item for item in view.walk_children() if getattr(item, "custom_id", None) == custom_id)
+
+
+def button_ids(view):
+    return [item.custom_id for item in view.walk_children() if isinstance(item, discord.ui.Button) and item.custom_id]
+
+
+async def press_account_button(view, custom_id, action):
+    if not hasattr(action, "edit_original_response"):
+        action.edit_original_response = AsyncMock()
+    await account_button(view, custom_id).callback(action)
+
+
+async def open_accounts(handler, locale=None):
+    action = interaction()
+    if locale is not None:
+        action.locale = locale
+    await handler._handle_my_accounts(action)
+    sent = action.followup.send.call_args.kwargs
+    # A layout message has no embed or content, and stays a layout however it changes later.
+    assert sent["ephemeral"] is True and "embed" not in sent and "content" not in sent
+    assert isinstance(sent["view"], MyAccountsView)
+    return sent["view"]
+
+
 @pytest.mark.asyncio
-async def test_my_accounts_is_one_private_panel_with_add_pause_and_remove():
+async def test_my_accounts_has_each_accounts_buttons_under_it():
     entries = [account(1), account(2, enabled=False)]
     handler = accounts_handler(entries)
-    action = interaction()
-    await handler._handle_my_accounts(action)
-    sent = action.followup.send.call_args.kwargs
-    assert sent["ephemeral"] is True
-    view = sent["view"]
-    assert isinstance(view, MyAccountsView)
-    assert [item.label for item in view.children if hasattr(item, "label")] == ["Add my ID", "Switch codes off", "Remove"]
-    # Two accounts: a menu picks the one the buttons act on, and the embed marks it.
-    assert [option.value for option in view.account_select.options] == ["1", "2"]
-    assert [field.name for field in sent["embed"].fields] == ["▸ Player 1", "Player 2"]
-    assert "⏸️ codes off" in sent["embed"].fields[1].value
-
-    pick = interaction()
-    pick.edit_original_response = AsyncMock()
-    view.account_select._values = ["2"]
-    await view.account_select.callback(pick)
-    assert view.toggle_button.label == "Switch codes on"
+    view = await open_accounts(handler)
+    assert button_ids(view) == ["mine:toggle:1", "mine:remove:1", "mine:toggle:2", "mine:remove:2", "mine:add"]
+    assert account_button(view, "mine:toggle:1").label == "Switch codes off"
+    assert account_button(view, "mine:toggle:2").label == "Switch codes on"
+    link = next(item for item in view.walk_children() if getattr(item, "url", None))
+    assert link.url.endswith("/me/players")
+    # Codes that are on are not worth a line; codes that are off say what to do.
+    assert accounts_text(view).count("Codes are off. If you did not switch them off, check the Governor ID in the game.") == 1
 
     resume = interaction()
-    resume.edit_original_response = AsyncMock()
-    await view.toggle_button.callback(resume)
+    pressed = account_button(view, "mine:toggle:2")
+    await press_account_button(view, "mine:toggle:2", resume)
+    # The same control as before: Discord may deliver a press of it while the message is redrawn.
+    assert account_button(view, "mine:toggle:2") is pressed and pressed.view is view
     handler._player_registry_service.set_players_enabled.assert_awaited_once_with(["2"], True)
-    assert entries[1].enabled is True and view.toggle_button.label == "Switch codes off"
-    assert "✅ codes on" in resume.edit_original_response.call_args.kwargs["embed"].fields[1].value
+    assert entries[1].enabled is True
+    assert resume.edit_original_response.call_args.kwargs == {"view": view}
+    assert account_button(view, "mine:toggle:2").label == "Switch codes off"
+    assert "Codes are off" not in accounts_text(view)
 
 
 @pytest.mark.asyncio
-async def test_my_accounts_with_one_or_no_account_has_no_menu():
-    handler = accounts_handler([account(1)])
-    action = interaction()
-    await handler._handle_my_accounts(action)
-    view = action.followup.send.call_args.kwargs["view"]
-    assert view.account_select not in view.children
-    assert view.selected.player_id == "1" and not view.toggle_button.disabled
+async def test_my_accounts_groups_the_latest_codes_by_what_came_of_them():
+    handler = accounts_handler([account(1), account(2, enabled=False)])
+    codes = ("NEW", "MIDDLE", "OLD", "ODD", "OTHER")
+    handler._gift_code_service.get_recent_gift_codes.return_value = [SimpleNamespace(code=code) for code in codes]
 
-    handler = accounts_handler([])
+    def row(player_id, code, *, success=False, error=None):
+        return SimpleNamespace(player_id=player_id, gift_code=code, success=success, error_code=error)
+
+    handler._gift_code_service.get_redemption_rows.return_value = [
+        # Got it at last: the failure before it does not matter.
+        row("1", "NEW", error="CASTLE_LEVEL_TOO_LOW"), row("1", "NEW", success=True),
+        row("1", "MIDDLE", error="ALREADY_REDEEMED"),
+        row("1", "OLD", error="CASTLE_LEVEL_TOO_LOW"), row("1", "ODD", error="SOMETHING_NEW"),
+    ]
+    text = accounts_text(await open_accounts(handler))
+    assert text == (
+        "### My accounts\nResults of the last 5 codes.\n"
+        "**Player 1**\n`1` · Kingdom 830\nReceived: `NEW`, `MIDDLE`\n"
+        "Not received: `OLD` (Town Center level too low); `ODD`\nNo result yet: `OTHER`\n"
+        # No code is on its way to an account whose codes are off.
+        "**Player 2**\n`2` · Kingdom 830\n"
+        "Codes are off. If you did not switch them off, check the Governor ID in the game."
+    )
+    text = accounts_text(await open_accounts(handler, discord.Locale.ukrainian))
+    assert "Отримано: `NEW`, `MIDDLE`\nНе отримано: `OLD` (замалий рівень Ратуші); `ODD`\nЩе немає результату: `OTHER`" in text
+
+
+@pytest.mark.asyncio
+async def test_a_long_list_of_accounts_shares_one_pair_of_buttons_within_discords_limits():
+    entries = [account(number) for number in range(1, 15)]
+    for entry in entries:
+        entry.player_name = "*" * 80
+    handler = accounts_handler(entries)
+    handler._gift_code_service.get_recent_gift_codes.return_value = [
+        SimpleNamespace(code=letter * 64) for letter in "ABC"
+    ]
+    view = await open_accounts(handler)
+    assert view.total_children_count <= 40 and view.content_length() <= 4000
+    assert button_ids(view) == ["mine:toggle:1", "mine:remove:1", "mine:add"]
+    assert "The first 10 of 14. The site shows them all." in accounts_text(view)
+
+    # The menu has every account, also the ones the message has no room for.
+    menu = account_button(view, "mine:choose")
+    assert [option.value for option in menu.options] == [str(number) for number in range(1, 15)]
+    menu._values = ["12"]
+    await press_account_button(view, "mine:choose", interaction())
+    assert button_ids(view) == ["mine:toggle:12", "mine:remove:12", "mine:add"]
+    assert [option.value for option in account_button(view, "mine:choose").options if option.default] == ["12"]
+
+
+@pytest.mark.asyncio
+async def test_my_accounts_without_an_account_offers_to_add_one():
+    view = await open_accounts(accounts_handler([]))
+    assert "Press **Add my ID**" in accounts_text(view) and button_ids(view) == ["mine:add"]
     action = interaction()
-    await handler._handle_my_accounts(action)
-    sent = action.followup.send.call_args.kwargs
-    assert "Add my ID" in sent["embed"].description
-    view = sent["view"]
-    assert view.toggle_button.disabled and view.remove_button.disabled and not view.add_button.disabled
-    await view.add_button.callback(action)
+    await press_account_button(view, "mine:add", action)
     action.response.send_modal.assert_awaited_once()
 
 
@@ -189,18 +264,32 @@ async def test_my_accounts_refuses_someone_elses_account_and_reloads_after_a_rem
     handler._access = SimpleNamespace(
         is_super_admin=lambda user_id: False, can_manage=AsyncMock(return_value=False)
     )
-    view = MyAccountsView(handler, 123, entries)
+    view = await open_accounts(handler)
     view.message = SimpleNamespace(edit=AsyncMock())
     entries[0].added_by_user_id = 999  # no longer theirs
-    denied = interaction()
-    await view.toggle_button.callback(denied)
+    await press_account_button(view, "mine:toggle:1", interaction())
     handler._player_registry_service.set_players_enabled.assert_not_awaited()
 
     handler._player_registry_service.list_owned_entries.return_value = [entries[1]]
     await view.reload()
-    assert [entry.player_id for entry in view.entries] == ["2"]
-    assert view.account_select not in view.children
-    view.message.edit.assert_awaited_once()
+    assert button_ids(view) == ["mine:toggle:2", "mine:remove:2", "mine:add"]
+    view.message.edit.assert_awaited_once_with(view=view)
+
+
+@pytest.mark.asyncio
+async def test_my_accounts_belongs_to_whoever_opened_it_and_expires_visibly():
+    view = await open_accounts(accounts_handler([account(1)]))
+    stranger = interaction(7)
+    assert await view.interaction_check(stranger) is False
+    assert "Only the person who opened this panel" in stranger.response.send_message.call_args.args[0]
+    assert await view.interaction_check(interaction()) is True
+
+    view.message = SimpleNamespace(edit=AsyncMock())
+    await view.on_timeout()
+    view.message.edit.assert_awaited_once_with(view=view)
+    buttons = [item for item in view.walk_children() if isinstance(item, discord.ui.Button)]
+    # The link to the site still works without the bot.
+    assert [button.disabled for button in buttons] == [button.url is None for button in buttons]
 
 
 @pytest.mark.asyncio

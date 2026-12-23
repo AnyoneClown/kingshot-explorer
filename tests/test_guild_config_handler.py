@@ -1,8 +1,40 @@
+"""The settings panel and its News & notices panel: messages made of components (LayoutView)."""
+
 import asyncio
 from types import SimpleNamespace
 
-from handlers.guild_config_handler import GuildConfigHandler, GuildConfigView
+import discord
+import pytest
+
+from handlers.guild_config_handler import GuildConfigHandler, GuildConfigView, NewsView, _service_message
 from handlers.ui import site_url
+
+ENGLISH, UKRAINIAN = discord.Locale.american_english, discord.Locale.ukrainian
+
+
+def text_of(view) -> str:
+    """All the text of a panel, from what would be sent to Discord."""
+    found = []
+
+    def walk(component):
+        if component["type"] == discord.ComponentType.text_display.value:
+            found.append(component["content"])
+        for child in component.get("components") or ():
+            walk(child)
+
+    for component in view.to_components():
+        walk(component)
+    return "\n".join(found)
+
+
+def block(view, name) -> list[str]:
+    """The lines of one setting: the text that starts with its name in bold."""
+    texts = [item.content.splitlines() for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
+    return next(lines for lines in texts if lines[0] == f"**{name}**")
+
+
+def buttons(view) -> list[str]:
+    return [item.label for item in view.walk_children() if isinstance(item, discord.ui.Button)]
 
 
 class FakeGuildConfigService:
@@ -32,16 +64,10 @@ class FakeGuildConfigService:
 
 class FakeResponse:
     def __init__(self):
-        self.edited_embed = None
-        self.edited_view = None
         self.sent_message = None
         self.sent_embed = None
         self.sent_view = None
         self.deferred = None
-
-    async def edit_message(self, *, embed=None, view=None):
-        self.edited_embed = embed
-        self.edited_view = view
 
     async def send_message(self, content=None, *, embed=None, view=None, ephemeral=False):
         self.sent_message = (content, ephemeral)
@@ -60,36 +86,26 @@ class FakeInteraction:
         self.user = SimpleNamespace(id=user_id)
         self.guild = guild
         self.response = FakeResponse()
-        self.edited_original_embed = None
-        self.edited_original_view = None
+        self.shown = None
 
-    async def edit_original_response(self, *, embed=None, view=None):
-        self.edited_original_embed = embed
-        self.edited_original_view = view
+    # Only a view: Discord refuses an embed or text beside components of this kind.
+    async def edit_original_response(self, *, view):
+        self.shown = text_of(view)
+        return PanelMessage()
+
+
+class PanelMessage:
+    """The message of a panel, as far as redrawing it goes."""
+
+    def __init__(self):
+        self.edits = []
+
+    async def edit(self, *, view):
+        self.edits.append(text_of(view))
 
 
 async def _create_view(service=None):
-    return GuildConfigView(
-        guild_id=999,
-        author_id=111,
-        guild_name="Test Guild",
-        guild_config_service=service or FakeGuildConfigService(),
-    )
-
-
-def test_guild_config_view_builds_embed_with_default_off_statuses():
-    async def run_test():
-        view = await _create_view()
-        return await view.build_embed()
-
-    embed = asyncio.run(run_test())
-
-    assert embed.title == "Bot settings"
-    assert "Voice replies" not in embed.description
-    assert "AI replies: **Off**" in embed.description
-    # Nothing is set up yet: the panel opens with the checklist, first step marked.
-    assert "**Setup: 0 of 3 steps done**" in embed.description
-    assert _step(embed, 1).startswith("➡️ **1. Kingdom** — next: press **Set kingdom**")
+    return GuildConfigView(guild_id=999, author_id=111, guild_config_service=service or FakeGuildConfigService())
 
 
 def test_toggle_random_replies_button_updates_config_and_message():
@@ -98,15 +114,19 @@ def test_toggle_random_replies_button_updates_config_and_message():
 
     async def run_test():
         view = await _create_view(service)
+        await view.build()
+        assert view.toggle_random_replies_button.label == "Turn on"
+        assert block(view, "AI replies")[1:] == ["Off. The bot ignores mentions."]
         await view.toggle_random_replies_button.callback(interaction)
-        return interaction
+        assert view.toggle_random_replies_button.label == "Turn off"
+        return block(view, "AI replies")
 
-    interaction = asyncio.run(run_test())
+    lines = asyncio.run(run_test())
 
     assert service.random_reply_updates == [True]
     assert interaction.response.deferred == (False, False)
-    assert interaction.edited_original_embed.title == "Bot settings"
-    assert "AI replies: **On**" in interaction.edited_original_embed.description
+    assert lines[1:] == ["On. The bot answers mentions and sometimes joins the chat.", "-# Saved."]
+    assert "On. The bot answers mentions" in interaction.shown
 
 
 def test_interaction_check_rejects_other_users():
@@ -137,7 +157,7 @@ def test_configure_rejects_members_without_manage_server():
     asyncio.run(handler._handle_configure(interaction))
 
     assert interaction.response.sent_message == (None, True)
-    assert interaction.response.sent_embed.title == "🔒 Not allowed"
+    assert interaction.response.sent_embed.title == "Not allowed"
     assert interaction.response.deferred is None
 
 
@@ -156,7 +176,7 @@ def test_configure_allows_server_managers():
     asyncio.run(handler._handle_configure(interaction))
 
     assert interaction.response.deferred == (True, True)
-    assert interaction.edited_original_embed.title == "Bot settings"
+    assert interaction.shown.startswith("## Server settings\n")
 
 
 def test_configure_allows_env_admin_without_server_admin_permission():
@@ -174,8 +194,7 @@ def test_configure_allows_env_admin_without_server_admin_permission():
     asyncio.run(handler._handle_configure(interaction))
 
     assert interaction.response.deferred == (True, True)
-    assert interaction.edited_original_embed.title == "Bot settings"
-    assert interaction.edited_original_view is not None
+    assert interaction.shown.startswith("## Server settings\n")
 
 
 class FakeRole:
@@ -222,7 +241,7 @@ def test_manager_role_select_requires_manage_server():
     asyncio.run(run_test())
 
     assert service.updates == []
-    assert interaction.response.sent_embed.title == "🔒 Not allowed"
+    assert interaction.response.sent_embed.title == "Not allowed"
 
 
 def test_manager_role_select_saves_role_and_rejects_everyone():
@@ -235,11 +254,11 @@ def test_manager_role_select_saves_role_and_rejects_everyone():
         await view.manager_role_select.callback(interaction)
         return interaction
 
-    asyncio.run(run_test(FakeRole(1, default=True)))
-    assert service.updates == []
+    refused = asyncio.run(run_test(FakeRole(1, default=True)))
+    assert service.updates == [] and "⚠️ Pick a regular role" in refused.shown
     interaction = asyncio.run(run_test(FakeRole(5)))
     assert service.updates == [{"manager_role_id": 5}]
-    assert "<@&5>" in interaction.edited_original_embed.description
+    assert "allow them in Server Settings → Integrations" in interaction.shown
 
 
 # ------------------------------------------------------------ event calendar
@@ -300,123 +319,257 @@ def _calendar_view(service, calendar=None):
     return GuildConfigView(
         guild_id=999,
         author_id=111,
-        guild_name="Test Guild",
         guild_config_service=service,
         calendar=calendar,
     )
 
 
-def _step(embed, number):
-    """The line of one setup step in the checklist."""
-    return next(line for line in embed.description.splitlines() if f"**{number}. " in line)
+FULL = {
+    "kingdom_id": 795, "gift_code_channel_id": 444, "calendar_channel_id": 555, "manager_role_id": 5,
+    "time_zone": "America/Argentina/ComodRivadavia", "translation_languages": "en,uk,ko",
+    "update_news_channel_id": 666, "alliance_notice_aid": 7, "alliance_notice_channel_id": 777,
+    "alliance_notice_name": "[FKA] Fearless Knights of the Ancient Kingdom",
+}
 
 
-def test_setup_checklist_marks_done_steps_and_the_next_one():
+def _guild(*channel_ids, closed=(), roles=(5,)):
+    """A server with these text channels; the bot may only read the ``closed`` ones."""
+    channels = {
+        channel_id: SimpleNamespace(
+            id=channel_id, type=discord.ChannelType.text, mention=f"<#{channel_id}>",
+            permissions_for=lambda me, closed=channel_id in closed: (
+                discord.Permissions(view_channel=True) if closed else discord.Permissions.all()
+            ),
+        )
+        for channel_id in channel_ids
+    }
+    return SimpleNamespace(
+        get_channel=channels.get, get_role=lambda role_id: object() if role_id in roles else None, me=object(),
+        system_channel=None, text_channels=[],
+    )
+
+
+class Pings:
+    def __init__(self, settings):
+        self.settings = settings
+
+    async def get(self, guild_id):
+        assert guild_id == 999
+        return self.settings
+
+
+def _check_limits(view):
+    """What Discord accepts in one message made of components."""
+    sent = view.to_components()
+
+    def flat(components):
+        for component in components:
+            yield component
+            yield from flat(component.get("components") or ())
+            if "accessory" in component:
+                yield component["accessory"]
+
+    parts = list(flat(sent))
+    assert len(parts) == view.total_children_count <= 40
+    assert sum(len(part.get("content", "")) for part in parts) <= 4000
+    ids = [part["custom_id"] for part in parts if "custom_id" in part]
+    assert len(ids) == len(set(ids))
+    for part in parts:
+        assert len(part.get("label") or "") <= 80 and len(part.get("placeholder") or "") <= 150
+        if part["type"] == discord.ComponentType.select.value:
+            assert 1 <= len(part["options"]) <= 25
+    return len(parts)
+
+
+@pytest.mark.parametrize("locale", [ENGLISH, UKRAINIAN], ids=str)
+def test_both_panels_fit_in_a_message_for_a_new_server_a_full_one_and_one_with_everything_broken(locale):
+    async def run_test():
+        gift = SimpleNamespace(post_panel=None, look_up_alliances=None)
+        gift.post_panel = lambda channel: None
+        full = _guild(444, 555, 666, 777)
+        broken = _guild(444, 555, 666, 777, closed=(444, 555, 666, 777), roles=())
+        counts = []
+        for guild, values in ((full, {}), (full, FULL), (broken, FULL)):
+            view = GuildConfigView(
+                guild_id=999, author_id=111, guild_config_service=CalendarConfigService(**values), gift=gift, guild=guild,
+                calendar=SimpleNamespace(ping_service=Pings(SimpleNamespace(enabled=True, channel_id=555))), locale=locale,
+            )
+            # A change just made says one thing more under its setting.
+            for key in ("kingdom", "gift", "calendar", "news", "translation", "time_zone", "ai", "role"):
+                view._saved(key, "x" * 120)
+            await view.build()
+            news = NewsView(view)
+            news._alliances = [
+                {"aid": str(aid), "abbr": "ABC", "name": "N" * 120, "member_count": 100} for aid in range(1, 40)
+            ]
+            await news.build()
+            counts += [_check_limits(view), _check_limits(news)]
+        return counts
+
+    counts = asyncio.run(run_test())
+    # The post button appears once there is a gift-code channel: a row and a button.
+    assert counts[0] + 2 == counts[2] == counts[4]
+
+
+def test_a_new_server_is_led_through_the_first_three_settings():
     async def run_test(**values):
         view = _calendar_view(CalendarConfigService(**values))
-        embed = await view.build_embed()
-        return [_step(embed, number) for number in (1, 2, 3)], view.kingdom_button.label, embed.description
+        await view.build()
+        steps = [block(view, name)[1:] for name in ("Kingdom", "Gift codes", "Daily event calendar")]
+        return steps, view.kingdom_button
 
-    steps, kingdom_label, description = asyncio.run(run_test())
-    assert "**Setup: 0 of 3 steps done**" in description and kingdom_label == "Set kingdom"
+    steps, kingdom = asyncio.run(run_test())
     assert steps == [
-        "➡️ **1. Kingdom** — next: press **Set kingdom** and enter the kingdom this server plays in.",
-        "⬜ **2. Gift codes** — pick the channel for new codes and their results in the "
-        "**Gift-code channel** menu.",
-        "⬜ **3. Daily event calendar** — pick its channel in the **Event calendar channel** menu.",
+        ["Start here: the calendar, KvK and the list of alliances need it."],
+        ["The channel for new codes and their results."],
+        ["The day's events, every day at 08:00 UTC."],
     ]
+    assert (kingdom.label, kingdom.style) == ("Set", discord.ButtonStyle.primary)
 
-    steps, kingdom_label, description = asyncio.run(run_test(kingdom_id=795))
-    assert "**Setup: 1 of 3 steps done**" in description and kingdom_label == "Kingdom: 795"
-    assert steps[0] == "✅ **1. Kingdom** — **795**"
-    assert steps[1].startswith("➡️ **2. Gift codes** — next: pick the channel")
-    assert steps[2].startswith("⬜ **3. Daily event calendar** — ")
+    steps, kingdom = asyncio.run(run_test(kingdom_id=795))
+    assert steps[:2] == [["795"], ["Next: pick the channel for new codes and their results."]]
+    assert (kingdom.label, kingdom.style) == ("Change", discord.ButtonStyle.secondary)
+
+    steps, _ = asyncio.run(run_test(kingdom_id=795, gift_code_channel_id=444))
+    # The menu under the name shows the channel, so the text does not repeat it.
+    assert steps[1:] == [[], ["Next: pick its channel. It is posted every day at 08:00 UTC."]]
 
     # A calendar channel without a kingdom is saved but not posted yet.
-    steps, _, _ = asyncio.run(run_test(calendar_channel_id=555))
-    assert steps[2] == "✅ **3. Daily event calendar** — <#555> · not posted yet: press **Set kingdom**"
-
-    steps, _, description = asyncio.run(run_test(kingdom_id=795, calendar_channel_id=555))
-    assert "**Setup: 2 of 3 steps done**" in description
-    assert steps[2] == "✅ **3. Daily event calendar** — <#555> · every day at 08:00 UTC"
-    # The other settings stay listed under the checklist.
-    assert (
-        "Bot manager role: Not set\nReminder timezone: **UTC**\n"
-        "Chat translation: **Off** · pick the server's languages in the **Chat translation** menu\n"
-        "Update news: the server's general channel\n"
-        "Alliance notice: **Off** · press **News & notices** to pick your alliance\n"
-        "AI replies: **Off**"
-    ) in description
+    steps, _ = asyncio.run(run_test(calendar_channel_id=555))
+    assert steps[2] == ["Not posted yet: set the kingdom first."]
 
 
-def test_finished_setup_reads_as_plain_settings():
+def test_a_finished_setup_reads_as_plain_settings():
     async def run_test():
         view = _calendar_view(
             CalendarConfigService(
                 kingdom_id=795, gift_code_channel_id=444, calendar_channel_id=555, time_zone="Europe/Kyiv",
-                translation_languages="uk,en",
+                translation_languages="uk,en", manager_role_id=5,
             )
         )
-        return (await view.build_embed()).description.splitlines(), view
+        await view.build()
+        return view, text_of(view)
 
-    lines, view = asyncio.run(run_test())
-    assert lines[:10] == [
-        "Server: **Test Guild**",
-        "Kingdom: **795**",
-        "Gift-code announcements: <#444>",
-        "Event calendar: <#555> · every day at 08:00 UTC",
-        "Bot manager role: Not set",
-        "Reminder timezone: **Europe/Kyiv**",
-        "Chat translation: **English ↔ Ukrainian**",
-        "Update news: the server's general channel",
-        "Alliance notice: **Off** · press **News & notices** to pick your alliance",
-        "AI replies: **Off**",
+    view, text = asyncio.run(run_test())
+    assert text.splitlines() == [
+        "## Server settings",
+        "**Kingdom**",
+        "795",
+        "**Gift codes**",
+        "**Daily event calendar**",
+        "Posted every day at 08:00 UTC.",
+        "**News & notices**",
+        "Bot news: the server's general channel",
+        "Alliance notices: off",
+        # Event pings have no control here, so the settings say where they are.
+        "**Event pings**",
+        "Set them up in `/reminders`.",
+        "**Chat translation**",
+        "Each message is translated into the other language.",
+        "**Time zone**",
+        "Europe/Kyiv, for reminders",
+        "**AI replies**",
+        "Off. The bot ignores mentions.",
+        "**Manager role**",
     ]
-    assert not any("Setup:" in line or "**1. " in line for line in lines)
-    # Event pings have no control here, so the settings say where they are, and the
-    # same settings are one link away on the web site.
-    assert "Event pings: `/reminders` → **Event pings**" in lines
-    assert lines[-1] == f"Also on the web: [this server's settings]({site_url('/s/999/settings')})."
-    # Refresh is gone; without a gift handler there is no panel button either.
-    assert [item.label for item in view.children if hasattr(item, "label")] == [
-        "Kingdom: 795", "Timezone: Europe/Kyiv", "AI replies: off", "News & notices",
-    ]
-    assert [item.placeholder for item in view.children if hasattr(item, "placeholder")] == [
-        "Gift-code channel (new codes, results and the gift-code panel)",
-        "Event calendar channel (daily post at 08:00 UTC)",
-        "Bot manager role (optional)",
-        "Chat translation: the server's languages (up to 3, none = off)",
-    ]
+    # Without a gift handler there is no button that posts its panel.
+    assert buttons(view) == ["Change", "Change", "Change", "Turn on", "Settings on the site"]
+    (link,) = [item for item in view.walk_children() if getattr(item, "url", None)]
+    assert link.url == site_url("/s/999/settings")
+
+
+def test_the_panel_is_in_the_managers_language():
+    async def run_test():
+        view = GuildConfigView(
+            guild_id=999, author_id=111, guild_config_service=CalendarConfigService(kingdom_id=795), locale=UKRAINIAN
+        )
+        await view.build()
+        return view, text_of(view)
+
+    view, text = asyncio.run(run_test())
+    assert text.startswith("## Налаштування сервера\n**Королівство**\n795")
+    assert "Далі: оберіть канал для нових кодів і їхніх результатів." in text
+    assert buttons(view) == ["Змінити", "Змінити", "Змінити", "Увімкнути", "Налаштування на сайті"]
 
 
 def test_settings_say_whether_event_pings_are_on_and_in_which_channel():
-    class Pings:
-        def __init__(self, settings):
-            self.settings = settings
-
-        async def get(self, guild_id):
-            assert guild_id == 999
-            return self.settings
-
     def line(settings, locale=None):
         async def run_test():
-            view = _calendar_view(
-                CalendarConfigService(kingdom_id=795, gift_code_channel_id=444, calendar_channel_id=555),
-                SimpleNamespace(ping_service=Pings(settings)),
-            )
+            view = _calendar_view(CalendarConfigService(), SimpleNamespace(ping_service=Pings(settings)))
             view.locale = locale
-            lines = (await view.build_embed()).description.splitlines()
-            return next(entry for entry in lines if entry.startswith(("Event pings", "Сповіщення про події")))
+            await view.build()
+            return block(view, "Сповіщення про події" if locale else "Event pings")[1:]
 
         return asyncio.run(run_test())
 
     on = SimpleNamespace(enabled=True, channel_id=777)
-    assert line(on) == "Event pings: **On** · <#777> · `/reminders` → **Event pings**"
-    assert line(SimpleNamespace(enabled=False, channel_id=777)) == "Event pings: **Off** · `/reminders` → **Event pings**"
+    assert line(on) == ["On, in <#777>. Change them in `/reminders`."]
+    assert line(SimpleNamespace(enabled=False, channel_id=777)) == ["Off. Set them up in `/reminders`."]
     # Never set up reads as off.
-    assert line(None) == "Event pings: **Off** · `/reminders` → **Event pings**"
-    # The Ukrainian panel names the button as the Ukrainian /reminders shows it.
-    assert line(on, "uk") == "Сповіщення про події: **Увімкнено** · <#777> · `/reminders` → **Сповіщення про події**"
+    assert line(None) == ["Off. Set them up in `/reminders`."]
+    assert line(on, "uk") == ["Увімкнено, у <#777>. Змінити: `/reminders`."]
+
+
+def test_a_channel_or_role_that_is_gone_or_closed_is_said_under_its_setting():
+    async def run_test():
+        values = {**FULL, "calendar_channel_id": 1, "alliance_notice_channel_id": 2}
+        view = GuildConfigView(
+            guild_id=999, author_id=111, guild_config_service=CalendarConfigService(**values),
+            guild=_guild(444, 666, closed=(444,), roles=()),
+        )
+        await view.build()
+        return view
+
+    view = asyncio.run(run_test())
+    assert block(view, "Gift codes")[1:] == [
+        "⚠️ I can't post in <#444>: I need View Channel, Send Messages and Embed Links there."
+    ]
+    # Not "posted every day" about a channel that is gone.
+    assert block(view, "Daily event calendar")[1:] == ["⚠️ The channel was deleted. Pick another one."]
+    assert block(view, "News & notices")[-1] == "⚠️ Alliance notices. The channel was deleted. Pick another one."
+    assert block(view, "Manager role")[1:] == ["⚠️ The role was deleted. Pick another one."]
+    assert view.calendar_channel_select.default_values == [] and view.manager_role_select.default_values == []
+
+
+def test_what_was_said_about_a_change_is_gone_on_the_next_one():
+    service = CalendarConfigService(kingdom_id=795)
+
+    async def run_test():
+        view = _calendar_view(service)
+        view.message = PanelMessage()
+        await view.apply_time_zone(ModalInteraction(), "Europe/Kyiv")
+        view.message = PanelMessage()
+        first = block(view, "Time zone")
+        await view.redraw()
+        return first, block(view, "Time zone"), view.message.edits
+
+    first, second, edits = asyncio.run(run_test())
+    assert first[2].startswith("-# Saved. It is ") and second == ["**Time zone**", "Europe/Kyiv, for reminders"]
+    assert len(edits) == 1
+
+
+def test_an_expired_panel_disables_every_control_but_the_link():
+    async def run_test():
+        view = _panel_view(CalendarConfigService(**FULL), FakeGiftHandler())
+        await view.build()
+        view.message = PanelMessage()
+        await view.on_timeout()
+        return view, [item for item in view.walk_children() if hasattr(item, "disabled")]
+
+    view, controls = asyncio.run(run_test())
+    assert len(controls) == 10 and len(view.message.edits) == 1
+    assert [item.label for item in controls if not item.disabled] == ["Settings on the site"]
+
+
+def test_a_failed_press_is_answered_and_the_panel_stays_usable():
+    async def run_test():
+        view = await _create_view()
+        interaction = ModalInteraction()
+        await view.on_error(interaction, RuntimeError("down"), view.kingdom_button)
+        return interaction
+
+    interaction = asyncio.run(run_test())
+    assert interaction.response.sent_message is not None and interaction.response.sent_message[1] is True
 
 
 def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom():
@@ -426,7 +579,7 @@ def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom():
 
     async def run_test():
         view = _calendar_view(service, calendar)
-        await view.build_embed()
+        await view.build()
         view.calendar_channel_select._values = [SimpleNamespace(id=555)]
         await view.calendar_channel_select.callback(interaction)
         assert interaction.modal is not None and service.updates == []
@@ -443,10 +596,10 @@ def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom():
         {"kingdom_id": 795, "calendar_last_posted_on": None, "calendar_channel_id": 555}
     ]
     assert calendar.posted == [999]
-    embed = submit.edited_original_embed
-    assert _step(embed, 1) == "✅ **1. Kingdom** — **795**"
-    assert _step(embed, 3) == "✅ **3. Daily event calendar** — <#555> · every day at 08:00 UTC"
-    assert "✅ Posted today's calendar in <#555>." in embed.description
+    assert "**Kingdom**\n795\n-# Saved.\n" in submit.shown
+    assert (
+        "**Daily event calendar**\nPosted every day at 08:00 UTC.\n-# Saved. Posted today's calendar in <#555>.\n"
+    ) in submit.shown
 
 
 def test_picking_a_calendar_channel_with_a_kingdom_saves_and_posts():
@@ -456,7 +609,7 @@ def test_picking_a_calendar_channel_with_a_kingdom_saves_and_posts():
 
     async def run_test():
         view = _calendar_view(service, calendar)
-        await view.build_embed()
+        await view.build()
         view.calendar_channel_select._values = [SimpleNamespace(id=777)]
         await view.calendar_channel_select.callback(interaction)
 
@@ -466,8 +619,28 @@ def test_picking_a_calendar_channel_with_a_kingdom_saves_and_posts():
     assert service.updates == [{"calendar_channel_id": 777, "calendar_last_posted_on": None}]
     assert calendar.posted == [999]
     assert "⚠️ Could not post the calendar: I need Send Messages in <#777>." in (
-        interaction.edited_original_embed.description
+        interaction.shown
     )
+
+
+@pytest.mark.parametrize(
+    ("reason", "ukrainian"),
+    [
+        ("kingdom 795 is not on the kingshot.net calendar.", "королівства 795 немає в календарі kingshot.net."),
+        ("kingshot.net is not answering right now; I will retry shortly.", "kingshot.net зараз не відповідає. Спробую ще раз згодом."),
+        ("the calendar channel no longer exists.", "каналу календаря вже немає."),
+        (
+            "I need View Channel, Send Messages and Embed Links in <#777>.",
+            "у <#777> мені потрібні дозволи «Переглядати канал», «Надсилати повідомлення» й «Вбудовувати посилання».",
+        ),
+        ("Discord rejected the message (400).", "Discord відхилив повідомлення (400)."),
+        ("something new", "something new"),
+    ],
+)
+def test_a_failed_calendar_post_says_why_in_ukrainian(reason, ukrainian):
+    message = f"Could not post the calendar: {reason}"
+    assert _service_message("uk", message) == f"Не вдалося опублікувати календар: {ukrainian}"
+    assert _service_message("en-US", message) == message
 
 
 def test_clearing_the_calendar_channel_stops_the_daily_post():
@@ -477,7 +650,7 @@ def test_clearing_the_calendar_channel_stops_the_daily_post():
 
     async def run_test():
         view = _calendar_view(service, calendar)
-        await view.build_embed()
+        await view.build()
         view.calendar_channel_select._values = []
         await view.calendar_channel_select.callback(interaction)
 
@@ -485,8 +658,7 @@ def test_clearing_the_calendar_channel_stops_the_daily_post():
 
     assert service.updates == [{"calendar_channel_id": None}]
     assert calendar.posted == []
-    assert _step(interaction.edited_original_embed, 3).startswith("⬜ **3. Daily event calendar** — pick its channel")
-    assert _step(interaction.edited_original_embed, 1) == "✅ **1. Kingdom** — **795**"
+    assert "**Daily event calendar**\nThe day's events, every day at 08:00 UTC.\n-# Saved.\n" in interaction.shown
 
 
 def test_kingdom_button_opens_the_form_with_the_saved_kingdom():
@@ -495,7 +667,7 @@ def test_kingdom_button_opens_the_form_with_the_saved_kingdom():
 
     async def run_test():
         view = _calendar_view(service, FakeCalendar())
-        await view.build_embed()
+        await view.build()
         await view.kingdom_button.callback(interaction)
 
     asyncio.run(run_test())
@@ -534,8 +706,7 @@ def test_server_kingdom_unknown_to_the_site_is_not_saved():
     assert service.updates == [] and calendar.posted == []
     assert "Kingdom **4242** is not on the kingshot.net calendar" in interaction.followups[0][0]
     assert interaction.followups[0][1] == {"ephemeral": True}
-    assert _step(interaction.edited_original_embed, 1).startswith("➡️ **1. Kingdom** — next:")
-    assert _step(interaction.edited_original_embed, 3).startswith("⬜ **3. Daily event calendar** — pick its channel")
+    assert "**Kingdom**\nStart here:" in interaction.shown and "Saved." not in interaction.shown
 
 
 def test_server_kingdom_is_saved_when_the_site_cannot_be_asked():
@@ -553,7 +724,7 @@ def test_server_kingdom_is_saved_when_the_site_cannot_be_asked():
     assert service.updates == [{"kingdom_id": 795, "calendar_last_posted_on": None}]
     # No channel yet, so nothing is posted.
     assert calendar.posted == []
-    assert "could not be checked. It is saved anyway." in interaction.edited_original_embed.description
+    assert "could not be checked. It is saved anyway." in interaction.shown
 
 
 def test_server_kingdom_form_is_only_for_the_panel_owner():
@@ -587,38 +758,26 @@ def _panel_view(service, gift, channels=None):
         get_channel=(channels or {}).get, get_role=lambda role_id: None, me=None,
     )
     return GuildConfigView(
-        guild_id=999, author_id=111, guild_name="Test Guild", guild_config_service=service, gift=gift, guild=guild,
+        guild_id=999, author_id=111, guild_config_service=service, gift=gift, guild=guild,
     )
-
-
-def _button_labels(view):
-    return [item.label for item in view.children if hasattr(item, "label")]
 
 
 def test_gift_code_panel_button_needs_a_gift_handler_and_a_gift_channel():
     async def run_test(gift, **values):
         view = _panel_view(CalendarConfigService(**values), gift)
-        embed = await view.build_embed()
-        return view, embed
+        await view.build()
+        return view
 
-    # No handler injected (or one that cannot post panels yet): no button at all.
-    for gift in (None, SimpleNamespace()):
-        view, embed = asyncio.run(run_test(gift, gift_code_channel_id=444))
-        assert "Post the gift-code panel" not in _button_labels(view)
-        assert _step(embed, 2) == "✅ **2. Gift codes** — <#444>"
+    # No handler injected (or one that cannot post panels yet), or no channel: no button at all.
+    for gift, values in (
+        (None, {"gift_code_channel_id": 444}), (SimpleNamespace(), {"gift_code_channel_id": 444}), (FakeGiftHandler(), {}),
+    ):
+        assert "Post the gift-code panel" not in buttons(asyncio.run(run_test(gift, **values)))
 
-    view, embed = asyncio.run(run_test(FakeGiftHandler()))
-    assert _button_labels(view) == [
-        "Set kingdom", "Post the gift-code panel", "Timezone: UTC", "AI replies: off", "News & notices",
-    ]
-    assert view.post_panel_button.disabled
-    assert _step(embed, 2).endswith("menu, then post the gift-code panel there.")
-
-    view, embed = asyncio.run(run_test(FakeGiftHandler(), gift_code_channel_id=444))
-    assert not view.post_panel_button.disabled
-    assert _step(embed, 2) == (
-        "✅ **2. Gift codes** — <#444> · press **Post the gift-code panel** to put its buttons there"
-    )
+    view = asyncio.run(run_test(FakeGiftHandler(), gift_code_channel_id=444))
+    assert "Post the gift-code panel" in buttons(view)
+    # Whether the panel is there already is not stored, so the button does not insist.
+    assert view.post_panel_button.style is discord.ButtonStyle.secondary
 
 
 def test_picking_the_gift_channel_points_at_the_gift_code_panel_button():
@@ -626,22 +785,20 @@ def test_picking_the_gift_channel_points_at_the_gift_code_panel_button():
     interaction = ModalInteraction()
 
     async def run_test():
-        view = _panel_view(service, FakeGiftHandler())
-        await view.build_embed()
+        view = _panel_view(service, FakeGiftHandler(), {444: SimpleNamespace(id=444)})
+        await view.build()
         view.gift_channel_select._values = [SimpleNamespace(id=444)]
         await view.gift_channel_select.callback(interaction)
-        return view
+        picked = view.post_panel_button.style
+        await view.post_panel_button.callback(ModalInteraction())
+        return picked, view.post_panel_button.style
 
-    view = asyncio.run(run_test())
+    styles = asyncio.run(run_test())
 
     assert service.updates == [{"gift_code_channel_id": 444}]
-    description = interaction.edited_original_embed.description
-    assert "**Setup: 2 of 3 steps done**" in description
-    assert (
-        "✅ New gift codes are announced in <#444>. Press **Post the gift-code panel** to put its buttons there."
-        in description
-    )
-    assert not view.post_panel_button.disabled
+    assert "-# Saved. Post the panel there too: its buttons are how members add their Governor ID." in interaction.shown
+    # It stands out until the panel is posted.
+    assert styles == (discord.ButtonStyle.primary, discord.ButtonStyle.secondary)
 
 
 def test_gift_code_panel_is_posted_in_the_gift_channel():
@@ -651,60 +808,57 @@ def test_gift_code_panel_is_posted_in_the_gift_channel():
 
     async def run_test():
         view = _panel_view(service, gift, {444: SimpleNamespace(id=444)})
-        await view.build_embed()
+        await view.build()
         await view.post_panel_button.callback(interaction)
 
     asyncio.run(run_test())
 
     assert gift.posted == [444]
-    embed = interaction.edited_original_embed
-    assert "✅ The gift-code panel is posted in <#444>. Pin it so members can always find it." in embed.description
-    # Once posted, the checklist stops asking for it.
-    assert _step(embed, 2) == "✅ **2. Gift codes** — <#444>"
+    assert "-# The panel is posted in <#444>. Pin it so members can always find it." in interaction.shown
 
 
 def test_gift_code_panel_problems_are_explained_in_the_panel():
-    import discord
-
     forbidden = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
 
     async def run_test(gift, channels, **values):
         interaction = ModalInteraction()
         view = _panel_view(CalendarConfigService(**values), gift, channels)
-        await view.build_embed()
+        await view.build()
         await view.post_panel_button.callback(interaction)
-        return interaction.edited_original_embed.description
+        return block(view, "Gift codes")
 
     channel = {444: SimpleNamespace(id=444)}
-    description = asyncio.run(run_test(FakeGiftHandler(forbidden), channel, gift_code_channel_id=444))
-    assert "⚠️ I could not post the gift-code panel in <#444>." in description
-    assert "View Channel, Send Messages and Embed Links" in description
+    lines = asyncio.run(run_test(FakeGiftHandler(forbidden), channel, gift_code_channel_id=444))
+    assert "⚠️ I could not post the panel in <#444>." in lines[-1]
+    assert "View Channel, Send Messages and Embed Links" in lines[-1]
 
     gift = FakeGiftHandler()
-    description = asyncio.run(run_test(gift, {}, gift_code_channel_id=444))
-    assert "I can't find <#444>. Pick the gift-code channel again." in description
+    lines = asyncio.run(run_test(gift, {}, gift_code_channel_id=444))
+    # Said once, by the warning the panel gives about a deleted channel anyway.
+    assert lines == ["**Gift codes**", "⚠️ The channel was deleted. Pick another one."]
 
-    description = asyncio.run(run_test(gift, channel))
-    assert "Pick the gift-code channel first, then post the gift-code panel." in description
+    # The channel was cleared on the site while the panel was open.
+    lines = asyncio.run(run_test(gift, channel))
+    assert lines[-1] == "⚠️ Pick the channel first."
     assert gift.posted == []
 
 
-# ---------------------------------------------------------------- timezone
+# --------------------------------------------------------------- time zone
 
 
-def test_timezone_button_opens_the_form_with_the_saved_timezone():
+def test_time_zone_button_opens_the_form_with_the_saved_time_zone():
     async def run_test(**values):
         interaction = ModalInteraction()
         view = _calendar_view(CalendarConfigService(**values))
-        await view.build_embed()
+        await view.build()
         await view.time_zone_button.callback(interaction)
-        return view.time_zone_button.label, interaction.modal.time_zone.default
+        return block(view, "Time zone")[1:], interaction.modal.time_zone.default
 
-    assert asyncio.run(run_test()) == ("Timezone: UTC", "UTC")
-    assert asyncio.run(run_test(time_zone="Europe/Kyiv")) == ("Timezone: Europe/Kyiv", "Europe/Kyiv")
+    assert asyncio.run(run_test()) == (["UTC, for reminders"], "UTC")
+    assert asyncio.run(run_test(time_zone="Europe/Kyiv")) == (["Europe/Kyiv, for reminders"], "Europe/Kyiv")
 
 
-def test_server_timezone_is_saved_under_its_tz_database_name():
+def test_server_time_zone_is_saved_under_its_tz_database_name():
     async def run_test(value):
         service = CalendarConfigService()
         interaction = ModalInteraction()
@@ -721,13 +875,10 @@ def test_server_timezone_is_saved_under_its_tz_database_name():
     ]:
         updates, interaction, view = asyncio.run(run_test(typed))
         assert updates == [{"time_zone": saved}]
-        description = interaction.edited_original_embed.description
-        assert f"Reminder timezone: **{saved}**" in description
-        assert f"✅ Reminder times are entered in **{saved}**" in description
-        assert view.time_zone_button.label == f"Timezone: {saved}"
+        assert f"{saved}, for reminders\n-# Saved. It is " in interaction.shown
 
 
-def test_unknown_timezones_are_rejected_with_examples():
+def test_unknown_time_zones_are_rejected_with_examples():
     async def run_test(value, user_id=111):
         service = CalendarConfigService()
         interaction = ModalInteraction(user_id=user_id)
@@ -737,7 +888,7 @@ def test_unknown_timezones_are_rejected_with_examples():
     for value in ("Kyiv time", "GMT+2", "Mars/Olympus", "`"):
         updates, (message, ephemeral) = asyncio.run(run_test(value))
         assert updates == [] and ephemeral is True
-        assert "is not a timezone I know" in message
+        assert "I don't know the time zone" in message
         assert "`Europe/Kyiv`" in message and "`America/New_York`" in message
         assert message.count("`") % 2 == 0  # what was typed cannot break the formatting
 
@@ -751,67 +902,46 @@ def test_unknown_timezones_are_rejected_with_examples():
 def test_chat_translation_menu_shows_the_saved_languages():
     async def run_test(**values):
         view = _calendar_view(CalendarConfigService(**values))
-        embed = await view.build_embed()
+        await view.build()
         options = view.translation_languages_select.options
-        return embed.description, [option.value for option in options if option.default], options
+        return block(view, "Chat translation")[1], [option.value for option in options if option.default], options
 
-    description, chosen, options = asyncio.run(run_test(translation_languages="en"))
-    assert "Chat translation: other languages → **English**" in description and chosen == ["en"]
+    line, chosen, options = asyncio.run(run_test(translation_languages="en"))
+    assert line == "Messages in other languages are translated into English." and chosen == ["en"]
     assert len(options) <= 25 and options[1].label == "Ukrainian" and options[1].description == "Українська"
 
-    description, chosen, _ = asyncio.run(run_test(translation_languages="ko,en,uk"))
-    assert "Chat translation: **English ↔ Ukrainian ↔ Korean**" in description
+    line, chosen, _ = asyncio.run(run_test(translation_languages="ko,en,uk"))
+    assert line == "Each message is translated into the other languages."
     assert chosen == ["en", "uk", "ko"]
 
     # One panel's saved choice does not leak into the next panel.
-    _, chosen, _ = asyncio.run(run_test())
-    assert chosen == []
+    line, chosen, _ = asyncio.run(run_test())
+    assert line == "Off. Pick up to 3 languages your members write in." and chosen == []
 
 
-def test_picking_languages_turns_two_way_chat_translation_on():
-    service = CalendarConfigService(kingdom_id=795)
-    interaction = ModalInteraction()
-
-    async def run_test():
-        view = _calendar_view(service)
-        await view.build_embed()
-        view.translation_languages_select._values = ["uk", "en"]
-        await view.translation_languages_select.callback(interaction)
-        return view
-
-    view = asyncio.run(run_test())
-
-    assert service.updates == [{"translation_languages": "en,uk"}]
-    description = interaction.edited_original_embed.description
-    assert "Chat translation: **English ↔ Ukrainian**" in description
-    assert (
-        "✅ Chat is now translated between **English ↔ Ukrainian**: every message gets a reply in the "
-        "other language. No roles needed."
-    ) in description
-    assert [option.value for option in view.translation_languages_select.options if option.default] == ["en", "uk"]
-
-
-def test_one_language_translates_into_it_and_clearing_the_menu_switches_translation_off():
-    service = CalendarConfigService(translation_languages="en,uk")
-    interaction = ModalInteraction()
+def test_picking_languages_turns_chat_translation_on_and_clearing_the_menu_off():
+    service = CalendarConfigService(translation_languages=None)
 
     async def run_test(values):
+        interaction = ModalInteraction()
         view = _calendar_view(service)
-        await view.build_embed()
+        await view.build()
         view.translation_languages_select._values = values
         await view.translation_languages_select.callback(interaction)
-        return interaction.edited_original_embed.description
+        chosen = [option.value for option in view.translation_languages_select.options if option.default]
+        return block(view, "Chat translation")[1:], chosen
 
-    description = asyncio.run(run_test(["en"]))
-    assert "✅ Chat messages in other languages now get a reply in **English**." in description
+    lines, chosen = asyncio.run(run_test(["uk", "en"]))
+    assert lines == ["Each message is translated into the other language.", "-# Saved."] and chosen == ["en", "uk"]
 
-    description = asyncio.run(run_test([]))
+    lines, chosen = asyncio.run(run_test([]))
     # Stored as "": switched off on purpose, unlike a server that never chose.
-    assert service.updates == [{"translation_languages": "en"}, {"translation_languages": ""}]
-    assert "Chat translation: **Off**" in description and "✅ Chat translation is off." in description
+    assert service.updates == [{"translation_languages": "en,uk"}, {"translation_languages": ""}]
+    assert lines[0].startswith("Off.") and chosen == []
+    assert lines[1] == "-# Saved. Members can still translate one message for themselves: Apps → Translate."
 
 
-# -------------------------------------------------------------- update news
+# ---------------------------------------------------------------- bot news
 
 
 class NewsInteraction(ModalInteraction):
@@ -825,49 +955,41 @@ class NewsInteraction(ModalInteraction):
         return self.original
 
 
-class PanelMessage:
-    """The message of the settings panel, as far as redrawing it goes."""
-
-    def __init__(self):
-        self.edits = []
-
-    async def edit(self, **kwargs):
-        self.edits.append(kwargs)
-
-
 async def _open_news_panel(service):
     view = _calendar_view(service)
     view.message = PanelMessage()
-    await view.build_embed()
+    await view.build()
     interaction = NewsInteraction()
     await view.news_button.callback(interaction)
     return view, interaction, interaction.response.sent_view
 
 
-def test_update_news_goes_to_the_general_channel_until_a_manager_decides():
+def test_bot_news_goes_to_the_general_channel_until_a_manager_decides():
     async def run_test(**values):
         view, interaction, news = await _open_news_panel(CalendarConfigService(**values))
-        return (await view.build_embed()).description, interaction, news
+        return block(view, "News & notices")[1], interaction, news
 
-    description, interaction, news = asyncio.run(run_test())
-    assert "Update news: the server's general channel" in description
+    line, interaction, news = asyncio.run(run_test())
+    assert line == "Bot news: the server's general channel"
     # The small panel is private, belongs to the same manager and says the same.
-    assert interaction.response.sent_message == (None, True)
+    assert interaction.response.sent_message == (None, True) and interaction.response.sent_embed is None
     assert news.author_id == 111 and news.message is interaction.original
-    assert "Posted in: the server's general channel" in interaction.response.sent_embed.description
-    assert news.toggle_button.label == "Turn off update news" and news.channel_select.default_values == []
+    assert block(news, "Bot news")[1:] == [
+        "Short notes about what is new in the bot.", "Now: the server's general channel",
+    ]
+    assert news.toggle_button.label == "Turn off" and news.channel_select.default_values == []
 
-    description, interaction, news = asyncio.run(run_test(update_news_channel_id=777))
-    assert "Update news: <#777>" in description
-    assert [value.id for value in news.channel_select.default_values] == [777]
+    line, interaction, news = asyncio.run(run_test(update_news_channel_id=777))
+    assert line == "Bot news: <#777>"
+    # The menu shows the channel.
+    assert len(block(news, "Bot news")) == 2 and [value.id for value in news.channel_select.default_values] == [777]
 
-    description, interaction, news = asyncio.run(run_test(update_news_enabled=False, update_news_channel_id=777))
-    assert "Update news: **Off**" in description
-    assert "Posted in: **Off**" in interaction.response.sent_embed.description
-    assert news.toggle_button.label == "Turn on update news"
+    line, interaction, news = asyncio.run(run_test(update_news_enabled=False, update_news_channel_id=777))
+    assert line == "Bot news: off" and block(news, "Bot news")[-1] == "Now: off"
+    assert news.toggle_button.label == "Turn on"
 
 
-def test_update_news_channel_and_switch_are_saved_and_shown_in_both_panels():
+def test_bot_news_channel_and_switch_are_saved_and_shown_in_both_panels():
     service = CalendarConfigService(update_news_enabled=False)
 
     async def run_test():
@@ -890,15 +1012,13 @@ def test_update_news_channel_and_switch_are_saved_and_shown_in_both_panels():
         {"update_news_enabled": False},
         {"update_news_channel_id": None},
     ]
-    assert "Posted in: <#777>" in picked.edited_original_embed.description
-    assert "Posted in: **Off**" in switched.edited_original_embed.description
+    assert "Now: " not in picked.shown and "Now: off\n-# Saved." in switched.shown and "Now: off" in cleared.shown
     # The settings panel behind it is redrawn after every change.
     assert len(view.message.edits) == 3
-    assert "Update news: <#777>" in view.message.edits[0]["embed"].description
-    assert "Update news: **Off**" in view.message.edits[2]["embed"].description
+    assert "Bot news: <#777>" in view.message.edits[0] and "Bot news: off" in view.message.edits[2]
 
 
-def test_update_news_panel_is_only_for_the_manager_who_opened_settings():
+def test_the_news_panel_is_only_for_the_manager_who_opened_settings():
     async def run_test():
         _, _, news = await _open_news_panel(CalendarConfigService())
         stranger = NewsInteraction()
@@ -933,7 +1053,7 @@ class FakeGift:
 
 async def _open_notices(service, gift):
     view = GuildConfigView(
-        guild_id=999, author_id=111, guild_name="Test Guild", guild_config_service=service, gift=gift,
+        guild_id=999, author_id=111, guild_config_service=service, gift=gift,
     )
     view.message = PanelMessage()
     interaction = NewsInteraction()
@@ -956,15 +1076,15 @@ def test_an_alliance_and_a_channel_switch_its_notices_on_and_clearing_it_switche
     async def run_test():
         view, opened, news = await _open_notices(service, gift)
         # The panel answers at once and gets the alliances a moment later.
-        assert opened.response.sent_embed is not None and len(news.message.edits) == 1
+        assert opened.response.sent_message == (None, True) and len(news.message.edits) == 1
         offered = [(option.label, option.value, option.description) for option in news.alliance_select.options]
         await _pick(news, news.alliance_select, ["83900001"])
-        half = (await view.build_embed()).description
+        half = block(view, "News & notices")[2], text_of(news)
         both = await _pick(news, news.notice_channel_select, [SimpleNamespace(id=777)])
-        on = (await view.build_embed()).description
+        on = block(view, "News & notices")[2]
         chosen = [option.value for option in news.alliance_select.options if option.default]
         await _pick(news, news.alliance_select, [])
-        return offered, half, both.edited_original_embed.description, on, chosen, (await view.build_embed()).description
+        return offered, half, both.shown, on, chosen, block(view, "News & notices")[2]
 
     offered, half, both, on, chosen, off = asyncio.run(run_test())
 
@@ -975,10 +1095,11 @@ def test_an_alliance_and_a_channel_switch_its_notices_on_and_clearing_it_switche
         {"alliance_notice_channel_id": 777, "alliance_notice_last": None},
         {"alliance_notice_aid": None, "alliance_notice_name": None, "alliance_notice_last": None},
     ]
-    assert "not posted yet: pick a channel in **News & notices**" in half
-    assert "✅ The alliance's current notice appears in <#777> in a few minutes" in both
-    assert "→ <#777>" in on and chosen == ["83900001"]
-    assert "Alliance notice: **Off**" in off
+    assert half[0].endswith("Odds, no channel yet") and "Nothing is posted until you pick a channel." in half[1]
+    assert "-# Saved. The current notice appears in <#777> in a few minutes, then every new one." in both
+    assert "To stop them, clear the alliance." in both
+    assert on.endswith(" in <#777>") and chosen == ["83900001"]
+    assert off == "Alliance notices: off"
 
 
 def test_the_alliance_menu_says_why_it_is_empty_and_still_lets_a_saved_alliance_be_cleared():
@@ -988,7 +1109,7 @@ def test_the_alliance_menu_says_why_it_is_empty_and_still_lets_a_saved_alliance_
         return menu.disabled, menu.placeholder, [(option.label, option.default) for option in menu.options]
 
     disabled, placeholder, options = asyncio.run(run_test(FakeGift()))
-    assert disabled and "set the server's kingdom first" in placeholder and options == [("—", False)]
+    assert disabled and placeholder == "Set the server's kingdom first" and options == [("—", False)]
 
     broken = FakeGift(error=RuntimeError("down"))
     disabled, placeholder, _ = asyncio.run(run_test(broken, kingdom_id=830))
@@ -1021,7 +1142,7 @@ def test_a_new_kingdom_switches_the_old_kingdoms_alliance_off():
         view = _calendar_view(service)
         interaction = ModalInteraction()
         await view.apply_kingdom(interaction, kingdom)
-        return interaction.edited_original_embed.description
+        return interaction.shown
 
     assert "Alliance notices are off" not in asyncio.run(run_test("830"))
     assert service.guild_config.alliance_notice_aid == 83900004

@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import discord
 
-from handlers.i18n import tr
-from handlers.ui import EmbedColors, send_ui_error, site_button
+from handlers.i18n import plural, plural_uk, tr
+from handlers.ui import EmbedColors, send_ui_error
 
 PANEL_ADD_ID = "giftpanel:add"
 PANEL_MINE_ID = "giftpanel:mine"
@@ -26,61 +26,31 @@ PANEL_SUBMIT_ID = "giftpanel:submit"
 
 
 def build_panel_embed(max_self_registered: int, locale=None) -> discord.Embed:
-    """The panel's text; ``locale`` (an interaction or a locale) is the reader's language."""
-    limit = max_self_registered > 0
-    lines = [
-        tr(
+    """The panel's text; ``locale`` (an interaction or a locale) is the reader's language.
+
+    It says what the bot does for the reader and nothing about the buttons: their labels do.
+    """
+    text = tr(
+        locale,
+        "Add your Governor ID and the bot redeems every new code for you. "
+        "The rewards come to your in-game mail.",
+        "Додайте свій ID правителя, і бот сам активує для вас кожен новий код. "
+        "Нагороди прийдуть на ігрову пошту.",
+    )
+    if max_self_registered > 0:
+        text += tr(
             locale,
-            "New gift codes are redeemed automatically for every account on the list. "
-            "Rewards arrive in your in-game mail.",
-            "Нові подарункові коди активуються самі для кожного акаунта зі списку. "
-            "Нагороди приходять на ігрову пошту.",
-        ),
-        "",
-        tr(
-            locale,
-            "**Add my ID** — put your Governor ID on the list"
-            + (f" (up to {max_self_registered} accounts)." if limit else ".")
-            + " The codes active right now are redeemed for it too.",
-            "**Додати свій ID** — внести ваш ID правителя до списку"
-            + (f" (до {max_self_registered} акаунтів)." if limit else ".")
-            + " Для нього одразу активуються й коди, чинні зараз.",
-        ),
-        tr(
-            locale,
-            "**My accounts** — see whether the latest codes reached your accounts; switch codes off or on, "
-            "or remove an account.",
-            "**Мої акаунти** — чи дійшли останні коди до ваших акаунтів; увімкнути чи вимкнути коди "
-            "або вилучити акаунт.",
-        ),
-        tr(
-            locale,
-            "**Active codes** — codes that work right now, ready to copy.",
-            "**Активні коди** — коди, які діють зараз, готові до копіювання.",
-        ),
-        tr(
-            locale,
-            "**Submit a code** — found a code the bot has not posted yet? Send it here; "
-            "if it works, everyone on the list gets it.",
-            "**Надіслати код** — знайшли код, якого бот ще не публікував? Надішліть його тут; "
-            "якщо він діє, його отримають усі зі списку.",
-        ),
-        tr(
-            locale,
-            "**Web site** — this server's accounts on the web: add several IDs at once and see "
-            "which codes reached each account.",
-            "**Сайт** — акаунти цього сервера на сайті: додати кілька ID одразу й побачити, "
-            "які коди дійшли до кожного акаунта.",
-        ),
-    ]
+            f" You can add up to {plural(max_self_registered, 'account')}.",
+            f" Можна додати до {plural_uk(max_self_registered, 'акаунта', 'акаунтів', 'акаунтів')}.",
+        )
     embed = discord.Embed(
-        title=tr(locale, "🎁 Gift codes", "🎁 Подарункові коди"), description="\n".join(lines), color=EmbedColors.SUCCESS
+        title=tr(locale, "Gift codes", "Подарункові коди"), description=text, color=EmbedColors.SUCCESS
     )
     embed.set_footer(
         text=tr(
             locale,
-            "Your Governor ID is in the game: tap your avatar, the ID is under your name.",
-            "ID правителя є в грі: торкніться свого аватара, ID під вашим ім'ям.",
+            "To find the ID, tap your avatar in the game: it is under your name.",
+            "Де взяти ID: торкніться свого аватара в грі, він під вашим ім'ям.",
         )
     )
     return embed
@@ -96,7 +66,7 @@ class AddPlayerModal(discord.ui.Modal, title="Add my Governor ID"):
             placeholder=tr(
                 locale,
                 "For example 123456789 (also called player ID). Several: separate with commas.",
-                "Наприклад, 123456789 (його ще називають ID гравця). Кілька — через кому.",
+                "Наприклад, 123456789 (його ще називають ID гравця). Кілька ID розділіть комами.",
             ),
             min_length=1,
             max_length=600,
@@ -104,7 +74,10 @@ class AddPlayerModal(discord.ui.Modal, title="Add my Governor ID"):
         self.add_item(discord.ui.Label(text=tr(locale, "Governor ID", "ID правителя"), component=self.player_ids))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await self._handler._handle_add_player_slash(interaction, str(self.player_ids.value))
+        # Opened from "My accounts", the form redraws that message: no need to offer it again.
+        await self._handler._handle_add_player_slash(
+            interaction, str(self.player_ids.value), offer_accounts=self._after is None
+        )
         if self._after is not None:
             await self._after()
 
@@ -137,24 +110,19 @@ class SubmitCodeModal(discord.ui.Modal, title="Submit a gift code"):
 class GiftPanelView(discord.ui.View):
     """Buttons under the panel message; everyone may press them.
 
-    ``guild_id`` is the server the panel is shown in: its **Web site** link opens that
-    server's accounts. The instance registered with ``bot.add_view`` only routes the
-    buttons with a ``custom_id``, so it is built without one and keeps a generic link.
-    ``locale`` labels the buttons of the private copy ``/gift`` opens; the routing by
-    ``custom_id`` does not depend on the labels.
+    Two rows of two, because a phone fits no more than two in a line. Adding an ID is what
+    the panel is for, so it alone has a color. ``locale`` labels the buttons of the private
+    copy ``/gift`` opens; the routing by ``custom_id`` does not depend on the labels or
+    rows, so panels posted with an older layout keep working.
     """
 
-    def __init__(self, handler, guild_id: int | None = None, locale=None):
+    def __init__(self, handler, locale=None):
         super().__init__(timeout=None)
         self._handler = handler
         self.add_button.label = tr(locale, "Add my ID", "Додати свій ID")
         self.mine_button.label = tr(locale, "My accounts", "Мої акаунти")
         self.codes_button.label = tr(locale, "Active codes", "Активні коди")
         self.submit_button.label = tr(locale, "Submit a code", "Надіслати код")
-        # A link needs no custom_id: it survives restarts like the buttons above it.
-        self.add_item(
-            site_button(tr(locale, "Web site", "Сайт"), f"/s/{guild_id}/players" if guild_id else "/me/players")
-        )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return not await self._handler._reject_banned(interaction)
@@ -162,18 +130,18 @@ class GiftPanelView(discord.ui.View):
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         await send_ui_error(interaction, error)
 
-    @discord.ui.button(label="Add my ID", style=discord.ButtonStyle.success, custom_id=PANEL_ADD_ID)
+    @discord.ui.button(label="Add my ID", style=discord.ButtonStyle.success, custom_id=PANEL_ADD_ID, row=0)
     async def add_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(AddPlayerModal(self._handler, locale=interaction))
 
-    @discord.ui.button(label="My accounts", style=discord.ButtonStyle.primary, custom_id=PANEL_MINE_ID)
+    @discord.ui.button(label="My accounts", style=discord.ButtonStyle.secondary, custom_id=PANEL_MINE_ID, row=0)
     async def mine_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._handler._handle_my_accounts(interaction)
 
-    @discord.ui.button(label="Active codes", style=discord.ButtonStyle.secondary, custom_id=PANEL_CODES_ID)
+    @discord.ui.button(label="Active codes", style=discord.ButtonStyle.secondary, custom_id=PANEL_CODES_ID, row=1)
     async def codes_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._handler._handle_active_codes(interaction)
 
-    @discord.ui.button(label="Submit a code", style=discord.ButtonStyle.secondary, custom_id=PANEL_SUBMIT_ID)
+    @discord.ui.button(label="Submit a code", style=discord.ButtonStyle.secondary, custom_id=PANEL_SUBMIT_ID, row=1)
     async def submit_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(SubmitCodeModal(self._handler, locale=interaction))

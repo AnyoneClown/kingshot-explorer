@@ -2,7 +2,7 @@
 
 The commands are Discord command mentions (``</gift:123>``): tapping one opens the
 real command with Discord's own option hints, validation and autocomplete, so the
-help screen needs no buttons or forms of its own.
+help screen needs no forms of its own. Its only button is a link to the web site.
 """
 
 import asyncio
@@ -14,97 +14,34 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from handlers.i18n import is_ukrainian, tr
+from handlers.i18n import tr
 from handlers.permissions import AccessPolicy
-from handlers.ui import EmbedColors, site_url
+from handlers.ui import EmbedColors, site_view
 
 logger = logging.getLogger(__name__)
 
-# (section title, manager-only, ((command, what it is for), ...)); a command inside a
-# group is named with a space, like Discord shows it ("giftadmin roster"). Every text is
-# an (English, Ukrainian) pair: /help answers in the reader's Discord language.
-SECTIONS = (
-    (
-        ("🎁 Gift codes", "🎁 Подарункові коди"),
-        False,
-        (
-            (
-                "gift",
-                (
-                    "add your Governor ID and new codes are redeemed for you automatically; "
-                    "see your accounts, copy the active codes, send in a code the bot has not found yet",
-                    "додайте ID правителя, і нові коди активуватимуться для вас самі; "
-                    "ваші акаунти, активні коди для копіювання, надіслати код, якого бот ще не знайшов",
-                ),
-            ),
-        ),
-    ),
-    (
-        ("🔎 Players and kingdoms", "🔎 Гравці та королівства"),
-        False,
-        (
-            ("player", ("a player's profile: stats, heroes and governor gear", "профіль гравця: показники, герої та спорядження правителя")),
-            (
-                "scout",
-                (
-                    "a kingdom's top Mystic Trial players with their Arena heroes and hero gear",
-                    "найкращі гравці Mystic Trial королівства з їхніми героями Арени та спорядженням",
-                ),
-            ),
-            ("leaderboard", ("rankings: power, kills, alliances, trials", "рейтинги: сила, убивства, альянси, випробування")),
-            ("kvk", ("a kingdom's KvK history, or two kingdoms compared", "історія KvK королівства або порівняння двох")),
-            ("calendar", ("the kingdom's events today, this week and next week", "події королівства сьогодні, цього тижня і наступного")),
-        ),
-    ),
-    (
-        ("⏰ Reminders", "⏰ Нагадування"),
-        False,
-        (
-            (
-                "reminders",
-                (
-                    "this channel's reminders; server managers create, edit and cancel them there. "
-                    "Its 🔔 **Event pings** button: pings before calendar events and Bear Traps "
-                    "(also on the web site's Reminders page)",
-                    "нагадування цього каналу; менеджери сервера створюють, змінюють і скасовують їх там. "
-                    "Кнопка 🔔 **Сповіщення про події**: сповіщення перед подіями календаря та Bear Traps "
-                    "(також на сторінці «Нагадування» на сайті)",
-                ),
-            ),
-        ),
-    ),
-    (
-        ("🛠️ Server managers", "🛠️ Менеджерам сервера"),
-        True,
-        (
-            (
-                "settings",
-                (
-                    "the server's kingdom, channels, chat translation, update news, alliance notices, timezone, "
-                    "manager role and AI replies; post the gift-code panel",
-                    "королівство сервера, канали, переклад чату, новини оновлень, оголошення альянсу, часовий "
-                    "пояс, роль менеджера й відповіді ШІ; опублікувати панель подарункових кодів",
-                ),
-            ),
-            ("giftadmin import", ("add a whole alliance to the gift-code list", "додати весь альянс до списку подарункових кодів")),
-            (
-                "giftadmin roster",
-                (
-                    "the accounts added in this server: codes on, codes off, remove",
-                    "акаунти, додані на цьому сервері: увімкнути чи вимкнути коди, видалити",
-                ),
-            ),
-            ("giftadmin redeem", ("hand the bot a code, or run a known code again", "дати боту код або запустити відомий код ще раз")),
-        ),
-    ),
-    (("ℹ️ Bot", "ℹ️ Бот"), False, (("status", ("is the bot healthy", "чи все гаразд із ботом")),)),
+# What each command is for, in one line of a phone: the command's own form and panels explain
+# the rest. A command inside a group is named with a space, like Discord shows it
+# ("giftadmin roster"). Every text is an (English, Ukrainian) pair: /help answers in the
+# reader's Discord language.
+COMMANDS = (
+    ("gift", ("the bot redeems gift codes for you", "бот активує коди за вас")),
+    ("player", ("a player's profile", "профіль гравця")),
+    ("scout", ("top Mystic Trial players", "найкращі в Mystic Trial")),
+    ("leaderboard", ("rankings", "рейтинги")),
+    ("kvk", ("KvK history, compare kingdoms", "історія KvK, порівняння")),
+    ("calendar", ("the kingdom's events", "події королівства")),
+    ("reminders", ("reminders and event pings", "нагадування й сповіщення про події")),
+)
+MANAGER_COMMANDS = (
+    ("settings", ("kingdom, channels, languages", "королівство, канали, мови")),
+    ("giftadmin import", ("add a whole alliance", "додати цілий альянс")),
+    ("giftadmin roster", ("this server's accounts", "акаунти сервера")),
+    ("giftadmin redeem", ("a code for everyone", "код для всіх")),
+    ("status", ("is everything working", "чи все працює")),
 )
 # Commands that only make sense inside a server.
 GUILD_ONLY_COMMANDS = {"gift", "reminders", "settings"}
-KINGDOM_HINT = (
-    "Commands that take a kingdom use this server's kingdom when you leave it empty.",
-    "Команди з королівством беруть королівство цього сервера, якщо його не вказати.",
-)
 # After a failed lookup of the command IDs, wait this long before asking Discord again.
 COMMAND_ID_RETRY_SECONDS = 600.0
 COMMAND_ID_FETCH_TIMEOUT_SECONDS = 2.0
@@ -167,59 +104,42 @@ class HelpHandler:
             command = command.get_command(part) if isinstance(command, app_commands.Group) else None
         return None if isinstance(command, app_commands.Group) else command
 
+    def _command_lines(self, commands: Iterable, *, in_guild: bool, locale) -> str:
+        """``</gift:1> the bot redeems gift codes for you`` for each command this bot has."""
+        return "\n".join(
+            f"{self.mention(name)} {tr(locale, *text)}"
+            for name, text in commands
+            if self.find_command(name) is not None and (in_guild or name.split()[0] not in GUILD_ONLY_COMMANDS)
+        )
+
     def build_embed(self, *, in_guild: bool, is_manager: bool, locale=None) -> discord.Embed:
         """The help screen in the language of ``locale`` (an interaction or a locale)."""
-        language = 1 if is_ukrainian(locale) else 0
         embed = discord.Embed(
             title=tr(locale, "What this bot does", "Що вміє цей бот"),
-            description=tr(locale, "Tap a command to run it.", "Торкніться команди, щоб її запустити."),
+            description=tr(locale, "Tap a command to run it.", "Торкніться команди, щоб її запустити.")
+            + "\n\n"
+            + self._command_lines(COMMANDS, in_guild=in_guild, locale=locale),
             color=EmbedColors.INFO,
         )
-        for title, manager_only, entries in SECTIONS:
-            if manager_only and not is_manager:
-                continue
-            lines = [
-                f"{self.mention(name)} — {text[language]}"
-                for name, text in entries
-                if self.find_command(name) is not None and (in_guild or name.split()[0] not in GUILD_ONLY_COMMANDS)
-            ]
-            if lines:
-                embed.add_field(name=title[language], value="\n".join(lines)[:1024], inline=False)
         if self._bot.get_command("t") is not None:
             prefix = self._bot.command_prefix
             embed.add_field(
-                name=tr(locale, "🌐 Translation", "🌐 Переклад"),
+                name=tr(locale, "Translation", "Переклад"),
                 value=tr(
                     locale,
-                    "Chat is translated automatically between the languages a server manager picks in "
-                    "`/settings`; nobody needs a role for it.\n"
-                    "Right-click a message (long-press on mobile) → **Apps → Translate** to read it in your "
-                    "Discord language; only you see the result.\n"
-                    f"To translate for everyone, reply to a message with `{prefix}en` for English or "
-                    f"`{prefix}t Spanish` for another language.",
-                    "Чат перекладається сам між мовами, які менеджер сервера вибрав у `/settings`; "
-                    "роль для цього не потрібна.\n"
-                    "Клацніть повідомлення правою кнопкою (на телефоні — довге натискання) → "
-                    "**Застосунки → Перекласти**, щоб прочитати його мовою свого Discord; результат бачите лише ви.\n"
-                    f"Щоб перекласти для всіх, дайте відповідь на повідомлення командою `{prefix}en` (англійською) "
-                    f"або `{prefix}t Ukrainian` (іншою мовою).",
+                    "Hold a message (right-click on a computer) → **Apps → Translate**. Only you see it.\n"
+                    f"For everyone: reply to it with `{prefix}en` or `{prefix}t Polish`.",
+                    "Утримуйте повідомлення (на комп'ютері: права кнопка) → **Застосунки → Перекласти**. "
+                    "Бачите лише ви.\n"
+                    f"Для всіх: дайте на нього відповідь `{prefix}en` або `{prefix}t Polish`.",
                 ),
                 inline=False,
             )
-        embed.add_field(
-            name=tr(locale, "🖥️ Web site", "🖥️ Сайт"),
-            value=tr(
-                locale,
-                f"{site_url()} — sign in with Discord. Your server's gift-code list, every code's results, "
-                "KvK, rankings and the calendar. Anyone, in a server with the bot or not, can add their own "
-                "game accounts there and get every gift code.",
-                f"{site_url()} — вхід через Discord. Список подарункових кодів вашого сервера, результати кожного "
-                "коду, KvK, рейтинги й календар. Будь-хто, на сервері з ботом чи ні, може додати там свої "
-                "ігрові акаунти й отримувати всі подарункові коди.",
-            ),
-            inline=False,
-        )
-        embed.set_footer(text=KINGDOM_HINT[language])
+        manager_lines = self._command_lines(MANAGER_COMMANDS, in_guild=in_guild, locale=locale) if is_manager else ""
+        if manager_lines:
+            embed.add_field(
+                name=tr(locale, "For server managers", "Менеджерам сервера"), value=manager_lines, inline=False
+            )
         return embed
 
     # ---------------------------------------------------------------- command
@@ -246,5 +166,7 @@ class HelpHandler:
         is_manager = in_guild and await self._access.can_manage(interaction)
         await self.ensure_command_ids()
         await interaction.response.send_message(
-            embed=self.build_embed(in_guild=in_guild, is_manager=is_manager, locale=interaction), ephemeral=True
+            embed=self.build_embed(in_guild=in_guild, is_manager=is_manager, locale=interaction),
+            view=site_view(tr(interaction, "Open the site", "Відкрити сайт")),
+            ephemeral=True,
         )

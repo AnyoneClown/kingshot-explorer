@@ -178,7 +178,7 @@ def test_a_reminder_without_ping_rights_is_previewed_without_a_ping():
 
     assert data["pings"] == []
     fields = {field.name for field in context.outbox.posts[0].embeds[0].fields}
-    assert "⚠️ No ping" in fields
+    assert "No ping" in fields
 
 
 def test_a_reminder_in_the_past_or_without_text_is_refused():

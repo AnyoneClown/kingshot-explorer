@@ -242,15 +242,22 @@ async def test_member_self_registration_cap_and_lookup_results(db):
     assert info.calls == ["101", "102"]  # 103 is over the personal cap: no lookup
     embed = action.followup.sent[0]["embed"]
     assert action.followup.sent[0]["ephemeral"] is True
-    assert "`101` (Gov 101)" in field(embed, "Added (1)").value
-    assert "`102`" in field(embed, "Not found (1)").value
-    over = field(embed, "Not added — limit reached (1)").value
-    assert "up to 2 accounts yourself" in over and "`103`" in over
-    assert "`abc`" in field(embed, "Invalid (1)").value
-    # A member is pointed to their own accounts, not to a roster they cannot open.
-    assert "See them in `/gift` → **My accounts**." in embed.description and "giftadmin" not in embed.description
-    assert "kingdom" not in embed.description
-    assert "You have added 1/2 accounts." in embed.description
+    # One account is named in the title and said once; a count of one says nothing.
+    assert embed.title == "Added Gov 101" and "Governor ID `101`" in embed.description
+    assert "`102`" in field(embed, "Not found").value
+    over = field(embed, "Over your limit").value
+    assert "up to 2 accounts" in over and "`103`" in over
+    assert "`abc`" in field(embed, "Not a Governor ID").value
+    assert not any("(1)" in f.name or f.name.startswith("Added") for f in embed.fields)
+    # A member is not pointed to a roster they cannot open.
+    assert "giftadmin" not in embed.description and "kingdom" not in embed.description
+    # The button under the reply opens their own accounts.
+    view = action.followup.sent[0]["view"]
+    handler._handle_my_accounts = AsyncMock()
+    (mine,) = view.children
+    assert mine.label == "My accounts" and view.author_id == MEMBER and view.message is not None
+    await mine.callback(action)
+    handler._handle_my_accounts.assert_awaited_once_with(action)
     # The account is redeemed for and belongs to the server it was added from: it is on
     # that server's roster and on no other.
     roster = await handler._player_registry_service.list_guild_roster(GUILD)
@@ -272,9 +279,9 @@ async def test_member_limit_counts_accounts_added_from_any_server_and_managers_h
     await handler._handle_add_player_slash(third, "113")
 
     embed = third.followup.sent[0]["embed"]
-    assert embed.title == "❌ No accounts added"
-    assert "`113`" in field(embed, "Not added — limit reached (1)").value
-    assert "You have added 2/2 accounts." in embed.description
+    assert embed.title == "No account was added"
+    over = field(embed, "Over your limit").value
+    assert "`113`" in over and "You can add up to 2 accounts. Remove one first" in over
     assert info.calls == ["111", "112"]
     assert await handler._player_registry_service.count_owned(MEMBER) == 2
 
@@ -283,10 +290,9 @@ async def test_member_limit_counts_accounts_added_from_any_server_and_managers_h
     await handler._handle_add_player_slash(manager, "121 122 123 124 125 126")
 
     embed = manager.followup.sent[0]["embed"]
-    assert embed.title == "✅ Added 6 accounts"
-    assert "This server's accounts are in `/giftadmin roster`." in embed.description
-    assert not any(f.name.startswith("Not added") for f in embed.fields)
-    assert "You have added" not in embed.description
+    assert embed.title == "Added 6 accounts"
+    assert "Everyone's accounts in this server: `/giftadmin roster`." in embed.description
+    assert embed.fields == [] and "You can add" not in embed.description
     assert await handler._player_registry_service.count_owned(MANAGER) == 6
 
 
@@ -300,10 +306,10 @@ async def test_account_someone_else_added_is_already_on_the_list_and_keeps_its_o
     await handler._handle_add_player_slash(action, "131")
 
     embed = action.followup.sent[0]["embed"]
-    assert embed.title == "ℹ️ Already on the gift-code list"
+    assert embed.title == "Nothing new to add"
     # Another server is told that much and no more: not whose it is or where.
-    elsewhere = field(embed, "Already on another list (1)").value
-    assert "`131`" in elsewhere and "managed where they were added" in elsewhere
+    elsewhere = field(embed, "Already on another list").value
+    assert "`131`" in elsewhere and "managed where it was added" in elsewhere
     assert "<@" not in elsewhere and str(GUILD) not in elsewhere
     assert info.calls == []  # a listed account is not looked up again
     entry = await handler._player_registry_service.get_entry("131")
@@ -314,7 +320,7 @@ async def test_account_someone_else_added_is_already_on_the_list_and_keeps_its_o
     # In the server it belongs to, it is on this server's list.
     here = interaction(OTHER_MEMBER, guild_id=GUILD)
     await handler._handle_add_player_slash(here, "131")
-    assert "`131`" in field(here.followup.sent[0]["embed"], "Already on this server's list (1)").value
+    assert "`131`" in field(here.followup.sent[0]["embed"], "Already on this server's list").value
 
 
 @pytest.mark.asyncio
@@ -330,7 +336,7 @@ async def test_lookup_outage_is_reported_as_retry_later_not_as_not_found(db):
     assert info.calls == ["201", "202", "203", "204"]
     assert not any(f.name.startswith("Not found") for f in embed.fields)
     unchecked = field(embed, "Not checked (3)").value
-    assert "unavailable right now" in unchecked
+    assert "Try again in a few minutes" in unchecked
     assert all(f"`{player_id}`" in unchecked for player_id in ("202", "205", "206"))
     assert await enabled_ids(handler) == ["201", "203", "204"]
 
@@ -349,10 +355,10 @@ async def test_long_result_lists_are_truncated_within_embed_limits(db):
     assert all(len(f.value) <= 1024 for f in embed.fields)
     not_found = field(embed, "Not found (2)")  # the personal limit of 2 limits lookups
     assert "more" not in not_found.value
-    over = field(embed, "Not added — limit reached (48)").value
-    assert "…and" in over and over.endswith("more")
-    assert field(embed, "Invalid (40)")
-    assert field(embed, "Ignored (10)")
+    over = field(embed, "Over your limit (48)").value
+    assert "more\nYou can add up to 2 accounts" in over and "…and" in over
+    assert field(embed, "Not a Governor ID (40)")
+    assert field(embed, "Left out (10)")
 
     # A manager has no limit: every ID one command accepts is looked up.
     manager = interaction(MANAGER, manage=True)
@@ -362,16 +368,16 @@ async def test_long_result_lists_are_truncated_within_embed_limits(db):
     assert len(embed) < 6000
     assert all(len(f.value) <= 1024 for f in embed.fields)
     not_found = field(embed, "Not found (50)").value
-    assert "…and" in not_found and not_found.endswith("more")
-    assert not any(f.name.startswith("Not added") for f in embed.fields)
-    assert field(embed, "Ignored (10)")
+    assert "…and" in not_found and "more\nCheck the ID" in not_found
+    assert not any(f.name.startswith("Over") for f in embed.fields)
+    assert field(embed, "Left out (10)")
 
 
 @pytest.mark.asyncio
 async def test_addplayer_outside_a_server_is_denied(db):
     action = interaction(MEMBER, guild_id=None)
     await make_handler(db)._handle_add_player_slash(action, "101")
-    assert action.response.sent[0]["embed"].title == "🔒 Not allowed"
+    assert action.response.sent[0]["embed"].title == "Not allowed"
     assert action.response.sent[0]["ephemeral"] is True
 
 
@@ -393,7 +399,7 @@ async def test_remove_is_denied_to_strangers_and_to_managers_of_other_servers(db
     ]
     for action, player_id in refused:
         reply = await ask_remove(handler, action, player_id)
-        assert reply["embed"].title == "🔒 Not allowed" and reply["ephemeral"] is True
+        assert reply["embed"].title == "Not allowed" and reply["ephemeral"] is True
         assert "added in that server" in reply["embed"].description
         assert "view" not in reply
     assert await enabled_ids(handler) == ["301", "302"]
@@ -412,15 +418,15 @@ async def test_owner_removes_an_account_from_any_server_and_it_leaves_the_list(d
     owner = interaction(MEMBER, guild_id=OTHER_GUILD)
     prompt = await ask_remove(handler, owner, "311")
     assert prompt["ephemeral"] is True and isinstance(prompt["view"], RemovePlayerConfirmView)
-    assert "Gift codes are no longer redeemed for this account" in prompt["embed"].description
+    assert "will get no more gift codes" in prompt["embed"].description
     assert await roster_ids(handler, KINGDOM) == ["311", "312"]  # nothing yet
 
     click = interaction(MEMBER, guild_id=OTHER_GUILD)
     await prompt["view"].confirm_button.callback(click)
     assert click.response.deferred == {}  # acknowledged before the database write
     result = click.edit_original_response.call_args.kwargs
-    assert result["embed"].title == "✅ Account removed" and result["view"] is None
-    assert "removed from the gift-code list" in result["embed"].description
+    assert result["embed"].title == "Account removed" and result["view"] is None
+    assert result["embed"].description == "Gov 311 (`311`) gets no more gift codes."
 
     # The account itself is gone: off its server's roster, no longer redeemed for.
     assert await handler._player_registry_service.get_entry("311") is None
@@ -444,7 +450,7 @@ async def test_server_managers_and_operators_remove_accounts_they_did_not_add(db
     prompt = await ask_remove(handler, manager, "321")
     click = interaction(MANAGER, manage=True)
     await prompt["view"].confirm_button.callback(click)
-    assert click.edit_original_response.call_args.kwargs["embed"].title == "✅ Account removed"
+    assert click.edit_original_response.call_args.kwargs["embed"].title == "Account removed"
     assert await enabled_ids(handler) == ["322", "323"]
 
     # An operator needs neither Manage Server nor the account's server.
@@ -452,7 +458,7 @@ async def test_server_managers_and_operators_remove_accounts_they_did_not_add(db
     prompt = await ask_remove(handler, operator, "322")
     click = interaction(OPERATOR, guild_id=OTHER_GUILD)
     await prompt["view"].confirm_button.callback(click)
-    assert click.edit_original_response.call_args.kwargs["embed"].title == "✅ Account removed"
+    assert click.edit_original_response.call_args.kwargs["embed"].title == "Account removed"
     assert await enabled_ids(handler) == ["323"]
 
     # The confirm click checks again: the manager lost Manage Server in between.
@@ -460,7 +466,7 @@ async def test_server_managers_and_operators_remove_accounts_they_did_not_add(db
     prompt = await ask_remove(handler, manager, "323")
     click = interaction(MANAGER, manage=False)
     await prompt["view"].confirm_button.callback(click)
-    assert click.response.sent[0]["embed"].title == "🔒 Not allowed"
+    assert click.response.sent[0]["embed"].title == "Not allowed"
     click.edit_original_response.assert_not_called()
     assert await enabled_ids(handler) == ["323"]
 
@@ -478,7 +484,7 @@ async def test_roster_is_for_managers_who_switch_the_accounts_of_their_server(db
     # Members manage their own accounts under "My accounts"; the roster is the managers' tool.
     member = interaction(MEMBER)
     await handler._handle_list_players_slash(member)
-    assert member.response.sent[0]["embed"].title == "🔒 Not allowed" and member.followup.sent == []
+    assert member.response.sent[0]["embed"].title == "Not allowed" and member.followup.sent == []
 
     manager = interaction(MANAGER, manage=True)
     await handler._handle_list_players_slash(manager)
@@ -497,7 +503,7 @@ async def test_roster_is_for_managers_who_switch_the_accounts_of_their_server(db
     # A click by somebody who may not manage the account changes nothing.
     denied = interaction(OTHER_MEMBER)
     await view.toggle_button.callback(denied)
-    assert denied.response.sent[0]["embed"].title == "🔒 Not allowed"
+    assert denied.response.sent[0]["embed"].title == "Not allowed"
     assert await enabled_ids(handler) == ["402", "999"]
 
     # Disabled accounts sort last when the roster is opened again.
@@ -521,7 +527,7 @@ async def test_an_open_roster_checks_the_managers_rights_on_every_click(db):
     # The manager lost Manage Server after opening the panel.
     denied = interaction(MANAGER, manage=False)
     await view.toggle_button.callback(denied)
-    assert denied.response.sent[0]["embed"].title == "🔒 Not allowed"
+    assert denied.response.sent[0]["embed"].title == "Not allowed"
 
     health = RosterHealthView(handler, MANAGER, [SimpleNamespace(player_id="421"), SimpleNamespace(player_id="422")])
     await health.disable_button.callback(interaction(MANAGER, guild_id=OTHER_GUILD, manage=True))
@@ -552,18 +558,17 @@ async def test_roster_lists_only_the_accounts_added_in_the_server(db):
     assert (view.guild_id, view.kingdom) == (GUILD, None)
     assert [(e.player_id, e.added_by_user_id) for e in view.roster] == [("411", MEMBER), ("412", MANAGER)]
     embed = view.build_embed()
-    assert embed.title == "📋 Server gift-code roster"
-    assert "2 total · 2 codes on · 0 codes off" in embed.description
-    assert "The accounts added in this server." in embed.description
+    assert embed.title == "This server's gift-code accounts"
+    assert embed.description.startswith("Accounts: 2, codes are on for 2.")
     # The site's table of the same accounts is one tap away.
-    assert f"[On the web site]({site_url(f'/s/{GUILD}/players')})" in embed.description
-    assert f"<@{MEMBER}>" in embed.description
+    assert site_url(f"/s/{GUILD}/players") in [getattr(item, "url", None) for item in view.children]
+    assert f"added by <@{MEMBER}>" in embed.description
     # Every account on it is the server's, so its manager may switch and remove each.
     assert not view.toggle_button.disabled and not view.remove_button.disabled
 
     # A server set to the same kingdom sees none of them, not even read-only.
     same_kingdom = await roster_of(NO_KINGDOM_GUILD)
-    assert same_kingdom["embed"].title == "📋 No accounts yet" and "view" not in same_kingdom
+    assert same_kingdom["embed"].title == "No accounts in this server yet" and "view" not in same_kingdom
     for hidden in ("411", "412", f"<@{MEMBER}>"):
         assert hidden not in same_kingdom["embed"].description
 
@@ -582,8 +587,7 @@ async def test_an_operator_opens_every_account_of_a_kingdom_and_a_manager_cannot
     view = operator.followup.sent[0]["view"]
     assert (view.guild_id, view.kingdom) == (None, "830")
     assert [e.player_id for e in view.roster] == ["415", "416"]
-    assert view.build_embed().title == "📋 Kingdom 830 gift-code roster"
-    assert "whichever server it belongs to" in view.build_embed().description
+    assert view.build_embed().title == "Gift-code accounts of kingdom 830, from every server"
     assert not view.toggle_button.disabled
 
     manager = interaction(MANAGER, guild_id=GUILD, manage=True)
@@ -600,9 +604,8 @@ async def test_an_empty_roster_says_how_to_fill_it(db):
     manager = interaction(MANAGER, guild_id=NO_KINGDOM_GUILD, manage=True)
     await handler._handle_list_players_slash(manager)
     reply = manager.followup.sent[0]
-    assert reply["embed"].title == "📋 No accounts yet"
+    assert reply["embed"].title == "No accounts in this server yet"
     assert reply["ephemeral"] is True and "view" not in reply
-    assert "No account added in this server" in reply["embed"].description
     assert "`/giftadmin import`" in reply["embed"].description and "**Add my ID**" in reply["embed"].description
 
     await register(handler, NO_KINGDOM_GUILD, MEMBER, "422", kingdom=KINGDOM)
@@ -623,7 +626,7 @@ async def test_roster_kingdom_parameter_is_for_bot_operators_only(db):
     ):
         await handler._handle_list_players_slash(action, kingdom=OTHER_KINGDOM)
         denial = action.response.sent[0]
-        assert denial["embed"].title == "🔒 Not allowed" and denial["ephemeral"] is True
+        assert denial["embed"].title == "Not allowed" and denial["ephemeral"] is True
         assert reason in denial["embed"].description
         assert action.followup.sent == []
 
@@ -656,14 +659,14 @@ async def test_accounts_without_a_server_are_on_no_servers_roster_and_the_status
     # The server set to their kingdom does not get them: they belong to no server.
     action = interaction(MANAGER, manage=True)
     await handler._handle_list_players_slash(action)
-    assert action.followup.sent[0]["embed"].title == "📋 No accounts yet"
+    assert action.followup.sent[0]["embed"].title == "No accounts in this server yet"
 
     # An operator still opens them by kingdom and manages them.
     operator = interaction(OPERATOR)
     await handler._handle_list_players_slash(operator, KINGDOM)
     view = operator.followup.sent[0]["view"]
     assert [e.player_id for e in view.roster] == ["501", "502"]
-    assert "2 total · 1 codes on · 1 codes off" in view.build_embed().description
+    assert "Accounts: 2, codes are on for 1." in view.build_embed().description
     assert not view.toggle_button.disabled
     assert [o.value for o in view.status_select.options] == ["all", "enabled", "disabled"]
 
@@ -671,8 +674,7 @@ async def test_accounts_without_a_server_are_on_no_servers_roster_and_the_status
     await view.status_select.callback(interaction(OPERATOR))
     assert [e.player_id for e in view.filtered_players] == ["502"]
     assert view.selected_player.player_id == "502" and view.toggle_button.label == "Switch codes on"
-    assert "**1 matches** · 2 total" in view.build_embed().description
-    assert "Filter: **Codes off**" in view.build_embed().description
+    assert "Found: 1 (codes off)" in view.build_embed().description
 
     # A manager of the server set to their kingdom may not switch them either.
     manager = interaction(MANAGER, manage=True)
@@ -706,8 +708,8 @@ async def test_roster_health_reports_reach_and_disables_failing_players(db):
     click = interaction(MANAGER, manage=True)
     await view.health_button.callback(click)
     report = click.followup.sent[0]
-    assert report["embed"].title == "🩺 Roster health"
-    assert "`NEW` — reached **1**/2 · 1 failed" in report["embed"].description
+    assert report["embed"].title == "Roster health"
+    assert "`NEW`: **1 of 2** have it, 1 failed" in report["embed"].description
     failing = report["embed"].fields[0].value
     assert "`602`" in failing and "`699`" not in failing  # the report covers this kingdom's roster
     health_view = report["view"]
@@ -715,12 +717,12 @@ async def test_roster_health_reports_reach_and_disables_failing_players(db):
 
     disable = interaction(MANAGER, manage=True)
     await health_view.disable_button.callback(disable)
-    assert "Codes are off for 1 account" in disable.followup.sent[0]["embed"].description
+    assert disable.followup.sent[0]["embed"].title == "Codes switched off for 1 account"
     assert await enabled_ids(handler) == ["601", "699"]
 
     member_click = interaction(MEMBER)
     await view.health_button.callback(member_click)
-    assert member_click.response.sent[0]["embed"].title == "🔒 Not allowed"
+    assert member_click.response.sent[0]["embed"].title == "Not allowed"
 
 
 # ------------------------------------------------- entering a code the bot knows
@@ -736,7 +738,7 @@ async def test_entering_a_code_that_is_being_redeemed_right_now_says_so(db):
     await handler._handle_enter_code(action, "summer")
 
     embed = action.followup.sent[0]["embed"]
-    assert embed.title == "⏳ Already in progress"
+    assert embed.title == "Already in progress"
     assert "being redeemed for every account" in embed.description
     assert handler._gift_code_service.calls == []
 
@@ -765,16 +767,16 @@ async def test_a_manager_runs_a_known_code_again_for_the_accounts_without_it(db,
     # A member is told the bot has the code; nothing is queued.
     member = interaction(MEMBER)
     await handler._handle_enter_code(member, "CODE")
-    assert member.followup.sent[0]["embed"].title == "ℹ️ The bot already has this code"
+    assert member.followup.sent[0]["embed"].title == "The bot already has this code"
     assert "**My accounts**" in member.followup.sent[0]["embed"].description
     assert pending_codes(db) == []
 
     manager = interaction(MANAGER, manage=True)
     await handler._handle_enter_code(manager, "CODE")
     reply = manager.followup.sent[0]
-    assert reply["ephemeral"] is True and reply["embed"].title == "🎁 Running the code again"
+    assert reply["ephemeral"] is True and reply["embed"].title == "Running the code again"
     # The manager is told about the server's own accounts, not the list's.
-    assert "the 2 of 3 accounts of this server with codes on" in reply["embed"].description
+    assert "Accounts of this server with codes on that do not have `CODE` yet: 2 of 3." in reply["embed"].description
     assert "<#789>" in reply["embed"].description
     assert pending_codes(db) == ["CODE"]
 
@@ -786,26 +788,26 @@ async def test_a_manager_runs_a_known_code_again_for_the_accounts_without_it(db,
     assert pending_codes(db) == []
     # The manager's server gets a fresh summary; other servers hear nothing new.
     assert len(channel.sent) == 1 and other_channel.sent == []
-    assert "Run again by a server manager" in channel.sent[0]["embed"].description
+    assert channel.sent[0]["embed"].title == "Gift code run again"
     assert handler._rerun_guilds == {} and handler._retry_failed == {}
 
     done = interaction(MANAGER, manage=True)
     await handler._handle_enter_code(done, "CODE")
-    assert done.followup.sent[0]["embed"].title == "✅ Everyone already has this code"
+    assert done.followup.sent[0]["embed"].title == "Everyone already has this code"
     assert "All 3 accounts of this server with codes on" in done.followup.sent[0]["embed"].description
     assert pending_codes(db) == []
 
     # An operator's re-run is for the whole list, the other server's final failure too.
     operator = interaction(OPERATOR)
     await handler._handle_enter_code(operator, "CODE")
-    assert "the 1 of 4 accounts on the gift-code list with codes on" in operator.followup.sent[0]["embed"].description
+    assert "Accounts on the gift-code list with codes on that do not have `CODE` yet: 1 of 4." in operator.followup.sent[0]["embed"].description
     await handler._process_pending_codes()
     assert handler._gift_code_service.calls[2:] == [(802, "CODE")]
 
     # A server with no account of its own has nothing to run a code for.
     empty = interaction(MANAGER, guild_id=NO_KINGDOM_GUILD, manage=True)
     await handler._handle_enter_code(empty, "CODE")
-    assert empty.followup.sent[0]["embed"].title == "ℹ️ No accounts to redeem for"
+    assert empty.followup.sent[0]["embed"].title == "No accounts to redeem for"
     assert pending_codes(db) == []
 
 
@@ -820,7 +822,7 @@ async def test_a_member_entering_a_code_the_game_refuses_is_told_it_no_longer_wo
     await handler._handle_enter_code(member, "GONE")
 
     embed = member.followup.sent[0]["embed"]
-    assert embed.title == "⛔ This code no longer works"
+    assert embed.title == "This code is no longer valid"
     assert "already redeemed" not in embed.description and "**My accounts**" in embed.description
     assert pending_codes(db) == [] and handler._gift_code_service.calls == []
 
@@ -891,7 +893,7 @@ async def test_poll_resumes_pending_codes_completes_expired_ones_and_skips_busy_
     global_card, server_card = gift_cards
     assert len(legacy.sent) == 1 and global_card.stats.total == 3 and global_card.stats.counts["success"] == 2
     assert len(server_a.sent) == 1
-    assert server_a.sent[0]["embed"].description == "Auto-redemption finished for this server's accounts."
+    assert server_a.sent[0]["embed"].description.endswith("\n**All 2 accounts** have the reward. Look in your in-game mail.")
     assert server_card.stats.total == 2
     assert server_b.sent == []  # its only account failed
 
@@ -961,8 +963,8 @@ async def test_auto_summaries_cover_each_servers_own_accounts_and_nobody_elses(d
     summaries = {channel_id: channel.sent for channel_id, channel in channels.items()}
     # The third server has no account of its own: it is told nothing.
     assert [len(sent) for sent in summaries.values()] == [1, 1, 0]
-    assert summaries[777][0]["embed"].description == "Auto-redemption finished for this server's accounts."
-    assert summaries[888][0]["embed"].description == "Auto-redemption finished for this server's accounts."
+    assert "**2 of 3** accounts have the reward." in summaries[777][0]["embed"].description
+    assert "**1 account** has the reward." in summaries[888][0]["embed"].description
     # No legacy channel is configured, so the cards are the two servers' in settings order.
     assert [(card.stats.total, card.stats.counts["success"]) for card in gift_cards] == [(3, 2), (1, 1)]
 
@@ -983,9 +985,8 @@ async def test_live_announcement_counts_each_servers_own_accounts(db):
         (message,) = channels[channel_id].sent
         return message["embed"]
 
-    assert "Redeeming for this server's accounts: **1/2** players processed." in live(777).description
-    assert "Redeeming for this server's accounts: **0/1** players processed." in live(888).description
-    assert field(live(888), "Results so far").value == "Waiting for this roster's turn."
+    assert live(777).description == "`LIVE`\n**1 of 2** accounts done."
+    assert live(888).description == "`LIVE`\n**1 account** waiting for its turn."
     # Servers with no account of their own on the list hear nothing.
     assert channels[999].sent == [] and channels[666].sent == []
 
@@ -1014,7 +1015,7 @@ async def test_paused_accounts_are_reported_to_the_server_they_belong_to(db):
     assert "of this server" in notice(888) and "`972`" in notice(888) and "`971`" not in notice(888)
     assert channels[999].sent == []  # none of them is this server's
     report = operator_dm.send.await_args.kwargs["embed"].description
-    assert "(every server)" in report and "`971`" in report and "`972`" in report
+    assert "(from every server)" in report and "`971`" in report and "`972`" in report
 
 
 @pytest.mark.asyncio
@@ -1040,7 +1041,7 @@ async def test_whoever_added_a_paused_account_is_told(db):
     (notice,) = channels[777].sent
     assert notice["content"] == f"<@{MEMBER}>"
     assert notice["allowed_mentions"].users is True and notice["allowed_mentions"].everyone is False
-    assert f"`981` — Governor ID not found (3 codes) · <@{MEMBER}>" in notice["embed"].description
+    assert f"(`981`): Governor ID not found on 3 codes, added by <@{MEMBER}>" in notice["embed"].description
     assert "managers do the same" not in notice["embed"].fields[0].value
     dms[MEMBER].send.assert_not_awaited()  # told in the channel already
     # The account with no server: its owner gets a DM with a link to their accounts.
@@ -1051,7 +1052,7 @@ async def test_whoever_added_a_paused_account_is_told(db):
     assert button.url.endswith("/me/players")
     # An operator who added one hears once, in the report about every account.
     (operator_dm,) = dms[OPERATOR].send.await_args_list
-    assert "(every server)" in operator_dm.kwargs["embed"].description
+    assert "(from every server)" in operator_dm.kwargs["embed"].description
 
 
 @pytest.mark.asyncio
@@ -1114,6 +1115,9 @@ def test_bounded_join_marks_the_rest():
     joined = bounded_join([f"item-{i:03d}" for i in range(200)], limit=100)
     assert len(joined) <= 100 and joined.endswith("more") and "…and" in joined
     assert len(bounded_join(["x" * 5000], limit=50)) <= 50
+    # A private reply ends in the reader's language.
+    ukrainian = bounded_join([f"item-{i:03d}" for i in range(200)], limit=100, locale=discord.Locale.ukrainian)
+    assert len(ukrainian) <= 100 and "…і ще " in ukrainian and "more" not in ukrainian
     assert discord  # module used for the TextChannel patch target
 
 
@@ -1129,7 +1133,7 @@ async def test_entering_a_code_is_refused_while_shutting_down(db):
     action = interaction(MANAGER, manage=True)
     await handler._handle_enter_code(action, "CODE")
 
-    assert action.followup.sent[0]["embed"].title == "⏳ Restarting"
+    assert action.followup.sent[0]["embed"].title == "The bot is restarting"
     assert handler._gift_code_service.calls == [] and handler._jobs.active_jobs() == []
 
 
@@ -1183,11 +1187,11 @@ async def test_retry_pass_edits_the_first_announcement_instead_of_posting_again(
     code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]
     assert await handler._run_auto_redemption(code_row) is False
 
-    # The first pass posts at once and says the summary is still being updated.
+    # The first pass posts at once and says what is still to come.
     assert len(channel.sent) == 1
     first = channel.sent[0]["embed"]
-    assert "retried automatically" in first.description
-    assert gift_cards[0].stats.counts["success"] == 1 and gift_cards[0].title == "Redeeming · retrying 1"
+    assert "The game did not answer for 1; the bot tries it again by itself." in first.description
+    assert gift_cards[0].stats.counts["success"] == 1 and gift_cards[0].title == "Result so far"
 
     responses.pop(942)
     code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]
@@ -1197,8 +1201,8 @@ async def test_retry_pass_edits_the_first_announcement_instead_of_posting_again(
     assert len(channel.sent) == 1
     posted.edit.assert_awaited_once()
     final = posted.edit.await_args.kwargs["embed"]
-    assert final.description == "Auto-redemption finished for this server's accounts."
-    assert gift_cards[-1].stats.counts["success"] == 2 and gift_cards[-1].title == "Gift code redeemed"
+    assert final.description.endswith("\n**All 2 accounts** have the reward. Look in your in-game mail.")
+    assert gift_cards[-1].stats.counts["success"] == 2 and gift_cards[-1].title == "Result"
     assert handler._auto_announcements == {}
 
 
@@ -1240,7 +1244,7 @@ async def test_a_new_account_gets_the_active_codes_and_no_new_announcement(db, g
     handler._gift_code_service.active = ["LIVE", "UNSEEN"]
     newcomer = interaction(OTHER_MEMBER)
     await handler._handle_add_player_slash(newcomer, "952")
-    assert "active right now are being redeemed" in newcomer.followup.sent[0]["embed"].description
+    assert "The codes active now arrive in a few minutes" in newcomer.followup.sent[0]["embed"].description
     # Only the active code the bot knows is queued again.
     assert pending_codes(db) == ["LIVE"]
 
@@ -1340,8 +1344,8 @@ async def test_a_server_holds_a_limited_number_of_accounts_its_members_add(db):
     await handler._handle_add_player_slash(manager, "1001 1002 1003 1004 1005")
 
     embed = manager.followup.sent[0]["embed"]
-    assert embed.title == "✅ Added 3 accounts"
-    over = field(embed, "Not added — server limit reached (2)").value
+    assert embed.title == "Added 3 accounts"
+    over = field(embed, "Over the server's limit (2)").value
     assert "`1004`" in over and "`1005`" in over and "3 accounts added by its members" in over
     assert info.calls == ["1001", "1002", "1003"]  # no lookups for accounts that cannot be added
     assert await handler._player_registry_service.count_server_accounts(GUILD) == 3
@@ -1349,16 +1353,16 @@ async def test_a_server_holds_a_limited_number_of_accounts_its_members_add(db):
     # Another server has its own room; the bot operator is not limited and not counted.
     elsewhere = interaction(MANAGER, guild_id=OTHER_GUILD, manage=True)
     await handler._handle_add_player_slash(elsewhere, "2001")
-    assert elsewhere.followup.sent[0]["embed"].title == "✅ Added 1 account"
+    assert elsewhere.followup.sent[0]["embed"].title == "Added Gov 2001"
     operator = interaction(OPERATOR)
     await handler._handle_add_player_slash(operator, "1006 1007")
-    assert operator.followup.sent[0]["embed"].title == "✅ Added 2 accounts"
+    assert operator.followup.sent[0]["embed"].title == "Added 2 accounts"
     assert await handler._player_registry_service.count_server_accounts(GUILD) == 3
 
     # The roster shows how full the server is.
     roster = interaction(MANAGER, manage=True)
     await handler._handle_list_players_slash(roster)
-    assert "**3/3** accounts added by members" in roster.followup.sent[0]["view"].build_embed().description
+    assert "Added by members: **3 of 3**." in roster.followup.sent[0]["view"].build_embed().description
 
 
 @pytest.mark.asyncio
@@ -1419,29 +1423,29 @@ async def test_a_manager_runs_a_finished_code_again_at_most_once_an_hour(db):
 
     first = interaction(MANAGER, manage=True)
     await handler._handle_enter_code(first, "AGAIN")
-    assert first.followup.sent[0]["embed"].title == "🎁 Running the code again"
+    assert first.followup.sent[0]["embed"].title == "Running the code again"
     await handler._gift_code_service.mark_gift_code_completed(21)
 
     second = interaction(MANAGER, manage=True)
     await handler._handle_enter_code(second, "AGAIN")
     reply = second.followup.sent[0]["embed"]
-    assert reply.title == "⏳ Ran recently" and "less than an hour ago" in reply.description
+    assert reply.title == "This code ran less than an hour ago" and "again in about" in reply.description
     assert pending_codes(db) == []
 
     # The hour is the server's own: another server neither waits for it nor is told of it.
     elsewhere = interaction(MANAGER, guild_id=OTHER_GUILD, manage=True)
     await handler._handle_enter_code(elsewhere, "AGAIN")
-    assert elsewhere.followup.sent[0]["embed"].title == "🎁 Running the code again"
+    assert elsewhere.followup.sent[0]["embed"].title == "Running the code again"
     await handler._gift_code_service.mark_gift_code_completed(21)
     for guild_id in (GUILD, OTHER_GUILD):
         waiting = interaction(MANAGER, guild_id=guild_id, manage=True)
         await handler._handle_enter_code(waiting, "AGAIN")
-        assert waiting.followup.sent[0]["embed"].title == "⏳ Ran recently"
+        assert waiting.followup.sent[0]["embed"].title == "This code ran less than an hour ago"
 
     # Operators are not limited.
     operator = interaction(OPERATOR)
     await handler._handle_enter_code(operator, "AGAIN")
-    assert operator.followup.sent[0]["embed"].title == "🎁 Running the code again"
+    assert operator.followup.sent[0]["embed"].title == "Running the code again"
 
 
 @pytest.mark.asyncio

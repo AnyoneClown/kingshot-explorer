@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from db.models import GiftCodeRedemption, RegisteredPlayer, SiteSetting
 from handlers.gift_code_handler import GiftCodeHandler
-from handlers.gift_members import RERUN_EXPIRED, MyAccountsView
+from handlers.gift_members import RERUN_EXPIRED
+from services.card_drawing import GOOD
 from services.gift_code_service import GiftCodeService
 from services.gift_redemption_service import is_retryable_result
 from services.public_signup import REDEEM_KEY
@@ -20,6 +21,7 @@ from tests.test_gift_code_rosters import (  # noqa: F401
     BOT_ID, GUILD, MANAGER, MEMBER, OPERATOR, OTHER_GUILD, OTHER_MEMBER, Channel, add_code, announcing_channel,
     db, gift_server, interaction, make_handler, pending_codes, register,
 )
+from tests.test_gift_code_ui import accounts_text, press_account_button
 
 OUTAGE = {"success": False, "error_code": "API_ERROR", "message": "Service unavailable"}
 MISMATCH = {"success": False, "error_code": "KINGDOM_MISMATCH", "message": "The kingdom does not match this player."}
@@ -61,10 +63,9 @@ async def paused_account(db, responses):  # noqa: F811
 
 
 async def switch_on(handler, player_id):
-    view = MyAccountsView(handler, MEMBER, await handler._player_registry_service.list_owned_entries(MEMBER))
-    view.selected_id = player_id
-    view.refresh()
-    await handler._toggle_own_account(interaction(MEMBER), view)
+    member = interaction(MEMBER)
+    await handler._handle_my_accounts(member)
+    await press_account_button(member.followup.sent[0]["view"], f"mine:toggle:{player_id}", interaction(MEMBER))
 
 
 @pytest.mark.asyncio
@@ -192,14 +193,13 @@ async def test_a_server_whose_accounts_were_skipped_is_told_the_code_ran_out(db,
     await handler._process_pending_codes()
 
     embed = there.sent[-1]["embed"]
-    assert embed.title == "⚠️ Gift code partly redeemed"
-    assert "claim limit" in embed.description
+    assert "**1 of 3** accounts got it before its claim limit was reached." in embed.description
 
 
 def test_a_server_served_before_the_code_ran_out_sees_a_plain_success():
     limit = {"player_id": "2", "error_code": "GIFT_CODE_CLAIM_LIMIT_REACHED", "message": "Ran out."}
     served = [{"player_id": "1", "success": True, "status_category": "success"}]
-    assert GiftCodeHandler._auto_card_style(served, final=True, rejection=limit)[0] == "Gift code redeemed"
+    assert GiftCodeHandler._auto_card_style(served, final=True, rejection=limit)[1] == GOOD
 
 
 @pytest.mark.asyncio
@@ -305,7 +305,7 @@ async def test_a_member_whose_account_was_the_only_one_is_not_promised_a_summary
     await register(handler, OTHER_GUILD, OTHER_MEMBER, "950")
     member = interaction(MEMBER)
     await handler._handle_enter_code(member, "FRESH")
-    assert "summary" not in member.followup.sent[0]["embed"].description.lower()
+    assert "result will be" not in member.followup.sent[0]["embed"].description
 
 
 @pytest.mark.asyncio
@@ -342,12 +342,12 @@ async def test_my_accounts_says_when_the_owners_paused_public_accounts(db):  # n
     )
     member = interaction(MEMBER)
     await handler._handle_my_accounts(member)
-    assert "codes on" in member.followup.sent[0]["embed"].fields[0].value
+    assert "paused" not in accounts_text(member.followup.sent[0]["view"])
     with Session(db.engine) as session, session.begin():
         session.add(SiteSetting(key=REDEEM_KEY, value="false", updated_by_user_id=OPERATOR))
     member = interaction(MEMBER)
     await handler._handle_my_accounts(member)
-    assert "paused by the bot owners" in member.followup.sent[0]["embed"].fields[0].value
+    assert "Codes are paused by the bot owners." in accounts_text(member.followup.sent[0]["view"])
 
 
 @pytest.mark.asyncio

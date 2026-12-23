@@ -181,28 +181,28 @@ def test_today_embed_shows_what_starts_ends_runs_and_comes_next():
     embed = build_today_embed(make_calendar(), NOW)
     sections = fields(embed)
 
-    assert embed.title == "📅 Kingdom 795 · Wednesday, Nov 11"
+    assert embed.title == "Kingdom 795 · Wednesday, Nov 11"
     assert embed.url is None
     assert embed.description.splitlines() == [
-        f"⚔️ **KvK #21** starts {stamp(utc(30))}",
-        f"✉️ **Transfer #9** · Invitational — ends {stamp(utc(13))}",
+        f"**KvK #21** starts {stamp(utc(30))}",
+        f"**Transfer #9**: Invitational, ends {stamp(utc(13))}",
     ]
-    assert sections["🆕 Starts today"] == f"📈 Champion's Way · ends {stamp(utc(14))}"
-    assert sections["⏳ Last day"] == f"📈 Officer Project · ends {stamp(utc(12))}"
-    assert sections["▶️ Running"].splitlines() == [
-        f"⚔️ **Sanctuary Battle** · ends {stamp(utc(14))}",
-        f"🤝 Alliance Brawl · ends {stamp(utc(15, 12))}",
-        f"💎 Hero Rally · ends {stamp(utc(23))}",
-        f"⚔️ **Swordland Summit League** · ends {stamp(utc(15, month=12))}",
+    assert sections["Starts today"] == f"Champion's Way, ends {stamp(utc(14))}"
+    assert sections["Last day"] == f"Officer Project, ends {stamp(utc(12))}"
+    assert sections["Running"].splitlines() == [
+        f"**Sanctuary Battle**, ends {stamp(utc(14))}",
+        f"Alliance Brawl, ends {stamp(utc(15, 12))}",
+        f"Hero Rally, ends {stamp(utc(23))}",
+        f"**Swordland Summit League**, ends {stamp(utc(15, month=12))}",
     ]
-    assert sections["🔜 Coming up"] == "**Fri, Nov 13** · 💎 Mystic Divination *(est.)*"
-    assert sections["🛍️ Packs"].splitlines() == [
+    assert sections["Coming up"] == "**Fri, Nov 13:** Mystic Divination *(est.)*"
+    assert sections["Packs"].splitlines() == [
         "**New today:** Master's Collection",
         "**Last day:** Custom Selection",
         "**Also on sale:** Enhance Gear",
     ]
     assert embed.footer.text == (
-        "Times are in your time zone · est. = usual rotation, not confirmed yet"
+        "Times are in your time zone · est.: expected from the usual rotation, not confirmed"
     )
     assert embed.timestamp == NOW
     assert embed.color == EmbedColors.NEUTRAL
@@ -214,20 +214,33 @@ def test_daily_post_footer_names_the_post_time():
     assert embed.footer.text.startswith("Posted daily at 08:00 UTC · ")
 
 
+def test_with_pictures_only_an_event_that_ends_at_its_own_hour_counts_down():
+    calendar = make_calendar([
+        event("Viking Vengeance", CATEGORY_WAR, utc(10), utc(11, 20)),
+        event("Hero Rally", CATEGORY_DEALS, utc(9), utc(12)),
+    ])
+
+    embed = build_today_embed(calendar, NOW, pictures=True)
+
+    # The other one ends at the reset, as the picture says.
+    assert embed.description.splitlines()[-1] == f"Viking Vengeance, ends {stamp(utc(11, 20))}"
+    assert not embed.fields and "Hero Rally" not in embed.description
+
+
 def test_today_embed_highlights_a_main_event_that_starts_later_today():
     embed = build_today_embed(make_calendar(), utc(21, 8))
 
     assert embed.color == CALENDAR_GOLD
-    assert fields(embed)["🆕 Starts today"] == (
-        f"⚔️ **Castle Battle** · starts {stamp(utc(21, 12), 't')} ({stamp(utc(21, 12))})"
+    assert fields(embed)["Starts today"] == (
+        f"**Castle Battle** at {stamp(utc(21, 12), 't')} ({stamp(utc(21, 12))})"
     )
 
 
 def test_today_embed_applies_the_category_filter():
     embed = build_today_embed(make_calendar(), NOW, {CATEGORY_WAR})
 
-    assert list(fields(embed)) == ["▶️ Running"]
-    assert "Alliance Brawl" not in fields(embed)["▶️ Running"]
+    assert list(fields(embed)) == ["Running"]
+    assert "Alliance Brawl" not in fields(embed)["Running"]
     # No estimated date is shown, so the footer does not explain the mark.
     assert "est." not in embed.footer.text
 
@@ -247,33 +260,33 @@ def test_status_lines_follow_the_phase():
         return build_today_embed(calendar, NOW).description.splitlines()[0]
 
     assert describe(phase="preparation", phase_name="KvK prep", icon="🛡️", target=utc(14, 10)) == (
-        f"🛡️ **KvK #21** · KvK prep — battle {stamp(utc(14, 10))}"
+        f"**KvK #21**: KvK prep, battle {stamp(utc(14, 10))}"
     )
     assert describe(phase="battle", phase_name="KvK battle", target=utc(14, 22)) == (
-        f"⚔️ **KvK #21** · KvK battle — ends {stamp(utc(14, 22))}"
+        f"**KvK #21**: KvK battle, ends {stamp(utc(14, 22))}"
     )
-    assert describe(phase="battle", phase_name="KvK battle") == "⚔️ **KvK #21** · KvK battle"
-    assert describe(phase="countdown", phase_name="Next KvK") == "⚔️ **KvK #21** is next"
+    assert describe(phase="battle", phase_name="KvK battle") == "**KvK #21**: KvK battle"
+    assert describe(phase="countdown", phase_name="Next KvK") == "**KvK #21** is next"
 
 
 def test_week_embed_is_a_day_by_day_agenda():
     embed = build_week_embed(make_calendar(), utc(9), NOW)
     sections = fields(embed)
 
-    assert embed.title == "🗓️ Kingdom 795 · Nov 9 – Nov 15"
-    assert "**Running from earlier**\n⚔️ **Swordland Summit League** · → Dec 14" in embed.description
+    assert embed.title == "Kingdom 795 · Nov 9 – Nov 15"
+    assert "**Running from earlier**\n**Swordland Summit League** · → Dec 14" in embed.description
     assert list(sections) == ["Mon, Nov 9", "Tue, Nov 10", "Wed, Nov 11 · today", "Fri, Nov 13"]
     assert sections["Mon, Nov 9"].splitlines() == [
-        "🤝 Alliance Brawl · → Sun 15, 12:00 UTC",
-        "💎 Hero Rally · → Nov 22",
-        "🛍️ Custom Selection, Enhance Gear",
+        "Alliance Brawl · → Sun 15, 12:00 UTC",
+        "Hero Rally · → Nov 22",
+        "Packs: Custom Selection, Enhance Gear",
     ]
     assert sections["Tue, Nov 10"].splitlines() == [
-        "⚔️ **Sanctuary Battle** · → Fri 13",
-        "📈 Officer Project · → Wed 11",
+        "**Sanctuary Battle** · → Fri 13",
+        "Officer Project · → Wed 11",
     ]
-    assert sections["Wed, Nov 11 · today"].splitlines() == ["📈 Champion's Way · → Fri 13", "🛍️ Master's Collection"]
-    assert sections["Fri, Nov 13"] == "💎 Mystic Divination *(est.)* · → Sat 14"
+    assert sections["Wed, Nov 11 · today"].splitlines() == ["Champion's Way · → Fri 13", "Packs: Master's Collection"]
+    assert sections["Fri, Nov 13"] == "Mystic Divination *(est.)* · → Sat 14"
     assert embed.footer.text.startswith("Game days (UTC), events start at 00:00 unless a time is shown")
 
 
@@ -282,11 +295,11 @@ def test_week_embed_strikes_what_is_over_and_shows_short_events_with_times():
     next_week = build_calendar_embed(make_calendar(), TAB_NEXT, NOW)
     sections = fields(next_week)
 
-    assert "📈 ~~Officer Project~~ · → Wed 11" in fields(this_week)["Tue, Nov 10"]
-    assert next_week.title == "🗓️ Kingdom 795 · Nov 16 – Nov 22"
-    assert "💎 Hero Rally · → Sun 22" in next_week.description
-    assert sections["Tue, Nov 17"] == "✨ Eternity's Reach · 1 day"
-    assert sections["Sat, Nov 21"] == "⚔️ **Castle Battle** · 12:00–17:00 UTC"
+    assert "~~Officer Project~~ · → Wed 11" in fields(this_week)["Tue, Nov 10"]
+    assert next_week.title == "Kingdom 795 · Nov 16 – Nov 22"
+    assert "Hero Rally · → Sun 22" in next_week.description
+    assert sections["Tue, Nov 17"] == "Eternity's Reach · 1 day"
+    assert sections["Sat, Nov 21"] == "**Castle Battle** · 12:00–17:00 UTC"
     assert not any("today" in name for name in sections)
 
 
@@ -322,7 +335,7 @@ def test_embeds_stay_within_discord_limits():
         assert len(embed) <= 6000
         assert all(len(field.value) <= 1024 for field in embed.fields)
         assert len(embed.description or "") <= 4096
-    assert "more" in fields(build_today_embed(calendar, NOW))["▶️ Running"].splitlines()[-1]
+    assert "more" in fields(build_today_embed(calendar, NOW))["Running"].splitlines()[-1]
 
 
 def test_join_lines_never_cuts_a_line_and_counts_what_is_left():
@@ -361,7 +374,7 @@ def test_calendar_view_switches_tabs_and_filters():
         await view.week_button.callback(interaction)
         interaction.response.defer.assert_awaited()
         embeds, files = edited()
-        assert embeds[0].title == "🗓️ Kingdom 795 · Nov 9 – Nov 15"
+        assert embeds[0].title == "Kingdom 795 · Nov 9 – Nov 15"
         # Events and packs are two timelines, each in an embed of its own.
         assert image_names(embeds) == ["attachment://calendar-week-1.png", "attachment://calendar-week-2.png"]
         assert [file.filename for file in files] == ["calendar-week-1.png", "calendar-week-2.png"]
@@ -379,7 +392,7 @@ def test_calendar_view_switches_tabs_and_filters():
         assert edited()[0][0].title.endswith("Nov 16 – Nov 22")
         await view.today_button.callback(interaction)
         embeds, files = edited()
-        assert embeds[0].title.startswith("📅 Kingdom 795")
+        assert embeds[0].title.startswith("Kingdom 795")
         assert [file.filename for file in files] == ["calendar-today-1.png"]
 
     asyncio.run(check())
@@ -414,7 +427,7 @@ def test_another_member_gets_a_private_copy_instead_of_a_refusal():
         sent = stranger.followup.send.call_args.kwargs
         assert sent["ephemeral"] is True
         assert sent["view"].author_id == 2 and sent["view"].tab == TAB_WEEK
-        assert sent["embeds"][0].title.startswith("🗓️ Kingdom 795")
+        assert sent["embeds"][0].title.startswith("Kingdom 795")
         assert len(sent["files"]) == len(sent["embeds"]) == 2
 
     asyncio.run(check())
@@ -476,7 +489,7 @@ def test_banned_members_cannot_open_the_calendar_from_a_button():
         await handler.send_private_panel(interaction, KINGDOM, TAB_TODAY)
 
         interaction.response.defer.assert_not_awaited()
-        assert interaction.response.send_message.call_args.kwargs["embed"].title == "🔒 Not allowed"
+        assert interaction.response.send_message.call_args.kwargs["embed"].title == "Not allowed"
         assert handler.service.calls == []
 
     asyncio.run(check())
@@ -496,14 +509,15 @@ def test_calendar_command_posts_the_servers_kingdom_publicly():
         assert handler.service.calls == [KINGDOM]
         sent = interaction.followup.send.call_args.kwargs
         first, second = sent["embeds"]
-        assert first.title == "📅 Kingdom 795 · Wednesday, Nov 11"
-        assert first.description.splitlines()[0] == f"⚔️ **KvK #21** starts {stamp(utc(30))}"
+        assert first.title == "Kingdom 795 · Wednesday, Nov 11"
+        assert first.description.splitlines()[0] == f"**KvK #21** starts {stamp(utc(30))}"
         assert not first.fields and not first.footer.text
         assert image_names(sent["embeds"]) == ["attachment://calendar-today-1.png", "attachment://calendar-today-2.png"]
         assert [file.filename for file in sent["files"]] == ["calendar-today-1.png", "calendar-today-2.png"]
-        assert second.footer.text == (
-            "Game time (UTC) · est. = usual rotation, not confirmed yet"
-        )
+        # The pictures say themselves that they are in game time and which dates are estimated.
+        # Discord writes the time the data was read after the footer: it says what that time is.
+        assert second.footer.text == "Updated"
+        assert [file.description for file in sent["files"]] == [f"{first.title}, picture 1", f"{first.title}, picture 2"]
         assert second.timestamp == NOW and second.color == first.color
         assert isinstance(sent["view"], CalendarView) and sent["view"].message is not None
         assert "ephemeral" not in sent
@@ -569,8 +583,8 @@ def test_daily_post_goes_out_once_per_day_at_the_post_time():
 
         assert await handler.post_due_digests(utc(11, 8)) == 1
         sent = channel.send.call_args.kwargs
-        assert sent["embeds"][0].title == "📅 Kingdom 795 · Wednesday, Nov 11"
-        assert sent["embeds"][-1].footer.text.startswith("Posted daily at 08:00 UTC · Game time (UTC)")
+        assert sent["embeds"][0].title == "Kingdom 795 · Wednesday, Nov 11"
+        assert sent["embeds"][-1].footer.text == "Posted daily at 08:00 UTC"
         assert [file.filename for file in sent["files"]] == ["calendar-today-1.png", "calendar-today-2.png"]
         assert all(file.fp.read(8) == b"\x89PNG\r\n\x1a\n" for file in sent["files"])
         assert sent["view"].is_persistent()
@@ -755,7 +769,7 @@ def test_pictures_fall_back_to_text_when_they_cannot_be_drawn(monkeypatch):
         embeds, files = await handler.build_message(handler.service.calendar)
 
         assert files == [] and len(embeds) == 1
-        assert "🆕 Starts today" in fields(embeds[0])
+        assert "Starts today" in fields(embeds[0])
         assert embeds[0].footer.text.startswith("Times are in your time zone")
         assert embeds[0].image.url is None
 
@@ -772,7 +786,7 @@ def test_daily_post_is_text_where_the_bot_cannot_attach_files():
 
         sent = channel.send.call_args.kwargs
         assert sent["files"] == [] and len(sent["embeds"]) == 1
-        assert "▶️ Running" in fields(sent["embeds"][0])
+        assert "Running" in fields(sent["embeds"][0])
         assert sent["embeds"][0].footer.text.startswith("Posted daily at 08:00 UTC · est.")
 
     asyncio.run(check())

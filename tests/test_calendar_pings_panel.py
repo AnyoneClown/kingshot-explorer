@@ -13,10 +13,11 @@ from handlers.calendar_pings import (
     BearTrapModal,
     CalendarPingView,
     bear_trap_lines,
+    describe_settings,
     open_ping_panel,
     utc_offset_note,
 )
-from services.calendar_ping_service import BearTrap, PingSettings
+from services.calendar_ping_service import BearTrap, Occurrence, PingSettings, ping_details
 from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
 from tests.test_calendar_handler import make_handler, make_interaction
 
@@ -161,9 +162,9 @@ def test_bear_trap_times_are_saved_at_once_and_picked_like_events():
         service = Service()
         view = await _panel(service)
         embed = await view.build_embed()
-        assert any(field.name == "🐻 Bear Trap" and "not set" in field.value for field in embed.fields)
+        assert any(field.name == "Bear Trap" and "no time set" in field.value for field in embed.fields)
         assert [button.label for button in view.children if isinstance(button, discord.ui.Button)] == [
-            "Save", "Bear Trap", "Preview", "Turn off",
+            "Save", "Bear Trap times", "Preview", "Turn off",
         ]
 
         modal = BearTrapModal(view)
@@ -199,7 +200,7 @@ def test_preview_shows_the_next_ping_privately_with_its_picture():
         await view._preview(pressed)
         sent = pressed.followup.send.call_args
         assert sent.kwargs["ephemeral"] is True and sent.kwargs["file"].filename == "event-ping.png"
-        assert "Castle Battle" in sent.args[0] and sent.kwargs["embed"].title.endswith("Castle Battle")
+        assert "Castle Battle" in sent.args[0] and sent.kwargs["embed"].thumbnail.url == "attachment://event-ping.png"
 
         view.events = []
         nothing = interaction(Channel())
@@ -213,10 +214,29 @@ def test_preview_shows_the_next_ping_privately_with_its_picture():
 WINTER = datetime(2026, 12, 10, 10, tzinfo=UTC)
 
 
+def test_the_panel_lists_events_and_pings_in_plain_words():
+    settings = PingSettings(GUILD, CHANNEL, 10, None, ("everyone",), ("castle-battle", "bear-trap-2"))
+    choices = {"castle-battle": SimpleNamespace(title="Castle Battle")}
+    details = ping_details([Occurrence("castle-battle", "Castle Battle", NOW, category="WAR")], "UTC")
+    upcoming = [SimpleNamespace(calendar_details=details, reminder_time=NOW - timedelta(minutes=10))]
+    start, ping = int(NOW.timestamp()), int((NOW - timedelta(minutes=10)).timestamp())
+    members = SimpleNamespace(roles=[])
+
+    english = describe_settings(settings, choices, members, upcoming)
+    assert english.description == f"**On** in <#{CHANNEL}>, **10 min** before each start.\nMentions @everyone."
+    assert [(field.name, field.value) for field in english.fields] == [
+        ("Events", "Castle Battle, Bear Trap 2"),
+        ("Next pings", f"Castle Battle <t:{start}:R>, ping at <t:{ping}:t>"),
+    ]
+    ukrainian = describe_settings(settings, choices, members, upcoming, locale=discord.Locale.ukrainian)
+    assert ukrainian.description == f"**Увімкнено** в <#{CHANNEL}>, за **10 хв** до початку.\nЗгадує @everyone."
+    assert [field.name for field in ukrainian.fields] == ["Події", "Найближчі сповіщення"]
+
+
 def test_bear_trap_times_are_also_shown_on_the_servers_clock():
     trap = BearTrap(1, datetime(2026, 12, 1, 19, 30, tzinfo=UTC))
     lines = bear_trap_lines([trap], WINTER, time_zone="Europe/Kyiv").splitlines()
-    assert lines[0].startswith("**Trap 1** · every 2 days at 19:30 UTC (21:30 Europe/Kyiv) · next <t:")
+    assert lines[0].startswith("**Trap 1:** every 2 days at 19:30 UTC (21:30 Europe/Kyiv), next <t:")
     # A server on UTC has nothing to convert.
     assert "(" not in bear_trap_lines([trap], WINTER, time_zone="UTC")
     assert utc_offset_note("Europe/Kyiv", WINTER) == "Europe/Kyiv = UTC+2"
@@ -232,7 +252,7 @@ def test_the_bear_trap_form_says_how_game_time_stands_to_the_servers_clock():
         view.time_zone = "Europe/Kyiv"
         service.now = lambda: WINTER
         modal = BearTrapModal(view)
-        assert modal.inputs[1].placeholder == "19:30, or 2026-12-11 19:30 · empty: no pings · Europe/Kyiv = UTC+2"
+        assert modal.inputs[1].placeholder == "19:30 or 2026-12-11 19:30. Empty: no pings. Europe/Kyiv = UTC+2"
         assert all(len(field.placeholder) <= 100 for field in modal.inputs.values())
 
     asyncio.run(check())

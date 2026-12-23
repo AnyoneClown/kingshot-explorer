@@ -1,5 +1,7 @@
 """The bot answers one person in their Discord language; commands are described in Ukrainian too."""
 
+import ast
+from pathlib import Path
 from types import SimpleNamespace
 
 import discord
@@ -179,21 +181,56 @@ async def test_every_registered_command_has_ukrainian_descriptions():
     assert too_long == [], "Discord allows up to 100 characters:\n" + "\n".join(too_long)
 
 
+# Names the bot had for things the site calls differently (the glossary in docs/web.md), and
+# what it calls them now.
+RETIRED_NAMES = {
+    "Update news": "Bot news",
+    "Новини оновлень": "Новини бота",
+    "Timezone": "Time zone",
+    "Вибрати королівство": "Вказати королівство",
+    "Кого кличе": "Згадки",
+    "Яку роль кликати": "Кого згадати",
+    "Unnamed player": "No name",
+    "Гравець без імені": "Без імені",
+}
+
+
+def test_the_bot_uses_the_sites_names():
+    found = []
+    for path in sorted((Path(__file__).parents[1] / "handlers").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        # Docstrings are for whoever reads the code.
+        docstrings = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body and isinstance(node.body[0], ast.Expr)
+        }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+                found += [
+                    f"{path.name}:{node.lineno}: {old} → {new}"
+                    for old, new in RETIRED_NAMES.items()
+                    if old in node.value
+                ]
+    assert found == []
+
+
 def test_refusals_and_help_are_in_ukrainian_for_a_ukrainian_reader():
-    assert build_denied_embed("…", UK).title == "🔒 Немає доступу"
-    assert build_denied_embed("…", EN).title == "🔒 Not allowed"
+    assert build_denied_embed("…", UK).title == "Немає доступу"
+    assert build_denied_embed("…", EN).title == "Not allowed"
     handler = HelpHandler(make_bot(local=True), set())
     ukrainian = handler.build_embed(in_guild=True, is_manager=True, locale=UK)
     english = handler.build_embed(in_guild=True, is_manager=True, locale=EN)
     assert ukrainian.title != english.title
     # Command names stay as they are typed.
-    assert "`/gift`" in "".join(field.value for field in ukrainian.fields)
+    assert "`/gift`" in ukrainian.description
 
 
 @pytest.mark.asyncio
 async def test_the_gift_code_panel_and_its_form_speak_the_readers_language():
     embed = build_panel_embed(2, UK)
-    assert "подарункові коди" in embed.description.lower()
+    assert embed.title == "Подарункові коди" and "Додайте свій ID правителя" in embed.description
     modal = AddPlayerModal(handler=None, locale=UK)
     assert modal.title == "Додати свій ID правителя"
     # The form says once that the Governor ID is also called the player ID.
@@ -207,25 +244,17 @@ async def test_the_gift_code_panel_and_its_form_speak_the_readers_language():
 
 
 @pytest.mark.asyncio
-async def test_added_accounts_point_members_to_my_accounts_and_managers_to_the_roster():
+async def test_the_reply_about_added_accounts_is_in_the_readers_language():
     handler = rosters.make_handler(gift_db())
     enrollment = Enrollment(
         added=["123", "456", "789"], names={"123": "Gov"}, owned_after=3, max_owned=5
     )
     member = handler._build_add_player_embed(enrollment, locale=UK)
-    assert member.title == "✅ Додано 3 акаунти"
-    assert (
-        "`/gift` → **Мої акаунти**" in member.description
-        and "/giftadmin roster" not in member.description
-    )
+    assert member.title == "Додано 3 акаунти"
+    assert "Можна додати ще 2." in member.description and "/giftadmin roster" not in member.description
     manager = handler._build_add_player_embed(enrollment, is_manager=True, locale=EN)
-    assert manager.title == "✅ Added 3 accounts"
-    assert (
-        "`/giftadmin roster`" in manager.description
-        and "My accounts" not in manager.description
-    )
+    assert manager.title == "Added 3 accounts" and "`/giftadmin roster`" in manager.description
     one = handler._build_add_player_embed(Enrollment(added=["123"]), locale=EN)
-    assert one.title == "✅ Added 1 account"
-
-    mine = await handler._build_my_accounts_embed([], locale=UK)
-    assert mine.title == "🎁 Мої акаунти" and "ID правителя" in mine.description
+    assert one.title == "Added 1 account"
+    full = handler._build_add_player_embed(Enrollment(added=["123"], owned_after=3, max_owned=3), locale=UK)
+    assert "Ваш ліміт: 3 акаунти, більше додати не можна." in full.description

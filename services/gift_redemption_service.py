@@ -51,13 +51,14 @@ STATUS_ORDER = (
     STATUS_SKIPPED,
 )
 
-# The single label map used by progress cards, summaries and announcements.
+# What the text of a code's post calls each result; its picture uses the same words
+# (``gift_card_renderer.STATUS_STYLE``).
 STATUS_LABELS: dict[str, str] = {
-    STATUS_SUCCESS: "✅ Success",
-    STATUS_ALREADY_REDEEMED: "🔄 Already redeemed",
-    STATUS_API_REJECTED: "🚫 API rejected",
-    STATUS_INVALID_ID: "🆔 Invalid ID",
-    STATUS_SKIPPED: "⏭️ Skipped",
+    STATUS_SUCCESS: "Received",
+    STATUS_ALREADY_REDEEMED: "Already had it",
+    STATUS_API_REJECTED: "Rejected",
+    STATUS_INVALID_ID: "Invalid ID",
+    STATUS_SKIPPED: "Skipped",
 }
 
 ALREADY_REDEEMED_ERROR_CODES = frozenset(
@@ -149,13 +150,10 @@ def count_statuses(results: Iterable[dict]) -> dict[str, int]:
     return counts
 
 
-def format_status_counts(results: Iterable[dict], *, hide_zero: bool = False) -> str:
+def format_status_counts(results: Iterable[dict]) -> str:
+    """The results that occurred, one per line; a line with a zero says nothing."""
     counts = count_statuses(results)
-    return "\n".join(
-        f"**{STATUS_LABELS[status]}:** {counts[status]}"
-        for status in STATUS_ORDER
-        if counts[status] or not hide_zero
-    )
+    return "\n".join(f"{STATUS_LABELS[status]}: {counts[status]}" for status in STATUS_ORDER if counts[status])
 
 
 def has_success(results: Iterable[dict]) -> bool:

@@ -16,14 +16,10 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 
-from handlers.i18n import locale_of, plural_uk, tr, tr_count
+from handlers.i18n import locale_of, plural, plural_uk, tr, tr_count
 from handlers.permissions import interaction_guild_id, send_denied
-from handlers.ui import EmbedColors, OwnedView, build_status_embed, send_ui_error, site_url
-from services.gift_redemption_service import (
-    STATUS_INVALID_ID,
-    STATUS_LABELS,
-    RosterHealthReport,
-)
+from handlers.ui import EmbedColors, OwnedView, build_status_embed, send_ui_error, site_button
+from services.gift_redemption_service import RosterHealthReport
 from services.player_enrollment_service import Enrollment, add_players_by_id
 from services.player_registry_service import kingdom_key
 from services.server_roles import may_manage_account
@@ -48,7 +44,7 @@ class PlayerSearchModal(discord.ui.Modal, title="Find a player"):
         self.query = discord.ui.TextInput(required=False, max_length=100, default=view.query)
         self.add_item(
             discord.ui.Label(
-                text=tr(view.locale, "Player name or ID (empty shows everyone)", "Ім'я або ID (порожньо — усі)"),
+                text=tr(view.locale, "Player name or ID (empty shows everyone)", "Ім'я або ID (порожнє поле показує всіх)"),
                 component=self.query,
             )
         )
@@ -98,7 +94,7 @@ class PlayerListPaginationView(OwnedView):
         self.handler = handler
         # The manager's Discord language: the roster is private to them.
         self.locale = locale
-        self.player_select.placeholder = tr(locale, "Select a player", "Виберіть гравця")
+        self.player_select.placeholder = tr(locale, "Select a player", "Оберіть гравця")
         self.status_select.placeholder = tr(locale, "Codes on or off", "Коди увімкнено чи вимкнено")
         for option, (en, uk) in zip(
             self.status_select.options,
@@ -123,6 +119,11 @@ class PlayerListPaginationView(OwnedView):
         self.current_page = 0
         self.selected_index = 0
         self.selected_player = None
+        if guild_id is not None:
+            # The site's table shows every account at once and switches many together.
+            table = site_button(tr(locale, "Table on the site", "Таблиця на сайті"), f"/s/{guild_id}/players")
+            table.row = self.health_button.row
+            self.add_item(table)
         self.refresh()
 
     @property
@@ -148,7 +149,7 @@ class PlayerListPaginationView(OwnedView):
             self.selected_index = 0
         self.selected_index = min(self.selected_index, max(0, len(page) - 1))
         self.selected_player = page[self.selected_index] if page else None
-        unnamed = tr(self.locale, "Unnamed player", "Гравець без імені")
+        unnamed = tr(self.locale, "No name", "Без імені")
         self.player_select.options = [
             discord.SelectOption(
                 label=f"{player.player_name or unnamed} · {player.player_id}"[:100],
@@ -187,53 +188,49 @@ class PlayerListPaginationView(OwnedView):
 
     def build_embed(self) -> discord.Embed:
         locale = self.locale
-        source = self.players
-        enabled = sum(bool(player.enabled) for player in source)
-        lines = self.handler._build_player_lines(self.page_entries(), locale)
         if self.guild_id is None:
-            title = tr(locale, f"📋 Kingdom {self.kingdom} gift-code roster", f"📋 Список подарункових кодів королівства {self.kingdom}")
-            scope = tr(
+            title = tr(
                 locale,
-                "Every account of this kingdom on the gift-code list, whichever server it belongs to.",
-                "Усі акаунти цього королівства в списку подарункових кодів, з якого б сервера їх не додали.",
+                f"Gift-code accounts of kingdom {self.kingdom}, from every server",
+                f"Акаунти королівства {self.kingdom} для подарункових кодів, з усіх серверів",
             )
         else:
-            title = tr(locale, "📋 Server gift-code roster", "📋 Список подарункових кодів сервера")
-            # The site's table shows every account at once and switches many together.
-            link = site_url(f"/s/{self.guild_id}/players")
-            scope = tr(
+            title = tr(locale, "This server's gift-code accounts", "Акаунти сервера для подарункових кодів")
+        total = len(self.players)
+        enabled = sum(bool(player.enabled) for player in self.players)
+        head = [
+            tr(
                 locale,
-                f"The accounts added in this server. [On the web site]({link}) they are one table: "
-                "search, sort and switch many at once.",
-                f"Акаунти, додані на цьому сервері. [На сайті]({link}) це одна таблиця: "
-                "пошук, сортування й перемикання багатьох одразу.",
+                f"Accounts: {total}, codes are on for {enabled}.",
+                f"Акаунтів: {total}, коди увімкнено для {enabled}.",
             )
-            if self.server_limit is not None and self.server_count is not None:
-                used = f"**{self.server_count}/{self.server_limit}**"
-                scope += tr(
-                    locale,
-                    f"\nThis server: {used} accounts added by members. Accounts over the limit are not redeemed.",
-                    f"\nАкаунтів, доданих учасниками цього сервера: {used}. Для акаунтів понад ліміт коди не активуються.",
+        ]
+        if self.server_limit is not None and self.server_count is not None:
+            limit = tr(
+                locale,
+                f"Added by members: **{self.server_count} of {self.server_limit}**.",
+                f"Додали учасники: **{self.server_count} з {self.server_limit}**.",
+            )
+            if self.server_count > self.server_limit:
+                limit += tr(
+                    locale, " Accounts over the limit get no codes.", " Акаунти понад ліміт не отримують кодів."
                 )
-        filters = {
-            "all": tr(locale, "All players", "Усі гравці"),
-            "enabled": tr(locale, "Codes on", "Коди увімк."),
-            "disabled": tr(locale, "Codes off", "Коди вимк."),
-        }
-        description = tr(
-            locale,
-            f"**{len(self.filtered_players)} matches** · {len(source)} total · "
-            f"{enabled} codes on · {len(source) - enabled} codes off\n{scope}",
-            f"**Знайдено: {len(self.filtered_players)}** · усього {len(source)} · "
-            f"коди увімк.: {enabled} · коди вимк.: {len(source) - enabled}\n{scope}",
-        )
-        description += tr(locale, f"\nFilter: **{filters[self.status]}**", f"\nФільтр: **{filters[self.status]}**")
-        if self.query:
-            query = discord.utils.escape_markdown(self.query)
-            description += tr(locale, f" · Search: {query}", f" · Пошук: {query}")
+            head.append(limit)
+        if self.query or self.status != "all":
+            filters = []
+            if self.query:
+                query = discord.utils.escape_markdown(self.query)
+                filters.append(tr(locale, f"“{query}”", f"«{query}»"))
+            if self.status != "all":
+                filters.append(
+                    tr(locale, "codes on", "коди увімк.") if self.status == "enabled"
+                    else tr(locale, "codes off", "коди вимк.")
+                )
+            head.append(tr(locale, "Found: ", "Знайдено: ") + f"{len(self.filtered_players)} ({', '.join(filters)})")
+        lines = self.handler._build_player_lines(self.page_entries(), locale)
         embed = discord.Embed(
             title=title, color=EmbedColors.INFO,
-            description=description + "\n\n" + (
+            description="\n".join(head) + "\n\n" + (
                 "\n".join(lines) or tr(
                     locale,
                     "No players match. Search with an empty box or change the filter.",
@@ -241,14 +238,11 @@ class PlayerListPaginationView(OwnedView):
                 )
             ),
         )
-        page = f"{self.current_page + 1}/{self.page_count}"
-        embed.set_footer(
-            text=tr(
-                locale,
-                f"Page {page} · Select a player, then switch their codes or remove them",
-                f"Сторінка {page} · Виберіть гравця, тоді перемкніть коди або вилучіть його",
+        if self.page_count > 1:
+            page = self.current_page + 1
+            embed.set_footer(
+                text=tr(locale, f"Page {page} of {self.page_count}", f"Сторінка {page} з {self.page_count}")
             )
-        )
         return embed
 
     async def drop_player(self, player_id: str) -> None:
@@ -330,10 +324,10 @@ class RemovePlayerConfirmView(OwnedView):
         self.locale = locale
         # Awaited after the account is gone, so the panel that asked can redraw itself.
         self.on_removed = on_removed
-        self.confirm_button.label = tr(locale, "Remove from the list", "Вилучити зі списку")
+        self.confirm_button.label = tr(locale, "Remove", "Вилучити")
         self.cancel_button.label = tr(locale, "Keep", "Залишити")
 
-    @discord.ui.button(label="Remove from the list", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Remove", style=discord.ButtonStyle.danger)
     async def confirm_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.handler._confirm_remove_player(interaction, self)
 
@@ -365,9 +359,22 @@ class RosterHealthView(OwnedView):
             locale, f"Switch codes off for these ({len(failing)})", f"Вимкнути їм коди ({len(failing)})"
         )
 
-    @discord.ui.button(label="Disable these", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Switch codes off for these", style=discord.ButtonStyle.danger)
     async def disable_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.handler._disable_failing_players(interaction, self)
+
+
+class OpenAccountsView(OwnedView):
+    """The button under "Added …" that opens the member's own accounts."""
+
+    def __init__(self, handler: "GiftCodeHandler", author_id: int, locale=None):
+        super().__init__(author_id)
+        self.handler = handler
+        self.mine_button.label = tr(locale, "My accounts", "Мої акаунти")
+
+    @discord.ui.button(label="My accounts", style=discord.ButtonStyle.secondary)
+    async def mine_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.handler._handle_my_accounts(interaction)
 
 
 class GiftRosterMixin:
@@ -377,22 +384,14 @@ class GiftRosterMixin:
 
     # ------------------------------------------------------------ add accounts
 
-    @staticmethod
-    def _limit_hint(max_owned: int | None, locale=None) -> str:
-        return tr(
-            locale,
-            f"You can add up to {max_owned} accounts yourself. Ask a server manager to add more.",
-            f"Самостійно можна додати до {max_owned} акаунтів. Більше може додати менеджер сервера.",
-        )
-
     def _server_limit_hint(self, locale=None) -> str:
         limit = getattr(self._player_registry_service, "server_limit", None)
         return tr(
             locale,
             f"A server can hold {limit} accounts added by its members. "
-            "A manager can remove accounts in `/giftadmin roster` to make room.",
+            "A manager can make room in `/giftadmin roster`.",
             f"На сервері може бути {limit} акаунтів, доданих учасниками. "
-            "Менеджер може вилучити акаунти в `/giftadmin roster`, щоб звільнити місце.",
+            "Менеджер може звільнити місце в `/giftadmin roster`.",
         )
 
     async def _may_manage_entry(self, interaction: discord.Interaction, entry: Any) -> bool:
@@ -410,8 +409,14 @@ class GiftRosterMixin:
             return False
         return await self._access.can_manage(interaction)
 
-    async def _handle_add_player_slash(self, interaction: discord.Interaction, player_ids: str):
-        """Add Governor IDs to this server's gift-code list, within the member's own limit."""
+    async def _handle_add_player_slash(
+        self, interaction: discord.Interaction, player_ids: str, *, offer_accounts: bool = True
+    ):
+        """Add Governor IDs to this server's gift-code list, within the member's own limit.
+
+        ``offer_accounts``: a button under the reply opens "My accounts", for whoever is not
+        looking at them already.
+        """
         guild_id = interaction_guild_id(interaction)
         if guild_id is None:
             await send_denied(interaction, tr(interaction, "Add Governor IDs in a server.", "Додавайте ID правителя на сервері."))
@@ -450,10 +455,10 @@ class GiftRosterMixin:
             if enrollment.empty:
                 await interaction.followup.send(
                     embed=self._build_status_embed(
-                        title=tr(interaction, "❌ No Governor ID entered", "❌ Не введено ID правителя"),
+                        title=tr(interaction, "No Governor ID entered", "Не введено ID правителя"),
                         description=tr(
                             interaction,
-                            "Enter one or more Governor IDs separated by commas, e.g. `123456, 654321`.",
+                            "Type one or more Governor IDs separated by commas, for example `123456, 654321`.",
                             "Введіть один або кілька ID правителя через кому, наприклад `123456, 654321`.",
                         ),
                         color=EmbedColors.ERROR,
@@ -462,12 +467,19 @@ class GiftRosterMixin:
                 )
                 return
             catching_up = bool(enrollment.added) and await self._catch_up_new_accounts() > 0
-            await interaction.followup.send(
-                embed=self._build_add_player_embed(
+            reply: dict[str, Any] = {
+                "embed": self._build_add_player_embed(
                     enrollment, catching_up=catching_up, is_manager=is_manager, locale=interaction
                 ),
-                ephemeral=True,
-            )
+                "ephemeral": True,
+            }
+            view = None
+            if offer_accounts and (enrollment.added or enrollment.over_limit):
+                view = OpenAccountsView(self, interaction.user.id, locale=interaction)
+                reply.update(view=view, wait=True)
+            message = await interaction.followup.send(**reply)
+            if view is not None:
+                view.message = message
             logger.info(
                 "User %s added %s players to the gift-code list from guild %s",
                 interaction.user.id, len(enrollment.added), guild_id,
@@ -476,14 +488,8 @@ class GiftRosterMixin:
             logger.error("Error adding players %s: %s", player_ids, e, exc_info=True)
             await interaction.followup.send(
                 embed=self._build_status_embed(
-                    title=tr(interaction, "❌ Could not add the accounts", "❌ Не вдалося додати акаунти"),
-                    description=tr(
-                        interaction,
-                        "The accounts could not be saved. Try again in a minute; if it keeps failing, "
-                        "a server manager can check `/status`.",
-                        "Не вдалося зберегти акаунти. Спробуйте ще раз за хвилину; якщо не допоможе, "
-                        "менеджер сервера може перевірити `/status`.",
-                    ),
+                    title=tr(interaction, "Could not add the accounts", "Не вдалося додати акаунти"),
+                    description=tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                     color=EmbedColors.ERROR,
                 ),
                 ephemeral=True,
@@ -494,113 +500,133 @@ class GiftRosterMixin:
     ) -> discord.Embed:
         """What became of the IDs someone added, in their language (``locale``).
 
-        Members are pointed to **My accounts**, managers to the roster they can open.
+        The text is about the accounts that were added; a field for each other group says
+        what to do about it.
         """
-        added, already = enrollment.added, enrollment.already
+        added = enrollment.added
         problems = bool(
             enrollment.over_limit or enrollment.over_server_limit or enrollment.not_found
             or enrollment.unchecked or enrollment.invalid or enrollment.ignored
         )
+        text: list[str] = []
         if added:
-            count = tr_count(locale, len(added), ("account", "accounts"), ("акаунт", "акаунти", "акаунтів"))
-            title = tr(locale, f"✅ Added {count}", f"✅ Додано {count}")
+            name = enrollment.names.get(added[0])
+            if len(added) == 1 and name:
+                name = discord.utils.escape_markdown(str(name)[:60])
+                title = tr(locale, f"Added {name}", f"Додано {name}")
+                text.append(tr(locale, f"Governor ID `{added[0]}`", f"ID правителя `{added[0]}`"))
+            else:
+                count = tr_count(locale, len(added), ("account", "accounts"), ("акаунт", "акаунти", "акаунтів"))
+                title = tr(locale, f"Added {count}", f"Додано {count}")
+                text.append(
+                    bounded_join(
+                        [_player_label(value, enrollment.names.get(value)) for value in added],
+                        limit=EMBED_LIST_LIMIT, locale=locale,
+                    )
+                    + "\n"
+                )
+            text.append(
+                tr(
+                    locale,
+                    "The codes active now arrive in a few minutes, new ones as soon as they come out.",
+                    "Чинні коди дійдуть за кілька хвилин, а нові бот активує сам, щойно вони з'являться.",
+                )
+                if catching_up else tr(
+                    locale,
+                    "The bot redeems new gift codes for you by itself.",
+                    "Нові подарункові коди бот активуватиме сам.",
+                )
+            )
+            if is_manager:
+                text.append(
+                    tr(
+                        locale,
+                        "Everyone's accounts in this server: `/giftadmin roster`.",
+                        "Усі акаунти цього сервера: `/giftadmin roster`.",
+                    )
+                )
             color = EmbedColors.WARNING if problems else EmbedColors.SUCCESS
-        elif already and not problems:
-            title = tr(locale, "ℹ️ Already on the gift-code list", "ℹ️ Уже в списку подарункових кодів")
-            color = EmbedColors.INFO
+        elif enrollment.already and not problems:
+            title, color = tr(locale, "Nothing new to add", "Додавати нічого"), EmbedColors.INFO
         else:
-            title, color = tr(locale, "❌ No accounts added", "❌ Жодного акаунта не додано"), EmbedColors.ERROR
-        description = (
-            tr(
-                locale,
-                "New gift codes are now redeemed for them automatically.",
-                "Нові подарункові коди тепер активуватимуться для них самі.",
+            title, color = tr(locale, "No account was added", "Жодного акаунта не додано"), EmbedColors.ERROR
+        limit = enrollment.max_owned
+        if added and not enrollment.over_limit and enrollment.owned_after is not None and limit is not None:
+            left = max(0, limit - enrollment.owned_after)
+            text.append(
+                tr(locale, f"You can add {left} more.", f"Можна додати ще {left}.") if left
+                else tr(
+                    locale,
+                    f"Your limit is {plural(limit, 'account')}, so this was the last one.",
+                    f"Ваш ліміт: {plural_uk(limit, 'акаунт', 'акаунти', 'акаунтів')}, більше додати не можна.",
+                )
             )
-            if added else ""
-        )
-        if catching_up:
-            description += tr(
-                locale,
-                "\nThe codes active right now are being redeemed for them too: check **My accounts** in a few minutes.",
-                "\nКоди, чинні зараз, теж уже активуються: загляньте в розділ **Мої акаунти** за кілька хвилин.",
-            )
-        if added and is_manager:
-            description += tr(
-                locale,
-                "\nThis server's accounts are in `/giftadmin roster`.",
-                "\nАкаунти цього сервера — у `/giftadmin roster`.",
-            )
-        elif added:
-            description += tr(
-                locale,
-                "\nSee them in `/gift` → **My accounts**.",
-                "\nВони є в `/gift` → **Мої акаунти**.",
-            )
-        if enrollment.owned_after is not None and enrollment.max_owned is not None:
-            used = f"{enrollment.owned_after}/{enrollment.max_owned}"
-            description += tr(locale, f"\nYou have added {used} accounts.", f"\nВаших акаунтів: {used}.")
-        embed = discord.Embed(title=title, description=description.strip(), color=color)
+        embed = discord.Embed(title=title, description="\n".join(text), color=color)
 
-        def add_list(name: str, values: list[str], hint: str = "", *, labels: bool = False) -> None:
+        def add_list(name: str, values: list[str], hint: str = "") -> None:
             if not values:
                 return
-            items = [
-                _player_label(value, enrollment.names.get(value)) if labels else f"`{value[:40]}`" for value in values
-            ]
-            prefix = f"{hint}\n" if hint else ""
+            items = bounded_join(
+                [f"`{value[:40]}`" for value in values], separator=", ", limit=EMBED_LIST_LIMIT, locale=locale
+            )
             embed.add_field(
-                name=f"{name} ({len(values)})",
-                value=prefix + bounded_join(items, separator=", " if not labels else "\n",
-                                            limit=EMBED_LIST_LIMIT),
+                name=name if len(values) == 1 else f"{name} ({len(values)})",
+                value=f"{items}\n{hint}" if hint else items,
                 inline=False,
             )
 
-        add_list(tr(locale, "Added", "Додано"), added, labels=True)
         add_list(tr(locale, "Already on this server's list", "Уже в списку цього сервера"), enrollment.already_here)
         add_list(
             tr(locale, "Already on another list", "Уже в іншому списку"),
             enrollment.already_elsewhere,
             tr(
                 locale,
-                "Gift codes are redeemed for these accounts already; they are managed where they were added.",
-                "Для цих акаунтів коди вже активуються; ними керують там, де їх додали.",
+                "Gift codes reach it already. It is managed where it was added."
+                if len(enrollment.already_elsewhere) == 1
+                else "Gift codes reach them already. They are managed where they were added.",
+                "Коди вже надходять. Керувати можна там, де акаунт додали.",
             ),
         )
         add_list(
-            tr(locale, "Not added — limit reached", "Не додано — ліміт вичерпано"),
+            tr(locale, "Over your limit", "Понад ваш ліміт"),
             enrollment.over_limit,
-            self._limit_hint(enrollment.max_owned, locale),
+            tr(
+                locale,
+                f"You can add up to {plural(limit or 0, 'account')}. Remove one first, or ask a server manager.",
+                f"Можна додати до {plural_uk(limit or 0, 'акаунта', 'акаунтів', 'акаунтів')}. Спершу вилучіть "
+                "один або зверніться до менеджера сервера.",
+            ),
         )
         add_list(
-            tr(locale, "Not added — server limit reached", "Не додано — ліміт сервера вичерпано"),
+            tr(locale, "Over the server's limit", "Понад ліміт сервера"),
             enrollment.over_server_limit,
             self._server_limit_hint(locale),
         )
         add_list(
             tr(locale, "Not found", "Не знайдено"),
             enrollment.not_found,
-            tr(locale, "Check these Governor IDs in game and try again.", "Перевірте ці ID правителя в грі й спробуйте ще раз."),
+            tr(locale, "Check the ID in the game and try again.", "Перевірте ID у грі й спробуйте ще раз."),
         )
         add_list(
             tr(locale, "Not checked", "Не перевірено"),
             enrollment.unchecked,
             tr(
                 locale,
-                "The player lookup service is unavailable right now. Try these again in a few minutes.",
-                "Пошук гравців зараз недоступний. Спробуйте ці ID ще раз за кілька хвилин.",
+                "The player search does not answer right now. Try again in a few minutes.",
+                "Пошук гравців зараз не відповідає. Спробуйте ще раз за кілька хвилин.",
             ),
         )
         add_list(
-            tr(locale, "Invalid", "Неправильні"),
+            tr(locale, "Not a Governor ID", "Це не ID правителя"),
             enrollment.invalid,
-            tr(locale, "Governor IDs contain digits only.", "ID правителя складається лише з цифр."),
+            tr(locale, "An ID has digits only.", "ID складається лише з цифр."),
         )
         add_list(
-            tr(locale, "Ignored", "Пропущено"),
+            tr(locale, "Left out", "Пропущено"),
             enrollment.ignored,
             tr(
                 locale,
-                f"Add at most {MAX_IDS_PER_ADDPLAYER} IDs at a time.",
+                f"Add up to {MAX_IDS_PER_ADDPLAYER} IDs at a time.",
                 f"Додавайте щонайбільше {MAX_IDS_PER_ADDPLAYER} ID за раз.",
             ),
         )
@@ -643,11 +669,11 @@ class GiftRosterMixin:
         label = _player_label(entry.player_id, entry.player_name)
         await interaction.response.send_message(
             embed=self._build_status_embed(
-                title=tr(interaction, "Remove the account?", "Вилучити акаунт?"),
+                title=tr(interaction, "Remove this account?", "Вилучити цей акаунт?"),
                 description=tr(
                     interaction,
-                    f"Remove {label} from the gift-code list? Gift codes are no longer redeemed for this account.",
-                    f"Вилучити {label} зі списку подарункових кодів? Коди для цього акаунта більше не активуватимуться.",
+                    f"{label} will get no more gift codes. You can add it again later.",
+                    f"{label} більше не отримуватиме подарункових кодів. Згодом його можна додати знову.",
                 ),
                 color=EmbedColors.WARNING,
             ),
@@ -686,11 +712,11 @@ class GiftRosterMixin:
             )
         else:
             embed = self._build_status_embed(
-                title=tr(interaction, "✅ Account removed", "✅ Акаунт вилучено"),
+                title=tr(interaction, "Account removed", "Акаунт вилучено"),
                 description=tr(
                     interaction,
-                    f"{label} was removed from the gift-code list.",
-                    f"{label} вилучено зі списку подарункових кодів.",
+                    f"{label} gets no more gift codes.",
+                    f"{label} більше не отримує подарункових кодів.",
                 ),
                 color=EmbedColors.SUCCESS,
             )
@@ -740,20 +766,23 @@ class GiftRosterMixin:
             roster_kingdom = kingdom_key(kingdom)
             roster = await self._load_roster(roster_guild, roster_kingdom)
             if not roster:
-                where = (
-                    tr(interaction, f"of kingdom `{roster_kingdom}`", f"королівства `{roster_kingdom}`")
-                    if roster_guild is None
-                    else tr(interaction, "added in this server", "доданого на цьому сервері")
-                )
                 await interaction.followup.send(
                     embed=self._build_status_embed(
-                        title=tr(interaction, "📋 No accounts yet", "📋 Акаунтів ще немає"),
+                        title=(
+                            tr(
+                                interaction,
+                                f"No accounts of kingdom {roster_kingdom} yet",
+                                f"Акаунтів королівства {roster_kingdom} ще немає",
+                            )
+                            if roster_guild is None
+                            else tr(interaction, "No accounts in this server yet", "На цьому сервері ще немає акаунтів")
+                        ),
                         description=tr(
                             interaction,
-                            f"No account {where} is on the gift-code list. Add Governor IDs "
-                            "with **Add my ID** in `/gift` or import an alliance with `/giftadmin import`.",
-                            f"У списку подарункових кодів немає жодного акаунта {where}. Додайте ID правителя "
-                            "кнопкою **Додати свій ID** у `/gift` або імпортуйте альянс через `/giftadmin import`.",
+                            "Add Governor IDs with **Add my ID** in `/gift`, or a whole alliance with "
+                            "`/giftadmin import`.",
+                            "Додайте ID правителя кнопкою **Додати свій ID** у `/gift` або цілий альянс через "
+                            "`/giftadmin import`.",
                         ),
                         color=EmbedColors.INFO,
                     ),
@@ -783,12 +812,8 @@ class GiftRosterMixin:
             logger.error(f"Error listing players: {e}", exc_info=True)
             await interaction.followup.send(
                 embed=self._build_status_embed(
-                    title=tr(interaction, "❌ Could not load the roster", "❌ Не вдалося завантажити список"),
-                    description=tr(
-                        interaction,
-                        "The roster could not be loaded. Try again in a minute.",
-                        "Список акаунтів не завантажився. Спробуйте ще раз за хвилину.",
-                    ),
+                    title=tr(interaction, "Could not load the accounts", "Не вдалося завантажити акаунти"),
+                    description=tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                     color=EmbedColors.ERROR,
                 ),
                 ephemeral=True,
@@ -857,12 +882,8 @@ class GiftRosterMixin:
             logger.exception("Could not build the roster health report of guild %s", view.guild_id)
             await interaction.followup.send(
                 embed=self._build_status_embed(
-                    title=tr(interaction, "❌ Roster health unavailable", "❌ Стан списку недоступний"),
-                    description=tr(
-                        interaction,
-                        "Redemption history could not be loaded. Try again in a minute.",
-                        "Не вдалося завантажити історію активацій. Спробуйте ще раз за хвилину.",
-                    ),
+                    title=tr(interaction, "Could not check the roster", "Не вдалося перевірити список"),
+                    description=tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                     color=EmbedColors.ERROR,
                 ),
                 ephemeral=True,
@@ -879,64 +900,51 @@ class GiftRosterMixin:
 
     def _build_roster_health_embed(self, report: RosterHealthReport, locale=None) -> discord.Embed:
         if report.codes:
+            enabled = report.enabled_players
             code_lines = [
-                f"`{code.gift_code}` — "
-                + tr(locale, f"reached **{code.reached}**/{report.enabled_players}", f"дійшов до **{code.reached}**/{report.enabled_players}")
-                + (tr(locale, f" · {code.failed} failed", f" · невдалих: {code.failed}") if code.failed else "")
-                + (tr(locale, " · in progress", " · триває") if code.pending else "")
+                tr(
+                    locale,
+                    f"`{code.gift_code}`: **{code.reached} of {enabled}** have it",
+                    f"`{code.gift_code}`: мають **{code.reached} з {enabled}**",
+                )
+                + (tr(locale, f", {code.failed} failed", f", відмов: {code.failed}") if code.failed else "")
+                + (tr(locale, ", still running", ", ще триває") if code.pending else "")
                 for code in report.codes
             ]
             description = tr(
                 locale,
-                f"Last {len(report.codes)} gift codes · {report.enabled_players} accounts with codes on in this roster.\n"
-                "Reached = redeemed by the bot, or the account already had it.\n\n",
-                f"Останні {len(report.codes)} подарункових кодів · акаунтів з увімкненими кодами: {report.enabled_players}.\n"
-                "Дійшов = бот активував код або акаунт уже мав його.\n\n",
-            ) + bounded_join(code_lines, limit=3000)
+                "How many accounts with codes on have the latest codes.\n\n",
+                "Скільки акаунтів з увімкненими кодами отримали останні коди.\n\n",
+            ) + bounded_join(code_lines, limit=3000, locale=locale)
         else:
             description = tr(
-                locale,
-                "No gift codes have been tracked yet. Check back after the next code is redeemed.",
-                "Подарункових кодів ще не відстежено. Загляньте після активації наступного коду.",
+                locale, "No codes yet. Look again after the next one.", "Кодів ще не було. Загляньте після наступного."
             )
         embed = discord.Embed(
-            title=tr(locale, "🩺 Roster health", "🩺 Стан списку"), description=description, color=EmbedColors.INFO
+            title=tr(locale, "Roster health", "Стан списку"), description=description, color=EmbedColors.INFO
         )
         if report.failing_players:
-            invalid = tr(locale, STATUS_LABELS[STATUS_INVALID_ID], "неправильний акаунт")
-            unnamed = tr(locale, "Unnamed player", "Гравець без імені")
             lines = [
-                f"{discord.utils.escape_markdown(str(player.player_name or unnamed))[:60]} · `{player.player_id}` — "
+                _player_label(player.player_id, player.player_name)
+                + ": "
                 + tr_count(locale, player.failed_codes, ("code", "codes"), ("код", "коди", "кодів"))
-                + f" ({invalid})"
                 for player in report.failing_players
             ]
-            failing = len(report.failing_players)
             embed.add_field(
-                name=tr(
-                    locale,
-                    f"Repeatedly failing as invalid accounts ({failing})",
-                    f"Раз у раз не проходять як неправильні акаунти ({failing})",
-                ),
-                value=bounded_join(lines, limit=EMBED_FIELD_LIMIT),
+                name=tr(locale, "The game keeps refusing these accounts", "Гра раз у раз відмовляє цим акаунтам"),
+                value=bounded_join(lines, limit=EMBED_FIELD_LIMIT, locale=locale),
                 inline=False,
             )
             embed.set_footer(
                 text=tr(
                     locale,
-                    "Switch their codes off to stop spending redemption requests on them.",
-                    "Вимкніть їм коди, щоб не витрачати на них запити активації.",
+                    "Usually the Governor ID is wrong or the player moved to another kingdom.",
+                    "Зазвичай ID правителя неправильний або гравець перейшов до іншого королівства.",
                 )
             )
-        else:
-            embed.add_field(
-                name=tr(locale, "No repeated failures", "Повторних невдач немає"),
-                value=tr(
-                    locale,
-                    "No account with codes on failed as an invalid account on several recent codes.",
-                    "Жоден акаунт з увімкненими кодами не провалився як неправильний на кількох останніх кодах.",
-                ),
-                inline=False,
+        elif report.codes:
+            embed.description += tr(
+                locale, "\n\nNo account keeps failing.", "\n\nАкаунтів, яким гра раз у раз відмовляє, немає."
             )
         return embed
 
@@ -958,17 +966,15 @@ class GiftRosterMixin:
         await interaction.edit_original_response(view=view)
         await interaction.followup.send(
             embed=self._build_status_embed(
-                title=tr(interaction, "✅ Codes switched off", "✅ Коди вимкнено"),
+                title=tr(
+                    interaction,
+                    f"Codes switched off for {plural(changed, 'account')}",
+                    f"Коди вимкнено для {plural_uk(changed, 'акаунта', 'акаунтів', 'акаунтів')}",
+                ),
                 description=tr(
                     interaction,
-                    f"Codes are off for {changed} accounts on the gift-code list "
-                    "(they stay on it). Switch them on again any time in `/giftadmin roster`."
-                    if changed != 1 else
-                    "Codes are off for 1 account on the gift-code list (it stays on it). "
-                    "Switch them on again any time in `/giftadmin roster`.",
-                    f"Коди вимкнено для {plural_uk(changed, 'акаунта', 'акаунтів', 'акаунтів')} "
-                    "у списку подарункових кодів (зі списку їх не вилучено). Увімкнути знову можна будь-коли "
-                    "в `/giftadmin roster`.",
+                    "Nobody was removed from the list. You can switch the codes on again at any time.",
+                    "Зі списку нікого не вилучено, коди можна будь-коли ввімкнути знову.",
                 ),
                 color=EmbedColors.SUCCESS,
             ),

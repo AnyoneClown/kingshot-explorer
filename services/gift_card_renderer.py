@@ -1,8 +1,8 @@
 """Renders the result of a gift-code redemption run as a PNG card for a Discord embed.
 
-The card answers what a server wants to know after a code went out: how many accounts
-got the reward, how many already had it, how many failed and why, and how that splits
-across kingdoms. It shares its look with the calendar cards (``card_drawing``).
+The text of the post has the code, its expiry and how many accounts have the reward. The
+card shows what is behind that number: how many got it now, how many already had it, how
+many failed and why, and how that splits across kingdoms.
 
 ``build_redemption_stats`` is pure and does the counting; ``render_redemption_card``
 is CPU-bound and synchronous, so callers on the event loop run it through
@@ -14,7 +14,6 @@ from __future__ import annotations
 import functools
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, UTC
 from collections.abc import Iterable, Mapping
 
 from PIL import Image
@@ -23,13 +22,17 @@ from services.card_drawing import (
     AMBER,
     BLUE,
     CARD_WIDTH,
+    FIGURE_SIZE,
     GOOD,
     HEADER_HEIGHT,
     MUTED,
+    NOTE_SIZE,
     PADDING,
     RED,
     RENDER_LOCK,
     ROOT_DIR,
+    ROW_SIZE,
+    SCALE,
     TEXT,
     TRACK,
     Card,
@@ -54,9 +57,8 @@ CARD_FILENAME = "gift-code.png"
 # More rows would make the card too tall to read inside an embed.
 MAX_KINGDOM_ROWS = 5
 
-HERO_HEIGHT = 58
-SUMMARY_HEIGHT = 62
-KINGDOM_ROW_HEIGHT = 22
+SUMMARY_HEIGHT = 86
+KINGDOM_ROW_HEIGHT = 25
 
 STATUS_STYLE: dict[str, tuple[str, Color]] = {
     STATUS_SUCCESS: ("Received", GOOD),
@@ -69,12 +71,13 @@ STATUS_STYLE: dict[str, tuple[str, Color]] = {
 
 @dataclass(frozen=True)
 class KingdomStat:
-    """Results of the accounts of one kingdom. ``kingdom`` is None when it is unknown."""
+    """Results of the accounts of one kingdom, or of all the smaller ones together.
+
+    ``kingdom`` is its number, the words for the smaller ones, or None when it is unknown.
+    """
 
     kingdom: str | None
     counts: Mapping[str, int]
-    # How many kingdoms this row stands for (more than one for the "other" row).
-    kingdoms: int = 1
 
     @property
     def total(self) -> int:
@@ -87,8 +90,6 @@ class KingdomStat:
 
     @property
     def label(self) -> str:
-        if self.kingdoms > 1:
-            return f"{self.kingdoms} more kingdoms"
         if not self.kingdom:
             return "Unknown kingdom"
         return f"Kingdom {self.kingdom}" if self.kingdom.isdigit() else self.kingdom
@@ -103,20 +104,6 @@ class RedemptionStats:
     @property
     def total(self) -> int:
         return sum(self.counts.values())
-
-    @property
-    def received(self) -> int:
-        return self.counts.get(STATUS_SUCCESS, 0)
-
-    @property
-    def rewarded(self) -> int:
-        """Accounts that have the reward now: redeemed by this run or claimed earlier."""
-        return self.received + self.counts.get(STATUS_ALREADY_REDEEMED, 0)
-
-    @property
-    def coverage(self) -> int:
-        """Share of accounts that have the reward, in whole percent (rounded down)."""
-        return self.rewarded * 100 // self.total if self.total else 0
 
 
 def _empty_counts() -> dict[str, int]:
@@ -167,8 +154,8 @@ def build_redemption_stats(
 def kingdom_rows(stats: RedemptionStats, limit: int = MAX_KINGDOM_ROWS) -> list[KingdomStat]:
     """Rows of the kingdom section: the largest kingdoms, the rest folded into one row."""
     kingdoms = list(stats.kingdoms)
-    # One row saying "unknown" for everybody tells the reader nothing.
-    if len(kingdoms) == 1 and kingdoms[0].kingdom is None:
+    # One row for everybody would repeat the totals above it.
+    if len(kingdoms) <= 1:
         return []
     if len(kingdoms) <= limit:
         return kingdoms
@@ -178,7 +165,8 @@ def kingdom_rows(stats: RedemptionStats, limit: int = MAX_KINGDOM_ROWS) -> list[
         for status, count in row.counts.items():
             merged[status] = merged.get(status, 0) + count
     # Accounts without a known kingdom ride along in this row but are not a kingdom.
-    return [*shown, KingdomStat(None, merged, kingdoms=sum(1 for row in rest if row.kingdom))]
+    more = sum(1 for row in rest if row.kingdom)
+    return [*shown, KingdomStat(f"{more} more kingdom{'' if more == 1 else 's'}", merged)]
 
 
 # ------------------------------------------------------------------- drawing
@@ -210,89 +198,60 @@ def _segments(card: Card, x: float, y: float, width: float, height: float, count
         # Every status that occurred stays visible, however small its share.
         part = max(2.0, usable * count / total)
         part = min(part, x + width - cursor)
-        card.bar(cursor, y, part, height, STATUS_STYLE[status][1], radius=height / 2, candy=True)
+        card.bar(cursor, y, part, height, STATUS_STYLE[status][1])
         cursor += part + gap
 
 
-def _hero(card: Card, top: float, stats: RedemptionStats, detail: str) -> None:
-    icon = _gift_icon(px(36))
-    text_x = PADDING
-    if icon is not None:
-        card.paste(icon, PADDING, top + 11, 36)
-        text_x = PADDING + 46
-    number_font = get_font(22, 700)
-    number = f"{stats.coverage}%"
-    number_width = number_font.getlength(number) / px(1)
-    right = CARD_WIDTH - PADDING
-    card.text(right, top + 31, number, number_font, GOOD if stats.rewarded else MUTED, anchor="rs")
-    card.text(right, top + 45, "have the reward", get_font(9.5, 400), MUTED, anchor="rs")
-
-    code_font = get_font(17, 700)
-    room = right - max(number_width, 86) - 14 - text_x
-    card.text(text_x, top + 30, ellipsize(stats.gift_code, code_font, px(room)), code_font, TEXT)
-    if detail:
-        detail_font = get_font(9.5, 400)
-        card.text(text_x, top + 45, ellipsize(detail, detail_font, px(room)), detail_font, MUTED)
-    card.line(0, top + HERO_HEIGHT, CARD_WIDTH, top + HERO_HEIGHT)
-
-
 def _summary(card: Card, top: float, stats: RedemptionStats) -> None:
-    _segments(card, PADDING, top + 12, CARD_WIDTH - PADDING * 2, 6, stats.counts)
-    shown = [status for status in STATUS_ORDER if stats.counts.get(status, 0)]
-    for status in (STATUS_ALREADY_REDEEMED, STATUS_SUCCESS):
-        if status not in shown:
-            shown.insert(0, status)
-    shown.sort(key=STATUS_ORDER.index)
-    tile_width = (CARD_WIDTH - PADDING * 2) / len(shown)
-    for index, status in enumerate(shown):
+    """How many accounts got each result: the numbers, their words, and one bar for the shares."""
+    icon = _gift_icon(px(34))
+    left = float(PADDING)
+    if icon is not None:
+        card.paste(icon, PADDING, top + 14, 34)
+        left += 46
+    # The reward is what the card is about, so its number is there even when it is zero.
+    shown = [status for status in STATUS_ORDER if stats.counts.get(status, 0) or status == STATUS_SUCCESS]
+    label_font, count_font = get_font(NOTE_SIZE, 400), get_font(FIGURE_SIZE, 700)
+    # Each result is as wide as its own words or number, so five of them fit side by side.
+    widths = [
+        max(label_font.getlength(STATUS_STYLE[status][0]), count_font.getlength(str(stats.counts.get(status, 0)))) / SCALE
+        for status in shown
+    ]
+    gap = min(24.0, (CARD_WIDTH - PADDING - left - sum(widths)) / max(1, len(shown) - 1))
+    for status, width in zip(shown, widths):
         label, color = STATUS_STYLE[status]
-        left = PADDING + index * tile_width
-        card.draw.ellipse((px(left), px(top + 31), px(left + 6), px(top + 37)), fill=color)
-        card.text(left + 11, top + 39, str(stats.counts.get(status, 0)), get_font(14, 700), TEXT)
-        card.text(left, top + 53, label, get_font(9.5, 400), MUTED)
+        count = stats.counts.get(status, 0)
+        card.text(left, top + 33, str(count), count_font, color if count else MUTED)
+        card.text(left, top + 50, label, label_font, MUTED)
+        left += width + gap
+    _segments(card, PADDING, top + 64, CARD_WIDTH - PADDING * 2, 7, stats.counts)
 
 
-def _kingdoms(card: Card, top: float, rows: list[KingdomStat], kingdom_count: int) -> None:
+def _kingdoms(card: Card, top: float, rows: list[KingdomStat]) -> None:
+    """A line per kingdom: its results in the colors above, and how many of its accounts have the reward."""
     card.line(0, top, CARD_WIDTH, top)
-    card.header(top, "By kingdom", BLUE, count=kingdom_count, note="have the reward / accounts")
-    label_font = get_font(10.5, 500)
-    value_font = get_font(10.5, 600)
-    bar_left = PADDING + 118
-    bar_right = CARD_WIDTH - PADDING - 70
+    label_font = get_font(ROW_SIZE, 500)
+    value_font = get_font(ROW_SIZE, 600)
+    bar_left = PADDING + 122
+    bar_right = CARD_WIDTH - PADDING - 82
     for index, row in enumerate(rows):
-        middle = top + HEADER_HEIGHT + index * KINGDOM_ROW_HEIGHT + KINGDOM_ROW_HEIGHT / 2 + 2
+        middle = top + 5 + index * KINGDOM_ROW_HEIGHT + KINGDOM_ROW_HEIGHT / 2
         label = ellipsize(row.label, label_font, px(bar_left - PADDING - 8))
-        card.text(PADDING, middle, label, label_font, TEXT if row.kingdom or row.kingdoms > 1 else MUTED, anchor="lm")
+        card.text(PADDING, middle, label, label_font, TEXT if row.kingdom else MUTED, anchor="lm")
         _segments(card, bar_left, middle - 3, bar_right - bar_left, 6, row.counts)
-        card.text(CARD_WIDTH - PADDING, middle, f"{row.rewarded} / {row.total}", value_font, TEXT, anchor="rm")
+        card.text(CARD_WIDTH - PADDING, middle, f"{row.rewarded} of {row.total}", value_font, TEXT, anchor="rm")
 
 
-def render_redemption_card(
-    stats: RedemptionStats,
-    *,
-    title: str = "Gift code redeemed",
-    accent: Color = GOOD,
-    expires_at: datetime | None = None,
-    now: datetime | None = None,
-) -> bytes:
+def render_redemption_card(stats: RedemptionStats, *, title: str = "Result", accent: Color = GOOD) -> bytes:
     """Draw the result card and return it as PNG bytes."""
-    now = now or datetime.now(UTC)
-    detail = ""
-    if isinstance(expires_at, datetime):
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=UTC)
-        expires_at = expires_at.astimezone(UTC)
-        if expires_at > now:
-            detail = f"expires {expires_at:%b} {expires_at.day}, {expires_at:%H:%M} UTC"
     rows = kingdom_rows(stats)
-    kingdoms_height = HEADER_HEIGHT + len(rows) * KINGDOM_ROW_HEIGHT + 8 if rows else 0
+    kingdoms_height = len(rows) * KINGDOM_ROW_HEIGHT + 10 if rows else 0
     with RENDER_LOCK:
-        card = Card(HEADER_HEIGHT + HERO_HEIGHT + SUMMARY_HEIGHT + kingdoms_height)
+        card = Card(HEADER_HEIGHT + SUMMARY_HEIGHT + kingdoms_height)
         accounts = f"{stats.total} account{'' if stats.total == 1 else 's'}"
-        card.header(0, title, accent, count=accounts, note=f"{now:%a}, {now:%b} {now.day} · {now:%H:%M} UTC")
-        _hero(card, HEADER_HEIGHT, stats, detail)
-        _summary(card, HEADER_HEIGHT + HERO_HEIGHT, stats)
+        # The code is on the picture too, for whoever saves it or opens it on its own.
+        card.header(0, title, accent, count=accounts, note=stats.gift_code)
+        _summary(card, HEADER_HEIGHT, stats)
         if rows:
-            known = sum(1 for kingdom in stats.kingdoms if kingdom.kingdom)
-            _kingdoms(card, HEADER_HEIGHT + HERO_HEIGHT + SUMMARY_HEIGHT, rows, known)
+            _kingdoms(card, HEADER_HEIGHT + SUMMARY_HEIGHT, rows)
         return card.png()

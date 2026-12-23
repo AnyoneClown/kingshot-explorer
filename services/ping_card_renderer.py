@@ -1,8 +1,9 @@
 """The picture on a calendar ping (``handlers/calendar_ping_post.py``).
 
-One card for the events that start together: a header with how soon they start and
-when (game time, UTC), and one row per event with its artwork on a tile in its category
-color, its name, its run and how long it lasts. A single event gets a larger row.
+A ping about one event shows ``artwork`` beside its text. A ping about several has a card:
+their start over a row for each, with its artwork, its name, when it ends and how long it
+runs. The post stays in the channel, so the card has the start itself (game time, UTC) and
+never how soon it is; the message counts down.
 
 Artwork comes from ``images/events/<id>.png`` like the calendar's cards
 (``calendar_card_renderer``). The Bear Traps use ``images/events/bear-trap.png`` when it
@@ -26,38 +27,28 @@ from services.calendar_card_renderer import (
     _placeholder_icon,
 )
 from services.card_drawing import (
-    AMBER,
-    BACKGROUND,
     CARD_WIDTH,
     HEADER_HEIGHT,
     MUTED,
+    NOTE_SIZE,
     PADDING,
     RENDER_LOCK,
-    SCALE,
-    SPECIAL,
+    ROW_SIZE,
     TEXT,
+    TITLE_SIZE,
     Card,
     Color,
-    badge_width,
     ellipsize,
     get_font,
-    mix,
     px,
-    text_width,
 )
 from services.calendar_ping_service import PingItem
 from services.kingshot_calendar_service import CATEGORY_SPECIAL, CalendarEvent
 
 # More would make the card too tall to read inside an embed.
-MAX_ROWS = 8
-CATEGORY_NAMES = {
-    "WAR": "War",
-    "ALLIANCE": "Alliance",
-    "GROWTH": "Growth",
-    "DEALS": "Deals",
-    "SPECIAL": "Event",
-    "PACK": "Pack",
-}
+MAX_ROWS = 7
+ROW_HEIGHT = 38
+ART_SIZE = 28.0
 BEAR_ART = "bear-trap"
 _PAW: Color = (214, 160, 96)
 
@@ -116,92 +107,56 @@ def short_duration(length: timedelta) -> str:
     return f"{minutes}m"
 
 
-def _run(item: PingItem) -> str:
-    """``War · 12:00 – 18:00 UTC`` (dates when it runs over days)."""
-    name = CATEGORY_NAMES.get(item.category, "Event")
-    if item.day_precision:
-        return f"{name} · {item.start:%a %b} {item.start.day} · hour not announced"
-    if item.end is None:
-        return f"{name} · from {item.start:%H:%M} UTC"
+def _until(item: PingItem) -> str:
+    """``until 18:00``, or ``until Sat 26, 18:00`` when it runs over days; in game time."""
+    if item.end is None or item.day_precision:
+        return ""
     if item.end - item.start < timedelta(days=1):
-        return f"{name} · {item.start:%H:%M} – {item.end:%H:%M} UTC"
-    return f"{name} · until {item.end:%a %b} {item.end.day}, {item.end:%H:%M} UTC"
+        return f"until {item.end:%H:%M}"
+    return f"until {item.end:%a} {item.end.day}, {item.end:%H:%M}"
 
 
-def _row(card: Card, item: PingItem, top: float, *, large: bool) -> None:
-    color = category_color(item.category)
-    tile = 56.0 if large else 40.0
-    height = tile + 18
-    card.bar(0, top + 9, 3, height - 18, color, radius=1.5)
-    tile_x, tile_y = PADDING + 2, top + 9
-    card.draw.rounded_rectangle(
-        (px(tile_x), px(tile_y), px(tile_x + tile), px(tile_y + tile)),
-        radius=px(tile / 4),
-        fill=mix(color, BACKGROUND, 0.16),
-        outline=mix(color, BACKGROUND, 0.55),
-        width=max(1, px(0.8)),
-    )
-    card.paste(artwork(item, px(tile - 8)), tile_x + 4, tile_y + 4, tile - 8)
-
-    text_x = tile_x + tile + 12
-    length = (item.end - item.start) if item.end is not None and not item.day_precision else None
-    pill = short_duration(length) if length is not None else ""
-    pill_font = get_font(10 if large else 9.5, 600)
-    pill_width = text_width(pill, pill_font) / SCALE + 14 if pill else 0
-    right = CARD_WIDTH - PADDING - (pill_width + 8 if pill else 0)
-
-    title_font = get_font(17 if large else 13.5, 600)
-    badges = [("EST.", MUTED)] if item.estimated else []
-    badge_room = sum(badge_width(text) + 5 for text, _ in badges)
-    middle = tile_y + tile / 2
-    title = ellipsize(item.title, title_font, px(max(40.0, right - text_x - badge_room)))
-    cursor = text_x + card.text(text_x, middle - (2 if large else 1.5), title, title_font, TEXT) + 6
-    for text, badge_color in badges:
-        cursor += card.badge(cursor, middle - 2, text, badge_color) + 5
-    detail_font = get_font(11 if large else 10, 400)
-    card.text(
-        text_x, middle + (15 if large else 12.5), ellipsize(_run(item), detail_font, px(right - text_x)), detail_font, MUTED
-    )
-    if pill:
-        pill_x = CARD_WIDTH - PADDING - pill_width
-        card.bar(pill_x, middle - 9, pill_width, 18, mix(color, BACKGROUND, 0.2))
-        card.text(pill_x + pill_width / 2, middle, pill, pill_font, color, anchor="mm")
+def _details(item: PingItem, *, all_day: bool) -> str:
+    """The line under a name. ``all_day`` is a ping whose heading says that no hour is known."""
+    hour = "hour not announced" if item.day_precision and not all_day else _until(item)
+    return ", ".join(part for part in (hour, "date estimated" if item.estimated else "") if part)
 
 
-def render_ping_card(items: Sequence[PingItem], now: datetime) -> bytes:
+def _row(card: Card, item: PingItem, details: str, top: float) -> None:
+    middle = top + ROW_HEIGHT / 2
+    card.paste(artwork(item, px(ART_SIZE)), PADDING, middle - ART_SIZE / 2, ART_SIZE)
+    left, right = PADDING + ART_SIZE + 9, float(CARD_WIDTH - PADDING)
+    if _until(item):
+        length = short_duration(item.end - item.start)
+        right -= card.text(right, middle, length, get_font(ROW_SIZE, 600), TEXT, anchor="rm") + 10
+    title_font = get_font(TITLE_SIZE, 600)
+    title = ellipsize(item.title, title_font, px(right - left))
+    if details:
+        card.text(left, middle - 2.5, title, title_font, TEXT)
+        card.text(left, middle + 11.5, details, get_font(NOTE_SIZE, 400), MUTED)
+    else:
+        card.text(left, middle, title, title_font, TEXT, anchor="lm")
+
+
+def render_ping_card(items: Sequence[PingItem]) -> bytes:
     """The PNG for the events of one ping (they share their start)."""
     shown = list(items[:MAX_ROWS])
     hidden = len(items) - len(shown)
-    large = len(shown) == 1
-    row_height = (56.0 if large else 40.0) + 18
-    start = shown[0].start
+    start = items[0].start
+    day = f"{start:%a}, {start:%b} {start.day}"
     with RENDER_LOCK:
-        card = Card(HEADER_HEIGHT + row_height * len(shown) + (20 if hidden else 4))
-        lead = starts_in(start, now)
-        if len(items) == 1:
-            heading = "Starting now" if lead == "now" else f"Starts {lead}"
+        card = Card(HEADER_HEIGHT + ROW_HEIGHT * len(shown) + (20 if hidden else 0) + 2)
+        all_day = all(item.day_precision for item in items)
+        if all_day:
+            card.header(0, day, note="hour not announced")
         else:
-            heading = f"{len(items)} events start " + ("now" if lead == "now" else lead)
-        accent = category_color(shown[0].category) if len({item.category for item in shown}) == 1 else AMBER
-        when = "time not announced" if shown[0].day_precision else f"{start:%H:%M} UTC"
-        card.header(
-            0,
-            heading,
-            accent if accent != SPECIAL else AMBER,
-            note=f"{start:%a}, {start:%b} {start.day} · {when}",
-        )
+            card.header(0, f"{start:%H:%M} UTC", note=day)
         for index, item in enumerate(shown):
-            top = HEADER_HEIGHT + index * row_height
-            _row(card, item, top, large=large)
+            top = HEADER_HEIGHT + index * ROW_HEIGHT
             if index:
-                card.line(PADDING, top, CARD_WIDTH - PADDING, top)
+                card.line(PADDING + ART_SIZE + 9, top, CARD_WIDTH - PADDING, top)
+            _row(card, item, _details(item, all_day=all_day), top)
         if hidden:
-            card.text(
-                CARD_WIDTH / 2,
-                HEADER_HEIGHT + row_height * len(shown) + 9,
-                f"and {hidden} more",
-                get_font(9.5, 400),
-                MUTED,
-                anchor="mm",
-            )
+            bottom = HEADER_HEIGHT + ROW_HEIGHT * len(shown)
+            card.text(PADDING + ART_SIZE + 9, bottom + 9, f"and {hidden} more", get_font(NOTE_SIZE, 400), MUTED, anchor="lm")
         return card.png()

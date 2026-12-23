@@ -131,6 +131,6 @@ def test_help_checks_manager_access_once_per_request():
         sent = request.response.send_message.call_args.kwargs
         assert sent["ephemeral"] is True
         # Manager commands are left out for a member.
-        assert all("Server managers" not in field.name for field in sent["embed"].fields)
+        assert all("managers" not in field.name for field in sent["embed"].fields)
 
     asyncio.run(check())

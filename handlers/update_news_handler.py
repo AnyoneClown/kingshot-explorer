@@ -19,7 +19,7 @@ import aiohttp
 import discord
 
 from config.logging_config import describe_error
-from handlers.i18n import tr
+from handlers.i18n import UKRAINIAN, tr
 from handlers.setup_prompts import bot_can_post
 from handlers.ui import EmbedColors, fit_messages, send_nonce
 from services.translation_languages import ENGLISH, Language, languages_from_setting
@@ -35,10 +35,29 @@ from services.update_news import (
 logger = logging.getLogger(__name__)
 
 NO_MENTIONS = discord.AllowedMentions.none()
-# The command is in backticks for the translator, which leaves code spans alone; a
-# footer shows no markdown, so they are taken out again before posting.
-NEWS_FOOTER_SOURCE = "Update news from the bot · server managers can change the channel or turn it off in `/settings`"
+# Bot news starts in every server without being switched on, so each post says how to
+# move or stop it. The command is in backticks for the translator, which leaves code spans
+# alone; a footer shows no markdown, so they are taken out again before posting.
+NEWS_FOOTER_SOURCE = "Managers can move or turn off bot news in `/settings`."
 NEWS_FOOTER = NEWS_FOOTER_SOURCE.replace("`", "")
+NEWS_FOOTER_UK = "Менеджери можуть змінити канал або вимкнути новини бота в /settings."
+# Settings and buttons a note may name, as a manager with a Ukrainian Discord sees them
+# (tests/test_update_news.py checks that they are what the panels show). A note names them
+# in English and in backticks; the Ukrainian version puts the Ukrainian name in front.
+UKRAINIAN_NAMES = {
+    "News & notices": "Новини й оголошення",
+    "Bot news": "Новини бота",
+    "Alliance notices": "Оголошення альянсу",
+    "Post the gift-code panel": "Опублікувати панель кодів",
+    "Add my ID": "Додати свій ID",
+    "My accounts": "Мої акаунти",
+    "Daily event calendar": "Щоденний календар подій",
+    "Event pings": "Сповіщення про події",
+    "Chat translation": "Переклад чату",
+    "Time zone": "Часовий пояс",
+    "AI replies": "Відповіді ШІ",
+    "Manager role": "Роль менеджера",
+}
 GENERAL_CHANNEL_NAME = "general"
 # Discord's limits for the parts of one embed.
 EMBED_TITLE_CHARS = 256
@@ -77,9 +96,9 @@ def news_channel(guild, settings):
 
 
 def describe_destination(guild, settings, locale=None) -> str:
-    """Where update news goes, as the settings panel says it (in ``locale``, ``handlers.i18n``)."""
+    """Where bot news goes, as the settings panel says it (in ``locale``, ``handlers.i18n``)."""
     if not getattr(settings, "update_news_enabled", True):
-        return tr(locale, "**Off**", "**Вимкнено**")
+        return tr(locale, "off", "вимкнено")
     chosen = getattr(settings, "update_news_channel_id", None)
     if chosen:
         return f"<#{chosen}>"
@@ -87,17 +106,25 @@ def describe_destination(guild, settings, locale=None) -> str:
         return tr(locale, "the server's general channel", "загальний канал сервера")
     channel = general_channel(guild)
     if channel is None:
-        return tr(
-            locale,
-            "no general channel I can post in · press **News & notices** to pick a channel",
-            "немає загального каналу, де я можу писати · натисніть **Новини й оголошення**, щоб вибрати канал",
-        )
-    return tr(locale, f"<#{channel.id}> · the general channel", f"<#{channel.id}> · загальний канал")
+        return tr(locale, "nowhere, no channel is picked", "ніде, канал не обрано")
+    return tr(locale, f"<#{channel.id}>, by default", f"<#{channel.id}>, за замовчуванням")
 
 
 def keeps_code_spans(original: str, translated: str) -> bool:
     """Whether every `code` span of ``original`` (command names, button labels) survived translation as written."""
     return all(span in translated for span in _CODE_SPAN.findall(original))
+
+
+def with_ukrainian_names(text: str) -> str:
+    """``«Новини й оголошення» (`News & notices`)`` for each `News & notices` of a Ukrainian
+    text: a manager's panel is in the language of their own Discord, so both names are given."""
+
+    def both(match: re.Match[str]) -> str:
+        ukrainian = UKRAINIAN_NAMES.get(match[1])
+        return f"«{ukrainian}» (`{match[1]}`)" if ukrainian else match[0]
+
+    # The model may have put quotes around the name already.
+    return re.sub(r"«?`([^`\n]+)`»?", both, text)
 
 
 def with_pictures(
@@ -179,7 +206,7 @@ class UpdateNewsHandler:
             try:
                 posted += await self._post_for_guild(guild, notes)
             except Exception:
-                logger.exception("Update news failed for guild %s", getattr(guild, "id", "?"))
+                logger.exception("Bot news failed for guild %s", getattr(guild, "id", "?"))
         if posted:
             logger.info("Posted %s update note(s)", posted)
         return posted
@@ -242,9 +269,11 @@ class UpdateNewsHandler:
                 versions.append((language, title, text, footer))
         embeds = []
         for index, (language, title, text, footer) in enumerate(versions):
-            mark = language.flag if len(versions) > 1 else "📰"
+            if len(versions) > 1:
+                # The flag is how a reader finds their own language in the post.
+                title = f"{language.flag} {title}"
             embed = discord.Embed(
-                title=f"{mark} {title}"[:EMBED_TITLE_CHARS], description=text[:EMBED_TEXT_CHARS], color=EmbedColors.INFO
+                title=title[:EMBED_TITLE_CHARS], description=text[:EMBED_TEXT_CHARS], color=EmbedColors.INFO
             )
             if index == len(versions) - 1:
                 embed.set_footer(text=footer[:EMBED_FOOTER_CHARS])
@@ -255,12 +284,13 @@ class UpdateNewsHandler:
         """Title, text and footer of ``note`` in ``language``; English for whatever cannot be translated."""
         if language.code == ENGLISH.code:
             return note.title, note.text, NEWS_FOOTER
-        title, text, footer = [
-            await self._translate(part, language) for part in (note.title, note.text, NEWS_FOOTER_SOURCE)
-        ]
+        title, text = [await self._translate(part, language) for part in (note.title, note.text)]
         if text is None:
             # Without its text a note is not translated at all: no mixed-language posts.
             return note.title, note.text, NEWS_FOOTER
+        if language.code == UKRAINIAN:
+            return title or note.title, with_ukrainian_names(text), NEWS_FOOTER_UK
+        footer = await self._translate(NEWS_FOOTER_SOURCE, language)
         return title or note.title, text, footer.replace("`", "") if footer else NEWS_FOOTER
 
     async def _translate(self, text: str, language: Language) -> str | None:

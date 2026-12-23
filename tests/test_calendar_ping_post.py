@@ -1,7 +1,8 @@
 """What a calendar ping posts: a notification line, an embed that counts down, and the events'
-picture; without Attach Files the same ping goes out once, as text."""
+artwork; without Attach Files the same ping goes out once, as text."""
 
 import io
+from dataclasses import replace
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
@@ -10,7 +11,7 @@ import discord
 import pytest
 from PIL import Image
 
-from handlers.calendar_ping_post import IMAGE_NAME, build_post, notification_line, parse_details
+from handlers.calendar_ping_post import IMAGE_NAME, build_embed, build_post, notification_line, parse_details
 from handlers.event_handler import EventHandler
 from services.calendar_ping_service import BearTrap, Occurrence, ping_details
 from services.event_scheduler_service import EventSchedulerService, ScheduledEvent
@@ -37,31 +38,65 @@ def test_details_are_read_back_and_bad_ones_are_ignored():
 
 def test_the_notification_names_the_events_and_how_soon():
     one = parse_details(ping_details([CASTLE], "UTC"))
-    assert notification_line(one, NOW) == "⚔️ **Castle Battle** starts in 10 min"
+    assert notification_line(one, NOW) == "**Castle Battle** starts in 10 min"
     bear = parse_details(ping_details([BEAR], "UTC"))
-    assert notification_line(bear, NOW).startswith("🐻 **Bear Trap 2** starts")
+    assert notification_line(bear, NOW).startswith("**Bear Trap 2** starts")
     many = parse_details(ping_details([CASTLE, SHOWDOWN, BEAR, CASTLE], "UTC"))
     assert notification_line(many, START) == (
-        "⏰ **Castle Battle**, **Swordland Showdown**, **Bear Trap 2** and 1 more start now"
+        "**Castle Battle**, **Swordland Showdown**, **Bear Trap 2** and 1 more start now"
     )
     assert starts_in(START + timedelta(minutes=65), START) == "in 1h 05m"
     assert [short_duration(timedelta(minutes=m)) for m in (30, 60, 90, 1440, 2160)] == ["30m", "1h", "1h 30m", "1d", "1d 12h"]
 
 
 @pytest.mark.asyncio
-async def test_the_post_counts_down_in_each_readers_time_and_carries_the_picture():
+async def test_one_event_is_named_once_and_shown_with_its_artwork():
+    post = await build_post(parse_details(ping_details([CASTLE], "Europe/Kyiv")), "@everyone", NOW)
+    start, end = int(START.timestamp()), int((START + timedelta(hours=6)).timestamp())
+    assert post.content == "@everyone\n**Castle Battle** starts in 10 min"
+    # The line above says what and how soon; the embed counts on and adds the rest.
+    assert post.embed.title is None and "Castle Battle" not in post.embed.description
+    assert post.embed.description.splitlines() == [
+        f"<t:{start}:R> · <t:{start}:t>", f"Until <t:{end}:t> (6h)", "12:00 UTC in the game",
+    ]
+    assert post.embed.thumbnail.url == f"attachment://{IMAGE_NAME}" and post.embed.image.url is None
+    with Image.open(io.BytesIO(post.image)) as picture:
+        assert max(picture.size) == 160
+    # Without a picture nothing else changes.
+    assert post.plain_embed.thumbnail.url is None and post.plain_embed.description == post.embed.description
+
+
+def test_an_open_hour_an_estimated_date_and_a_long_run_are_said():
+    details = parse_details(ping_details([SHOWDOWN], "UTC"))
+    stamp = int(START.timestamp())
+    assert build_embed(details, with_image=True).description.endswith(
+        "The date is estimated: the game has not confirmed it."
+    )
+    unknown = replace(details, items=tuple(replace(item, day_precision=True) for item in details.items))
+    lines = build_embed(unknown, with_image=True).description.splitlines()
+    assert lines[0] == f"<t:{stamp}:D>, the hour is not announced" and "UTC" not in "".join(lines)
+    # An event of several days ends on another date.
+    long = parse_details(ping_details([replace(CASTLE, end=START + timedelta(days=3))], "UTC"))
+    assert f"Until <t:{int((START + timedelta(days=3)).timestamp())}:f> (3d)" in build_embed(long, with_image=True).description
+
+
+@pytest.mark.asyncio
+async def test_events_that_start_together_share_a_card_and_are_listed_without_it():
     details = parse_details(ping_details([CASTLE, SHOWDOWN], "Europe/Kyiv"))
     post = await build_post(details, "<@&5>", NOW)
-    assert post.content == "<@&5>\n⏰ **Castle Battle** and **Swordland Showdown** start in 10 min"
+    assert post.content == "<@&5>\n**Castle Battle** and **Swordland Showdown** start in 10 min"
     stamp = int(START.timestamp())
-    assert f"<t:{stamp}:R>" in post.embed.description and f"<t:{stamp}:t>" in post.embed.description
-    assert "12:00 game time (UTC)" in post.embed.description and "14:00 Europe/Kyiv" in post.embed.description
+    # The card has the names, the runs and the game time.
+    assert post.embed.title is None and post.embed.description == f"<t:{stamp}:R> · <t:{stamp}:t>"
     assert post.embed.image.url == f"attachment://{IMAGE_NAME}"
     with Image.open(io.BytesIO(post.image)) as picture:
-        assert picture.width == 1100 and picture.height > 200
+        assert picture.width > 900 and picture.height > 200
     # The text-only form lists the events instead of the picture.
     assert post.plain_embed.image.url is None
-    assert "**Swordland Showdown** · est." in post.plain_embed.description
+    listed = post.plain_embed.description
+    assert "12:00 UTC in the game" in listed and "**Castle Battle** until <t:" in listed
+    assert listed.splitlines()[-1].startswith("**Swordland Showdown** until <t:")
+    assert listed.endswith("(1h), date estimated")
 
 
 class Channel:
@@ -94,15 +129,15 @@ async def test_a_calendar_ping_is_posted_with_its_picture_and_once_without_it_wh
     outcome = await _handler(channel)._attempt_send(_ping(ping_details([CASTLE], "UTC")))
     assert outcome.delivered and outcome.error is None
     [(content, sent)] = channel.sent
-    assert content.startswith("@everyone\n⚔️ **Castle Battle** starts")
-    assert sent["file"].filename == IMAGE_NAME and sent["embed"].image.url == f"attachment://{IMAGE_NAME}"
+    assert content.startswith("@everyone\n**Castle Battle** starts")
+    assert sent["file"].filename == IMAGE_NAME and sent["embed"].thumbnail.url == f"attachment://{IMAGE_NAME}"
     assert sent["allowed_mentions"].everyone is True
 
     refused = Channel(failures=[_forbidden()])
     outcome = await _handler(refused)._attempt_send(_ping(ping_details([CASTLE], "UTC")))
     assert outcome.delivered and "without the picture" in outcome.error
-    [(_, sent)] = refused.sent
-    assert "file" not in sent and "Castle Battle" in sent["embed"].description
+    [(content, sent)] = refused.sent
+    assert "file" not in sent and "Castle Battle" in content and sent["embed"].thumbnail.url is None
 
     # No Send Messages either: nothing is posted, and it is not retried.
     closed = Channel(failures=[_forbidden(), _forbidden()])

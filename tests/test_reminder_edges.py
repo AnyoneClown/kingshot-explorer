@@ -372,7 +372,7 @@ async def test_the_ukrainian_panel_is_ukrainian_and_reads_the_next_pings_once():
 
 @pytest.mark.parametrize(("days", "text"), [(2, "Кожні 2 дні"), (7, "Кожні 7 днів"), (21, "Кожен 21 день")])
 def test_a_repeat_reads_right_in_ukrainian(days, text):
-    assert EventHandler._format_repeat(days, SimpleNamespace(locale=discord.Locale.ukrainian)).startswith(text)
+    assert EventHandler._format_repeat(days, SimpleNamespace(locale=discord.Locale.ukrainian)) == text
 
 
 def test_every_reason_of_the_rules_has_its_ukrainian():

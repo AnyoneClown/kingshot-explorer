@@ -58,9 +58,9 @@ class StatusHandler:
         logger.info("StatusHandler initialized")
 
     def register_commands(self):
-        """Register bot health/status commands."""
+        """Register ``/status``: a sentence for everyone, the technical details for the bot owners."""
 
-        @self._bot.tree.command(name="status", description="Show bot health and runtime status")
+        @self._bot.tree.command(name="status", description="Is the bot working")
         async def status(interaction: discord.Interaction):
             await self._handle_status(interaction)
 
@@ -91,6 +91,29 @@ class StatusHandler:
             component="daily calendar posts",
         )
 
+        scheduler_health = self._scheduler_health()
+
+        if not self._is_operator(interaction):
+            broken = [
+                name
+                for name, stopped in (
+                    (
+                        tr(interaction, "reminders and event pings", "нагадування й сповіщення про події"),
+                        scheduler_state == "stopped"
+                        or (scheduler_state == "running" and self._is_stuck(scheduler_health)),
+                    ),
+                    (tr(interaction, "gift codes", "подарункові коди"), gift_polling_state == "stopped"),
+                    (tr(interaction, "the daily calendar", "щоденний календар"), calendar_state == "stopped"),
+                    (
+                        tr(interaction, "player profiles and rankings", "профілі гравців і рейтинги"),
+                        data_api_health is not None and not data_api_health[0],
+                    ),
+                )
+                if stopped
+            ]
+            await interaction.followup.send(self._answer(interaction, db_ok, broken), ephemeral=True)
+            return
+
         now = datetime.now(UTC)
         started_at = self._started_at
         if started_at.tzinfo is None:
@@ -106,25 +129,19 @@ class StatusHandler:
             required_checks.append(gift_polling_state == "running")
         if self._calendar_handler is not None:
             required_checks.append(calendar_state == "running")
-        color = EmbedColors.SUCCESS if all(required_checks) else EmbedColors.WARNING
-
-        scheduler_health = self._scheduler_health()
-        is_operator = self._is_operator(interaction)
 
         embed = build_status_embed(
             title=tr(interaction, "Bot status", "Стан бота"),
             description=(
-                tr(interaction, "All services are available.", "Усі служби доступні.")
+                tr(interaction, "Everything works.", "Усе працює.")
                 if all(required_checks)
                 else tr(
                     interaction,
                     "Some features are unavailable. Check the affected services below.",
-                    "Частина функцій недоступна. Уражені служби — нижче.",
+                    "Частина функцій недоступна. Уражені служби нижче.",
                 )
             ),
-            color=color,
-            footer=tr(interaction, "Only you see this", "Це бачите лише ви")
-            + (tr(interaction, " · bot owner details included", " · з подробицями для власників бота") if is_operator else ""),
+            color=EmbedColors.SUCCESS if all(required_checks) else EmbedColors.WARNING,
         )
         embed.timestamp = now
         embed.add_field(name="Discord", value=status_value(not self._bot.is_closed()), inline=True)
@@ -137,35 +154,45 @@ class StatusHandler:
             data_api_value = status_value(data_api_health[0], "Reachable", data_api_health[1])
         embed.add_field(name="KingShot Data API", value=data_api_value, inline=True)
         scheduler_value = self._component_value(scheduler_state)
-        summary = self._scheduler_summary(scheduler_health, include_errors=is_operator)
+        summary = self._scheduler_summary(scheduler_health)
         if summary and scheduler_state == "running":
             scheduler_value = f"{scheduler_value}\n{summary}"[:1024]
         embed.add_field(name="Scheduler", value=scheduler_value, inline=True)
         embed.add_field(name="Gift polling", value=self._component_value(gift_polling_state), inline=True)
         if self._calendar_handler is not None:
             embed.add_field(name="Calendar posts", value=self._component_value(calendar_state), inline=True)
-
-        # Deployment details are only useful to (and only shown to) the bot owners.
-        if is_operator:
-            embed.add_field(name="Guilds", value=str(len(self._bot.guilds)), inline=True)
-            embed.add_field(name="AI models", value=self._ai_models_value(), inline=False)
-            embed.add_field(name="Chat context", value=f"{self._config.chat_history_limit} messages", inline=True)
-            embed.add_field(name="Random replies", value=f"{self._config.random_reply_chance:.0%}", inline=True)
-            embed.add_field(
-                name="Auto-redeem channels",
-                value=str(len(self._config.auto_redeem_channels)),
-                inline=True,
-            )
-
-        usage = await self._usage_summary(interaction, is_operator)
+        embed.add_field(name="Guilds", value=str(len(self._bot.guilds)), inline=True)
+        embed.add_field(name="AI models", value=self._ai_models_value(), inline=False)
+        embed.add_field(name="Chat context", value=f"{self._config.chat_history_limit} messages", inline=True)
+        embed.add_field(name="Random replies", value=f"{self._config.random_reply_chance:.0%}", inline=True)
+        embed.add_field(
+            name="Auto-redeem channels",
+            value=str(len(self._config.auto_redeem_channels)),
+            inline=True,
+        )
+        usage = await self._usage_summary()
         if usage:
-            embed.add_field(
-                name="Most used commands · 30 days" + (" · all servers" if is_operator else " · this server"),
-                value=usage,
-                inline=False,
-            )
+            embed.add_field(name="Most used commands in 30 days, all servers", value=usage, inline=False)
 
         await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @staticmethod
+    def _answer(interaction: discord.Interaction, db_ok: bool, broken: list[str]) -> str:
+        """One sentence for everyone but the bot owners: does it work, and what does not."""
+        if not db_ok:
+            return tr(
+                interaction,
+                "The bot is having trouble, and most commands will not work right now.",
+                "У бота збій, більшість команд зараз не працює.",
+            )
+        if not broken:
+            return tr(interaction, "Everything works.", "Усе працює.")
+        names = ", ".join(broken)
+        return tr(
+            interaction,
+            f"Not working right now: {names}. The bot owners can see the details.",
+            f"Зараз не працює: {names}. Подробиці бачать власники бота.",
+        )
 
     def _ai_models_value(self) -> str:
         """Which provider answers right now, and what the models used since the bot started."""
@@ -202,17 +229,12 @@ class StatusHandler:
             )
         return "\n".join(lines)[:1024]
 
-    async def _usage_summary(self, interaction: discord.Interaction, is_operator: bool) -> str:
-        """Top commands: every server for operators, this server for everyone else."""
+    async def _usage_summary(self) -> str:
+        """The most used commands of every server."""
         if self._usage_stats_service is None:
             return ""
-        guild_id = getattr(interaction, "guild_id", None)
-        if not is_operator and guild_id is None:
-            return ""
         try:
-            top = await self._usage_stats_service.top_commands(
-                30, guild_id=None if is_operator else guild_id, limit=8
-            )
+            top = await self._usage_stats_service.top_commands(30, guild_id=None, limit=8)
         except Exception:
             logger.warning("Could not load command usage", exc_info=True)
             return ""
@@ -249,25 +271,21 @@ class StatusHandler:
             return None
 
     @staticmethod
-    def _scheduler_summary(health: Any, *, include_errors: bool = False) -> str:
-        """Short delivery stats; warns when reminders failed or the loop looks stuck."""
-        if health is None:
-            return ""
-        summary = getattr(health, "summary", None)
-        if not callable(summary):
-            text = ""
-        else:
-            try:
-                text = summary(include_errors=include_errors)
-            except TypeError:
-                text = summary() if include_errors else ""
+    def _is_stuck(health: Any) -> bool:
+        """A scheduler that runs but has not finished a pass for five minutes delivers nothing."""
         last_success = getattr(health, "last_success_at", None)
-        if last_success is not None:
-            if last_success.tzinfo is None:
-                last_success = last_success.replace(tzinfo=UTC)
-            if (datetime.now(UTC) - last_success).total_seconds() > 300:
-                text = f"⚠️ No successful run for over 5 minutes\n{text}"
-        return text
+        if last_success is None:
+            return False
+        if last_success.tzinfo is None:
+            last_success = last_success.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - last_success).total_seconds() > 300
+
+    @classmethod
+    def _scheduler_summary(cls, health: Any) -> str:
+        """Short delivery stats, with the last error; warns when the loop looks stuck."""
+        summary = getattr(health, "summary", None)
+        text = summary() if callable(summary) else ""
+        return f"⚠️ No successful run for over 5 minutes\n{text}" if cls._is_stuck(health) else text
 
     async def _check_database(self) -> tuple[bool, str]:
         try:

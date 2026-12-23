@@ -18,8 +18,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   `/leaderboard` rankings and the
   reminders dashboard are drawn
   as images in one shared style (`services/card_drawing.py`) and attached to their embeds.
-  No card text is smaller than 9 pt, so it reads on a phone without zooming in; a line
-  that does not fit is left out rather than shrunk. When a card cannot be drawn or
+  No card text is smaller than 11.5 pt, so it reads on a phone without zooming in; a line
+  that does not fit is cut or left out rather than shrunk. When a card cannot be drawn or
   attached, the same information is posted as text.
 - Kingdom event calendar from kingshot.net as picture cards with the event artwork:
   `/calendar` shows what is running today, what is next, and a timeline of this week and
@@ -160,12 +160,13 @@ Gift code support includes:
   this for every account). One re-run per code per hour for each server; a code whose
   expiry date has passed is not run again. Members
   who enter a known code are told the bot already has it.
-- The summary posted after an automatic run carries a result card (picture): share of
-  accounts that have the reward, counts of received / already had it / rejected / invalid
-  ID, and the same split per kingdom (the five largest; the rest folded into one row).
-  The code itself stays as copyable text, with a **Get codes for any account** link to the
-  site's "My accounts" under it and, in a server, **This code on the site** to that code's
-  page in the server's part of the site. Where the bot lacks **Attach Files**, or the
+- The post about a code has the code as copyable text with its expiry, and one sentence
+  that says how many of the server's accounts have the reward. The same post is updated
+  while the run goes on. A result card (picture) under it counts received / already had
+  it / rejected / invalid ID / skipped, and splits them per kingdom when there are two or
+  more (the five largest; the rest folded into one row). **Add an account** leads to the
+  site's "My accounts" and, in a server, **All results** to that code's page in the
+  server's part of the site. Where the bot lacks **Attach Files**, or the
   card cannot be drawn, the counts are posted as text instead. Cards are drawn by
   `services/gift_card_renderer.py` with the same drawing code as the calendar cards
   (`services/card_drawing.py`).
@@ -287,11 +288,12 @@ and/or `GIFT_PROXY_LIST_URL` (a downloadable `ip:port:user:pass` list such as We
 read again every hour). The bot's own address is always used as well. See
 [docs/kingshot-data-api.md](docs/kingshot-data-api.md#gift-code-proxies).
 
-`BOT_THEME` (`christmas`) is the look of the picture cards and embeds: `christmas` puts
-snow, a string of lights, baubles and candy stripes on every card and switches embeds to
-holly green, berry red, gold and frost blue, with pine (`0x3E7D63`) as the neutral accent
-so it shows in Discord's light theme too; `classic` is the everyday dark look. It is
-read once, when the bot starts.
+`BOT_THEME` (`christmas`) is the look of the embeds and of the picture cards; the typeface is
+the site's in both. `christmas` draws the cards in pine, berry red and gold with a string of
+lights over the header (once in a message), and switches embeds to holly green, berry red,
+gold and frost blue, with pine (`0x3E7D63`) as the neutral accent, which shows in both of
+Discord's themes. `classic` draws the cards in the night colors of the site, without the
+lights, and gives embeds Discord's own colors. It is read once, when the bot starts.
 
 `TRANSLATOR_ROLE` (`Translator`) is a leftover of role-based translation. It is read only
 to carry a server over: a server that has not chosen its languages yet gets English
@@ -354,7 +356,7 @@ Docker uses one Compose file with five services:
   commands, translation, chat and the site's jobs. It shuts down gracefully on
   `docker stop` (SIGTERM, 30 s grace period).
 - `worker` uses `.env.local` too and runs the background work: gift-code polling and
-  redemption, reminders, the daily calendar post, alliance notices and the update news. It posts to Discord
+  redemption, reminders, the daily calendar post, alliance notices and the bot news. It posts to Discord
   over HTTP and starts after the bot. On `docker stop` (40 s grace period) gift-code
   progress is saved and the lease is given up, so the next worker starts at once.
 - `web` runs the web site and its API from the same image on `127.0.0.1:8100`
@@ -420,26 +422,32 @@ The bot registers slash commands through handler modules in handlers/.
 
 Gift code related commands:
 
-- `/gift` (everyone) opens the gift-code panel privately: **Add my ID**, **My accounts**,
-  **Active codes**, **Submit a code** and a **Web site** link to this server's players on
-  the site (`/s/{server}/players`). There are no subcommands.
+- `/gift` (everyone) opens the gift-code panel privately with four buttons: **Add my ID**,
+  **My accounts**, **Active codes** and **Submit a code**. There are no subcommands.
+- **My accounts** shows each of the person's accounts, from every server, with what came of
+  the last three codes: received, not received with the reason, or no result yet. Up to
+  four accounts have their own buttons to switch codes off or on and to remove the
+  account; a longer list has one menu and one pair of buttons. It lists the first ten,
+  the menu holds 25, and **On the site** opens all of them.
+- **Active codes** has each code once with its expiry, so it can be copied on a phone, and a
+  link to the game's own page for redeeming.
 - The same panel is posted permanently in the server's gift-code channel with **Post the
   gift-code panel** in `/settings`, the one way to post it; its buttons keep working after
-  restarts. `/giftadmin panel` was removed on 2026-12-13. A panel posted before then keeps
-  its **Web site** link to "My accounts" until it is posted again.
+  restarts. A panel posted before 2026-12-23 keeps its old text and its **Web site** link
+  until it is posted again.
 - `/giftadmin redeem gift_code:<code>` (managers; "Redeem a gift code for every account
   with codes on") hands the bot a code: a new one is
   checked and queued for every enabled account, a finished one is run again for the
   accounts without it (see Gift Code Flow).
-- `/giftadmin import kid:<id> alliance:<choice>` (managers; top 15 by power with names from
-  MightPulse's public kingdom view; AIDs remain the choice values and appear as fallback
+- `/giftadmin import alliance:<choice> [kingdom:<number>]` (managers; without `kingdom` it
+  is the server's kingdom from `/settings`; top 15 by power with names from MightPulse's public kingdom view; AIDs remain the choice values and appear as fallback
   labels when names are unavailable). Governor IDs come from the roster, the local UID
   cache, the optional key-protected MightPulse roster (`MIGHTPULSE_API_KEY`) or player profiles.
   The progress is shown privately to the manager; the channel gets one line saying how
   many accounts were added.
 - `/giftadmin roster` (managers) browses the accounts added in this server (bot owners
   only: `kingdom:<n>` for every account of a kingdom, from any server): name/ID search, a
-  Codes on / Codes off filter, **Switch codes on / off**, **Remove** and **Roster health**.
+  Codes on / Codes off filter, **Switch codes on / off**, **Remove**, **Roster health** and **Table on the site**.
 
 Gift-code redemption normally uses each Governor ID's kingdom cached in the database.
 If Century Games rejects that player/kingdom pair after a transfer, the bot refreshes the
@@ -455,32 +463,32 @@ already-claimed code is reported as already claimed, not as a failed redemption.
 
 Additional commands are provided by translation, event, player info, KVK, and database handlers.
 
-- `/settings` is the server managers' settings panel: the server's kingdom, gift-code
-  announcement channel, event calendar channel, reminder timezone, bot manager role (only
-  members with Manage Server can change it), where update news and the alliance's in-game
-  notices are posted, and AI replies. While setup is incomplete it
-  opens as a three-step checklist (kingdom, gift-code channel and gift-code panel, daily
-  calendar channel) that marks what is done and says what to press next; **Post the
-  gift-code panel** posts the gift-code panel in the gift-code channel. The menus show the
-  saved values, and the panel warns when the bot cannot post in a chosen channel. Its list
-  also says whether event pings are on and in which channel (they are set under
-  `/reminders` → **Event pings**).
+- `/settings` is the server managers' settings: one private message in which every setting
+  stands beside its control. They are the kingdom, the gift-code channel, the daily event
+  calendar, **News & notices** (where bot news and the alliance's in-game notices are
+  posted), chat translation, the time zone, AI replies and the manager role (only members
+  with Manage Server can change that one). Until the kingdom, the gift-code channel and the
+  calendar channel are set, the next one to set says so. What a change did, and any problem
+  with a channel or a role, is said under that setting. **Post the gift-code panel** appears
+  once there is a gift-code channel, and a button opens the same settings on the site.
+  Event pings are set under `/reminders` → **Event pings**: their menus would take this
+  message over Discord's limit of 40 components.
   When the bot joins a server it posts a short welcome with clickable commands (start
   with `/settings`), in two parts (for server managers, for everyone), and a **Set up on
   the web** button to the server's settings on the site.
-- `/player` shows a player's profile with a hero card (portraits, stars, levels) and a
-  governor gear strip (equipment with its charms; "Equipment hidden" when the player
-  hides it). Lookups use the KingShot Data API; when it is unavailable the bot says so
-  instead of reporting the player as not found.
-- `/scout [kingdom] [top]` posts the top Mystic Trial players of a kingdom as picture
-  cards: rank, alliance tag and name, Town Center level, power and trial stages, and
-  under each player the Arena defense — five heroes with level and stars, the exclusive
-  weapon with its level and the hero gear with its enhancement and mastery levels. `top`
-  is 1 to 10 players and 5 when left empty; a picture holds five players at most, so a
-  top 10 is two pictures in one message. It has no controls; `/player` opens a profile
-  and `/leaderboard` the full ranking. Town Center, power and the lineup come from one
-  profile request and one Arena request per player (run together, 8 seconds at most); a
-  player whose profile is missing shows `–` in those columns, and one whose lineup is
+- `/player` shows a player's alliance and kingdom, power, Town Center and VIP levels, Mystic
+  Trial place and Governor ID above a picture of their heroes (portraits, stars, levels) and
+  governor gear. What is hidden or unknown is left out, and one line names what could not be
+  loaded. Lookups use the KingShot Data API; when it is unavailable the bot says so instead of
+  reporting the player as not found.
+- `/scout [kingdom] [top]` posts the top Mystic Trial players of a kingdom as picture cards:
+  rank, alliance tag and name, Town Center level, power and trial stages, and under each
+  player the Arena defense: five heroes with their stars, the level of the exclusive weapon
+  and the enhancement of the hero gear. `top` is 1 to 10 players and 5 when left empty; a
+  picture holds three players at most, so a top 10 is four pictures in one message. It has no
+  controls; `/player` opens a profile and `/leaderboard` the full ranking. Town Center, power
+  and the lineup come from one profile request and one Arena request per player (run together,
+  8 seconds at most); a value that did not load is left out, and a player whose lineup is
   missing says so. Governor gear is not shown: the Data API serves it only on a `full`
   profile read, which the bot never makes (see `docs/kingshot-data-api.md`).
 - `/leaderboard` shows the game's rankings as a picture card: Personal Power, Kill Count,
@@ -488,7 +496,7 @@ Additional commands are provided by translation, event, player info, KVK, and da
   Prosperity, Rebel Conquest, Mystic Trial and the six trial towers. `board` picks the
   ranking (Personal Power by default), `kingdom` the kingdom (this server's kingdom
   when left empty), and `scope: All kingdoms` the cross-kingdom board. The panel holds
-  the top 100 in pages of 15; a menu switches the board and a button switches between
+  the top 100 in pages of 12; a menu switches the board and a button switches between
   the kingdom and all kingdoms, in the same public message. Anyone else who presses a
   control gets a private copy at the same board and page. In a server, a **This board on
   the site** link follows the board shown, for the server's own kingdom or all kingdoms
@@ -496,21 +504,21 @@ Additional commands are provided by translation, event, player info, KVK, and da
   minutes. Tower scores are shown without the game's tower offset and Town Center
   levels above 30 as Truegold levels (`TG8`). An alliance that cannot be named shows
   its ID.
-- `/kvk [kingdom] [opponent]` is one command. With one kingdom it posts the history card
-  (castle and prep records, the streak, the last ten seasons). Under it is a field for
-  the running, next or last KvK (up to 21 days after it ended), with:
-  - the sides and the battle time;
-  - both kingdoms' preparation points by day;
-  - the kingdom's first players on the last day.
-
-  History lines get the points too. These come from the KingShot Data API, which the
-  worker keeps for the servers' kingdoms (`docs/kingshot-data-api.md`, "KvK details").
-  With an
-  opponent it posts the comparison card, the latest direct matchups and one button,
-  **Prep dossier**, which posts a dossier for both kingdoms: castle holder and king
-  history, top alliances, top players by power and kills, and KvK records (pressed by
-  someone else, the dossier comes privately). Sections that fail show as unavailable;
-  results are cached for 10 minutes. For the server's own kingdom, the history and the
+- `/kvk [kingdom] [opponent]` is one command. With one kingdom it posts the history card: the
+  castle and preparation records, the castle streak, the last eight matches (W, L, or a dot
+  when the result is not known) and how many castles were taken and held. Above it is the
+  running, next or last KvK (up to 21 days after it ended): the sides, the battle time, both
+  kingdoms' preparation totals, the days won and lost, and the kingdom's first players of the
+  last day. These come from the KingShot Data API, which the worker keeps for the servers'
+  kingdoms (`docs/kingshot-data-api.md`, "KvK details"); without them one sentence tells the
+  last match. A kingdom without recorded matches gets a sentence and no picture.
+  With an opponent the text says how often the two met, who won the castle and the
+  preparation, and how the last meeting ended, and the comparison card compares their whole
+  records: castle battles, preparation, castles taken and castles held. One button,
+  **Prep dossier**, posts a dossier for both kingdoms: the king, who holds the castle when it
+  is another kingdom, the KvK record with the last match, and the top alliances and players by
+  power and kills (pressed by someone else, the dossier comes privately). A part that failed
+  says that it did not load; results are cached for 10 minutes. For the server's own kingdom, the history and the
   comparison carry a **KvK on the site** link to the server's KvK page (with the opponent
   filled in for a comparison).
 - `/player`, `/kvk`, `/scout` and the prep dossier say what went wrong (a wrong kingdom
@@ -518,12 +526,12 @@ Additional commands are provided by translation, event, player info, KVK, and da
   results are posted in the channel.
 - `kingdom` is optional in `/scout`, `/kvk`, `/leaderboard` and `/calendar`: left empty,
   the server's kingdom from `/settings` is used.
-- `/status` returns a private health summary for Discord, the database, KingShot Data
-  API, and the worker's background loops (from the report it writes to Redis), including reminder delivery stats and the most used
-  commands of the last 30 days (this server; all servers for bot owners). Deployment
-  details (model names, server count) and scheduler error text are shown to bot
-  owners only. Usage is stored as one counter per command, server and UTC day
-  (`command_usage_daily`, kept 180 days), without user data.
+- `/status` tells everyone in one sentence whether everything works or which features do
+  not. The bot owners also see the details: Discord, the database, the KingShot Data API,
+  the worker's background loops (from the report it writes to Redis), reminder delivery,
+  model names, error texts, and the most used commands of all servers in the last 30 days.
+  Usage is stored as one counter per command, server and UTC day (`command_usage_daily`,
+  kept 180 days), without user data.
 - The bot owners (`ADMIN_USER_IDS`) get a private message when something stays broken, and
   another when it is over (`handlers/owner_alerts.py`, checked every 5 minutes): the worker
   is gone or one of its loops stopped (10 minutes), the KingShot Data API is down (1 hour,
@@ -547,17 +555,17 @@ docker compose up -d translator-bot-local worker
   `/settings`, `/status`, `/help`.
 - `/kvk` draws a kingdom's history as a card and a comparison as a card with one row per
   metric and the better side highlighted; the prep dossier draws top alliances, top
-  power and top kills of both kingdoms in two columns on one scale; `/scout` draws its
+  power and top kills of both kingdoms in two columns; `/scout` draws its
   report with the players' Arena lineups (`services/scout_card_renderer.py`) and
-  `/leaderboard` any ranking board, with bars on the scale of the board's first place.
+  `/leaderboard` any ranking board.
   Player and alliance names are drawn in Latin, Cyrillic, Greek, Chinese, Japanese,
   Korean and Thai; characters outside those (emoji, Arabic and other scripts that need
-  shaping) are left out, and a name with none left is labeled as unsupported.
-- `/help` is one private screen without buttons: what the bot does, with each command as
-  a clickable mention that opens the real command (plain text when Discord's command
-  IDs are not known yet). Manager commands are listed for server managers only, and it
-  is in Ukrainian for a Ukrainian Discord client. Its last field is the web site's
-  address. The old prefix `!help` only points to `/help`. Links to the site use `WEB_PUBLIC_URL` when the bot has
+  shaping) are left out, and a name with none left gives way to the alliance tag and the
+  player's ID.
+- `/help` is one private screen: a line for each command, as a clickable mention that opens
+  the real command (plain text when Discord's command IDs are not known yet), and a button
+  that opens the site. Manager commands are listed for server managers only, and it is in
+  Ukrainian for a Ukrainian Discord client. The old prefix `!help` only points to `/help`. Links to the site use `WEB_PUBLIC_URL` when the bot has
   it, else https://kingshot.anyoneclown.com.
 - `/calendar [kingdom]` posts the kingdom's event calendar (data: kingshot.net) as
   picture cards, with **Today**, **This week** and **Next week** tabs and a category
@@ -569,14 +577,15 @@ docker compose up -d translator-bot-local worker
   first one is posted right away, and the buttons under each post keep working after
   restarts; a **Calendar on the site** link goes to the server's calendar page. See
   [event calendar](docs/event-calendar.md).
-- `/reminders` is the one reminders command. It shows a dashboard card of the channel's
-  reminders (the selected one with its countdown, a strip of the next seven days with a
-  mark per reminder, and the list; redrawn when another reminder is selected) above the
-  selected reminder's details: its pings, last delivery and last problem. Server managers
+- `/reminders` is the one reminders command. It shows the selected reminder: its text, next
+  time, repeat, pings, last delivery and last problem. From the second reminder on there is
+  also a card of all the channel's reminders: a strip of the next seven days with a mark per
+  reminder and up to eight rows around the selected one, with times in UTC; it is redrawn when
+  another reminder is selected. Server managers
   get **Edit reminder**, **Cancel reminder** (with confirmation) and **Create reminder**;
   a channel without reminders still offers **Create reminder**. A ping before a calendar
-  event can be cancelled here, not edited: its settings are under Event pings. In a server the panel also
-  has **🔔 Event pings**, the same panel as under `/calendar`. Anyone else who presses a
+  event can be cancelled here, not edited: its settings are under Event pings. In a server the
+  panel also has **Event pings**, the same panel as under `/calendar`. Anyone else who presses a
   control gets a private copy of the panel at the same reminder.
 - The reminder form asks for the date and time the reminder is posted, the message and
   an optional repeat interval. Times are entered in the server's timezone from

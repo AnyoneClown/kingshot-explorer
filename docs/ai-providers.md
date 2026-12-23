@@ -209,7 +209,7 @@ for as read at the moment it is posted ("starts now!"), not "tomorrow at 13:30".
 
 ## Reactions
 
-In servers with AI replies on (the `AI Replies` button in `/settings`), the bot can put
+In servers with AI replies on (**Turn on** beside **AI replies** in `/settings`), the bot can put
 an emoji under a message. `REACTIONS_ENABLED=false` switches all of it off.
 
 - **Answering a mention or a reply.** The chat model may react instead of, or in

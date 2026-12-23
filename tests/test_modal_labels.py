@@ -45,7 +45,7 @@ FORMS = {
         lambda locale: PlayerSearchModal(SimpleNamespace(locale=locale, query="")),
         lambda form: [form.query],
         ["Player name or ID (empty shows everyone)"],
-        ["Ім'я або ID (порожньо — усі)"],
+        ["Ім'я або ID (порожнє поле показує всіх)"],
     ),
     "guild_config_handler.ServerKingdomModal": (
         lambda locale: ServerKingdomModal(SimpleNamespace(locale=locale)),
@@ -56,7 +56,7 @@ FORMS = {
     "guild_config_handler.ServerTimezoneModal": (
         lambda locale: ServerTimezoneModal(SimpleNamespace(locale=locale)),
         lambda form: [form.time_zone],
-        ["Timezone"],
+        ["Time zone"],
         ["Часовий пояс"],
     ),
     "calendar_pings.BearTrapModal": (

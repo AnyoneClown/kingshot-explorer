@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import discord
 import pytest
 
-from handlers.event_handler import EventHandler, EventListView, format_targets, when_label
+from handlers.event_handler import EventHandler, EventListView, format_targets, split_title, when_label
 from handlers.permissions import AccessPolicy
 from services.event_scheduler_service import EventSchedulerService, ScheduledEvent
 from services.reminder_rules import NO_PING, parse_event_time
@@ -13,6 +13,7 @@ from services.reminder_rules import NO_PING, parse_event_time
 
 # What a member who may ping everyone has in the channel; Discord sends it with every interaction.
 CAN_PING = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
+UK = discord.Locale.ukrainian
 
 
 def interaction(user_id=7, channel_id=123, custom_id="", permissions=CAN_PING):
@@ -163,7 +164,7 @@ async def test_reminder_times_are_entered_in_the_servers_timezone():
     assert sent["view"].event.event_time == datetime(2099, 1, 1, 16, 30, tzinfo=UTC)
     fields = {field.name: field.value for field in sent["embed"].fields}
     assert fields["Server time"] == "2099-01-01 18:30 EET · Europe/Kyiv"
-    assert "Europe/Kyiv" in sent["embed"].footer.text and "/settings" in sent["embed"].footer.text
+    assert sent["embed"].footer.text == "The server's time zone is set in /settings."
     await sent["view"].save.callback(guild_interaction(7))
 
     # Editing shows the stored time in the same timezone.
@@ -220,6 +221,18 @@ async def test_an_untouched_time_inside_a_clock_change_hour_can_still_be_saved()
     assert "occurs twice" in retyped.response.send_message.call_args.kwargs["embed"].description
 
 
+@pytest.mark.parametrize(
+    "message",
+    ["# Bear Trap\nBring heroes", "> quoted\nmore", "Meet in <#555>\nat 19:00", "<@&7> get ready\nnow", "**Bear\nTrap** soon"],
+)
+def test_a_first_line_that_a_title_would_show_as_typed_stays_in_the_text(message):
+    assert split_title(message) == (None, message)
+
+
+def test_a_plain_first_line_is_the_title():
+    assert split_title("#1 rally: **Bear Trap**\nBring heroes") == ("#1 rally: **Bear Trap**", "Bring heroes")
+
+
 @pytest.mark.asyncio
 async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     service = EventSchedulerService()
@@ -236,7 +249,7 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     assert len(options) == 24 and options[-1].label == "Later reminders (24–26)"
     assert all(len(option.label) <= 100 for option in options)
     assert all(len(field.value) <= 1024 for field in view.embed().fields)
-    assert len(view.embed()) < 6000 and "The menu lists 23 at a time" in view.embed().footer.text
+    assert len(view.embed()) < 6000 and view.embed().footer.text == "The menu shows 23 reminders at a time."
     view.select_event._values = [options[-1].value]
     await view.select_event.callback(interaction())
     assert view.index == 23
@@ -385,20 +398,24 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
     assert sent["ephemeral"] is False and sent["view"].timeout == 900
     # Members can browse but get no buttons to manage reminders.
     assert labels(sent["view"]) == ["Choose a reminder"]
-    assert sent["embed"].title == "Reminder #1"
+    assert sent["embed"].title == "Bear Trap" and sent["embed"].description is None
     assert sent["view"].select_event.options[0].label == "#1 · Bear Trap"
     fields = {field.name: field.value for field in sent["embed"].fields}
     assert fields["Pings"] == "@Officers" and "Missing permission" in fields["Last problem"]
-    # The dashboard card of the channel's reminders is attached to the list.
-    assert sent["embed"].image.url == "attachment://reminders.png"
-    assert [file.filename for file in sent["files"]] == ["reminders.png"]
-    assert sent["files"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
+    # A single reminder gets no dashboard card: it would only draw what the message says.
+    assert sent["files"] == [] and sent["embed"].image.url is None
     (row,) = sent["view"].card_rows()
-    assert (row.number, row.title, row.targets, row.has_problem) == (1, "Bear Trap", "@Officers", True)
+    assert (row.number, row.title, row.has_problem) == (1, "Bear Trap", True)
     member.delete_original_response.assert_awaited_once()
 
+    # From the second reminder on, the card of the channel's reminders is attached.
+    service.get_events_for_channel.return_value *= 2
     manager = guild_interaction(manage_guild=True)
     await handler._handle_list_events(manager)
+    listed = manager.followup.send.call_args.kwargs
+    assert listed["embed"].image.url == "attachment://reminders.png"
+    assert [file.filename for file in listed["files"]] == ["reminders.png"]
+    assert listed["files"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
     assert labels(manager.followup.send.call_args.kwargs["view"]) == [
         "Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder",
     ]
@@ -437,7 +454,7 @@ async def test_a_channel_without_reminders_still_offers_create_and_fills_in_afte
     # The panel that was empty now shows the new reminder with all its controls.
     (event,) = await service.get_events_for_channel(123)
     redrawn = panel.message.edit.call_args.kwargs
-    assert redrawn["embed"].title == "Reminder #1" and redrawn["view"] is panel
+    assert redrawn["embed"].title == "Bear Trap" and redrawn["view"] is panel
     assert labels(panel) == ["Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder"]
 
     # Cancelling the last one brings the empty state back, Create included.
@@ -466,7 +483,7 @@ async def test_saving_from_the_panel_selects_the_saved_reminder_and_survives_a_f
     await handler._show_preview(submitted, "2099-06-01", "09:00", "Second", None, panel=panel)
     await submitted.response.send_message.call_args.kwargs["view"].save.callback(interaction())
     assert [event.message for event in panel.events] == ["First", "Second"] and panel.index == 1
-    assert panel.message.edit.call_args.kwargs["embed"].title == "Reminder #2"
+    assert panel.message.edit.call_args.kwargs["embed"].title == "Second"
 
     # A reload that fails leaves the panel as it was instead of raising into the save.
     handler._scheduler_service = SimpleNamespace(get_events_for_channel=AsyncMock(side_effect=RuntimeError("db")))
@@ -500,9 +517,8 @@ async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(m
     # Every selection redraws the card with that reminder highlighted and replaces the attachment.
     assert selections == [(3, 1)]
     assert [file.filename for file in edited["attachments"]] == ["reminders.png"]
-    assert edited["embed"].title == "Reminder #2" and edited["embed"].image.url == "attachment://reminders.png"
-    assert edited["embed"].footer.text == "Reminder 2/3 · Times use your Discord timezone"
-    # With a card the short facts share one row.
+    assert edited["embed"].title == "Reminder 2" and edited["embed"].image.url == "attachment://reminders.png"
+    assert edited["embed"].footer.text is None
     assert [field.inline for field in edited["embed"].fields[:3]] == [True, True, True]
     assert [option.default for option in view.select_event.options] == [False, True, False]
 
@@ -515,8 +531,57 @@ async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(m
     await view.select_event.callback(click)
     edited = click.response.edit_message.call_args.kwargs
     assert edited["attachments"] == [] and edited["embed"].image.url is None
-    assert edited["embed"].title == "Reminder #3"
-    assert [field.inline for field in edited["embed"].fields[:3]] == [False, False, False]
+    assert edited["embed"].title == "Reminder 3"
+    assert [field.inline for field in edited["embed"].fields[:3]] == [True, True, True]
+
+
+@pytest.mark.asyncio
+async def test_the_panel_shows_a_reminders_text_once():
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
+
+    def panel(message, **changes):
+        event = ScheduledEvent(id=1, event_time=time, role_names=[NO_PING], message=message, **changes)
+        return EventListView(EventHandler(EventSchedulerService(), Mock(), {7}), 7, 123, [event], True, locale=UK).embed()
+
+    # The first line is the title, the rest stands under it.
+    embed = panel("Bear Trap 1\nBring **infantry**.\nNo solo rallies.", repeat_every_days=2)
+    assert embed.title == "Bear Trap 1" and embed.description == "Bring **infantry**.\nNo solo rallies."
+    stamp = int(time.timestamp())
+    assert [(field.name, field.value) for field in embed.fields] == [
+        ("Наступний раз", f"<t:{stamp}:F> (<t:{stamp}:R>)"), ("Повтор", "Кожні 2 дні"), ("Згадки", "нікого"),
+    ]
+    assert panel("Bear Trap 1").description is None
+    # A first line too long for a title: the whole text is read below.
+    long = "Bear Trap 1 opens, " * 8
+    embed = panel(long)
+    assert embed.title == "Нагадування #1" and embed.description == long.strip()
+
+
+@pytest.mark.asyncio
+async def test_cancelling_speaks_the_readers_language_and_keeps_the_next_reminder_in_view():
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
+    await service.schedule_event(123, time, ["everyone"], "First")
+    await service.schedule_event(123, time + timedelta(days=1), ["everyone"], "Second\nBring infantry.")
+    events = await service.get_events_for_channel(123)
+    panel = EventListView(handler, 7, 123, events, True, locale=UK)
+    panel.message = SimpleNamespace(edit=AsyncMock())
+
+    clicked = interaction(custom_id=f"event:cancel:{events[0].id}")
+    clicked.locale = UK
+    await panel.cancel.callback(clicked)
+    asked = clicked.response.send_message.call_args.kwargs
+    assert asked["embed"].title == "Скасувати «First»?"
+    assert asked["embed"].description == "Нагадування більше не надійде, і повернути його не можна."
+    assert [item.label for item in asked["view"].children] == ["Скасувати нагадування", "Залишити"]
+
+    confirmed = interaction()
+    confirmed.locale = UK
+    await asked["view"].confirm_button.callback(confirmed)
+    shown = panel.message.edit.call_args.kwargs["embed"]
+    assert shown.title == "Second"
+    assert shown.description == "«First» скасовано. Лишилося нагадувань: 1.\n\nBring infantry."
 
 
 async def _preview(handler, author, *, event=None):
@@ -527,6 +592,22 @@ async def _preview(handler, author, *, event=None):
 
 
 @pytest.mark.asyncio
+async def test_the_preview_warns_that_a_repeat_keeps_its_utc_time():
+    handler = EventHandler(EventSchedulerService(), Mock(), {7})
+    repeats = {}
+    for repeat in (None, 2):
+        author = interaction()
+        await handler._show_preview(author, "2099-01-01", "18:30", "Bear Trap", repeat, "Europe/Kyiv")
+        fields = author.response.send_message.call_args.kwargs["embed"].fields
+        repeats[repeat] = next(field.value for field in fields if field.name == "Repeat")
+    # Nothing moves for a reminder that comes once.
+    assert "clocks" not in repeats[None]
+    assert repeats[2] == (
+        "Every 2 days, always at the same UTC time. Local time moves by an hour when the clocks change."
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_manager_who_cannot_ping_everyone_saves_a_reminder_without_a_ping():
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7})
@@ -534,11 +615,11 @@ async def test_a_manager_who_cannot_ping_everyone_saves_a_reminder_without_a_pin
     preview, embed = await _preview(handler, interaction(permissions=quiet))
     assert preview.event.role_names == [NO_PING]
     assert "without a ping" in embed.description
-    assert "can't mention @everyone" in next(field.value for field in embed.fields if field.name == "⚠️ No ping")
+    assert "can't mention @everyone" in next(field.value for field in embed.fields if field.name == "No ping")
 
     await preview.save.callback(interaction(permissions=quiet))
     (saved,) = await service.get_events_for_channel(123)
-    assert saved.role_names == [NO_PING] and format_targets(saved.role_names) == "nobody (posted without a ping)"
+    assert saved.role_names == [NO_PING] and format_targets(saved.role_names) == "nobody"
     mentions, allowed, missing = handler._resolve_mentions(None, saved.role_names)
     assert (mentions, allowed.everyone, allowed.roles, missing) == ("", False, False, [])
 
@@ -572,7 +653,7 @@ async def test_an_editor_who_cannot_ping_turns_the_ping_off_only_after_seeing_it
     quiet = discord.Permissions(view_channel=True, send_messages=True)
     preview, embed = await _preview(handler, interaction(permissions=quiet), event=event)
     assert preview.event.role_names == [NO_PING]
-    assert "saving turns that ping off" in next(field.value for field in embed.fields if field.name == "⚠️ No ping")
+    assert "saving turns that ping off" in next(field.value for field in embed.fields if field.name == "No ping")
 
     await preview.save.callback(interaction(permissions=quiet))
     (edited,) = await service.get_events_for_channel(123)

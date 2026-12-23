@@ -89,7 +89,7 @@ def test_command_tree_counts_and_logs_commands_but_not_autocomplete(caplog):
     assert [record.getMessage() for record in caplog.records] == ["Command /stats by user 7 in guild 5"]
 
 
-def test_status_shows_usage_and_hides_scheduler_errors_from_non_operators():
+def test_only_bot_owners_see_usage_and_scheduler_errors_in_the_status():
     async def check():
         usage = SimpleNamespace(top_commands=AsyncMock(return_value=[("player", 12), ("gift codes", 3)]))
         health = SchedulerHealth(
@@ -119,17 +119,16 @@ def test_status_shows_usage_and_hides_scheduler_errors_from_non_operators():
                 response=SimpleNamespace(defer=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()),
             )
             await handler._handle_status(interaction)
-            embed = interaction.followup.send.call_args.kwargs["embed"]
-            return {field.name: field.value for field in embed.fields}
+            return interaction.followup.send.call_args
 
         member = await run(2)
-        assert "Sent 4 · Failed 1" in member["Scheduler"] and "password" not in member["Scheduler"]
-        assert member["Most used commands · 30 days · this server"] == "`/player` 12 · `/gift codes` 3"
-        usage.top_commands.assert_awaited_with(30, guild_id=77, limit=8)
+        assert member.args == ("Everything works.",) and "embed" not in member.kwargs
+        usage.top_commands.assert_not_awaited()
 
-        operator = await run(1)
+        operator = {field.name: field.value for field in (await run(1)).kwargs["embed"].fields}
+        assert "Sent 4 · Failed 1" in operator["Scheduler"]
         assert "password authentication failed" in operator["Scheduler"]
-        assert "Most used commands · 30 days · all servers" in operator
+        assert operator["Most used commands in 30 days, all servers"] == "`/player` 12 · `/gift codes` 3"
         usage.top_commands.assert_awaited_with(30, guild_id=None, limit=8)
 
     asyncio.run(check())
@@ -478,18 +477,16 @@ def test_configure_shows_saved_values_in_menus_and_rechecks_manager_rights():
             get_settings=AsyncMock(return_value=settings),
         )
         view = GuildConfigView(
-            guild_id=999, author_id=7, guild_name="Guild", guild_config_service=service,
+            guild_id=999, author_id=7, guild_config_service=service,
             access_policy=AccessPolicy(guild_configuration_service=service),
         )
-        embed = await view.build_embed()
+        await view.build()
         assert [value.id for value in view.gift_channel_select.default_values] == [111]
         assert view.calendar_channel_select.default_values == []
         assert [value.id for value in view.manager_role_select.default_values] == [222]
-        # Setup is not finished, so the panel opens with the checklist.
-        assert "**Setup: 1 of 3 steps done**" in embed.description
-        assert "➡️ **1. Kingdom** — next: press **Set kingdom**" in embed.description
-        assert "✅ **2. Gift codes** — <#111>" in embed.description
-        assert "⬜ **3. Daily event calendar** — pick its channel" in embed.description
+        # Setup is not finished: the first missing step, and only that one, says so.
+        texts = [item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
+        assert [text.splitlines()[0] for text in texts if "Start here" in text or "Next:" in text] == ["**Kingdom**"]
 
         def click(*, roles):
             sent = AsyncMock()
@@ -603,9 +600,9 @@ def test_configure_does_not_preselect_deleted_or_unsupported_channels_and_roles(
         }
         guild = SimpleNamespace(get_channel=channels.get, get_role=lambda role_id: None, me=object())
         view = GuildConfigView(
-            guild_id=999, author_id=7, guild_name="Guild", guild_config_service=service, guild=guild,
+            guild_id=999, author_id=7, guild_config_service=service, guild=guild,
         )
-        await view.build_embed()
+        await view.build()
         assert [value.id for value in view.gift_channel_select.default_values] == [111]
         assert view.calendar_channel_select.default_values == []  # a thread is not a menu choice
         assert view.manager_role_select.default_values == []  # the role was deleted

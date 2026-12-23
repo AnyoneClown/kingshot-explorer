@@ -1,7 +1,7 @@
 import asyncio
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
-from io import BytesIO
 from typing import Any
 
 import discord
@@ -20,6 +20,8 @@ from services.player_info_service import (
 )
 from services.interaction_tracking_service import InteractionTrackingService
 from services.kingshot_data_service import KingshotDataService
+from services.hero_lineup import lineup_from_arena
+from services.text_utils import positive_int
 from handlers.i18n import tr
 from handlers.kingdom_default import PublicReply, defer_for_kingdom
 from handlers.ui import EmbedColors, card_file, render_card
@@ -31,11 +33,18 @@ MAX_KINGDOM_NUMBER = 99999
 # /scout shows this many players unless the command asks for another number.
 SCOUT_DEFAULT_PLAYERS = scout_card_renderer.DEFAULT_SCOUT_PLAYERS
 SCOUT_MAX_PLAYERS = scout_card_renderer.MAX_SCOUT_PLAYERS
-# What the badges on a scout card mean; shown above the first picture.
-SCOUT_CARD_LEGEND = (
-    "Under each player is the Arena defense: hero level and stars, exclusive weapon, hero gear "
-    "(`+` is enhancement, red once past +100; the corner number is mastery)."
-)
+# What the numbers without a name on a scout card mean; shown above the first picture.
+SCOUT_CARD_LEGEND = "Right: power. Gold: exclusive weapon level. Below it: gear enhancement, red past +100."
+
+
+def _plain(text: Any) -> str:
+    """A name from the game, shown as it is written there and not read as Discord formatting."""
+    return discord.utils.escape_markdown(str(text))
+
+
+def _facts(*facts: str | None) -> str:
+    """The known ones of the facts that share a line."""
+    return " · ".join(fact for fact in facts if fact)
 
 
 @dataclass
@@ -59,7 +68,7 @@ class PlayerInfoHandler:
     # Static artwork used by the player card; tests point this at temporary folders.
     ASSET_DIRS = card_renderer.AssetDirs()
     PLAYER_CARD_FILENAME = "player_card.png"
-    # Rendering is pure-Python CPU work in worker threads; keep it from piling up.
+    # Drawing takes a processor core in a worker thread; keep it from piling up.
     RENDER_CONCURRENCY = 2
     MYSTIC_TRIAL_BOARD_TYPE = 20
     SCOUT_BOARD_TYPE = MYSTIC_TRIAL_BOARD_TYPE
@@ -133,7 +142,7 @@ class PlayerInfoHandler:
         if not player_id.isdigit():
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    title=tr(interaction, "⚠️ Invalid Governor ID", "⚠️ Неправильний ID правителя"),
+                    title=tr(interaction, "Invalid Governor ID", "Неправильний ID правителя"),
                     description=tr(
                         interaction,
                         "Enter the numeric Governor ID shown on the in-game profile, for example `123456789`.",
@@ -165,7 +174,7 @@ class PlayerInfoHandler:
             if card is None:
                 logger.warning(f"Player {player_id} not found for request by {user_info}")
                 not_found_embed = discord.Embed(
-                    title=tr(interaction, "❌ Player not found", "❌ Гравця не знайдено"),
+                    title=tr(interaction, "Player not found", "Гравця не знайдено"),
                     description=tr(
                         interaction,
                         f"No player has the ID `{player_id}`.\nCheck the Governor ID in the game and try again.",
@@ -188,7 +197,7 @@ class PlayerInfoHandler:
             logger.warning("Player lookup unavailable for ID %s requested by %s: %s", player_id, user_info, describe_error(e))
             await reply.fail(
                 discord.Embed(
-                    title=tr(interaction, "❌ Player lookup unavailable", "❌ Пошук гравців недоступний"),
+                    title=tr(interaction, "Player lookup unavailable", "Пошук гравців недоступний"),
                     description=tr(
                         interaction,
                         "The player data service is unavailable right now, so this ID could not be checked. "
@@ -206,7 +215,7 @@ class PlayerInfoHandler:
             )
             await reply.fail(
                 discord.Embed(
-                    title=tr(interaction, "❌ Something went wrong", "❌ Щось пішло не так"),
+                    title=tr(interaction, "Something went wrong", "Щось пішло не так"),
                     description=tr(
                         interaction,
                         "The player's stats could not be loaded. Try again later.",
@@ -246,9 +255,9 @@ class PlayerInfoHandler:
             player_data=player_data,
             ks_data=ks_data,
             mystic_trial=mystic_trial,
-            description=None,
+            not_loaded=self._not_loaded(player_data, ks_data, mystic_trial, heroes),
         )
-        file = await self._attach_player_card(embed, heroes, ks_data)
+        file = await self._attach_player_card(embed, player_name, heroes, ks_data)
         return PlayerCard(embed, file, player_name, player_data, ks_data)
 
     async def track_player_card(self, user: Any, player_id: str, card: "PlayerCard | None") -> None:
@@ -321,7 +330,7 @@ class PlayerInfoHandler:
         problem = None
         if kingdom_number is not None and not 1 <= kingdom_number <= MAX_KINGDOM_NUMBER:
             problem = (
-                tr(interaction, "⚠️ Invalid kingdom number", "⚠️ Неправильний номер королівства"),
+                tr(interaction, "Invalid kingdom number", "Неправильний номер королівства"),
                 tr(
                     interaction,
                     f"The kingdom number must be between 1 and {MAX_KINGDOM_NUMBER}.",
@@ -330,7 +339,7 @@ class PlayerInfoHandler:
             )
         elif not 1 <= top <= self.SCOUT_MAX_PLAYERS:
             problem = (
-                tr(interaction, "⚠️ Invalid number of players", "⚠️ Неправильна кількість гравців"),
+                tr(interaction, "Invalid number of players", "Неправильна кількість гравців"),
                 tr(
                     interaction,
                     f"`top` must be between 1 and {self.SCOUT_MAX_PLAYERS}.",
@@ -347,7 +356,7 @@ class PlayerInfoHandler:
         if self._kingshot_data_service is None:
             await interaction.response.send_message(
                 embed=discord.Embed(
-                    title=tr(interaction, "❌ Scout unavailable", "❌ Розвідка недоступна"),
+                    title=tr(interaction, "Scout unavailable", "Розвідка недоступна"),
                     description=tr(
                         interaction,
                         "Scout needs the KingShot Data API, which this bot does not have set up.",
@@ -388,22 +397,15 @@ class PlayerInfoHandler:
                 embed = discord.Embed(
                     title=tr(
                         interaction,
-                        f"❌ Could not scout kingdom {kingdom_number}",
-                        f"❌ Не вдалося розвідати королівство {kingdom_number}",
+                        f"Could not scout kingdom {kingdom_number}",
+                        f"Не вдалося розвідати королівство {kingdom_number}",
                     ),
                     description=tr(
                         interaction,
-                        "The game's data service did not answer.",
-                        "Сервіс даних гри не відповів.",
+                        "The game's data service did not answer. Check the kingdom number and try again in a minute.",
+                        "Сервіс даних гри не відповів. Перевірте номер королівства й спробуйте ще раз за хвилину.",
                     ),
                     color=EmbedColors.ERROR,
-                )
-                embed.set_footer(
-                    text=tr(
-                        interaction,
-                        "Try again in a moment or check the kingdom number",
-                        "Спробуйте за мить або перевірте номер королівства",
-                    )
                 )
                 await reply.fail(embed)
                 return
@@ -414,13 +416,13 @@ class PlayerInfoHandler:
                     discord.Embed(
                         title=tr(
                             interaction,
-                            f"🔎 Scout report · Kingdom {kingdom_number}",
-                            f"🔎 Звіт розвідки · Королівство {kingdom_number}",
+                            f"Nobody to scout in kingdom {kingdom_number}",
+                            f"У королівстві {kingdom_number} нікого розвідувати",
                         ),
                         description=tr(
                             interaction,
-                            "The Mystic Trial ranking of this kingdom came back empty.",
-                            "Рейтинг Mystic Trial цього королівства прийшов порожнім.",
+                            "Its Mystic Trial ranking is empty right now.",
+                            "Його рейтинг Mystic Trial зараз порожній.",
                         ),
                         color=EmbedColors.WARNING,
                     )
@@ -432,10 +434,14 @@ class PlayerInfoHandler:
                 self._scout_player(entry, profile, index, kingdom_number, heroes)
                 for index, (entry, profile, heroes) in enumerate(zip(entries, profiles, lineups))
             ]
-            cards = await self._render_scout_cards(kingdom_number, [player["row"] for player in players])
+            cards = await self._render_scout_cards([player["row"] for player in players])
+            embeds = self._build_scout_embeds(kingdom_number, players, pictures=len(cards))
             await reply.send(
-                embeds=self._build_scout_embeds(kingdom_number, players, pictures=len(cards)),
-                files=[card_file(card, scout_card_renderer.card_filename(index)) for index, card in enumerate(cards)],
+                embeds=embeds,
+                files=[
+                    card_file(card, scout_card_renderer.card_filename(index), f"{embeds[0].title}, picture {index + 1}")
+                    for index, card in enumerate(cards)
+                ],
             )
             logger.info("Successfully sent scout report for kingdom %s", kingdom_number)
 
@@ -443,7 +449,7 @@ class PlayerInfoHandler:
             logger.error("Error handling scout command for kingdom %s: %s", kingdom_number, e, exc_info=True)
             await reply.fail(
                 discord.Embed(
-                    title=tr(interaction, "❌ Something went wrong", "❌ Щось пішло не так"),
+                    title=tr(interaction, "Something went wrong", "Щось пішло не так"),
                     description=tr(
                         interaction,
                         "The kingdom could not be scouted. Try again later.",
@@ -508,27 +514,19 @@ class PlayerInfoHandler:
             uid = self._extract_player_uid({}, profile)
         return await self._fetch_arena_heroes(uid)
 
-    async def _render_scout_cards(
-        self, kingdom_number: int, rows: list[scout_card_renderer.ScoutPlayer]
-    ) -> list[bytes]:
+    async def _render_scout_cards(self, rows: list[scout_card_renderer.ScoutPlayer]) -> list[bytes]:
         """The report's pictures, or none at all when one of them cannot be drawn."""
         cards: list[bytes] = []
-        shown = 0
-        chunks = scout_card_renderer.split_players(rows)
-        for chunk in chunks:
+        for chunk in scout_card_renderer.split_players(rows):
             async with self._render_semaphore:
                 card = await render_card(
                     scout_card_renderer.render_scout_card,
-                    f"Kingdom {kingdom_number} · Scout report",
                     chunk,
-                    note=f"Mystic Trial top {len(rows)}",
-                    count=len(chunk) if len(chunks) == 1 else f"{shown + 1}–{shown + len(chunk)}",
                     assets=self.ASSET_DIRS,
                 )
             if card is None:
                 return []
             cards.append(card)
-            shown += len(chunk)
         return cards
 
     @classmethod
@@ -554,6 +552,7 @@ class PlayerInfoHandler:
         rank = entry.get("rank")
         level = as_number(data.get("level"))
         power = as_number(profile.get("power"))
+        player_id = data["playerId"] if data["playerId"] != "Unavailable" else None
         row = scout_card_renderer.ScoutPlayer(
             name=str(data.get("name") or "Unknown player"),
             rank=rank if isinstance(rank, int) and not isinstance(rank, bool) else index + 1,
@@ -561,19 +560,21 @@ class PlayerInfoHandler:
             town_center=town_center_label(int(level)) if level is not None and level > 0 else "",
             power=compact_number(power) if power is not None and power > 0 else "",
             score=cls._format_number(entry["score"]) if entry.get("score") is not None else "",
-            heroes=scout_card_renderer.lineup_from_arena(heroes),
+            heroes=lineup_from_arena(heroes),
+            # For a name in a script the card cannot draw.
+            stand_in=f"ID {player_id}" if player_id else "",
         )
-        return {"row": row, "player_id": data["playerId"] if data["playerId"] != "Unavailable" else None}
+        return {"row": row, "player_id": player_id}
 
     @staticmethod
     def _build_scout_embeds(kingdom_number: int, players: list[dict[str, Any]], *, pictures: int) -> list[discord.Embed]:
         """The report's embeds: one per picture, or a single one that lists the players as text.
 
-        The first embed carries the title and the Governor IDs, the last one the footer.
+        The first embed carries the title and the Governor IDs.
         """
         embed = discord.Embed(
-            title=f"🔎 Scout report · Kingdom {kingdom_number}",
-            description=f"**Mystic Trial · top {len(players)}**",
+            title=f"Scout report for kingdom {kingdom_number}",
+            description=f"Top {len(players)} of the Mystic Trial" + (", with their Arena defense." if pictures else "."),
             color=EmbedColors.INFO,
         )
         embeds = [embed]
@@ -585,20 +586,20 @@ class PlayerInfoHandler:
                 more.set_image(url=f"attachment://{scout_card_renderer.card_filename(index)}")
                 embeds.append(more)
         else:
-            lines = []
             for player in players:
                 row = player["row"]
-                tag = f"`[{discord.utils.escape_markdown(row.tag[:10])}]` " if row.tag else ""
-                name = discord.utils.escape_markdown(row.name[:80])
-                lines.append(
-                    f"**#{row.rank}** {tag}{name} · Town Center {row.town_center or 'unavailable'} · "
-                    f"Power {row.power or 'unavailable'} · Trial stages {row.score or 'unavailable'}"
-                )
-            embed.description += "\n" + "\n".join(lines)
-        ids = [f"#{player['row'].rank} `{player['player_id']}`" for player in players if player["player_id"]]
+                name = _plain(f"[{row.tag[:10]}] {row.name[:80]}" if row.tag else row.name[:80])
+                known = [
+                    f"Town Center {row.town_center}" if row.town_center else "",
+                    f"power {row.power}" if row.power else "",
+                    f"{row.score} stages" if row.score else "",
+                ]
+                details = ", ".join(part for part in known if part)
+                embed.description += f"\n**{row.rank}. {name}**" + (f"\n{details}" if details else "")
+        # The rank stays on the line of its ID when Discord wraps the list.
+        ids = [f"#{player['row'].rank}\u00a0`{player['player_id']}`" for player in players if player["player_id"]]
         if ids:
-            embed.add_field(name="Governor IDs", value=" · ".join(ids)[:1024], inline=False)
-        embeds[-1].set_footer(text="/player with a Governor ID opens a profile · /leaderboard has the full ranking")
+            embed.add_field(name="Governor IDs, for /player", value=", ".join(ids)[:1024], inline=False)
         return embeds
 
     @staticmethod
@@ -674,8 +675,8 @@ class PlayerInfoHandler:
                 return None
             if not is_null_profile(data):
                 return data
-            # The gateway's intermittent null-filled answer (only the uid is set). Showing
-            # it would print "Unavailable" everywhere, so retry and otherwise report no
+            # The gateway's intermittent null-filled answer (only the uid is set). It would
+            # pass for a profile that hides everything, so retry and otherwise report no
             # profile; callers then fall back to what they already know.
             if attempt + 1 < self.EMPTY_PROFILE_ATTEMPTS:
                 await asyncio.sleep(self.EMPTY_PROFILE_RETRY_SECONDS)
@@ -720,46 +721,71 @@ class PlayerInfoHandler:
         player_name: str,
         player_data: dict[str, Any],
         ks_data: dict[str, Any] | None,
-        description: str | None,
         mystic_trial: dict[str, Any] | None = None,
+        not_loaded: Sequence[str] = (),
     ) -> discord.Embed:
+        """What is known about the player, in a few lines above the picture.
+
+        A value nobody knows (a hidden VIP level, no alliance) is left out. What a source
+        did not answer for (``not_loaded``) is said once, in the last line.
+        """
+        alliance = cls._format_alliance(ks_data) or (
+            f"[{_plain(player_data['allianceTag'])}]" if player_data.get("allianceTag") else None
+        )
+        kingdom = player_data.get("kingdom")
+        power = cls._power(ks_data)
+        if power is None:
+            power = player_data.get("power")
+        town_center = player_data.get("levelRenderedDetailed") or town_center_name(player_data.get("level"))
+        vip = cls._vip_level(ks_data)
+        lines = [
+            _facts(alliance, f"Kingdom {kingdom}" if kingdom is not None else None),
+            f"Power **{cls._format_number(power)}**" if power is not None else "",
+            _facts(f"Town Center {town_center}" if town_center else None, f"VIP {vip}" if vip else None),
+            cls._format_mystic_trial(mystic_trial),
+            f"Governor ID `{player_data.get('playerId') or player_id}`",
+            # An empty list is a player who hides the gear; no list is a profile that came without it.
+            "Governor gear is hidden in the game." if cls._extract_gear(ks_data) == [] else "",
+        ]
+        if not_loaded:
+            what = " and ".join(filter(None, (", ".join(not_loaded[:-1]), not_loaded[-1])))
+            lines.append(f"\n{what} could not be loaded. Try again in a few minutes.")
         embed = discord.Embed(
-            title=f"📊 {player_name}"[:256],
-            description=description[:1024] if description else None,
+            title=_plain(player_name)[:256],
+            description="\n".join(line for line in lines if line),
             color=EmbedColors.INFO,
         )
-
-        power_source = ks_data
-        if not power_source and player_data.get("power") is not None:
-            power_source = {"power": player_data["power"]}
-        alliance_text = cls._format_alliance(ks_data)
-        if alliance_text == "Unavailable" and player_data.get("allianceTag"):
-            alliance_text = f"`[{player_data['allianceTag']}]`"
-
-        embed.add_field(name="Power", value=cls._format_power(power_source), inline=True)
-        embed.add_field(
-            name="Kingdom",
-            value=str(player_data.get("kingdom") if player_data.get("kingdom") is not None else "Unavailable"),
-            inline=True,
-        )
-        embed.add_field(
-            name="Town Center",
-            value=str(player_data.get("levelRenderedDetailed") or town_center_name(player_data.get("level")) or "Unavailable"),
-            inline=True,
-        )
-        embed.add_field(name="Governor ID", value=f"`{player_data.get('playerId') or player_id}`", inline=True)
-        embed.add_field(name="VIP level", value=cls._format_vip(ks_data), inline=True)
-        embed.add_field(name="Alliance", value=alliance_text, inline=True)
-        embed.add_field(name="Mystic Trial", value=cls._format_mystic_trial(mystic_trial), inline=True)
 
         photo = player_data.get("profilePhoto")
         # Discord rejects the whole message when a thumbnail URL is malformed.
         if isinstance(photo, str) and photo.startswith(("https://", "http://")):
             embed.set_thumbnail(url=photo)
-
-        for index, field in enumerate(embed.fields):
-            embed.set_field_at(index, name=field.name, value=str(field.value)[:512], inline=field.inline)
         return embed
+
+    def _not_loaded(
+        self,
+        player_data: dict[str, Any],
+        ks_data: dict[str, Any] | None,
+        mystic_trial: dict[str, Any] | None,
+        heroes: list[Any] | None,
+    ) -> list[str]:
+        """What the data service was asked for and did not give, as the start of a sentence.
+
+        Governor gear is not among it: the service does not send it at all
+        (docs/kingshot-data-api.md), so trying again would not bring it.
+        """
+        if self._kingshot_data_service is None:
+            return []
+        missing = []
+        if ks_data is None and player_data.get("power") is None:
+            missing.append("power")
+        if ks_data is None and not player_data.get("allianceTag"):
+            missing.append("alliance")
+        if mystic_trial is None:
+            missing.append("Mystic Trial")
+        if heroes is None:
+            missing.append("Arena heroes")
+        return [missing[0][0].upper() + missing[0][1:], *missing[1:]] if missing else []
 
     async def _fetch_arena_heroes(self, uid: str | None) -> list[Any] | None:
         """Arena defense heroes for ``uid``; ``None`` when unavailable."""
@@ -788,8 +814,11 @@ class PlayerInfoHandler:
         self,
         heroes: list[Any] | None,
         gear: list[Any] | None,
-    ) -> card_renderer.PlayerCard:
-        """Render off the event loop; decoded artwork is cached by the renderer."""
+    ) -> card_renderer.PlayerCard | None:
+        """Render off the event loop; decoded artwork is cached by the renderer.
+
+        A card without a picture has nothing to show; None is a picture that could not be drawn.
+        """
         if not heroes and not gear:
             return card_renderer.PlayerCard(None)
         async with self._render_semaphore:
@@ -802,63 +831,30 @@ class PlayerInfoHandler:
                 )
             except Exception as exc:
                 logger.warning("Failed to build player card image: %s", exc, exc_info=True)
-                return card_renderer.PlayerCard(None)
+                return None
 
     async def _attach_player_card(
         self,
         embed: discord.Embed,
+        name: str,
         heroes: list[Any] | None,
         ks_data: dict[str, Any] | None,
     ) -> discord.File | None:
-        """Add the gear summary/arena fields and return the card attachment, if any."""
-        gear = self._extract_gear(ks_data)
-        card = await self._render_player_card(heroes, gear)
-        embed.add_field(name="Governor Gear", value=self._format_gear_summary(ks_data, card.gear_drawn), inline=False)
-        if not card.heroes_drawn:
-            embed.add_field(name="Arena", value="Loadout unavailable", inline=False)
+        """Put the picture of the heroes and the gear under the text; its attachment, if any."""
+        card = await self._render_player_card(heroes, self._extract_gear(ks_data))
+        if card is None:
+            embed.description = f"{embed.description}\n\nThe picture of the heroes and gear could not be drawn."
+            return None
         if card.png is None:
             return None
         embed.set_image(url=f"attachment://{self.PLAYER_CARD_FILENAME}")
-        return discord.File(BytesIO(card.png), filename=self.PLAYER_CARD_FILENAME)
+        return card_file(card.png, self.PLAYER_CARD_FILENAME, f"Heroes and gear of {name}")
 
     @staticmethod
     def _extract_gear(ks_data: dict[str, Any] | None) -> list[Any] | None:
         if not isinstance(ks_data, dict) or not isinstance(ks_data.get("gear"), list):
             return None
         return ks_data["gear"]
-
-    @staticmethod
-    def _format_gear_summary(ks_data: dict[str, Any] | None, gear_drawn: int) -> str:
-        """Text companion to the gear strip; also covers hidden or unknown gear."""
-        gear = PlayerInfoHandler._extract_gear(ks_data)
-        if gear is None:
-            return "Unavailable"
-        slots = [item for item in gear if isinstance(item, dict)]
-        if not slots:
-            return "Equipment hidden"
-
-        equipped = {
-            item.get("slot")
-            for item in slots
-            if card_renderer.positive_int(item.get("equipid")) and card_renderer.positive_int(item.get("slot"))
-        }
-        if not equipped:
-            return "No equipment equipped"
-        charm_ids = [
-            charm
-            for item in slots
-            if isinstance(item.get("charms"), list)
-            for charm in item["charms"]
-            if card_renderer.positive_int(charm)
-        ]
-        parts = [f"{len(equipped)}/{card_renderer.GEAR_SLOTS} slots equipped", f"{len(charm_ids)} charms"]
-        levels = [level for level in map(card_renderer.charm_level, charm_ids) if level]
-        if levels:
-            parts.append(f"avg charm Lv {sum(levels) / len(levels):.1f}")
-        text = " · ".join(parts)
-        if gear_drawn == 0:
-            text += "\nGear icons unavailable for these item IDs"
-        return text
 
     @staticmethod
     def _extract_player_uid(player_data: dict[str, Any], ks_data: dict[str, Any] | None) -> str | None:
@@ -921,59 +917,44 @@ class PlayerInfoHandler:
             "kingdom": data.get("kid") or entry.get("kid") or kingdom_number,
         }
 
-    @classmethod
-    def _format_power(cls, ks_data: dict[str, Any] | None) -> str:
+    @staticmethod
+    def _power(ks_data: dict[str, Any] | None) -> Any:
         if not ks_data:
-            return "Unavailable"
+            return None
         power = ks_data.get("power")
         if power is None and isinstance(ks_data.get("stats"), dict):
             power = ks_data["stats"].get("8")
-        return cls._format_number(power) if power is not None else "Unavailable"
+        return power
 
     @staticmethod
-    def _format_vip(ks_data: dict[str, Any] | None) -> str:
-        if not ks_data:
-            return "Unavailable"
-        vip = ks_data.get("vip")
-        if vip is None:
-            return "Unavailable"
-        if vip in (0, "0"):
-            return "Hidden"
-        return str(vip)
+    def _vip_level(ks_data: dict[str, Any] | None) -> int | None:
+        """The VIP level, or None when it is unknown or hidden (the game then sends 0)."""
+        return positive_int((ks_data or {}).get("vip"))
 
     @staticmethod
-    def _format_alliance(ks_data: dict[str, Any] | None) -> str:
-        if not ks_data or not isinstance(ks_data.get("alliance"), dict):
-            return "Unavailable"
-        alliance = ks_data["alliance"]
-        aid = alliance.get("aid")
-        abbr = alliance.get("abbr")
-        name = alliance.get("name")
-        aid_text = f" (`{aid}`)" if aid is not None else ""
-        if abbr and name:
-            return f"`[{abbr}]` {name}{aid_text}"
-        if abbr:
-            return f"`[{abbr}]`{aid_text}"
-        if name:
-            return f"{name}{aid_text}"
-        if aid is not None:
-            return f"ID `{aid}`"
-        return "Unavailable"
+    def _format_alliance(ks_data: dict[str, Any] | None) -> str | None:
+        """``[FKA] FateKillsAll``. An alliance known only by its internal number is left out:
+        nobody can look that number up."""
+        alliance = (ks_data or {}).get("alliance")
+        if not isinstance(alliance, dict):
+            return None
+        tag = f"[{_plain(alliance['abbr'])}]" if alliance.get("abbr") else ""
+        name = _plain(alliance["name"]) if alliance.get("name") else ""
+        return f"{tag} {name}".strip() or None
 
     @classmethod
     def _format_mystic_trial(cls, mystic_trial: dict[str, Any] | None) -> str:
-        if not mystic_trial:
-            return "Kingdom Rank: Unavailable\nScore: Unavailable"
-
-        entry = mystic_trial.get("entry")
+        """The player's place in the kingdom's Mystic Trial and the stages passed; empty when not ranked."""
+        entry = (mystic_trial or {}).get("entry")
         if not isinstance(entry, dict):
             entry = {}
-
-        rank = entry.get("rank") or mystic_trial.get("rank")
-        score = entry.get("score") if entry.get("score") is not None else mystic_trial.get("score")
-        rank_text = f"#{cls._format_number(rank)}" if rank is not None else "Unavailable"
-        score_text = cls._format_number(score) if score is not None else "Unavailable"
-        return f"Kingdom Rank: {rank_text}\nScore: {score_text}"
+        rank = entry.get("rank") or (mystic_trial or {}).get("rank")
+        score = entry.get("score") if entry.get("score") is not None else (mystic_trial or {}).get("score")
+        facts = _facts(
+            f"#{cls._format_number(rank)}" if rank else None,
+            f"{cls._format_number(score)} stages" if score is not None else None,
+        )
+        return f"Mystic Trial {facts}" if facts else ""
 
     @staticmethod
     def _format_number(value: Any) -> str:

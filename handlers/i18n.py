@@ -91,7 +91,7 @@ def tr_count(
 COMMAND_TEXTS_UK: dict[str, str] = {
     # /help, /status
     "What the bot does and the commands for it": "Що вміє бот і команди для цього",
-    "Show bot health and runtime status": "Стан бота і його служб",
+    "Is the bot working": "Чи працює бот",
     # /gift and /giftadmin
     "Gift codes: add your Governor ID, see your accounts and the active codes": (
         "Подарункові коди: додайте ID правителя, перегляньте свої акаунти й активні коди"
@@ -104,7 +104,6 @@ COMMAND_TEXTS_UK: dict[str, str] = {
         "Подарунковий код точно так, як його опублікували (наприклад, KINGSHOTXMAS)"
     ),
     "Import an alliance into the gift-code list": "Імпортувати альянс у список подарункових кодів",
-    "Kingdom ID": "Номер королівства",
     "Top-15 alliance by power (may take a moment to load)": "Альянс із топ-15 за силою (список може вантажитися кілька секунд)",
     "Manage the accounts added to the gift-code list in this server": (
         "Акаунти, додані до списку подарункових кодів на цьому сервері"
@@ -153,8 +152,8 @@ COMMAND_TEXTS_UK: dict[str, str] = {
         "Нагадування цього каналу; менеджери сервера створюють, змінюють і скасовують їх"
     ),
     # /settings
-    "Server settings: kingdom, channels, translation, update news, timezone, manager role, AI replies": (
-        "Налаштування: королівство, канали, переклад, новини, часовий пояс, роль менеджера, відповіді ШІ"
+    "Server settings: kingdom, channels, translation, bot news, time zone, manager role, AI replies": (
+        "Налаштування: королівство, канали, переклад, новини бота, часовий пояс, роль менеджера, відповіді ШІ"
     ),
 }
 # Choices named after the game's own events, kept as the game names them in every language.

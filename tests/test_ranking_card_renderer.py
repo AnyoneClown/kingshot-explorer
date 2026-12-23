@@ -1,5 +1,6 @@
 import io
 
+import pytest
 from PIL import Image
 
 from services import card_drawing
@@ -25,44 +26,66 @@ def rows(count, tag=""):
     return [RankedRow(name=f"Player {index}", value=1000 - index * 10, rank=index + 1, tag=tag) for index in range(count)]
 
 
+@pytest.fixture
+def drawn(monkeypatch):
+    """Every text put on a card, with its color and where it starts and ends."""
+    texts = []
+    text = card_drawing.Card.text
+
+    def recording(self, x, y, value, font, fill, *, anchor="ls"):
+        width = text(self, x, y, value, font, fill, anchor=anchor)
+        left = x - {"l": 0, "m": width / 2, "r": width}[anchor[0]]
+        texts.append((value, fill, left, left + width))
+        return width
+
+    monkeypatch.setattr(card_drawing.Card, "text", recording)
+    return texts
+
+
+def leaderboard_height(count, *, unit=False):
+    top = renderer.LEADERBOARD_MARGIN + (renderer.LEADERBOARD_UNIT_HEIGHT if unit else 0)
+    return height(top + count * renderer.LEADERBOARD_ROW_HEIGHT + renderer.LEADERBOARD_MARGIN)
+
+
 def test_leaderboard_has_a_row_per_player_and_podium_colors():
-    card = opened(renderer.render_leaderboard_card("Kingdom 795 · Mystic Trial", rows(5), note="score"))
+    card = opened(renderer.render_leaderboard_card("Kingdom 795 · Personal Power", rows(5), note="power"))
 
     assert card.width == height(card_drawing.CARD_WIDTH)
-    assert card.height == height(card_drawing.HEADER_HEIGHT + 5 * renderer.LEADERBOARD_ROW_HEIGHT + 10)
+    assert card.height == leaderboard_height(5)
     assert set(renderer.PODIUM.values()) <= colors(card)
 
 
-def test_leaderboard_is_capped_and_accepts_rows_without_values():
-    many = opened(renderer.render_leaderboard_card("Top", rows(40)))
+def test_a_page_of_the_leaderboard_is_no_taller_than_discord_shows_whole():
+    many = opened(renderer.render_leaderboard_card("Mystic Trial", rows(40), note="total stages"))
     blank = opened(renderer.render_leaderboard_card("Top", [RankedRow(name="Nobody")]))
 
-    assert many.height == height(
-        card_drawing.HEADER_HEIGHT + renderer.MAX_LEADERBOARD_ROWS * renderer.LEADERBOARD_ROW_HEIGHT + 10
-    )
-    assert blank.height == height(card_drawing.HEADER_HEIGHT + renderer.LEADERBOARD_ROW_HEIGHT + 10)
+    assert many.height == leaderboard_height(renderer.MAX_LEADERBOARD_ROWS, unit=True) <= height(332)
+    assert blank.height == leaderboard_height(1)
     assert opened(renderer.render_leaderboard_card("Top", [])).width
 
 
-def test_leaderboard_page_keeps_the_scale_and_count_of_the_whole_ranking():
-    page = rows(5)
-    own_scale = opened(renderer.render_leaderboard_card("Top", page))
-    board_scale = opened(renderer.render_leaderboard_card("Top", page, scale=4000, count=100))
+def test_the_unit_is_told_once(drawn):
+    renderer.render_leaderboard_card("Kingdom 795 · Personal Power", rows(1), note="power")
+    assert [value for value, *_ in drawn] == ["1", "1K", "Player 0"]
 
-    assert own_scale.size == board_scale.size
-    # Against the board's best value the bars of a later page are shorter.
-    gold = renderer.PODIUM[1]
-    assert own_scale.convert("RGB").getcolors(1 << 24) != board_scale.convert("RGB").getcolors(1 << 24)
-    assert sum(n for n, color in board_scale.convert("RGB").getcolors(1 << 24) if color == gold) < sum(
-        n for n, color in own_scale.convert("RGB").getcolors(1 << 24) if color == gold
-    )
-    # A scale of zero falls back to the page's own largest value.
-    assert opened(renderer.render_leaderboard_card("Top", page, scale=0)).tobytes() == own_scale.tobytes()
+    drawn.clear()
+    renderer.render_leaderboard_card("Kingdom 795 · Mystic Trial", rows(1), note="total stages")
+    assert [value for value, *_ in drawn] == ["total stages", "1", "1K", "Player 0"]
 
 
-def test_ranked_row_labels_and_values():
-    assert RankedRow(name="Mila", tag="AQM").label == "[AQM] Mila"
-    assert RankedRow(name="Mila").label == "Mila"
+def test_long_names_stop_before_the_value_and_ranks_line_up(drawn):
+    page = [
+        RankedRow(name="TheLongestGovernorNameInTheWholeKingdomOfAll", value=1, text="12,345,678", rank=rank, tag="LONG")
+        for rank in (99, 100)
+    ]
+    renderer.render_leaderboard_card("Top", page)
+
+    (rank, _, _, rank_end), (_, _, value_start, _), (name, _, name_start, name_end) = drawn[:3]
+    assert rank == "99" and rank_end == drawn[3][3]
+    assert name.endswith("…") and rank_end < name_start and name_end < value_start
+
+
+def test_ranked_row_values():
     assert RankedRow(name="Mila", value=48_200_000_000).shown_value == "48.2B"
     assert RankedRow(name="Mila", value=5, text="5 pts").shown_value == "5 pts"
     assert RankedRow(name="Mila").shown_value == "–"
@@ -70,42 +93,89 @@ def test_ranked_row_labels_and_values():
 
 def test_versus_card_has_a_block_per_section_and_marks_missing_sides():
     sections = [
-        VersusSection("Top power", "player power", rows(5, "AQM"), rows(3, "BSN")),
-        VersusSection("Top kills", "kills", rows(9), None),
-        VersusSection("Empty", "", [], []),
+        VersusSection("Top players by power", rows_a=rows(5, "AQM"), rows_b=rows(3, "BSN")),
+        VersusSection("Top players by kills", rows_a=rows(9), rows_b=None),
+        VersusSection("Empty", rows_a=[], rows_b=[]),
     ]
 
     card = opened(renderer.render_versus_card("Kingdom 795", "Kingdom 830", sections))
 
     assert [section.row_count for section in sections] == [5, renderer.MAX_VERSUS_ROWS, 1]
-    assert card.height == height(sum(section.height for section in sections))
+    assert card.height == height(renderer.VERSUS_NAMES_HEIGHT + sum(section.height for section in sections))
     assert card.width == height(card_drawing.CARD_WIDTH)
     assert {renderer.SIDE_A, renderer.SIDE_B} <= colors(card)
 
 
+def test_two_rankings_of_two_kingdoms_fit_one_picture_and_name_each_kingdom_once(drawn):
+    full = [VersusSection(title, rows_a=rows(5), rows_b=rows(5)) for title in ("Top players by power", "By kills")]
+
+    card = opened(renderer.render_versus_card("Kingdom 795", "Kingdom 830", full))
+
+    assert card.height <= height(332)
+    assert [value for value, color, *_ in drawn if color in (renderer.SIDE_A, renderer.SIDE_B)] == [
+        "Kingdom 795", "Kingdom 830",
+    ]
+
+
+def test_the_second_picture_of_a_message_can_go_without_lights(monkeypatch):
+    monkeypatch.setattr(card_drawing, "FESTIVE", True)
+    sections = [VersusSection("Top alliances by power", rows_a=rows(1), rows_b=rows(1))]
+
+    lit = renderer.render_versus_card("Kingdom 795", "Kingdom 830", sections)
+    plain = renderer.render_versus_card("Kingdom 795", "Kingdom 830", sections, lights=False)
+
+    assert opened(lit).size == opened(plain).size and lit != plain
+
+
 def test_names_in_other_scripts_use_fallback_fonts():
-    font = card_drawing.get_font(10.5, 500)
+    font = card_drawing.get_font(card_drawing.ROW_SIZE, 500)
 
     for name in ("Володар Ночі", "王者归来", "한국의전사", "カタナ侍", "Ωmega", "★ Queen ♛"):
         runs = card_drawing.text_runs(name, font)
         assert runs and card_drawing.can_draw(name, font), name
         assert card_drawing.text_width(name, font) > 0
-    # Latin text never leaves the card font.
-    assert card_drawing.text_runs("Sir Lancelot", font) == [(font, "Sir Lancelot")]
+    # Latin and Cyrillic text never leaves the card font.
+    for name in ("Sir Lancelot", "Козак Мамай — Ґанок, Їжак"):
+        assert card_drawing.text_runs(name, font) == [(font, name)]
     # Characters outside it come from another font.
-    assert any(run_font is not font for run_font, _ in card_drawing.text_runs("Mila Ж", font))
+    assert any(run_font is not font for run_font, _ in card_drawing.text_runs("Mila 王", font))
+
+
+def test_decorated_letters_are_drawn_as_the_plain_ones():
+    font = card_drawing.get_font(card_drawing.ROW_SIZE, 500)
+
+    assert card_drawing.text_runs("𝕯𝖆𝖗𝖐 𝓛𝓸𝓻𝓭", font) == [(font, "Dark Lord")]
+
+
+def test_a_name_no_font_can_draw_gives_way_to_its_id(monkeypatch):
+    drawn = []
+    text = card_drawing.Card.text
+    monkeypatch.setattr(
+        card_drawing.Card, "text", lambda self, x, y, value, *args, **kwargs: drawn.append(value) or text(self, x, y, value, *args, **kwargs)
+    )
+    font = card_drawing.get_font(card_drawing.ROW_SIZE, 500)
+    card = card_drawing.Card(60)
+
+    # A few digits left of a name do not tell who it is either.
+    assert card_drawing.can_draw("محمد12", font) is False and card_drawing.can_draw("★ 7 ★", font)
+    card.name(10, 20, "Mila", font, 200, tag="AQM", stand_in="ID 7")
+    card.name(10, 20, "محمد12", font, 200, tag="ARB", stand_in="ID 7")
+    card.name(10, 20, "राजा", font, 200, tag="HIN")
+    card.name(10, 20, "🔥", font, 200)
+
+    assert drawn == ["[AQM] Mila", "[ARB] ID 7", "[HIN]", "–"]
 
 
 def test_characters_no_font_has_are_dropped_instead_of_drawn_as_boxes():
-    font = card_drawing.get_font(10.5, 500)
+    font = card_drawing.get_font(card_drawing.ROW_SIZE, 500)
 
     assert "".join(run for _, run in card_drawing.text_runs("Ragnar 🔥 the Bold", font)) == "Ragnar the Bold"
     assert "".join(run for _, run in card_drawing.text_runs("A‍️B", font)) == "AB"
     assert card_drawing.can_draw("🔥🔥", font) is False
     assert card_drawing.text_runs("", font) == []
-    # A name that cannot be drawn at all is labeled instead of leaving a blank row.
+    # A row whose name cannot be drawn at all keeps its place.
     card = opened(renderer.render_leaderboard_card("Top", [RankedRow(name="🔥🔥", value=5, tag="AQM")]))
-    assert card.height == height(card_drawing.HEADER_HEIGHT + renderer.LEADERBOARD_ROW_HEIGHT + 10)
+    assert card.height == leaderboard_height(1)
 
 
 def test_compact_numbers_and_number_parsing():

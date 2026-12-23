@@ -1,9 +1,9 @@
-"""A dashboard card for a channel's reminders.
+"""A card with all reminders of a channel.
 
-One picture answers what is coming and when: the selected reminder up top with its
-countdown, a strip of the next seven days with a mark for every reminder, and the list
-of upcoming reminders. Times are game time (UTC); the embed next to the card keeps the
-exact time as a Discord timestamp in the reader's own zone.
+The strip on top is the next seven days with a mark for every reminder; the list below
+has their dates, texts and repeats. The embed next to the card is about the selected
+reminder: the card highlights it and does not repeat its details. Times are game time
+(UTC); the embed keeps the exact time as a Discord timestamp in the reader's own zone.
 
 CPU-bound and synchronous: callers on the event loop go through ``asyncio.to_thread``.
 """
@@ -21,23 +21,26 @@ from services.card_drawing import (
     CARD_WIDTH,
     HEADER_HEIGHT,
     MUTED,
+    NOTE_SIZE,
     PADDING,
     RED,
     RENDER_LOCK,
+    ROW_SIZE,
+    SCALE,
     TEXT,
     TRACK,
     Card,
+    can_draw,
     ellipsize,
-    format_duration,
     get_font,
     mix,
     px,
+    text_width,
 )
 
 CARD_FILENAME = "reminders.png"
-HERO_HEIGHT = 60
-WEEK_HEIGHT = 46
-ROW_HEIGHT = 22
+WEEK_HEIGHT = 50
+ROW_HEIGHT = 25
 MAX_ROWS = 8
 WEEK_DAYS = 7
 
@@ -51,7 +54,6 @@ class ReminderRow:
     when: datetime
     message: str
     repeat_every_days: int | None = None
-    targets: str = "@everyone"
     has_problem: bool = False
 
     @property
@@ -61,13 +63,10 @@ class ReminderRow:
 
     @property
     def repeat_label(self) -> str:
+        """``daily``, ``weekly`` or ``every 2 days``; empty for a reminder that comes once."""
         if not self.repeat_every_days:
-            return "ONCE"
-        return "DAILY" if self.repeat_every_days == 1 else f"EVERY {self.repeat_every_days} DAYS"
-
-    @property
-    def short_repeat(self) -> str:
-        return f"{self.repeat_every_days}d" if self.repeat_every_days else ""
+            return ""
+        return {1: "daily", 7: "weekly"}.get(self.repeat_every_days, f"every {self.repeat_every_days} days")
 
 
 def _utc(moment: datetime) -> datetime:
@@ -76,24 +75,13 @@ def _utc(moment: datetime) -> datetime:
     return moment.astimezone(UTC)
 
 
-def countdown(when: datetime, now: datetime) -> str:
-    delta = _utc(when) - _utc(now)
-    return "due now" if delta.total_seconds() < 60 else f"in {format_duration(delta)}"
-
-
-def moment_label(when: datetime, now: datetime) -> str:
-    """A date and time, as short as it can be without being ambiguous."""
+def day_label(when: datetime, now: datetime) -> str:
+    """The day of a reminder, as the strip of the week calls it; a date once it is further away."""
     when, now = _utc(when), _utc(now)
     days_away = (when.date() - now.date()).days
     if days_away == 0:
-        day = "Today"
-    elif days_away == 1:
-        day = "Tomorrow"
-    elif 1 < days_away < 7:
-        day = f"{when:%a} {when.day}"
-    else:
-        day = f"{when:%b} {when.day}"
-    return f"{day}, {when:%H:%M}"
+        return "Today"
+    return f"{when:%a} {when.day}" if 0 < days_away < WEEK_DAYS else f"{when:%b} {when.day}"
 
 
 def visible_rows(count: int, selected: int, limit: int = MAX_ROWS) -> range:
@@ -104,53 +92,22 @@ def visible_rows(count: int, selected: int, limit: int = MAX_ROWS) -> range:
     return range(start, start + limit)
 
 
-def _hero(card: Card, top: float, row: ReminderRow, now: datetime) -> None:
-    right = CARD_WIDTH - PADDING
-    count_font = get_font(20, 700)
-    text = countdown(row.when, now)
-    count_width = count_font.getlength(text) / px(1)
-    card.text(right, top + 29, text, count_font, AMBER, anchor="rs")
-    card.text(right, top + 45, f"{moment_label(row.when, now)} UTC", get_font(9.5, 400), MUTED, anchor="rs")
-
-    room = right - max(count_width, 96) - 16 - PADDING
-    title_font = get_font(13, 600)
-    card.text(PADDING, top + 25, ellipsize(row.title, title_font, px(room)), title_font, TEXT)
-    cursor = PADDING
-    if row.number is not None:
-        cursor += card.badge(cursor, top + 45, f"#{row.number}", MUTED) + 5
-    cursor += card.badge(cursor, top + 45, row.repeat_label, BLUE if row.repeat_every_days else MUTED) + 5
-    if row.has_problem:
-        cursor += card.badge(cursor, top + 45, "PROBLEM", RED) + 5
-    targets_font = get_font(9.5, 400)
-    left_room = PADDING + room - cursor - 2
-    if left_room > 30:
-        card.text(cursor + 2, top + 45, ellipsize(row.targets, targets_font, px(left_room)), targets_font, MUTED)
-    card.line(0, top + HERO_HEIGHT, CARD_WIDTH, top + HERO_HEIGHT)
-
-
 def _week(card: Card, top: float, rows: Sequence[ReminderRow], selected: int, now: datetime) -> None:
     """The next seven days, with a mark at the time of every reminder."""
-    now = _utc(now)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=WEEK_DAYS)
     left, width = PADDING, CARD_WIDTH - PADDING * 2
     day_width = width / WEEK_DAYS
-    label_font = get_font(10, 400)
-    track_y = top + 30
+    track_y = top + 33
     card.bar(left, track_y - 1.5, width, 3, TRACK)
     for offset in range(WEEK_DAYS):
         day = start + timedelta(days=offset)
         x = left + offset * day_width
         if offset:
-            card.line(x, top + 20, x, top + 40)
-        card.text(
-            x + day_width / 2,
-            top + 12,
-            "Today" if offset == 0 else f"{day:%a} {day.day}",
-            get_font(10, 600) if offset == 0 else label_font,
-            TEXT if offset == 0 else MUTED,
-            anchor="mm",
-        )
+            card.line(x, top + 24, x, top + 42)
+        today = offset == 0
+        font = get_font(NOTE_SIZE, 600 if today else 400)
+        card.text(x + day_width / 2, top + 14, day_label(day, now), font, TEXT if today else MUTED, anchor="mm")
     # The time already passed today is dimmed, so "now" is visible on the strip.
     passed = width * ((now - start) / (end - start))
     card.bar(left, track_y - 1.5, passed, 3, mix(TEXT, BACKGROUND, 0.35))
@@ -159,66 +116,55 @@ def _week(card: Card, top: float, rows: Sequence[ReminderRow], selected: int, no
     for index, when in sorted(marks, key=lambda mark: mark[0] == selected):
         x = left + width * ((when - start) / (end - start))
         chosen = index == selected
-        radius = 5.0 if chosen else 3.5
-        card.draw.ellipse(
-            (px(x - radius), px(track_y - radius), px(x + radius), px(track_y + radius)),
-            fill=AMBER if chosen else BLUE,
-            outline=BACKGROUND,
-            width=max(1, px(0.8)),
-        )
+        radius = 4.4 if chosen else 3.0
+        # A ring of the ground keeps marks that touch apart.
+        card.dot(x, track_y, radius + 0.8, BACKGROUND)
+        card.dot(x, track_y, radius, AMBER if chosen else BLUE)
     card.line(0, top + WEEK_HEIGHT, CARD_WIDTH, top + WEEK_HEIGHT)
 
 
-def _list_row(card: Card, top: float, row: ReminderRow, now: datetime, *, chosen: bool) -> None:
-    middle = top + ROW_HEIGHT / 2
-    if chosen:
-        card.draw.rectangle((0, px(top), px(CARD_WIDTH), px(top + ROW_HEIGHT)), fill=mix(AMBER, BACKGROUND, 0.1))
-        card.draw.rectangle((0, px(top), px(2.5), px(top + ROW_HEIGHT)), fill=AMBER)
-    small, regular = get_font(9, 500), get_font(10, 500)
-    identifier = f"#{row.number}" if row.number is not None else "–"
-    card.text(PADDING, middle, identifier, small, MUTED, anchor="lm")
-    card.text(PADDING + 34, middle, moment_label(row.when, now), regular, TEXT, anchor="lm")
-    card.text(PADDING + 128, middle, countdown(row.when, now), small, AMBER if chosen else MUTED, anchor="lm")
-    right = CARD_WIDTH - PADDING
-    if row.has_problem:
-        card.draw.ellipse((px(right - 6), px(middle - 3), px(right), px(middle + 3)), fill=RED)
-        right -= 12
-    if row.short_repeat:
-        taken = card.text(right, middle, row.short_repeat, small, BLUE, anchor="rm")
-        right -= taken + 8
-    title_left = PADDING + 190
-    card.text(title_left, middle, ellipsize(row.title, regular, px(right - title_left)), regular, TEXT, anchor="lm")
+def _list(card: Card, top: float, rows: Sequence[ReminderRow], chosen: int, now: datetime) -> None:
+    """One line per reminder: its number, day and time, text, and how often it comes."""
+    small, day_font = get_font(NOTE_SIZE, 500), get_font(ROW_SIZE, 500)
+    numbers = [f"#{row.number}" if row.number is not None else "–" for row in rows]
+    days = [day_label(row.when, now) for row in rows]
+    # Columns are as wide as what is in them, so the texts get all the room there is.
+    day_left = PADDING + max(text_width(number, small) for number in numbers) / SCALE + 9
+    time_right = day_left + max(text_width(day, day_font) for day in days) / SCALE + 7 + text_width("00:00", day_font) / SCALE
+    title_left = time_right + 12
+    for index, row in enumerate(rows):
+        row_top = top + index * ROW_HEIGHT
+        middle = row_top + ROW_HEIGHT / 2
+        selected = index == chosen
+        if selected:
+            card.draw.rectangle((0, px(row_top), px(CARD_WIDTH), px(row_top + ROW_HEIGHT)), fill=mix(AMBER, BACKGROUND, 0.13))
+        card.text(PADDING, middle, numbers[index], small, AMBER if selected else MUTED, anchor="lm")
+        card.text(day_left, middle, days[index], day_font, TEXT, anchor="lm")
+        card.text(time_right, middle, f"{_utc(row.when):%H:%M}", day_font, TEXT, anchor="rm")
+        right = float(CARD_WIDTH - PADDING)
+        # A reminder that was not delivered says so here; how often it comes is in its embed.
+        note, color = ("problem", RED) if row.has_problem else (row.repeat_label, MUTED)
+        if note:
+            right -= card.text(right, middle, note, small, color, anchor="rm") + 8
+        title_font = get_font(ROW_SIZE, 600 if selected else 500)
+        drawable = can_draw(row.title, title_font)
+        title = ellipsize(row.title if drawable else "Reminder", title_font, px(right - title_left))
+        card.text(title_left, middle, title, title_font, TEXT if drawable else MUTED, anchor="lm")
 
 
 def render_reminders_card(rows: Sequence[ReminderRow], now: datetime, *, selected: int = 0) -> bytes:
-    """Draw the dashboard for ``rows`` (soonest first), highlighting ``rows[selected]``."""
+    """Draw the reminders in ``rows`` (soonest first), highlighting ``rows[selected]``."""
     if not rows:
         raise ValueError("a reminders card needs at least one reminder")
     selected = min(max(0, selected), len(rows) - 1)
     now = _utc(now)
     shown = visible_rows(len(rows), selected)
-    hidden = len(rows) - len(shown)
+    count = str(len(rows))
+    if len(shown) < len(rows):
+        count = f"{shown[0] + 1}–{shown[-1] + 1} of {count}"
     with RENDER_LOCK:
-        card = Card(HEADER_HEIGHT + HERO_HEIGHT + WEEK_HEIGHT + len(shown) * ROW_HEIGHT + (22 if hidden else 8))
-        card.header(
-            0,
-            "Reminders",
-            AMBER,
-            count=f"{len(rows)} active",
-            note=f"{now:%a}, {now:%b} {now.day} · {now:%H:%M} UTC",
-        )
-        _hero(card, HEADER_HEIGHT, rows[selected], now)
-        _week(card, HEADER_HEIGHT + HERO_HEIGHT, rows, selected, now)
-        list_top = HEADER_HEIGHT + HERO_HEIGHT + WEEK_HEIGHT + 4
-        for position, index in enumerate(shown):
-            _list_row(card, list_top + position * ROW_HEIGHT, rows[index], now, chosen=index == selected)
-        if hidden:
-            card.text(
-                CARD_WIDTH / 2,
-                list_top + len(shown) * ROW_HEIGHT + 9,
-                f"and {hidden} more",
-                get_font(9.5, 400),
-                MUTED,
-                anchor="mm",
-            )
+        card = Card(HEADER_HEIGHT + WEEK_HEIGHT + len(shown) * ROW_HEIGHT)
+        card.header(0, "Reminders in this channel", count=count, note="times in UTC")
+        _week(card, HEADER_HEIGHT, rows, selected, now)
+        _list(card, HEADER_HEIGHT + WEEK_HEIGHT, [rows[index] for index in shown], selected - shown[0], now)
         return card.png()

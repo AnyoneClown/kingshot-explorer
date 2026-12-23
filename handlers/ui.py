@@ -42,18 +42,17 @@ def site_view(label: str = "Open the site", path: str = "") -> discord.ui.View:
     return view
 
 
-class OwnedView(discord.ui.View):
-    """Controls belong to their requester and visibly expire.
+class OwnedControls:
+    """Controls belong to their requester and visibly expire: the part that ``OwnedView`` and
+    ``OwnedLayout`` share.
 
     A public panel overrides ``send_private_copy``: anyone else who presses one of its
     controls then gets their own private copy of the panel, as it is shown, instead of
     a refusal (the way the daily calendar post works).
     """
 
-    def __init__(self, author_id: int, timeout: float = 180.0):
-        super().__init__(timeout=timeout)
-        self.author_id = author_id
-        self.message: discord.Message | None = None
+    author_id: int
+    message: discord.Message | None = None
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -75,7 +74,8 @@ class OwnedView(discord.ui.View):
         return False
 
     async def on_timeout(self) -> None:
-        for item in self.children:
+        # In a layout the controls are inside rows and sections, not directly in the view.
+        for item in self.walk_children():
             # A link to the site needs no bot to answer it, so it keeps working.
             if hasattr(item, "disabled") and getattr(item, "url", None) is None:
                 item.disabled = True
@@ -87,6 +87,26 @@ class OwnedView(discord.ui.View):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         await send_ui_error(interaction, error)
+
+
+class OwnedView(OwnedControls, discord.ui.View):
+    """Buttons and menus under a message (``OwnedControls``)."""
+
+    def __init__(self, author_id: int, timeout: float = 180.0):
+        super().__init__(timeout=timeout)
+        self.author_id = author_id
+
+
+class OwnedLayout(OwnedControls, discord.ui.LayoutView):
+    """A whole message made of components (``OwnedControls``), each control beside its text.
+
+    ``locale`` is the Discord language of the person the message is for (``handlers.i18n``).
+    """
+
+    def __init__(self, author_id: int, timeout: float = 180.0, locale=None):
+        super().__init__(timeout=timeout)
+        self.author_id = author_id
+        self.locale = locale
 
 
 def send_nonce(*parts: object) -> int:
@@ -187,10 +207,13 @@ async def render_card(render, *args, **kwargs) -> bytes | None:
         return None
 
 
-def card_file(png: bytes, filename: str) -> discord.File:
-    """A fresh attachment for ``png``: a File can be sent only once."""
-    return discord.File(BytesIO(png), filename=filename)
+def card_file(png: bytes, filename: str, description: str | None = None) -> discord.File:
+    """A fresh attachment for ``png``: a File can be sent only once.
+
+    ``description`` is what a screen reader says instead of the picture.
+    """
+    return discord.File(BytesIO(png), filename=filename, description=description)
 
 
-def card_files(png: bytes | None, filename: str) -> list[discord.File]:
-    return [card_file(png, filename)] if png else []
+def card_files(png: bytes | None, filename: str, description: str | None = None) -> list[discord.File]:
+    return [card_file(png, filename, description)] if png else []

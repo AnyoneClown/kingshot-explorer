@@ -103,7 +103,7 @@ async def test_remove_confirmation_is_acknowledged_before_the_database_write(db)
 
     assert seen == [True]
     assert click.response.deferred == {}
-    assert click.edit_original_response.call_args.kwargs["embed"].title == "✅ Account removed"
+    assert click.edit_original_response.call_args.kwargs["embed"].title == "Account removed"
     assert await registry.get_entry("301") is None
     assert await registry.list_kingdom_roster(KINGDOM) == []
 
@@ -135,8 +135,8 @@ async def test_disable_failing_players_is_acknowledged_before_the_database_write
     assert click.edit_original_response.call_args.kwargs["view"] is health_view
     assert health_view.disable_button.disabled
     done = click.followup.sent[0]["embed"]
-    assert done.title == "✅ Codes switched off"
-    assert done.description.startswith("Codes are off for 1 account on the gift-code list")
+    assert done.title == "Codes switched off for 1 account"
+    assert done.description.startswith("Nobody was removed from the list")
     assert [p.player_id for p in await registry.get_auto_redeem_targets()] == ["601"]
 
 
@@ -208,7 +208,7 @@ async def test_submitted_code_reaching_the_probe_during_shutdown_is_not_probed(d
     # The submitter's own accounts are looked up on the shared list, not per server.
     assert owners == [MEMBER]
     assert handler._gift_code_service.calls == [] and handler._jobs.active_jobs() == []
-    assert action.followup.sent[0]["embed"].title == "⏳ Restarting"
+    assert action.followup.sent[0]["embed"].title == "The bot is restarting"
     assert await handler._gift_code_service.get_gift_code("LATECODE") is None
 
 

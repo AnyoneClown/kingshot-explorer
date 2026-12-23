@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import date, datetime, time, timedelta, UTC
-from io import BytesIO
 from collections.abc import Iterable
 
 import aiohttp
@@ -32,7 +31,7 @@ from handlers.i18n import tr
 from handlers.kingdom_default import which_kingdom_embed
 from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
 from handlers.setup_prompts import bot_can_attach
-from handlers.ui import EmbedColors, OwnedView, send_nonce, send_ui_error, site_button
+from handlers.ui import EmbedColors, OwnedView, card_file, send_nonce, send_ui_error, site_button
 from services import calendar_card_renderer as card_renderer
 from services.kingshot_calendar_service import (
     CATEGORIES,
@@ -74,17 +73,18 @@ TAB_TODAY = "today"
 TAB_WEEK = "week"
 TAB_NEXT = "next"
 TAB_LABELS = {TAB_TODAY: "Today", TAB_WEEK: "This week", TAB_NEXT: "Next week"}
-TAB_EMOJI = {TAB_TODAY: "📅", TAB_WEEK: "🗓️", TAB_NEXT: "⏭️"}
 
-CATEGORY_STYLE = {
-    CATEGORY_WAR: ("⚔️", "War"),
-    CATEGORY_ALLIANCE: ("🤝", "Alliance"),
-    CATEGORY_GROWTH: ("📈", "Growth"),
-    CATEGORY_DEALS: ("💎", "Deals"),
-    CATEGORY_SPECIAL: ("✨", "Special"),
-    CATEGORY_PACK: ("🛍️", "Packs"),
+# The same names as on the site's calendar.
+CATEGORY_LABELS = {
+    CATEGORY_WAR: "War",
+    CATEGORY_ALLIANCE: "Alliance",
+    CATEGORY_GROWTH: "Growth",
+    CATEGORY_DEALS: "Deals",
+    CATEGORY_SPECIAL: "Other",
+    CATEGORY_PACK: "Packs",
 }
-ESTIMATED_NOTE = "est. = usual rotation, not confirmed yet"
+# Under a text calendar; the pictures say "estimated" themselves.
+ESTIMATED_NOTE = "est.: expected from the usual rotation, not confirmed"
 # Rendered cards kept for the same calendar, view and minute: a daily post for many
 # servers of one kingdom draws its pictures once.
 CARD_CACHE_SIZE = 24
@@ -96,10 +96,6 @@ CARD_CACHE_SIZE = 24
 def _stamp(moment: datetime, style: str) -> str:
     """A Discord timestamp: every reader sees it in their own time zone."""
     return f"<t:{int(moment.timestamp())}:{style}>"
-
-
-def _emoji(event: CalendarEvent) -> str:
-    return CATEGORY_STYLE.get(event.category, CATEGORY_STYLE[CATEGORY_SPECIAL])[0]
 
 
 def _title(event: CalendarEvent, *, plain: bool = False) -> str:
@@ -146,16 +142,15 @@ def _status_line(status: CalendarStatus | None) -> str | None:
     name = "KvK" if is_kvk else "Transfer"
     if status.number is not None:
         name = f"{name} #{status.number}"
-    icon = status.icon or ("⚔️" if is_kvk else "✉️")
     when = _stamp(status.target, "R") if status.target is not None else None
     if status.phase == "countdown":
-        return f"{icon} **{name}** starts {when}" if when else f"{icon} **{name}** is next"
+        return f"**{name}** starts {when}" if when else f"**{name}** is next"
     phase_name = discord.utils.escape_markdown(status.phase_name or status.phase.replace("-", " ").title())
     if not when:
-        return f"{icon} **{name}** · {phase_name}"
+        return f"**{name}**: {phase_name}"
     if is_kvk and status.phase == "preparation":
-        return f"{icon} **{name}** · {phase_name} — battle {when}"
-    return f"{icon} **{name}** · {phase_name} — ends {when}"
+        return f"**{name}**: {phase_name}, battle {when}"
+    return f"**{name}**: {phase_name}, ends {when}"
 
 
 def _status_lines(calendar: KingdomCalendar) -> list[str]:
@@ -163,12 +158,11 @@ def _status_lines(calendar: KingdomCalendar) -> list[str]:
 
 
 def _today_line(event: CalendarEvent, now: datetime) -> str:
-    head = f"{_emoji(event)} {_title(event)}"
     if event.start > now:
         if event.day_precision:
-            return f"{head} · today, time not announced"
-        return f"{head} · starts {_stamp(event.start, 't')} ({_stamp(event.start, 'R')})"
-    return f"{head} · ends {_stamp(event.end, 'R')}"
+            return f"{_title(event)}, the hour is not announced"
+        return f"{_title(event)} at {_stamp(event.start, 't')} ({_stamp(event.start, 'R')})"
+    return f"{_title(event)}, ends {_stamp(event.end, 'R')}"
 
 
 def _day_name(day: date) -> str:
@@ -182,7 +176,7 @@ def _names(events: Iterable[CalendarEvent]) -> str:
 def _range_label(event: CalendarEvent, week_end: datetime) -> str:
     """How long an event runs, in game time (UTC), for the week agenda."""
     if event.day_precision:
-        return "time not announced"
+        return "hour not announced"
     midnight = time(0, 0)
     starts_at_reset = event.start.time() == midnight
     ends_at_reset = event.end.time() == midnight
@@ -205,7 +199,7 @@ def _week_line(event: CalendarEvent, now: datetime, week_end: datetime) -> str:
     name = _title(event)
     if event.has_ended(now):
         name = f"~~{_title(event, plain=True)}~~"
-    return f"{_emoji(event)} {name} · {_range_label(event, week_end)}"
+    return f"{name} · {_range_label(event, week_end)}"
 
 
 def _footer(*parts: str) -> str:
@@ -226,14 +220,15 @@ def build_today_embed(
 ) -> discord.Embed:
     """What is on in the kingdom on the game day of ``now``.
 
-    With ``pictures`` the sections are left out: they are shown as attached cards.
+    With ``pictures`` the sections are left out: they are shown as attached cards. A
+    picture cannot count down, so what ends today at an hour of its own is said here.
     """
     events = filter_categories(calendar.events, categories)
     digest = build_digest(events, now)
     today = start_of_day(now)
     has_main_start = any(event.is_main for event in digest.starting_today)
     embed = discord.Embed(
-        title=f"📅 Kingdom {calendar.kingdom} · {today:%A}, {today:%b} {today.day}",
+        title=f"Kingdom {calendar.kingdom} · {today:%A}, {today:%b} {today.day}",
         color=CALENDAR_GOLD if has_main_start else EmbedColors.NEUTRAL,
     )
     lines = _status_lines(calendar)
@@ -243,6 +238,12 @@ def build_today_embed(
             if categories is None
             else "\nNothing in the selected categories right now."
         )
+    if pictures:
+        lines += [
+            _today_line(event, now)
+            for event in digest.ending_today
+            if event.start <= now and event.end.time() != time(0, 0)
+        ]
     embed.description = "\n".join(lines)[:EMBED_DESCRIPTION_LIMIT] or None
     shown = [
         *digest.starting_today,
@@ -255,9 +256,10 @@ def build_today_embed(
     ]
     embed.set_footer(
         text=_footer(
-            f"Posted daily at {DAILY_POST_TIME:%H:%M} UTC" if daily else "",
-            "Game time (UTC)" if pictures else "" if daily else "Times are in your time zone",
-            ESTIMATED_NOTE if _has_estimates(shown) else "",
+            # Discord puts the time of the data after it; alone it would read as an event's hour.
+            f"Posted daily at {DAILY_POST_TIME:%H:%M} UTC" if daily else "Updated" if pictures else "",
+            "" if pictures or daily else "Times are in your time zone",
+            "" if pictures else ESTIMATED_NOTE if _has_estimates(shown) else "",
         )
     )
     embed.timestamp = calendar.fetched_at
@@ -266,27 +268,27 @@ def build_today_embed(
 
     if digest.starting_today:
         embed.add_field(
-            name="🆕 Starts today",
+            name="Starts today",
             value=_join_lines(_today_line(event, now) for event in digest.starting_today),
             inline=False,
         )
     if digest.ending_today:
         embed.add_field(
-            name="⏳ Last day",
+            name="Last day",
             value=_join_lines(_today_line(event, now) for event in digest.ending_today),
             inline=False,
         )
     if digest.running:
         embed.add_field(
-            name="▶️ Running",
+            name="Running",
             value=_join_lines(_today_line(event, now) for event in digest.running),
             inline=False,
         )
     if digest.upcoming:
         embed.add_field(
-            name="🔜 Coming up",
+            name="Coming up",
             value=_join_lines(
-                f"**{_day_name(day)}** · " + ", ".join(f"{_emoji(event)} {_title(event)}" for event in day_events)
+                f"**{_day_name(day)}:** " + ", ".join(_title(event) for event in day_events)
                 for day, day_events in digest.upcoming
             ),
             inline=False,
@@ -301,7 +303,7 @@ def build_today_embed(
         if packs
     ]
     if pack_lines:
-        embed.add_field(name="🛍️ Packs", value=_join_lines(pack_lines), inline=False)
+        embed.add_field(name="Packs", value=_join_lines(pack_lines), inline=False)
     return _fit_embed(embed)
 
 
@@ -322,7 +324,7 @@ def build_week_embed(
     today = start_of_day(now).date()
     embed = discord.Embed(
         title=(
-            f"🗓️ Kingdom {calendar.kingdom} · {week.start:%b} {week.start.day} – "
+            f"Kingdom {calendar.kingdom} · {week.start:%b} {week.start.day} – "
             f"{last_day:%b} {last_day.day}"
         ),
         color=EmbedColors.NEUTRAL,
@@ -356,7 +358,7 @@ def build_week_embed(
             continue
         day_lines = [_week_line(event, now, week.end) for event in regular]
         if packs:
-            day_lines.append(f"🛍️ {_names(packs)}")
+            day_lines.append(f"Packs: {_names(packs)}")
         embed.add_field(
             name=f"{_day_name(day)}{' · today' if day == today else ''}",
             value=_join_lines(day_lines),
@@ -364,7 +366,7 @@ def build_week_embed(
         )
     embed.set_footer(
         text=_footer(
-            "Game time (UTC)" if pictures else "Game days (UTC), events start at 00:00 unless a time is shown",
+            "Updated" if pictures else "Game days (UTC), events start at 00:00 unless a time is shown",
             "" if pictures else ESTIMATED_NOTE if _has_estimates(shown) else "",
         )
     )
@@ -468,7 +470,6 @@ class CalendarTabButton(
         super().__init__(
             discord.ui.Button(
                 label=TAB_LABELS[tab],
-                emoji=TAB_EMOJI[tab],
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"calendar:{tab}:{kingdom}",
             )
@@ -530,14 +531,13 @@ class CalendarView(OwnedView):
             TAB_NEXT: self.next_button,
         }
         self.category_select.options = [
-            discord.SelectOption(label=CATEGORY_STYLE[name][1], value=name, emoji=CATEGORY_STYLE[name][0])
-            for name in CATEGORIES
+            discord.SelectOption(label=CATEGORY_LABELS[name], value=name) for name in CATEGORIES
         ]
         self.category_select.max_values = len(CATEGORIES)
         if pings:
             # In a server: the server's pings before calendar events (handlers/calendar_pings.py).
             button = discord.ui.Button(
-                label="Event pings", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id=PINGS_BUTTON_ID, row=0
+                label="Event pings", style=discord.ButtonStyle.secondary, custom_id=PINGS_BUTTON_ID, row=0
             )
             button.callback = self._open_pings
             self.add_item(button)
@@ -587,17 +587,17 @@ class CalendarView(OwnedView):
         self.tab = tab
         await self._show(interaction)
 
-    @discord.ui.button(label=TAB_LABELS[TAB_TODAY], emoji=TAB_EMOJI[TAB_TODAY], row=0)
+    @discord.ui.button(label=TAB_LABELS[TAB_TODAY], row=0)
     async def today_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         del button
         await self._open_tab(interaction, TAB_TODAY)
 
-    @discord.ui.button(label=TAB_LABELS[TAB_WEEK], emoji=TAB_EMOJI[TAB_WEEK], row=0)
+    @discord.ui.button(label=TAB_LABELS[TAB_WEEK], row=0)
     async def week_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         del button
         await self._open_tab(interaction, TAB_WEEK)
 
-    @discord.ui.button(label=TAB_LABELS[TAB_NEXT], emoji=TAB_EMOJI[TAB_NEXT], row=0)
+    @discord.ui.button(label=TAB_LABELS[TAB_NEXT], row=0)
     async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         del button
         await self._open_tab(interaction, TAB_NEXT)
@@ -695,7 +695,10 @@ class CalendarHandler:
         cards = await self.render_cards(calendar, tab, now, categories) if pictures else []
         embed = build_calendar_embed(calendar, tab, now, categories, daily=daily, pictures=bool(cards))
         filenames = card_filenames(tab, len(cards))
-        files = [discord.File(BytesIO(png), filename=name) for png, name in zip(cards, filenames)]
+        files = [
+            card_file(png, name, f"{embed.title}, picture {number}")
+            for number, (png, name) in enumerate(zip(cards, filenames), 1)
+        ]
         return attach_cards(embed, filenames), files
 
     # ------------------------------------------------------------ commands

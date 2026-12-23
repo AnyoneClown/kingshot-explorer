@@ -1,11 +1,12 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
+from PIL import Image
 
-from handlers.player_info_handler import PlayerInfoHandler
+from handlers.player_info_handler import SCOUT_CARD_LEGEND, PlayerInfoHandler
 from services import player_card_renderer as card_renderer
 
 
@@ -48,7 +49,7 @@ def test_extract_leaderboard_entries_from_api_payload():
     ]
 
 
-def test_build_stats_embed_matches_stats_style_for_scout_data():
+def test_the_player_card_says_what_is_known_in_a_few_lines():
     entry = {
         "rank": 1,
         "fid": 121704562,
@@ -74,23 +75,50 @@ def test_build_stats_embed_matches_stats_style_for_scout_data():
         player_data=player_data,
         ks_data=profile,
         mystic_trial={"rank": 93, "entry": {"rank": 93, "score": 1239}},
-        description=None,
     )
-    fields = {field.name: field.value for field in embed.fields}
 
-    assert embed.title == "📊 Amoeba"
-    assert embed.description is None
-    assert fields["Governor ID"] == "`121704562`"
     assert player_data["playerUid"] == "30669644"
-    assert fields["Kingdom"] == "830"
-    assert fields["Town Center"] == "TG5"
-    assert fields["Power"] == "572,264,916"
-    assert fields["VIP level"] == "Hidden"
-    assert fields["Alliance"] == "`[FKA]` FateKillsAll (`83900009`)"
-    assert fields["Mystic Trial"] == "Kingdom Rank: #93\nScore: 1,239"
-    assert "Links" not in fields
-    assert embed.footer.text is None
-    assert embed.fields[0].name == "Power"
+    assert embed.title == "Amoeba"
+    # The VIP level is hidden in the game (it sends 0), so nothing is said about it.
+    assert embed.description.split("\n") == [
+        "[FKA] FateKillsAll · Kingdom 830",
+        "Power **572,264,916**",
+        "Town Center TG5",
+        "Mystic Trial #93 · 1,239 stages",
+        "Governor ID `121704562`",
+    ]
+    assert embed.fields == [] and embed.footer.text is None
+
+
+def test_the_player_card_leaves_unknown_values_out_and_names_once_what_did_not_load():
+    service = FakeKingshotDataService()
+    handler = PlayerInfoHandler(object(), object(), object(), service)
+    player = {"name": "Mila_*", "playerId": "100", "level": 12, "kingdom": 830}
+
+    def lines(player_data=player, ks_data=None, mystic_trial=None, heroes=None):
+        return handler._build_stats_embed(
+            player_id="100", player_name="Mila", player_data=player_data, ks_data=ks_data, mystic_trial=mystic_trial,
+            not_loaded=handler._not_loaded(player_data, ks_data, mystic_trial, heroes),
+        ).description.split("\n")
+
+    assert lines() == [
+        "Kingdom 830", "Town Center 12", "Governor ID `100`", "",
+        "Power, alliance, Mystic Trial and Arena heroes could not be loaded. Try again in a few minutes.",
+    ]
+    # Everything answered: no alliance, not in the Mystic Trial, no Arena defense, a hidden gear page.
+    answered = lines(ks_data={"power": 5, "vip": 10, "gear": []}, mystic_trial={"rank": None, "entry": None}, heroes=[])
+    assert answered == [
+        "Kingdom 830", "Power **5**", "Town Center 12 · VIP 10", "Governor ID `100`", "Governor gear is hidden in the game.",
+    ]
+    # The game's own lookup gave the power and the tag. The Data API never sends the gear,
+    # so its absence is no failure and is not reported as one.
+    known = dict(player, power=7, allianceTag="AQ_M")
+    assert lines(known, mystic_trial={"entry": None}, heroes=[])[:2] == ["[AQ\\_M] · Kingdom 830", "Power **7**"]
+    assert "could not be loaded" not in "\n".join(lines(known, mystic_trial={"entry": None}, heroes=[]))
+    # An alliance known only by its internal number is left out.
+    assert lines(ks_data={"power": 5, "alliance": {"aid": 83900004, "abbr": None, "name": None}})[0] == "Kingdom 830"
+    # Without the data service nothing was asked for.
+    assert PlayerInfoHandler(object(), object(), object(), None)._not_loaded(player, None, None, None) == []
 
 
 def test_get_mystic_trial_searches_type_20_by_uid_and_kingdom():
@@ -117,74 +145,42 @@ def test_scout_player_data_keeps_entry_uid_for_mystic_trial_search():
     assert PlayerInfoHandler._extract_player_uid(player_data, profile) == "30669644"
 
 
-def test_player_card_uses_local_hero_and_gear_ids(tmp_path):
-    hero_dir = tmp_path / "heroes"
-    gear_dir = tmp_path / "gear"
-    hero_dir.mkdir()
-    gear_dir.mkdir()
-    (hero_dir / "50024.png").write_bytes(card_renderer.write_rgba_png(1, 1, bytes([255, 0, 0, 255])))
-    (hero_dir / "50021.png").write_bytes(card_renderer.write_rgba_png(1, 1, bytes([0, 255, 0, 255])))
-    (gear_dir / "1011501.png").write_bytes(card_renderer.write_rgba_png(2, 2, bytes([0, 0, 255, 255] * 4)))
-    (gear_dir / "1021501.png").write_bytes(card_renderer.write_rgba_png(2, 2, bytes([255, 255, 0, 255] * 4)))
-    (gear_dir / "1031501.png").write_bytes(card_renderer.write_rgba_png(2, 2, bytes([255, 0, 255, 255] * 4)))
-    (gear_dir / "1050024.png").write_bytes(card_renderer.write_rgba_png(2, 2, bytes([255, 180, 0, 255] * 4)))
-    service = FakeKingshotDataService(
-        {
-            "success": True,
-            "data": {
-                "heroes": [
-                    {
-                        "slot": 2,
-                        "id": 50021,
-                        "star": 20,
-                        "equipment": [{"sid": 3, "eid": 1031501, "slv": 20, "rlv": 0}],
-                    },
-                    {
-                        "slot": 1,
-                        "id": 50024,
-                        "star": 30,
-                        "exclusive_equip": 1050024,
-                        "exclusive_equip_lv": 10,
-                        "equipment": [
-                            {"sid": 2, "eid": 1021501, "slv": 70, "rlv": 3},
-                            {"sid": 1, "eid": 1011501, "slv": 100, "rlv": 8},
-                            {"sid": 3, "eid": 1031501, "slv": 61},
-                        ],
-                    },
-                    {"id": 99999},
-                    "bad-row",
-                ]
-            },
-        }
-    )
-    handler = PlayerInfoHandler(
-        player_info_service=object(),
-        bot=object(),
-        interaction_tracking_service=object(),
-        kingshot_data_service=service,
-    )
-    handler.ASSET_DIRS = card_renderer.AssetDirs(
-        heroes=hero_dir, hero_gear=gear_dir, governor_gear=tmp_path / "none", charms=tmp_path / "none"
-    )
+def test_the_player_card_is_drawn_from_the_configured_artwork(tmp_path):
+    heroes, items = tmp_path / "heroes", tmp_path / "items"
+    heroes.mkdir()
+    items.mkdir()
+    Image.new("RGB", (137, 241), (255, 0, 0)).save(heroes / "50024.png")
+    Image.new("RGB", (64, 64), (0, 255, 0)).save(items / "1050024.png")
+    service = FakeKingshotDataService(_arena())
+    handler = PlayerInfoHandler(object(), object(), object(), service)
 
-    async def check():
-        heroes = await handler._fetch_arena_heroes("30669644")
-        embed = discord.Embed()
-        file = await handler._attach_player_card(embed, heroes, {"gear": []})
-        return embed, file
+    async def draw(**folders):
+        handler.ASSET_DIRS = card_renderer.AssetDirs(governor_gear=tmp_path, charms=tmp_path, **folders)
+        embed = discord.Embed(title="Mila")
+        lineup = await handler._fetch_arena_heroes("30669644")
+        return embed, await handler._attach_player_card(embed, "Mila", lineup, {"gear": []})
 
-    embed, file = asyncio.run(check())
-
+    embed, file = asyncio.run(draw(heroes=heroes, hero_gear=items))
     assert service.arena_uids == ["30669644"]
-    assert file.filename == "player_card.png"
-    assert embed.image.url == "attachment://player_card.png"
-    fields = {field.name: field.value for field in embed.fields}
-    assert fields["Governor Gear"] == "Equipment hidden"
-    assert "Arena" not in fields
-    file.fp.seek(0)
-    strip = card_renderer.decode_png(file.fp.read())
-    assert strip.width == 235
-    assert strip.height == 216
+    assert embed.image.url == "attachment://player_card.png" and embed.fields == []
+    assert (file.filename, file.description) == ("player_card.png", "Heroes and gear of Mila")
+    colors = {color for _, color in Image.open(file.fp).convert("RGB").getcolors(1 << 20)}
+    assert {(255, 0, 0), (0, 255, 0)} <= colors
+
+    # Nothing to draw: the text stands alone.
+    alone = discord.Embed(title="Mila", description="Kingdom 830")
+    assert asyncio.run(handler._attach_player_card(alone, "Mila", [], {"gear": []})) is None
+    assert alone.image.url is None and alone.description == "Kingdom 830"
+
+
+def test_a_player_card_that_cannot_be_drawn_is_said_under_the_text(monkeypatch):
+    handler = PlayerInfoHandler(object(), object(), object(), object())
+    monkeypatch.setattr(card_renderer, "render_player_card", Mock(side_effect=OSError("no font")))
+    embed = discord.Embed(title="Mila", description="Kingdom 830")
+
+    assert asyncio.run(handler._attach_player_card(embed, "Mila", [{"id": 1}], None)) is None
+
+    assert embed.description == "Kingdom 830\n\nThe picture of the heroes and gear could not be drawn."
 
 
 def _scout_interaction(guild_id=None):
@@ -227,7 +223,7 @@ def _board(count):
     ]
 
 
-def test_scout_posts_one_card_of_the_top_five_without_controls():
+def test_scout_posts_the_top_five_in_one_message_without_controls():
     async def check():
         active, peak = 0, 0
 
@@ -259,30 +255,30 @@ def test_scout_posts_one_card_of_the_top_five_without_controls():
         interaction.followup.send.assert_awaited_once()
         sent = interaction.followup.send.call_args.kwargs
         assert "view" not in sent and "ephemeral" not in sent
-        assert [file.filename for file in sent["files"]] == ["scout_1.png"]
-        assert sent["files"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
-        (embed,) = sent["embeds"]
-        assert embed.title == "🔎 Scout report · Kingdom 830"
+        assert [file.filename for file in sent["files"]] == ["scout_1.png", "scout_2.png"]
+        assert all(file.fp.read(8) == b"\x89PNG\r\n\x1a\n" for file in sent["files"])
+        # A picture has no heading of its own, so its description says what it is.
+        assert sent["files"][1].description == "Scout report for kingdom 830, picture 2"
+        embed = sent["embeds"][0]
+        assert embed.title == "Scout report for kingdom 830"
         headline, legend = embed.description.split("\n")
-        assert headline == "**Mystic Trial · top 5**" and "Arena defense" in legend
+        assert headline == "Top 5 of the Mystic Trial, with their Arena defense." and legend == SCOUT_CARD_LEGEND
         assert embed.image.url == "attachment://scout_1.png"
-        assert embed.fields[0].name == "Governor IDs"
-        assert embed.fields[0].value == "#1 `100` · #2 `101` · #3 `102` · #4 `103` · #5 `104`"
-        assert "/player" in embed.footer.text and "/leaderboard" in embed.footer.text
+        # The rank and its ID stay on one line when the list wraps.
+        assert embed.fields[0].name == "Governor IDs, for /player"
+        assert embed.fields[0].value == ", ".join(f"#{rank}\u00a0`{rank + 99}`" for rank in range(1, 6))
+        assert embed.footer.text is None
 
     asyncio.run(check())
 
 
-@pytest.mark.parametrize(
-    "top, pictures",
-    [(1, ["1"]), (3, ["3"]), (6, ["1–3", "4–6"]), (10, ["1–5", "6–10"])],
-)
-def test_scout_shows_the_asked_number_of_players_five_to_a_picture(monkeypatch, top, pictures):
+@pytest.mark.parametrize("top, pictures", [(1, 1), (3, 1), (5, 2), (10, 4)])
+def test_scout_shows_the_asked_number_of_players_three_to_a_picture(monkeypatch, top, pictures):
     async def check():
         drawn = []
 
-        def recording_render(title, players, *, note, count, assets):
-            drawn.append((title, [player.rank for player in players], note, str(count)))
+        def recording_render(players, *, assets):
+            drawn.append([player.rank for player in players])
             return b"\x89PNG\r\n\x1a\n" + bytes([len(drawn)])
 
         monkeypatch.setattr("handlers.player_info_handler.scout_card_renderer.render_scout_card", recording_render)
@@ -293,21 +289,17 @@ def test_scout_shows_the_asked_number_of_players_five_to_a_picture(monkeypatch, 
 
         service.get_kingdom_board.assert_awaited_once_with(20, 830, limit=top, resolve=True)
         assert service.get_player.await_count == service.get_arena.await_count == top
-        assert [count for _, _, _, count in drawn] == pictures
-        assert [rank for _, ranks, _, _ in drawn for rank in ranks] == list(range(1, top + 1))
-        assert {(title, note) for title, _, note, _ in drawn} == {
-            ("Kingdom 830 · Scout report", f"Mystic Trial top {top}")
-        }
+        assert len(drawn) == pictures
+        assert [rank for ranks in drawn for rank in ranks] == list(range(1, top + 1))
         sent = interaction.followup.send.call_args.kwargs
-        names = [f"scout_{index + 1}.png" for index in range(len(pictures))]
+        names = [f"scout_{index + 1}.png" for index in range(pictures)]
         assert [file.filename for file in sent["files"]] == names
         embeds = sent["embeds"]
         assert [embed.image.url for embed in embeds] == [f"attachment://{name}" for name in names]
-        # The title and the Governor IDs open the report, the footer closes it.
-        assert embeds[0].description.startswith(f"**Mystic Trial · top {top}**")
+        # The first embed says everything once; the others only carry their picture.
+        assert embeds[0].description.startswith(f"Top {top} of the Mystic Trial, ")
         assert embeds[0].fields[0].value.count("`") == 2 * top
-        assert [bool(embed.footer.text) for embed in embeds] == [False] * (len(embeds) - 1) + [True]
-        assert all(embed.title is None and not embed.fields for embed in embeds[1:])
+        assert all(embed.title is None and embed.description is None and not embed.fields for embed in embeds[1:])
 
     asyncio.run(check())
 
@@ -324,8 +316,10 @@ def test_scout_rows_take_rank_and_score_from_the_board_and_the_rest_from_the_pro
     assert (row.town_center, row.power, row.score) == ("TG8", "773.16M", "2,846")
     (hero,) = row.heroes
     assert (hero.hero_id, hero.level, hero.stars, hero.weapon_id, hero.weapon_level) == (50024, 80, 30, 1050024, 10)
-    assert [(item.item_id, item.level, item.mastery) for item in hero.gear] == [(1011501, 200, 20)]
-    assert player["player_id"] == "117248174"
+    # Each of the four slots keeps its place; the hero wears one piece, in the first.
+    assert [item and (item.item_id, item.level, item.mastery) for item in hero.gear] == [(1011501, 200, 20), None, None, None]
+    # The Governor ID names the player whose name the picture's fonts lack.
+    assert player["player_id"] == "117248174" and row.stand_in == "ID 117248174"
 
     # Without a profile the board entry still gives a full row, minus the two columns.
     bare = PlayerInfoHandler._scout_player(entry, None, 0, 830)["row"]
@@ -411,8 +405,8 @@ def test_scout_is_not_held_up_by_failed_or_slow_lookups():
         interaction = _scout_interaction()
         await handler._handle_scout_slash(interaction, 830)
         sent = interaction.followup.send.call_args.kwargs
-        assert [file.filename for file in sent["files"]] == ["scout_1.png"]
-        assert sent["embeds"][0].fields[0].value == "#4 `103`"
+        assert [file.filename for file in sent["files"]] == ["scout_1.png", "scout_2.png"]
+        assert sent["embeds"][0].fields[0].value == "#4\u00a0`103`"
 
     asyncio.run(check())
 
@@ -436,15 +430,15 @@ def test_scout_text_fallback_lists_the_same_columns(monkeypatch):
         assert sent["files"] == []
         (embed,) = sent["embeds"]
         assert embed.image.url is None
-        lines = embed.description.split("\n")
-        assert lines[0] == "**Mystic Trial · top 2**"
-        assert lines[1] == (
-            "**#1** `[AQM]` Mila\\_\\* · Town Center TG1 · Power 1.5M · Trial stages 2,846"
-        )
-        assert lines[2] == "**#2** Bare · Town Center unavailable · Power unavailable · Trial stages 12"
-        assert len(lines) == 3
-        assert embed.fields[0].value == "#1 `100`"
-        assert embed.footer.text
+        # What is not known about a player is left out.
+        assert embed.description.split("\n") == [
+            "Top 2 of the Mystic Trial.",
+            "**1. [AQM] Mila\\_\\***",
+            "Town Center TG1, power 1.5M, 2,846 stages",
+            "**2. Bare**",
+            "12 stages",
+        ]
+        assert embed.fields[0].value == "#1\u00a0`100`"
 
     asyncio.run(check())
 
@@ -460,7 +454,7 @@ def test_scout_uses_the_servers_kingdom_and_asks_privately_when_there_is_none():
         interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
         assert service.get_kingdom_board.await_args.args == (20, 795)
         sent = interaction.followup.send.call_args.kwargs
-        assert sent["embeds"][0].title == "🔎 Scout report · Kingdom 795" and "ephemeral" not in sent
+        assert sent["embeds"][0].title == "Scout report for kingdom 795" and "ephemeral" not in sent
         interaction.edit_original_response.assert_awaited_once_with(content="Scout report ready.")
         interaction.delete_original_response.assert_awaited_once()
 
@@ -495,18 +489,23 @@ def test_scout_reports_board_problems():
         typed = _scout_interaction()
         await handler._handle_scout_slash(typed, 830)
         failed = typed.edit_original_response.call_args.kwargs["embed"]
-        assert failed.title == "❌ Could not scout kingdom 830" and failed.description == "The game's data service did not answer."
+        assert failed.title == "Could not scout kingdom 830" and failed.footer.text is None
+        assert failed.description == (
+            "The game's data service did not answer. Check the kingdom number and try again in a minute."
+        )
         typed.followup.send.assert_not_awaited()
 
         private = _scout_interaction(guild_id=10)
         await handler._handle_scout_slash(private)
-        assert private.edit_original_response.call_args.kwargs["embed"].title == "❌ Could not scout kingdom 795"
+        assert private.edit_original_response.call_args.kwargs["embed"].title == "Could not scout kingdom 795"
         private.followup.send.assert_not_awaited()
 
         service.get_kingdom_board = AsyncMock(return_value={"success": True, "data": {"entries": []}})
         empty = _scout_interaction()
         await handler._handle_scout_slash(empty, 830)
-        assert "Mystic Trial ranking of this kingdom came back empty" in empty.edit_original_response.call_args.kwargs["embed"].description
+        nobody = empty.edit_original_response.call_args.kwargs["embed"]
+        assert nobody.title == "Nobody to scout in kingdom 830"
+        assert nobody.description == "Its Mystic Trial ranking is empty right now."
         empty.followup.send.assert_not_awaited()
         service.get_player.assert_not_awaited()
         service.get_arena.assert_not_awaited()
@@ -558,7 +557,7 @@ def test_stats_not_found_and_invalid_id():
     handler = PlayerInfoHandler(_PlayerInfo(None), object(), tracking, None)
     interaction = _stats_interaction()
     asyncio.run(handler._handle_player_stats_slash(interaction, "123"))
-    assert interaction.edit_original_response.call_args.kwargs["embed"].title == "❌ Player not found"
+    assert interaction.edit_original_response.call_args.kwargs["embed"].title == "Player not found"
     interaction.followup.send.assert_not_awaited()
     assert tracking.track_player_lookup.await_args.kwargs["success"] is False
 
@@ -609,24 +608,18 @@ def test_stats_renders_card_off_the_event_loop_with_gear(monkeypatch):
     interaction.edit_original_response.assert_awaited_once_with(content="Player card ready.")
     interaction.delete_original_response.assert_awaited_once()
     embed = sent["embed"]
-    fields = {field.name: field.value for field in embed.fields}
     assert sent["file"].filename == "player_card.png"
     assert embed.image.url == "attachment://player_card.png"
     assert embed.thumbnail.url is None  # non-URL avatar ids are not sent to Discord
-    assert fields["Governor Gear"] == "1/6 slots equipped · 3 charms · avg charm Lv 1.7"
-    assert "Arena" not in fields
-    assert fields["Mystic Trial"] == "Kingdom Rank: #4\nScore: 10"
-
-
-def test_gear_summary_covers_hidden_unknown_and_missing_profiles():
-    summary = PlayerInfoHandler._format_gear_summary
-
-    assert summary(None, 0) == "Unavailable"
-    assert summary({"name": "No gear key"}, 0) == "Unavailable"
-    assert summary({"gear": []}, 0) == "Equipment hidden"
-    assert summary({"gear": [{"slot": 1, "equipid": 0, "charms": []}]}, 0) == "No equipment equipped"
-    unknown = summary({"gear": [{"slot": 1, "equipid": 9999, "charms": []}]}, 0)
-    assert unknown.startswith("1/6 slots equipped · 0 charms") and "icons unavailable" in unknown
+    # The picture shows the gear, so the text does not count it.
+    assert embed.description.split("\n") == [
+        "[AQM] Aquarium · Kingdom 7",
+        "Power **940,162**",
+        "Town Center 30 · VIP 3",
+        "Mystic Trial #4 · 10 stages",
+        "Governor ID `277720981`",
+    ]
+    assert embed.fields == []
 
 
 def test_scout_options_are_optional_and_bad_values_are_rejected_privately():

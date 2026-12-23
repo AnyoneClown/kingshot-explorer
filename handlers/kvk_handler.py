@@ -1,6 +1,6 @@
 import logging
 import time
-from datetime import datetime, timedelta, UTC
+from datetime import date, datetime, timedelta, UTC
 from typing import Any
 
 import discord
@@ -12,7 +12,7 @@ from services.card_drawing import as_number, compact_number
 from services.kvk_service import IKVKService
 from services.kvk_tracker import KvkRecord, add_prep_points, fill_result
 from services.ranking_card_renderer import RankedRow, VersusSection
-from handlers.i18n import tr
+from handlers.i18n import plural, tr
 from handlers.kingdom_default import PublicReply, defer_for_kingdom, server_kingdom
 from handlers.permissions import interaction_guild_id
 from handlers.ui import EmbedColors, OwnedView, build_status_embed, card_files, render_card, site_button, site_view
@@ -24,17 +24,33 @@ MAX_KINGDOM_NUMBER = 99999
 BROWSE_PANEL_TIMEOUT_SECONDS = 900
 EMBED_TOTAL_LIMIT = 6000
 EMBED_FIELD_LIMIT = 1024
-# Matches listed as text: what the history card shows, and under a comparison.
-HISTORY_TEXT_MATCHES = kvk_card_renderer.MAX_SEASONS
+# Matches listed as text when the history card cannot be drawn.
+HISTORY_TEXT_MATCHES = 10
 HISTORY_TEXT_MATCHES_PER_FIELD = 5
-DIRECT_MATCHES_LISTED = 3
 # A finished KvK's details stay under the history this long.
 DETAILS_SHOWN_AFTER_END_DAYS = 21
 DETAILS_TOP_PLAYERS = 3
 
 
+OUTCOMES = {"win": "won", "loss": "lost"}
+
+
+def _listed(items: list[str]) -> str:
+    """``1``, ``1 and 2``, ``1, 2 and 3``."""
+    return " and ".join(part for part in (", ".join(items[:-1]), *items[-1:]) if part)
+
+
+def _day(value: Any) -> str:
+    """A KvK's date as people write it (``5 Dec 2026``); what is no date stays as it is."""
+    try:
+        day = date.fromisoformat(str(value))
+    except ValueError:
+        return str(value or "")
+    return f"{day.day} {day:%b %Y}"
+
+
 def _went_wrong(interaction) -> str:
-    return tr(interaction, "❌ Something went wrong", "❌ Щось пішло не так")
+    return tr(interaction, "Something went wrong", "Щось пішло не так")
 
 
 class KVKCompareView(OwnedView):
@@ -59,8 +75,8 @@ class KVKCompareView(OwnedView):
             await interaction.response.send_message(
                 tr(
                     interaction,
-                    f"Slow down — try again in {retry_after:.0f} s.",
-                    f"Не так швидко — спробуйте ще раз за {retry_after:.0f} с.",
+                    f"Slow down. Try again in {retry_after:.0f} s.",
+                    f"Не так швидко. Спробуйте ще раз за {retry_after:.0f} с.",
                 ),
                 ephemeral=True,
             )
@@ -71,7 +87,7 @@ class KVKCompareView(OwnedView):
         await self._dossier(interaction, private=True)
         return True
 
-    @discord.ui.button(label="Prep dossier", emoji="🛡️", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="Prep dossier", style=discord.ButtonStyle.success)
     async def dossier_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         del button
         await self._dossier(interaction, private=False)
@@ -155,9 +171,9 @@ class KVKHandler:
             for kingdom in kingdoms
         ):
             title = (
-                tr(locale, "⚠️ Invalid kingdom number", "⚠️ Неправильний номер королівства")
+                tr(locale, "Invalid kingdom number", "Неправильний номер королівства")
                 if len(kingdoms) == 1
-                else tr(locale, "⚠️ Invalid kingdom numbers", "⚠️ Неправильні номери королівств")
+                else tr(locale, "Invalid kingdom numbers", "Неправильні номери королівств")
             )
             return title, tr(
                 locale,
@@ -166,7 +182,7 @@ class KVKHandler:
             )
         if len(kingdoms) == 2 and kingdoms[0] == kingdoms[1]:
             return (
-                tr(locale, "⚠️ Same kingdom twice", "⚠️ Те саме королівство двічі"),
+                tr(locale, "Same kingdom twice", "Те саме королівство двічі"),
                 tr(locale, "Name two different kingdoms.", "Вкажіть два різні королівства."),
             )
         return None
@@ -253,22 +269,15 @@ class KVKHandler:
                 embed = self._build_status_embed(
                     title=tr(
                         interaction,
-                        f"❌ Could not load kingdom {kingdom_number}",
-                        f"❌ Не вдалося завантажити королівство {kingdom_number}",
+                        f"Could not load kingdom {kingdom_number}",
+                        f"Не вдалося завантажити королівство {kingdom_number}",
                     ),
                     description=tr(
                         interaction,
-                        "Match history is unavailable right now. Try again in a moment.",
-                        "Історія матчів зараз недоступна. Спробуйте за мить.",
+                        "Its match history did not load. Check the kingdom number and try again in a minute.",
+                        "Його історія матчів не завантажилася. Перевірте номер і спробуйте ще раз за хвилину.",
                     ),
                     color=EmbedColors.ERROR,
-                )
-                embed.set_footer(
-                    text=tr(
-                        interaction,
-                        "Try again in a moment or check the kingdom number",
-                        "Спробуйте за мить або перевірте номер королівства",
-                    )
                 )
                 await reply.fail(embed)
                 logger.warning(f"Failed to fetch KVK stats for kingdom {kingdom_number}: {result.get('message')}")
@@ -276,11 +285,19 @@ class KVKHandler:
 
             stats = result.get("data", {})
             details = await self._latest_details(kingdom_number, stats)
-            card = await render_card(kvk_card_renderer.render_kvk_history_card, kingdom_number, stats)
+            # A kingdom without matches gets a sentence, not a picture of dashes.
+            card = (
+                await render_card(kvk_card_renderer.render_kvk_history_card, kingdom_number, stats)
+                if stats.get("history")
+                else None
+            )
             embed = self._build_history_embed(kingdom_number, stats, pictures=bool(card), details=details)
             if card:
                 embed.set_image(url=f"attachment://{kvk_card_renderer.HISTORY_FILENAME}")
-            sent: dict[str, Any] = {"embed": embed, "files": card_files(card, kvk_card_renderer.HISTORY_FILENAME)}
+            sent: dict[str, Any] = {
+                "embed": embed,
+                "files": card_files(card, kvk_card_renderer.HISTORY_FILENAME, embed.title),
+            }
             if site_path is not None:
                 sent["view"] = site_view("KvK on the site", site_path)
             await reply.send(**sent)
@@ -317,7 +334,7 @@ class KVKHandler:
             if not result.get("success"):
                 await reply.fail(
                     self._build_status_embed(
-                        title=tr(interaction, "❌ Comparison failed", "❌ Порівняння не вдалося"),
+                        title=tr(interaction, "Comparison failed", "Порівняння не вдалося"),
                         description=tr(
                             interaction,
                             "These kingdoms could not be compared. Try again later.",
@@ -331,51 +348,40 @@ class KVKHandler:
             data = result.get("data", {})
             stats_a = data.get("kingdom_a", {})
             stats_b = data.get("kingdom_b", {})
-            score = data.get("score", {})
             h2h = data.get("head_to_head", {})
-
-            score_a = score.get(str(kingdom_a))
-            score_b = score.get(str(kingdom_b))
-
-            if score_a is None or score_b is None:
-                verdict = "Comparison score unavailable"
-            elif not stats_a.get("matchCount") or not stats_b.get("matchCount"):
-                verdict = "Not enough match history to compare both kingdoms"
-            elif score_a > score_b:
-                verdict = f"Kingdom {kingdom_a} leads on tracked metrics ({score_a}-{score_b})"
-            elif score_b > score_a:
-                verdict = f"Kingdom {kingdom_b} leads on tracked metrics ({score_b}-{score_a})"
+            new = [
+                kingdom for kingdom, stats in ((kingdom_a, stats_a), (kingdom_b, stats_b)) if stats.get("matchCount") == 0
+            ]
+            if len(new) == 2:
+                description = "Neither kingdom has a recorded KvK match yet."
+            elif new:
+                description = f"Kingdom {new[0]} has no recorded KvK matches yet."
             else:
-                verdict = f"Dead heat ({score_a}-{score_b})"
+                description = self._build_direct_matchups(kingdom_a, kingdom_b, h2h)
 
             embed = discord.Embed(
-                title=f"⚔️ KvK compare: {kingdom_a} vs {kingdom_b}",
-                description=verdict,
+                title=f"KvK: kingdom {kingdom_a} vs {kingdom_b}",
+                description=description,
                 color=EmbedColors.INFO,
             )
-            card = await render_card(
-                kvk_card_renderer.render_kvk_compare_card, kingdom_a, kingdom_b, stats_a, stats_b, h2h
-            )
-            if card is None:
-                self._add_compare_text(embed, kingdom_a, kingdom_b, stats_a, stats_b)
-            else:
-                embed.set_image(url=f"attachment://{kvk_card_renderer.COMPARE_FILENAME}")
-            embed.add_field(
-                name="Direct matchups",
-                value=self._build_direct_matchups(kingdom_a, kingdom_b, h2h),
-                inline=False,
-            )
-            footer = "Source: Kingshot KVK"
+            card = None
+            if len(new) < 2:
+                card = await render_card(
+                    kvk_card_renderer.render_kvk_compare_card, kingdom_a, kingdom_b, stats_a, stats_b
+                )
+                if card is None:
+                    for kingdom, stats in ((kingdom_a, stats_a), (kingdom_b, stats_b)):
+                        embed.add_field(name=f"Kingdom {kingdom}", value=self._record_text(stats), inline=True)
+                else:
+                    embed.set_image(url=f"attachment://{kvk_card_renderer.COMPARE_FILENAME}")
             view: discord.ui.View | None = None
             if self.has_dossier:
                 view = KVKCompareView(self, kingdom_a, kingdom_b, interaction.user.id, site_path)
-                footer += " · Prep dossier posts a new message in this channel"
             elif site_path is not None:
                 view = site_view("KvK on the site", site_path)
-            embed.set_footer(text=footer)
             sent: dict[str, Any] = {
                 "embed": self._fit_embed(embed),
-                "files": card_files(card, kvk_card_renderer.COMPARE_FILENAME),
+                "files": card_files(card, kvk_card_renderer.COMPARE_FILENAME, embed.title),
             }
             if view is not None:
                 sent.update(view=view, wait=True)
@@ -398,47 +404,36 @@ class KVKHandler:
             )
 
     def _build_direct_matchups(self, kingdom_a: int, kingdom_b: int, h2h: dict[str, Any]) -> str:
-        """The direct record of two kingdoms and their latest meetings, from the first one's side."""
-        summary = self._build_head_to_head_summary(kingdom_a, kingdom_b, h2h)
-        matches = h2h.get("matches") if h2h.get("available") else None
-        if not matches:
-            return summary
-        lines = [summary, f"Latest (K{kingdom_a} view):"]
-        lines.extend(f"• {self._format_compact_match(match)}" for match in matches[:DIRECT_MATCHES_LISTED])
-        if len(matches) > DIRECT_MATCHES_LISTED:
-            lines.append(f"… and {len(matches) - DIRECT_MATCHES_LISTED} earlier")
-        return "\n".join(lines)[:EMBED_FIELD_LIMIT]
+        """How often two kingdoms met, who won what, and how the last meeting ended."""
+        summary = h2h.get("kingdom_a") or {}
+        count = summary.get("matchCount") if h2h.get("available") else None
+        if count is None:
+            return "Their direct matches did not load."
+        if not count:
+            return "They have not met in a KvK yet."
+        latest = (h2h.get("matches") or [{}])[0]
+        season = latest.get("season_id")
+        ending = self._winners(kingdom_a, kingdom_b, latest)
+        if count == 1:
+            return f"They met once, in KvK #{season if season is not None else '?'}: {ending}."
+        lines = [f"They met {count} times."]
+        # Each match has one winner, so what one kingdom lost the other one won.
+        for label, wins, losses in (("Castle", "wins", "losses"), ("Preparation", "prepWins", "prepLosses")):
+            if summary.get(wins) is not None and summary.get(losses) is not None:
+                lines.append(f"{label}: K{kingdom_a} won {summary[wins]}, K{kingdom_b} won {summary[losses]}")
+        if season is not None:
+            lines.append(f"The last was KvK #{season}: {ending}.")
+        return "\n".join(lines)
 
-    def _add_compare_text(
-        self, embed: discord.Embed, kingdom_a: int, kingdom_b: int, stats_a: dict[str, Any], stats_b: dict[str, Any]
-    ) -> None:
-        """The comparison as text fields, for when the picture card cannot be drawn."""
-        embed.add_field(
-            name=f"Kingdom {kingdom_a}",
-            value=self._build_compact_match_stats(stats_a),
-            inline=True,
-        )
-        embed.add_field(
-            name=f"Kingdom {kingdom_b}",
-            value=self._build_compact_match_stats(stats_b),
-            inline=True,
-        )
-
-        metrics = [
-            ("Castle Wins", stats_a.get("wins"), stats_b.get("wins")),
-            ("Castle Losses", stats_a.get("losses"), stats_b.get("losses")),
-            ("Prep Wins", stats_a.get("prepWins"), stats_b.get("prepWins")),
-            ("Castle Captures", stats_a.get("castleCaptures"), stats_b.get("castleCaptures")),
-            ("Defenses Held", stats_a.get("defensesHeld"), stats_b.get("defensesHeld")),
-        ]
-
-        comparison_lines = []
-        for metric, value_a, value_b in metrics:
-            comparison_lines.append(
-                f"{metric}: {self._format_metric(metric, value_a)} vs {self._format_metric(metric, value_b)}"
-            )
-
-        embed.add_field(name="Overall metrics", value="\n".join(comparison_lines), inline=False)
+    @staticmethod
+    def _winners(kingdom_a: int, kingdom_b: int, match: dict[str, Any]) -> str:
+        """Who won what in one meeting of the two (``match`` is told from the first one's side)."""
+        sides = {"win": f"K{kingdom_a}", "loss": f"K{kingdom_b}"}
+        castle, prep = sides.get(match.get("castleResult")), sides.get(match.get("prepResult"))
+        if castle and castle == prep:
+            return f"{castle} won both the castle battle and preparation"
+        known = [f"{winner} won {what}" for winner, what in ((castle, "the castle battle"), (prep, "preparation")) if winner]
+        return ", ".join(known) or "no result yet"
 
     async def _handle_kvk_prep(
         self, interaction: discord.Interaction, kingdom_a: int, kingdom_b: int, *, private: bool = False
@@ -453,7 +448,7 @@ class KVKHandler:
         if self._dossier_service is None:
             await interaction.response.send_message(
                 embed=self._build_status_embed(
-                    title=tr(interaction, "❌ Prep dossier unavailable", "❌ Досьє підготовки недоступне"),
+                    title=tr(interaction, "Prep dossier unavailable", "Досьє підготовки недоступне"),
                     description=tr(
                         interaction,
                         "The prep dossier needs the KingShot Data API, which this bot does not have set up.",
@@ -510,7 +505,13 @@ class KVKHandler:
                 value = None
             rank = row.get("rank") if isinstance(row.get("rank"), int) else index
             rows.append(
-                RankedRow(name=str(row.get("name") or "Unknown"), value=value, rank=rank, tag=str(row.get("abbr") or ""))
+                RankedRow(
+                    name=str(row.get("name") or "Unknown"),
+                    value=value,
+                    rank=rank,
+                    tag=str(row.get("abbr") or ""),
+                    stand_in=f"ID {row['uid']}" if row.get("uid") else "",
+                )
             )
         return rows
 
@@ -526,10 +527,9 @@ class KVKHandler:
             *names,
             [
                 VersusSection(
-                    "Top alliances",
-                    "power",
-                    self._ranked_rows(intel_a.get("alliances"), "power"),
-                    self._ranked_rows(intel_b.get("alliances"), "power"),
+                    "Top alliances by power",
+                    rows_a=self._ranked_rows(intel_a.get("alliances"), "power"),
+                    rows_b=self._ranked_rows(intel_b.get("alliances"), "power"),
                 )
             ],
         )
@@ -538,18 +538,18 @@ class KVKHandler:
             *names,
             [
                 VersusSection(
-                    "Top power",
-                    "player power",
-                    self._ranked_rows(intel_a.get("top_power"), "score"),
-                    self._ranked_rows(intel_b.get("top_power"), "score"),
+                    "Top players by power",
+                    rows_a=self._ranked_rows(intel_a.get("top_power"), "score"),
+                    rows_b=self._ranked_rows(intel_b.get("top_power"), "score"),
                 ),
                 VersusSection(
-                    "Top kills",
-                    "kills",
-                    self._ranked_rows(intel_a.get("top_kills"), "score"),
-                    self._ranked_rows(intel_b.get("top_kills"), "score"),
+                    "Top players by kills",
+                    rows_a=self._ranked_rows(intel_a.get("top_kills"), "score"),
+                    rows_b=self._ranked_rows(intel_b.get("top_kills"), "score"),
                 ),
             ],
+            # The first picture of the message has them.
+            lights=False,
         )
         if alliances is None or players is None:
             return [self._build_dossier_embed(kingdom_a, kingdom_b, dossier)], []
@@ -557,222 +557,121 @@ class KVKHandler:
         embed.set_image(url=f"attachment://{self.DOSSIER_ALLIANCES_FILENAME}")
         second = discord.Embed(color=embed.color)
         second.set_image(url=f"attachment://{self.DOSSIER_PLAYERS_FILENAME}")
-        # The footer belongs under the last card.
-        second.set_footer(text=embed.footer.text)
-        embed.remove_footer()
         files = [
-            *card_files(alliances, self.DOSSIER_ALLIANCES_FILENAME),
-            *card_files(players, self.DOSSIER_PLAYERS_FILENAME),
+            *card_files(alliances, self.DOSSIER_ALLIANCES_FILENAME, f"{embed.title}, top alliances"),
+            *card_files(players, self.DOSSIER_PLAYERS_FILENAME, f"{embed.title}, top players"),
         ]
         return [embed, second], files
 
     def _build_dossier_embed(
         self, kingdom_a: int, kingdom_b: int, dossier: dict[str, Any], *, pictures: bool = False
     ) -> discord.Embed:
-        """One mobile-friendly embed: per-kingdom castle + rankings, then KvK record.
+        """The two kingdoms' meetings, then a short block for each: its king and its KvK record.
 
         With ``pictures`` the rankings are left out: they are on the attached cards.
         """
-        intel_a = dossier.get("kingdom_a") or {}
-        intel_b = dossier.get("kingdom_b") or {}
-        head_to_head = dossier.get("head_to_head") or {"ok": False}
+        head_to_head = dossier.get("head_to_head") or {}
+        meetings = head_to_head.get("data") or {}
         embed = discord.Embed(
-            title=f"🛡️ KvK prep · K{kingdom_a} vs K{kingdom_b}",
-            description=self._dossier_headline(kingdom_a, kingdom_b, intel_a, intel_b, head_to_head),
+            title=f"KvK prep: kingdom {kingdom_a} vs {kingdom_b}",
+            description=self._build_direct_matchups(
+                kingdom_a,
+                kingdom_b,
+                {
+                    "available": bool(head_to_head.get("ok")),
+                    "kingdom_a": {**(meetings.get("kingdom_a") or {}), "matchCount": meetings.get("match_count") or 0},
+                    "matches": meetings.get("recent"),
+                },
+            ),
             color=EmbedColors.INFO,
         )
-        for kid, intel in ((kingdom_a, intel_a), (kingdom_b, intel_b)):
-            embed.add_field(
-                name=f"🏰 Kingdom {kid} · Castle & throne",
-                value=self._format_castle_section(kid, intel.get("castle")),
-                inline=False,
-            )
+        for kid, intel in ((kingdom_a, dossier.get("kingdom_a") or {}), (kingdom_b, dossier.get("kingdom_b") or {})):
+            lines = [*self._castle_lines(intel.get("castle")), *self._history_lines(intel.get("kvk_history"))]
+            embed.add_field(name=f"Kingdom {kid}", value="\n".join(lines), inline=False)
             if pictures:
                 continue
             embed.add_field(
-                name=f"🤝 K{kid} top alliances",
+                name=f"K{kid} top alliances",
                 value=self._format_ranked_alliances(intel.get("alliances")),
                 inline=True,
             )
-            embed.add_field(name=f"💪 K{kid} top power", value=self._format_ranked_players(intel.get("top_power")), inline=True)
-            embed.add_field(name=f"🗡️ K{kid} top kills", value=self._format_ranked_players(intel.get("top_kills")), inline=True)
-        embed.add_field(
-            name="📜 KvK record",
-            value=self._format_dossier_record(kingdom_a, kingdom_b, intel_a, intel_b, head_to_head),
-            inline=False,
-        )
-        embed.set_footer(
-            text="Cached up to 10 min · Sources: KingShot Data API, kingshot.net · Unavailable = source did not respond"
-        )
+            embed.add_field(name=f"K{kid} top power", value=self._format_ranked_players(intel.get("top_power")), inline=True)
+            embed.add_field(name=f"K{kid} top kills", value=self._format_ranked_players(intel.get("top_kills")), inline=True)
         return self._fit_embed(embed)
 
-    def _dossier_headline(
-        self,
-        kingdom_a: int,
-        kingdom_b: int,
-        intel_a: dict[str, Any],
-        intel_b: dict[str, Any],
-        head_to_head: dict[str, Any],
-    ) -> str:
-        lines = []
-        home_held = 0
-        for kid, intel in ((kingdom_a, intel_a), (kingdom_b, intel_b)):
-            castle = intel.get("castle") or {}
-            if not castle.get("ok"):
-                lines.append(f"❔ K{kid} castle status unavailable")
-                continue
-            data = castle["data"]
-            if data.get("foreign_owner"):
-                lines.append(f"⚠️ K{kid}'s castle is held by **K{data.get('owner_kid', '?')}**")
-            else:
-                home_held += 1
-        if home_held == 2:
-            lines.append("🏰 Both castles are held by their home kingdoms")
-
-        if head_to_head.get("ok"):
-            data = head_to_head["data"]
-            count = data.get("match_count") or 0
-            if count:
-                summary = data.get("kingdom_a") or {}
-                lines.append(
-                    f"⚔️ Met {count}× before · K{kingdom_a} castle {self._record(summary, 'wins', 'losses')}, "
-                    f"prep {self._record(summary, 'prepWins', 'prepLosses')}"
-                )
-            else:
-                lines.append("⚔️ No previous direct KvK matches")
-        else:
-            lines.append("❔ Direct match history unavailable")
-        return "\n".join(lines)
-
-    def _format_castle_section(self, kid: int, section: dict[str, Any] | None) -> str:
+    def _castle_lines(self, section: dict[str, Any] | None) -> list[str]:
+        """The king, and the holder of the castle when it is another kingdom."""
         if not section or not section.get("ok"):
-            return self._unavailable(section)
+            return ["Castle data did not load."]
         data = section["data"]
-        lines = []
-
         king = data.get("king")
         if king:
-            origin = (
-                f"from K{king['home_kid']} (foreign)" if king.get("is_foreign")
-                else f"K{king['home_kid']}" if king.get("home_kid") is not None
-                else ""
-            )
-            lines.append(f"👑 King: **{self._player_label(king)}**" + (f" · {origin}" if origin else ""))
+            home = f" from K{king['home_kid']}" if king.get("is_foreign") else ""
+            lines = [f"King {self._player_label(king)}{home}"]
         else:
-            lines.append("👑 Throne vacant")
-
-        owner = data.get("owner_kid")
+            lines = ["No king right now"]
         if data.get("foreign_owner"):
-            lines.append(f"⚠️ Castle occupied by K{owner if owner is not None else '?'}")
-        elif owner is not None:
-            lines.append(f"🏰 Castle held by home kingdom K{owner}")
+            owner = data.get("owner_kid")
+            lines.append(f"{f'K{owner}' if owner is not None else 'Another kingdom'} holds the castle")
+        victories = (data.get("kvk") or {}).get("victories")
+        if victories:
+            lines.append(f"The king's alliance has won {plural(victories, 'KvK')}")
+        return lines
 
-        kvk = data.get("kvk")
-        if kvk:
-            text = f"🏆 Ruling alliance KvK wins: {kvk.get('victories', 0)}"
-            if kvk.get("last_opponent_kid") is not None:
-                text += f" · last vs K{kvk['last_opponent_kid']}"
-                if kvk.get("last_ts"):
-                    text += f" <t:{kvk['last_ts']}:d>"
-            lines.append(text)
-        elif not data.get("kvk_included"):
-            lines.append("🏆 Ruling alliance KvK wins: unavailable")
-
-        reigns = data.get("recent_reigns") or []
-        if reigns:
-            lines.append("📜 Recent kings:")
-            for reign in reigns:
-                parts = [self._player_label(reign)]
-                if reign.get("ts"):
-                    parts.append(f"<t:{reign['ts']}:d>")
-                if reign.get("is_cross_mode"):
-                    parts.append("⚔️ KvK")
-                if reign.get("is_invader") and reign.get("home_kid") is not None:
-                    parts.append(f"🚩 from K{reign['home_kid']}")
-                lines.append("• " + " · ".join(parts))
-
-        top_kings = data.get("top_kings") or []
-        if top_kings:
-            crowned = ", ".join(
-                f"{self._player_label(tally)} ×{tally.get('king_terms', 0)}"
-                + (f" ({tally['high_king_terms']} KvK)" if tally.get("high_king_terms") else "")
-                for tally in top_kings
-            )
-            lines.append(f"🥇 Most terms: {crowned}")
-        return "\n".join(lines)
+    def _history_lines(self, section: dict[str, Any] | None) -> list[str]:
+        """The kingdom's KvK record and its last match."""
+        if not section or not section.get("ok"):
+            return ["Match history did not load."]
+        summary = section["data"]
+        if not summary.get("matchCount"):
+            return ["No recorded KvK matches yet"]
+        lines = self._record_lines(summary)
+        for match in summary.get("recent") or []:
+            lines.append(f"Last match: {self._match_name(match)}, {self._results(match)}")
+        return lines
 
     def _format_ranked_alliances(self, section: dict[str, Any] | None) -> str:
         if not section or not section.get("ok"):
-            return self._unavailable(section)
+            return "Did not load."
         rows = section["data"] or []
         if not rows:
-            return "No ranking returned"
+            return "The ranking is empty."
         lines = []
         for index, row in enumerate(rows, 1):
-            tag = f"`[{row['abbr']}]` " if row.get("abbr") else ""
-            name = self._escape(row.get("name") or "", 14)
-            lines.append(f"{index}. {tag}{name} · {self._compact_number(row.get('power'))}".replace("  ", " "))
+            tag = f"[{row['abbr']}] " if row.get("abbr") else ""
+            name = self._escape(f"{tag}{row.get('name') or ''}", 20)
+            lines.append(f"{index}. {name} · {self._compact_number(row.get('power'))}")
         return "\n".join(lines)
 
     def _format_ranked_players(self, section: dict[str, Any] | None) -> str:
         if not section or not section.get("ok"):
-            return self._unavailable(section)
+            return "Did not load."
         rows = section["data"] or []
         if not rows:
-            return "No ranking returned"
+            return "The ranking is empty."
         lines = []
         for index, row in enumerate(rows, 1):
-            tag = f"`[{row['abbr']}]` " if row.get("abbr") else ""
-            name = self._escape(row.get("name") or "Unknown", 14)
-            lines.append(f"{row.get('rank') or index}. {tag}{name} · {self._compact_number(row.get('score'))}")
+            tag = f"[{row['abbr']}] " if row.get("abbr") else ""
+            name = self._escape(f"{tag}{row.get('name') or 'Unknown'}", 20)
+            lines.append(f"{row.get('rank') or index}. {name} · {self._compact_number(row.get('score'))}")
         return "\n".join(lines)
 
-    def _format_dossier_record(
-        self,
-        kingdom_a: int,
-        kingdom_b: int,
-        intel_a: dict[str, Any],
-        intel_b: dict[str, Any],
-        head_to_head: dict[str, Any],
-    ) -> str:
-        lines = []
-        for kid, intel in ((kingdom_a, intel_a), (kingdom_b, intel_b)):
-            section = intel.get("kvk_history") or {}
-            if not section.get("ok"):
-                lines.append(f"**K{kid}**: {self._unavailable(section)}")
-                continue
-            summary = section["data"]
-            if not summary.get("matchCount"):
-                lines.append(f"**K{kid}**: no tracked KvK matches")
-                continue
-            lines.append(
-                f"**K{kid}**: Castle {self._record(summary, 'wins', 'losses')} · "
-                f"Prep {self._record(summary, 'prepWins', 'prepLosses')} · "
-                f"Streak {self._format_metric('streak', summary.get('currentStreak'))}"
-            )
-            for match in summary.get("recent") or []:
-                lines.append(f"↳ Last: {self._format_compact_match(match)}")
+    @staticmethod
+    def _match_name(match: dict[str, Any]) -> str:
+        season, opponent = match.get("season_id"), match.get("opponent")
+        return f"#{season if season is not None else '?'} against K{opponent if opponent is not None else '?'}"
 
-        if head_to_head.get("ok"):
-            recent = head_to_head["data"].get("recent") or []
-            if recent:
-                lines.append(f"**Direct (K{kingdom_a} view)**:")
-                lines.extend(f"• {self._format_compact_match(match)}" for match in recent)
-        return "\n".join(lines) or "Unavailable"
-
-    def _format_compact_match(self, match: dict[str, Any]) -> str:
-        season = match.get("season_id")
-        opponent = match.get("opponent")
-        return (
-            f"#{season if season is not None else '?'} vs K{opponent if opponent is not None else '?'} · "
-            f"Castle {self._format_history_result(match.get('castleResult'))} · "
-            f"Prep {self._format_history_result(match.get('prepResult'))}"
-        )
+    @staticmethod
+    def _results(match: dict[str, Any]) -> str:
+        """``castle won, preparation lost``: the results that are known."""
+        castle, prep = OUTCOMES.get(match.get("castleResult")), OUTCOMES.get(match.get("prepResult"))
+        known = [f"{what} {outcome}" for what, outcome in (("castle", castle), ("preparation", prep)) if outcome]
+        return ", ".join(known) or "no result yet"
 
     @staticmethod
     def _player_label(player: dict[str, Any]) -> str:
         name = KVKHandler._escape(player.get("name") or "Unknown", 18)
-        return f"{name} `[{player['abbr']}]`" if player.get("abbr") else name
+        return f"**{name}** [{KVKHandler._escape(player['abbr'], 10)}]" if player.get("abbr") else f"**{name}**"
 
     @staticmethod
     def _escape(text: str, limit: int) -> str:
@@ -782,11 +681,6 @@ class KVKHandler:
         return discord.utils.escape_markdown(discord.utils.escape_mentions(text))
 
     @staticmethod
-    def _unavailable(section: dict[str, Any] | None) -> str:
-        reason = (section or {}).get("error")
-        return f"Unavailable ({reason})" if reason else "Unavailable"
-
-    @staticmethod
     def _compact_number(value: Any) -> str:
         return "?" if as_number(value) is None else compact_number(value)
 
@@ -794,7 +688,7 @@ class KVKHandler:
     def _fit_embed(embed: discord.Embed) -> discord.Embed:
         """Keep every field and the total inside Discord's embed limits."""
         for index, field in enumerate(embed.fields):
-            value = str(field.value) or "Unavailable"
+            value = str(field.value) or "–"
             if len(value) > EMBED_FIELD_LIMIT:
                 value = value[: EMBED_FIELD_LIMIT - 1] + "…"
             embed.set_field_at(index, name=str(field.name)[:256], value=value, inline=field.inline)
@@ -814,45 +708,24 @@ class KVKHandler:
         """Build consistent response embeds for KVK commands."""
         return build_status_embed(title=title, description=description, color=color)
 
-    @staticmethod
-    def _format_float(value: Any) -> str:
-        """Format numbers with two decimals when possible."""
-        try:
-            return f"{float(value):.2f}"
-        except (TypeError, ValueError):
-            return "Unavailable"
-
-    def _build_latest_match_summary(self, latest: Any) -> str:
-        """Build the embed description from the most recent match."""
-        if not latest:
-            return "No KVK matches found for this kingdom."
-
-        season = latest.get("season_id")
-        opponent = latest.get("opponent")
-        return (
-            f"Latest: **KvK #{season if season is not None else '?'}** vs "
-            f"**K{opponent if opponent is not None else '?'}** on **{latest.get('season_date') or 'Unknown date'}**\n"
-            f"Castle {self._format_history_result(latest.get('castleResult'))} · "
-            f"Prep {self._format_history_result(latest.get('prepResult'))}"
-        )
+    def _build_latest_match_summary(self, latest: dict[str, Any]) -> str:
+        """The most recent match in two sentences."""
+        when = f" on {_day(latest['season_date'])}" if latest.get("season_date") else ""
+        results = self._results(latest)
+        return f"Last match: {self._match_name(latest)}{when}. {results[0].upper()}{results[1:]}."
 
     def _format_history_line(self, entry: dict[str, Any]) -> str:
-        """Format one normalized KVK match for Discord history (two short lines)."""
-        season = entry.get("season_id")
-        opponent = entry.get("opponent")
-        return (
-            f"#{season if season is not None else '?'} · {entry.get('season_date') or 'Unknown date'} · "
-            f"vs **K{opponent if opponent is not None else '?'}** · {self._format_side(entry.get('side'))}\n"
-            f"Castle {self._format_history_result(entry.get('castleResult'))} · "
-            f"Prep {self._format_history_result(entry.get('prepResult'))}"
-            + self._prep_points(entry)
-        )
+        """One match of the text history, in two short lines."""
+        when = f", {_day(entry['season_date'])}" if entry.get("season_date") else ""
+        side = {"attacker": ", attacking", "defender": ", defending"}.get(entry.get("side"), "")
+        results = self._results(entry)
+        return f"**{self._match_name(entry)}**{when}{side}\n{results[0].upper()}{results[1:]}{self._prep_points(entry)}"
 
     def _prep_points(self, entry: dict[str, Any]) -> str:
         points, theirs = entry.get("prepPoints"), entry.get("opponentPrepPoints")
         if points is None or theirs is None:
             return ""
-        return f" ({self._compact_number(points)} : {self._compact_number(theirs)})"
+        return f", {self._compact_number(points)} to {self._compact_number(theirs)}"
 
     async def _latest_details(self, kingdom: int, stats: dict[str, Any]) -> KvkRecord | None:
         """The kingdom's KvK details: preparation points join its history rows, and the
@@ -880,40 +753,31 @@ class KVKHandler:
     ) -> discord.Embed:
         """The record of a kingdom.
 
-        With ``pictures`` the numbers and the last seasons are on the attached card;
-        without it they are text fields, with the same last seasons listed. The running or
-        last KvK's details (``details``) are a field of their own in both.
+        With ``pictures`` the numbers and the last seasons are on the attached card, and
+        the text only names the last match; without it the numbers are text, with the last
+        matches listed. The running or last KvK's details (``details``) are a field of
+        their own in both, and take the place of that sentence.
         """
         history = stats.get("history") or []
+        lines = []
+        if stats.get("matchCount") is None:
+            lines.append("Match history did not load.")
+        elif not history:
+            lines.append(f"No KvK matches recorded for kingdom {kingdom_number} yet.")
+        elif not pictures:
+            lines.append(self._record_text(stats))
+        elif details is None:
+            lines.append(self._build_latest_match_summary(history[0]))
         embed = discord.Embed(
-            title=f"⚔️ KvK history · Kingdom {kingdom_number}",
-            description=self._build_latest_match_summary(stats.get("latestMatch")) if stats.get("matchCount") is not None else "Match history unavailable.",
+            title=f"KvK history of kingdom {kingdom_number}",
+            description="\n".join(lines) or None,
             color=EmbedColors.INFO,
         )
-        footer = f"{len(history)} matches tracked · Source: Kingshot KVK"
         if details is not None:
             name, value = self._details_field(kingdom_number, details)
             embed.add_field(name=name, value=value, inline=False)
-            footer += " · Prep points: KingShot Data API"
-        embed.set_footer(text=footer)
         if pictures:
             return self._fit_embed(embed)
-        embed.add_field(name="Castle record", value=self._record(stats, "wins", "losses"), inline=True)
-        embed.add_field(name="Castle win rate", value=self._win_rate(stats), inline=True)
-        embed.add_field(name="Current streak", value=self._format_metric("streak", stats.get("currentStreak")), inline=True)
-        embed.add_field(name="Prep record", value=self._record(stats, "prepWins", "prepLosses"), inline=True)
-        embed.add_field(name="Prep win rate", value=self._win_rate(stats, prep=True), inline=True)
-        embed.add_field(name="Matches tracked", value=self._format_metric("Matches", stats.get("matchCount")), inline=True)
-        embed.add_field(
-            name="Attack / Defense",
-            value=f"{self._format_metric('attacks', stats.get('attacks'))} / {self._format_metric('defenses', stats.get('defenses'))}",
-            inline=True,
-        )
-        embed.add_field(
-            name="Castles captured / held",
-            value=f"{self._format_metric('captures', stats.get('castleCaptures'))} / {self._format_metric('held', stats.get('defensesHeld'))}",
-            inline=True,
-        )
         # Newest first, as the service returns them.
         lines = [self._format_history_line(entry)[:200] for entry in history[:HISTORY_TEXT_MATCHES]]
         for start in range(0, len(lines), HISTORY_TEXT_MATCHES_PER_FIELD):
@@ -925,44 +789,41 @@ class KVKHandler:
         return self._fit_embed(embed)
 
     def _details_field(self, kingdom: int, record: KvkRecord) -> tuple[str, str]:
-        """The running or last KvK: sides, the battle's time, preparation by day, the top."""
+        """The running or last KvK: the battle's time and sides, preparation by day, the top."""
         now = datetime.now(UTC)
         phase = record.phase(now)
+        over = phase not in {"matchmaking", "preparation", "battle"}
         opponent = f"K{record.opponent}" if record.opponent else "an unknown kingdom"
-        heading = {
-            "matchmaking": f"⚔️ Next KvK · vs {opponent}",
-            "preparation": f"⚔️ KvK now · vs {opponent} · preparation day {record.prep_day(now) or '?'}",
-            "battle": f"⚔️ KvK now · vs {opponent} · castle battle",
-        }.get(phase, f"⚔️ Last KvK · vs {opponent}")
+        which = "Last KvK" if over else "Next KvK" if phase == "matchmaking" else "KvK now"
+        if record.winner is not None:
+            state = f", castle {'won' if record.winner == kingdom else 'lost'}"
+        elif phase == "preparation":
+            state = f", preparation day {record.prep_day(now) or '?'}"
+        else:
+            state = ", castle battle" if phase == "battle" else ""
+        heading = f"{which} against {opponent}{state}"
+
         lines = []
         role = ""
         if record.attack_side is not None:
-            role = "🗡️ Attacking" if record.attack_side == kingdom else "🛡️ Defending"
+            verb = "attack" if record.attack_side == kingdom else "defend"
+            role = f"K{kingdom} {verb}{'ed' if over else 's'}"
         battle = record.battle_at
-        when = f"castle battle <t:{int(battle.timestamp())}:f>" if battle is not None else ""
-        if role or when:
-            lines.append(" · ".join(part for part in (role, when) if part))
-        if record.winner is not None:
-            lines.append(f"Castle: {self._format_history_result('win' if record.winner == kingdom else 'loss')}")
+        when = f"Castle battle <t:{int(battle.timestamp())}:f>" if battle is not None else ""
+        if when or role:
+            lines.append(", ".join(part for part in (when, role) if part))
         prep = record.prep or {}
         points, theirs = prep.get("points"), prep.get("opponentPoints")
         if points is not None and theirs is not None:
-            gap = self._compact_number(abs(points - theirs))
-            standing = "level" if points == theirs else (f"ahead by {gap}" if points > theirs else f"behind by {gap}")
-            lines.append(f"Preparation: **{self._compact_number(points)}** vs {self._compact_number(theirs)} · {standing}")
-            days = [day for day in prep.get("days") or [] if day.get("points") is not None]
-            # A day still running, or level, has no leader: it is neither won nor lost.
-            decided = [day for day in days if day.get("leader") is not None]
-            if decided:
-                won = sum(1 for day in decided if day["leader"] == kingdom)
-                lines.append(f"Days won: {won} of {len(decided)}")
-            for day in days:
-                leader = day.get("leader")
-                mark = "" if leader is None else " ✅" if leader == kingdom else " ❌"
-                lines.append(
-                    f"Day {day.get('day')}: {self._compact_number(day.get('points'))} : "
-                    f"{self._compact_number(day.get('opponentPoints'))}{mark}"
-                )
+            lines.append(f"Preparation **{self._compact_number(points)}** to {self._compact_number(theirs)}")
+        # A day still running, or level, has no leader: it is neither won nor lost.
+        decided = [day for day in prep.get("days") or [] if day.get("leader") is not None and day.get("points") is not None]
+        won = [str(day.get("day")) for day in decided if day["leader"] == kingdom]
+        lost = [str(day.get("day")) for day in decided if day["leader"] != kingdom]
+        if won:
+            lines.append(f"Days won: {_listed(won)}" + (f". Lost: {_listed(lost)}" if lost else ""))
+        elif lost:
+            lines.append(f"Days lost: {_listed(lost)}")
         top = self._top_of_last_day(kingdom, record)
         if top:
             lines.append(top)
@@ -981,88 +842,31 @@ class KVKHandler:
         ours = [entry for entry in board["entries"] if entry.get("kingdom") == kingdom][:DETAILS_TOP_PLAYERS]
         names = []
         for entry in ours:
-            tag = f"[{entry['tag']}]" if entry.get("tag") else ""
+            tag = f"[{entry['tag']}] " if entry.get("tag") else ""
             name = self._escape(f"{tag}{entry.get('name') or 'Player ' + str(entry.get('uid'))}", 32)
             names.append(f"{name} {self._compact_number(entry.get('score'))}")
-        return f"Top of day {day}: " + " · ".join(names) if names else ""
+        return f"Top of day {day}: " + ", ".join(names) if names else ""
 
     @staticmethod
-    def _record(stats: dict[str, Any], wins: str, losses: str) -> str:
-        if stats.get(wins) is None or stats.get(losses) is None:
-            return "Unavailable"
-        return f"{stats[wins]}-{stats[losses]}"
+    def _record_lines(stats: dict[str, Any]) -> list[str]:
+        """``Castle 8-4, won the last 2`` and ``Preparation 6-6``; a count nobody knows is left out."""
+        streak = str(stats.get("currentStreak") or "")
+        run = ""
+        if streak[:1] in {"W", "L"} and streak[1:].isdigit():
+            run = f", {'won' if streak[0] == 'W' else 'lost'} the last {'one' if streak[1:] == '1' else streak[1:]}"
+        lines = []
+        for label, wins, losses, tail in (("Castle", "wins", "losses", run), ("Preparation", "prepWins", "prepLosses", "")):
+            if stats.get(wins) is not None and stats.get(losses) is not None:
+                lines.append(f"{label} {stats[wins]}-{stats[losses]}{tail}")
+        return lines
 
-    def _win_rate(self, stats: dict[str, Any], prep: bool = False) -> str:
-        wins, losses, rate = ("prepWins", "prepLosses", "prepWinRate") if prep else ("wins", "losses", "winRate")
-        if stats.get(wins) == 0 and stats.get(losses) == 0:
-            return "No decided matches"
-        return self._format_metric("Prep Win Rate" if prep else "Castle Win Rate", stats.get(rate))
-
-    def _build_compact_match_stats(self, stats: dict[str, Any]) -> str:
-        """Lead with the records; unknown values stay distinct from zero."""
-        return (
-            f"Castle: {self._record(stats, 'wins', 'losses')} ({self._win_rate(stats)})\n"
-            f"Prep: {self._record(stats, 'prepWins', 'prepLosses')} ({self._win_rate(stats, prep=True)})\n"
-            f"Roles: Attack {self._format_metric('attacks', stats.get('attacks'))} / "
-            f"Defense {self._format_metric('defenses', stats.get('defenses'))}\n"
-            f"Captured/Held: {self._format_metric('captures', stats.get('castleCaptures'))}/"
-            f"{self._format_metric('held', stats.get('defensesHeld'))}\n"
-            f"Streak: {self._format_metric('streak', stats.get('currentStreak'))}"
-        )
-
-    def _format_metric(self, metric: str, value: Any) -> str:
-        """Format metric values for compare output."""
-        if value in (None, "", "N/A"):
-            return "Unavailable"
-        if metric in {"Castle Win Rate", "Prep Win Rate"}:
-            formatted = self._format_float(value)
-            return f"{formatted}%" if formatted != "Unavailable" else formatted
-        return str(value)
-
-    def _build_head_to_head_summary(self, kingdom_a: int, kingdom_b: int, h2h: dict[str, Any]) -> str:
-        """Build direct-matchup comparison text."""
-        if not h2h.get("available"):
-            return "Head-to-head data unavailable. Try again later."
-
-        summary_a = h2h.get("kingdom_a", {})
-        summary_b = h2h.get("kingdom_b", {})
-        total = summary_a.get("matchCount")
-        if total is None:
-            return "Head-to-head data unavailable."
-        if total == 0:
-            return "No direct KVK matchups found."
-
-        lines = [
-            f"Matches: {total}",
-            (
-                f"Castle: K{kingdom_a} {self._record(summary_a, 'wins', 'losses')} | "
-                f"K{kingdom_b} {self._record(summary_b, 'wins', 'losses')}"
-            ),
-            (
-                f"Prep: K{kingdom_a} {self._record(summary_a, 'prepWins', 'prepLosses')} | "
-                f"K{kingdom_b} {self._record(summary_b, 'prepWins', 'prepLosses')}"
-            ),
-        ]
-
-        return "\n".join(lines)
-
-    @staticmethod
-    def _format_side(side: Any) -> str:
-        normalized = str(side or "unknown").strip().lower()
-        if normalized == "attacker":
-            return "⚔️ Attack"
-        if normalized == "defender":
-            return "🛡️ Defense"
-        return "Side unknown"
-
-    @staticmethod
-    def _format_history_result(result: Any) -> str:
-        """Result with an icon and a word, so it reads without color or emoji."""
-        normalized = str(result or "Unknown").strip().lower()
-        if normalized == "win":
-            return "✅ Win"
-        if normalized == "loss":
-            return "❌ Loss"
-        if normalized == "unknown":
-            return "❔ Unknown"
-        return str(result or "❔ Unknown")
+    def _record_text(self, stats: dict[str, Any]) -> str:
+        """A kingdom's whole record as text, for when its card cannot be drawn."""
+        lines = self._record_lines(stats)
+        for did, count, ended, held in (
+            ("Attacked", "attacks", "took the castle", "castleCaptures"),
+            ("Defended", "defenses", "held it", "defensesHeld"),
+        ):
+            if stats.get(count) is not None and stats.get(held) is not None:
+                lines.append(f"{did} {plural(stats[count], 'time')}, {ended} {plural(stats[held], 'time')}")
+        return "\n".join(lines) or "The record did not load."

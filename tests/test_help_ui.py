@@ -6,7 +6,7 @@ import pytest
 from discord import app_commands
 from discord.ext import commands
 
-from handlers.help_handler import SECTIONS, HelpHandler
+from handlers.help_handler import COMMANDS, MANAGER_COMMANDS, HelpHandler
 from handlers.ui import OwnedView
 from tests.redis_helpers import fake_redis
 
@@ -68,28 +68,37 @@ def fields(embed):
 
 
 def test_help_lists_only_registered_commands_and_keeps_manager_commands_for_managers():
-    handler = HelpHandler(make_bot(), {1})
-    shown = fields(handler.build_embed(in_guild=True, is_manager=True))
+    bot = make_bot()
+    bot.tree.remove_command("status")
+    embed = HelpHandler(bot, {1}).build_embed(in_guild=True, is_manager=True)
     # Nothing of a feature that is not registered, and no empty section.
-    assert set(shown) == {"🔎 Players and kingdoms", "ℹ️ Bot", "🖥️ Web site"}
-    assert "`/player`" in shown["🔎 Players and kingdoms"] and "`/kvk`" in shown["🔎 Players and kingdoms"]
-    assert "scout" not in shown["🔎 Players and kingdoms"]
+    assert embed.fields == []
+    assert "`/player`" in embed.description and "`/kvk`" in embed.description and "scout" not in embed.description
 
     handler = HelpHandler(make_bot(local=True), {1})
-    member = fields(handler.build_embed(in_guild=True, is_manager=False))
-    assert "🛠️ Server managers" not in member
-    assert "`/gift`" in member["🎁 Gift codes"]
-    assert "!en" in member["🌐 Translation"]
-    manager = fields(handler.build_embed(in_guild=True, is_manager=True))["🛠️ Server managers"]
+    member = handler.build_embed(in_guild=True, is_manager=False)
+    assert "`/gift`" in member.description and "settings" not in member.description
+    assert list(fields(member)) == ["Translation"] and "`!en`" in fields(member)["Translation"]
+    manager = fields(handler.build_embed(in_guild=True, is_manager=True))["For server managers"]
     assert "`/settings`" in manager and "`/giftadmin import`" in manager and "`/giftadmin redeem`" in manager
-    assert "giftadmin panel" not in manager  # not registered on this bot
+    assert "giftadmin roster" not in manager  # not registered on this bot
 
 
 def test_help_hides_server_only_commands_in_direct_messages():
+    embed = HelpHandler(make_bot(local=True), {1}).build_embed(in_guild=False, is_manager=True)
+    assert "`/gift`" not in embed.description and "`/player`" in embed.description
+    assert "settings" not in fields(embed)["For server managers"]
+
+
+def test_help_fits_a_phone_screen_in_both_languages():
+    """One line per command on a phone, where about 45 characters fit; a mention is a little narrower."""
     handler = HelpHandler(make_bot(local=True), {1})
-    shown = fields(handler.build_embed(in_guild=False, is_manager=False))
-    assert "🎁 Gift codes" not in shown
-    assert "🔎 Players and kingdoms" in shown
+    for locale in (discord.Locale.american_english, discord.Locale.ukrainian):
+        embed = handler.build_embed(in_guild=True, is_manager=True, locale=locale)
+        assert len(embed) < 1200 and embed.footer.text is None
+    for name, (english, ukrainian) in (*COMMANDS, *MANAGER_COMMANDS):
+        assert english and ukrainian and english != ukrainian
+        assert max(len(f"/{name} {text}") for text in (english, ukrainian)) <= 48, name
 
 
 def test_commands_are_clickable_mentions_once_their_ids_are_known():
@@ -102,12 +111,13 @@ def test_commands_are_clickable_mentions_once_their_ids_are_known():
     # A subcommand is mentioned with the ID of its group.
     assert handler.mention("giftadmin import") == "</giftadmin import:22>"
     assert handler.mention("player") == "`/player`"
-    manager = fields(handler.build_embed(in_guild=True, is_manager=True))["🛠️ Server managers"]
+    manager = fields(handler.build_embed(in_guild=True, is_manager=True))["For server managers"]
     assert "</giftadmin import:22>" in manager
 
 
 @pytest.mark.asyncio
-async def test_help_is_one_private_message_without_controls():
+async def test_help_is_one_private_message_with_a_link_to_the_site(monkeypatch):
+    monkeypatch.delenv("WEB_PUBLIC_URL", raising=False)
     bot = make_bot(local=True)
     handler = HelpHandler(bot, {1})
     handler.register_commands()
@@ -115,13 +125,13 @@ async def test_help_is_one_private_message_without_controls():
     await bot.tree.get_command("help").callback(ctx)
     sent = ctx.response.send_message.call_args.kwargs
     assert sent["ephemeral"] is True
-    assert "view" not in sent
-    assert "🛠️ Server managers" not in fields(sent["embed"])
-    assert len(sent["embed"]) < 6000
+    (link,) = sent["view"].children
+    assert (link.label, link.url) == ("Open the site", "https://kingshot.anyoneclown.com")
+    assert "For server managers" not in fields(sent["embed"])
 
     ctx = interaction(1)
     await bot.tree.get_command("help").callback(ctx)
-    assert "🛠️ Server managers" in fields(ctx.response.send_message.call_args.kwargs["embed"])
+    assert "For server managers" in fields(ctx.response.send_message.call_args.kwargs["embed"])
 
 
 @pytest.mark.asyncio
@@ -176,12 +186,13 @@ async def test_commands_are_registered_and_help_names_only_real_ones(monkeypatch
     assert app.bot.help_command is None and app.bot.get_command("help") is not None
     # Every command named in /help resolves to a registered command.
     help_handler = HelpHandler(app.bot, {1})
-    assert all(
-        help_handler.find_command(name) is not None for _, _, entries in SECTIONS for name, _ in entries
-    )
+    listed = [name for name, _ in (*COMMANDS, *MANAGER_COMMANDS)]
+    assert all(help_handler.find_command(name) is not None for name in listed)
+    # And every command is in it, but /help itself.
+    assert {name.split()[0] for name in listed} == names - {"help", "Translate"}
     assert help_handler.find_command("giftadmin") is None and help_handler.find_command("giftadmin nope") is None
     alliance_parameters = app.bot.tree.get_command("giftadmin").get_command("import").parameters
-    assert [parameter.name for parameter in alliance_parameters] == ["kid", "alliance"]
+    assert [parameter.name for parameter in alliance_parameters] == ["alliance", "kingdom"]
     assert all(parameter.autocomplete for parameter in alliance_parameters)
     await app.bot.close()
     await app.db_manager.close()
@@ -222,28 +233,16 @@ async def test_the_site_address_comes_from_the_sites_setting_or_defaults_to_the_
     assert (button.label, button.url) == ("Get codes", "http://localhost:8100/me/players")
 
 
-def test_help_points_to_event_pings_and_posts_the_panel_from_settings():
-    reminders = dict(dict((title[0], entries) for title, _, entries in SECTIONS)["⏰ Reminders"])["reminders"]
-    assert "Event pings" in reminders[0] and "Bear Traps" in reminders[0]
-    managers = dict(dict((title[0], entries) for title, _, entries in SECTIONS)["🛠️ Server managers"])
-    assert "giftadmin panel" not in managers and "post the gift-code panel" in managers["settings"][0]
-    assert "опублікувати панель подарункових кодів" in managers["settings"][1]
-
-
 def test_help_answers_in_ukrainian_for_a_ukrainian_discord_client():
     handler = HelpHandler(make_bot(local=True), {1})
     embed = handler.build_embed(in_guild=True, is_manager=True, locale=discord.Locale.ukrainian)
-    shown = fields(embed)
     assert embed.title == "Що вміє цей бот"
-    assert "🎁 Подарункові коди" in shown and "🛠️ Менеджерам сервера" in shown
-    assert "ID правителя" in shown["🎁 Подарункові коди"] and "`/gift`" in shown["🎁 Подарункові коди"]
-    assert "Застосунки → Перекласти" in shown["🌐 Переклад"]
-    assert embed.footer.text.startswith("Команди з королівством")
+    assert "`/gift` бот активує коди за вас" in embed.description
+    shown = fields(embed)
+    assert list(shown) == ["Переклад", "Менеджерам сервера"]
+    assert "Застосунки → Перекласти" in shown["Переклад"]
     # Every other language reads English.
     assert handler.build_embed(in_guild=True, is_manager=True, locale="de").title == "What this bot does"
-    # Every section and line has both languages.
-    for title, _, entries in SECTIONS:
-        assert len(title) == 2 and all(len(text) == 2 and all(text) for _, text in entries)
 
 
 @pytest.mark.asyncio

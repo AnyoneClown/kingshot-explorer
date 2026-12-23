@@ -142,10 +142,10 @@ async def test_auto_redemption_announces_mixed_results_with_a_success(monkeypatc
     (card,) = gift_cards
     assert card.stats.counts[STATUS_SUCCESS] == 1
     assert card.stats.counts[STATUS_API_REJECTED] == 1
-    assert card.title == "Gift code redeemed"
+    assert card.title == "Result"
     embed = channel.sent_embeds[0]
     assert embed.image.url == "attachment://gift-code.png"
-    assert [field.name for field in embed.fields] == ["Gift code"]
+    assert embed.fields == [] and "**1 of 2** accounts" in embed.description
     assert [file.filename for file in channel.sent_files[0]] == ["gift-code.png"]
 
 
@@ -203,7 +203,9 @@ async def test_auto_redemption_summary_stays_text_when_the_card_cannot_be_used(m
     # The bot may not attach files in this channel.
     sent = await announce(FakeChannel(can_attach=False))
     assert "files" not in sent and sent["embed"].image.url is None
-    assert "**✅ Success:** 1" in sent["embed"].fields[1].value
+    (counts,) = sent["embed"].fields
+    # Only what happened: no row of zeros.
+    assert counts.value == "Received: 1\nRejected: 1"
 
     # The card cannot be drawn.
     def broken(stats, **options):
@@ -212,7 +214,7 @@ async def test_auto_redemption_summary_stays_text_when_the_card_cannot_be_used(m
     monkeypatch.setattr("services.gift_card_renderer.render_redemption_card", broken)
     sent = await announce(FakeChannel())
     assert "files" not in sent
-    assert "**👥 Total players:** 2" in sent["embed"].fields[1].value
+    assert sent["embed"].fields[0].name == "Results"
 
 
 @pytest.mark.asyncio

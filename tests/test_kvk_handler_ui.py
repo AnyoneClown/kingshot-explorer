@@ -65,11 +65,11 @@ def test_history_is_one_card_without_controls():
         assert sent["files"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
         embed = sent["embed"]
         assert embed.color == EmbedColors.INFO
-        assert embed.title == "⚔️ KvK history · Kingdom 830"
+        assert embed.title == "KvK history of kingdom 830"
         assert embed.image.url == "attachment://kvk-history.png"
-        assert "Latest: **KvK #13** vs **K831**" in embed.description
-        assert not embed.fields
-        assert embed.footer.text == "13 matches tracked · Source: Kingshot KVK"
+        # The text only says what the picture does not: the date of the last match.
+        assert embed.description == "Last match: #13 against K831 on 5 Sep 2026. Castle won, preparation lost."
+        assert not embed.fields and embed.footer.text is None
 
     asyncio.run(check())
 
@@ -91,27 +91,61 @@ def test_history_without_a_card_is_text_with_the_last_ten_matches(monkeypatch):
         assert sent["files"] == [] and "view" not in sent
         embed = sent["embed"]
         assert embed.image.url is None
-        fields = {field.name: field.value for field in embed.fields}
-        assert fields["Castle record"] == "0-13"
-        assert fields["Castle win rate"] == "0.00%"
-        assert fields["Prep record"] == "Unavailable" and fields["Prep win rate"] == "Unavailable"
+        # A count nobody knows (preparation here) is left out.
+        assert embed.description == "Castle 0-13"
         # Newest first, five matches a field, ten in all.
-        assert fields["Last matches"].startswith("#13 ") and fields["Last matches"].count("Castle") == 5
-        assert fields["Last matches (continued)"].startswith("#8 ")
-        assert "#3 " not in fields["Last matches (continued)"]
+        assert [field.name for field in embed.fields] == ["Last matches", "Last matches (continued)"]
+        first, second = (field.value for field in embed.fields)
+        assert first.startswith("**#13 against K831**, 5 Sep 2026\nCastle won, preparation lost\n**#12 against ")
+        assert first.count("Castle") == second.count("Castle") == 5
+        assert second.startswith("**#8 against ") and "#3 " not in second
 
-        assert handler._win_rate({"wins": 0, "losses": 0, "winRate": 0}) == "No decided matches"
-        empty = handler._build_history_embed(830, {"history": [], "matchCount": 0})
-        assert "Last matches" not in {field.name for field in empty.fields}
-        assert empty.description == "No KVK matches found for this kingdom."
-        assert handler._build_history_embed(830, {}).description == "Match history unavailable."
+        assert handler._build_history_embed(830, {}).description == "Match history did not load."
         oversized = handler._build_history_embed(830, {"history": [{"season_date": "x" * 2000}] * 20, "matchCount": 20})
         assert all(len(field.value) <= 1024 for field in oversized.fields) and len(oversized) <= 6000
 
     asyncio.run(check())
 
 
-def test_comparison_shows_the_direct_matchups_in_one_field():
+def test_a_kingdom_without_matches_gets_a_sentence_and_no_picture():
+    async def check():
+        empty = {"history": [], "matchCount": 0, "wins": 0, "losses": 0}
+        service = SimpleNamespace(get_kingdom_stats=AsyncMock(return_value={"success": True, "data": empty}))
+        interaction = _interaction()
+        await KVKHandler(service, object())._handle_kvk(interaction, 1999)
+        sent = interaction.followup.send.call_args.kwargs
+        assert sent["files"] == [] and sent["embed"].image.url is None and not sent["embed"].fields
+        assert sent["embed"].description == "No KvK matches recorded for kingdom 1999 yet."
+
+        # The same in a comparison: a picture only when one of the two has a record.
+        met = _comparison(_history(2))["data"]
+        for data, text, files in (
+            (dict(met, kingdom_a=empty), "Kingdom 1999 has no recorded KvK matches yet.", 1),
+            (dict(met, kingdom_a=empty, kingdom_b=empty), "Neither kingdom has a recorded KvK match yet.", 0),
+        ):
+            service = SimpleNamespace(compare_kingdoms=AsyncMock(return_value={"success": True, "data": data}))
+            interaction = _interaction()
+            await KVKHandler(service, object())._handle_kvk(interaction, 1999, 831)
+            sent = interaction.followup.send.call_args.kwargs
+            assert sent["embed"].description == text and len(sent["files"]) == files and not sent["embed"].fields
+
+    asyncio.run(check())
+
+
+def test_the_record_as_text_says_the_run_and_both_sides_of_the_castle():
+    handler = KVKHandler(SimpleNamespace(), object())
+    stats = {"wins": 8, "losses": 4, "prepWins": 6, "prepLosses": 6, "currentStreak": "W2",
+             "attacks": 6, "castleCaptures": 1, "defenses": 6, "defensesHeld": 4}
+    assert handler._record_text(stats).split("\n") == [
+        "Castle 8-4, won the last 2",
+        "Preparation 6-6",
+        "Attacked 6 times, took the castle 1 time",
+        "Defended 6 times, held it 4 times",
+    ]
+    assert handler._record_text(dict(stats, currentStreak="L1")).startswith("Castle 8-4, lost the last one\n")
+
+
+def test_comparison_says_how_often_the_two_met_and_who_won():
     async def check():
         service = SimpleNamespace(compare_kingdoms=AsyncMock(return_value=_comparison(_history(12))))
         handler = KVKHandler(service, object())
@@ -124,20 +158,25 @@ def test_comparison_shows_the_direct_matchups_in_one_field():
         assert "view" not in sent
         assert [file.filename for file in sent["files"]] == ["kvk-compare.png"]
         embed = sent["embed"]
-        assert embed.title == "⚔️ KvK compare: 830 vs 831" and "Dead heat" in embed.description
+        assert embed.title == "KvK: kingdom 830 vs 831"
         assert embed.image.url == "attachment://kvk-compare.png"
-        assert [field.name for field in embed.fields] == ["Direct matchups"]
-        direct = embed.fields[0].value
-        assert direct.startswith("Matches: 12\nCastle: K830 12-0 | K831 12-0")
-        assert direct.count("•") == 3 and "• #12 vs K831 · Castle ✅ Win · Prep ❌ Loss" in direct
-        assert direct.endswith("… and 9 earlier")
-        assert embed.footer.text == "Source: Kingshot KVK"
+        assert embed.description.split("\n") == [
+            "They met 12 times.",
+            "Castle: K830 won 12, K831 won 0",
+            "Preparation: K830 won 0, K831 won 12",
+            "The last was KvK #12: K830 won the castle battle, K831 won preparation.",
+        ]
+        assert embed.fields == [] and embed.footer.text is None
 
-        assert handler._build_direct_matchups(830, 831, {"available": False, "matches": _history(2)}).startswith(
-            "Head-to-head data unavailable"
-        )
-        none_yet = {"available": True, "matches": [], "kingdom_a": {"matchCount": 0}, "kingdom_b": {}}
-        assert handler._build_direct_matchups(830, 831, none_yet) == "No direct KVK matchups found."
+        def text(count, matches=(), available=True):
+            data = {"available": available, "matches": list(matches), "kingdom_a": {"matchCount": count}}
+            return handler._build_direct_matchups(830, 831, data)
+
+        assert text(2, _history(2), available=False) == "Their direct matches did not load."
+        assert text(0) == "They have not met in a KvK yet."
+        swept = {"season_id": 9, "castleResult": "loss", "prepResult": "loss"}
+        assert text(1, [swept]) == "They met once, in KvK #9: K831 won both the castle battle and preparation."
+        assert text(1, [{"season_id": 24, "castleResult": "unknown"}]) == "They met once, in KvK #24: no result yet."
 
     asyncio.run(check())
 
@@ -155,32 +194,31 @@ def test_comparison_without_a_card_keeps_the_numbers_as_text(monkeypatch):
         await handler._handle_kvk(interaction, 830, 831)
         sent = interaction.followup.send.call_args.kwargs
         assert sent["files"] == []
-        assert [field.name for field in sent["embed"].fields] == [
-            "Kingdom 830", "Kingdom 831", "Overall metrics", "Direct matchups",
+        assert sent["embed"].description.startswith("They met once, in KvK #1: ")
+        assert [(field.name, field.value) for field in sent["embed"].fields] == [
+            ("Kingdom 830", "Castle 1-0\nPreparation 0-1"), ("Kingdom 831", "Castle 1-0\nPreparation 0-1"),
         ]
 
         service.compare_kingdoms = AsyncMock(return_value={"success": False})
         failed = _interaction()
         await handler._handle_kvk(failed, 830, 831)
         # The failure replaces the private receipt instead of being posted in the channel.
-        assert failed.edit_original_response.call_args.kwargs["embed"].title == "❌ Comparison failed"
+        assert failed.edit_original_response.call_args.kwargs["embed"].title == "Comparison failed"
         failed.followup.send.assert_not_awaited()
 
     asyncio.run(check())
 
 
-def test_history_lines_use_clear_win_loss_markers():
+def test_a_match_line_says_only_what_is_known():
     handler = KVKHandler(SimpleNamespace(), object())
     line = handler._format_history_line(
         {"season_id": 13, "season_date": "2026-04-25", "opponent": 892, "side": "defender",
-         "castleResult": "win", "prepResult": "loss"}
+         "castleResult": "win", "prepResult": "loss", "prepPoints": 3_000_000_000, "opponentPrepPoints": 2_000_000_000}
     )
-    assert line.startswith("#13 · 2026-04-25 · vs **K892** · 🛡️ Defense")
-    assert "Castle ✅ Win · Prep ❌ Loss" in line
-    unknown = handler._format_history_line({"season_id": None, "castleResult": None})
-    assert "#? " in unknown and "Castle ❔ Unknown" in unknown and "vs **K?**" in unknown
-    assert "Castle ✅ Win" in handler._build_latest_match_summary(
-        {"season_id": 13, "opponent": 892, "castleResult": "win", "prepResult": "loss"}
+    assert line == "**#13 against K892**, 25 Apr 2026, defending\nCastle won, preparation lost, 3B to 2B"
+    assert handler._format_history_line({"season_id": None, "castleResult": None}) == "**#? against K?**\nNo result yet"
+    assert handler._build_latest_match_summary({"season_id": 13, "opponent": 892, "castleResult": "win"}) == (
+        "Last match: #13 against K892. Castle won."
     )
 
 
@@ -234,7 +272,7 @@ def test_kvk_uses_the_servers_kingdom_when_none_is_named():
         interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
         service.get_kingdom_stats.assert_awaited_once_with(795)
         sent = interaction.followup.send.call_args.kwargs
-        assert sent["embed"].title == "⚔️ KvK history · Kingdom 795" and "ephemeral" not in sent
+        assert sent["embed"].title == "KvK history of kingdom 795" and "ephemeral" not in sent
         interaction.edit_original_response.assert_awaited_once_with(content="KvK report ready.")
         interaction.delete_original_response.assert_awaited_once()
 
@@ -242,13 +280,13 @@ def test_kvk_uses_the_servers_kingdom_when_none_is_named():
         versus = _interaction(guild_id=10)
         await handler._handle_kvk(versus, None, 831)
         service.compare_kingdoms.assert_awaited_once_with(795, 831)
-        assert versus.followup.send.call_args.kwargs["embed"].title == "⚔️ KvK compare: 795 vs 831"
+        assert versus.followup.send.call_args.kwargs["embed"].title == "KvK: kingdom 795 vs 831"
 
         # The opponent is the server's own kingdom: said privately, nothing is posted.
         same = _interaction(guild_id=10)
         await handler._handle_kvk(same, None, 795)
         embed = same.edit_original_response.call_args.kwargs["embed"]
-        assert embed.title == "⚠️ Same kingdom twice" and "This server's kingdom is 795" in embed.description
+        assert embed.title == "Same kingdom twice" and "This server's kingdom is 795" in embed.description
         same.followup.send.assert_not_awaited()
         assert service.compare_kingdoms.await_count == 1
 
@@ -271,7 +309,7 @@ def test_kvk_uses_the_servers_kingdom_when_none_is_named():
         handler = KVKHandler(service, object(), guild_configuration_service=_settings(795))
         failed = _interaction(guild_id=10)
         await handler._handle_kvk(failed)
-        assert failed.edit_original_response.call_args.kwargs["embed"].title == "❌ Could not load kingdom 795"
+        assert failed.edit_original_response.call_args.kwargs["embed"].title == "Could not load kingdom 795"
         failed.followup.send.assert_not_awaited()
 
     asyncio.run(check())
@@ -313,15 +351,20 @@ def test_prep_dossier_embed_is_readable_and_tolerates_missing_sections():
     embed = handler._build_dossier_embed(830, 831, _dossier())
     fields = {field.name: field.value for field in embed.fields}
 
-    assert embed.title == "🛡️ KvK prep · K830 vs K831"
-    assert "K831's castle is held by **K845**" in embed.description
-    assert "Met 1× before · K830 castle 0-1" in embed.description
-    assert "👑 King: **Nyan `[TMN]`** · K830" in fields["🏰 Kingdom 830 · Castle & throne"]
-    assert "⚠️ Castle occupied by K845" in fields["🏰 Kingdom 831 · Castle & throne"]
-    assert "Zero `[J4F]` · <t:1762626159:d> · ⚔️ KvK · 🚩 from K556" in fields["🏰 Kingdom 830 · Castle & throne"]
-    assert fields["🤝 K830 top alliances"] == "1. `[TOP]` Top Alliance · 12.3B"
-    assert fields["💪 K830 top power"].startswith("1. `[TOP]` Player 1 · 1.23B")
-    assert "Castle ❌ Loss · Prep ✅ Win" in fields["📜 KvK record"]
+    assert embed.title == "KvK prep: kingdom 830 vs 831"
+    assert embed.description == "They met once, in KvK #9: K831 won the castle battle, K830 won preparation."
+    assert fields["Kingdom 830"].split("\n") == [
+        "King **Nyan** [TMN]",
+        "The king's alliance has won 5 KvKs",
+        "Castle 2-1, won the last 2",
+        "Preparation 1-2",
+        "Last match: #13 against K892, castle won, preparation lost",
+    ]
+    # The holder of the castle is news only when it is another kingdom.
+    assert "K845 holds the castle" in fields["Kingdom 831"] and "holds the castle" not in fields["Kingdom 830"]
+    assert fields["K830 top alliances"] == "1. [TOP] Top Alliance · 12.3B"
+    assert fields["K830 top power"].startswith("1. [TOP] Player 1 · 1.23B")
+    assert embed.footer.text is None
     assert len(embed.fields) <= 25 and len(embed) <= 6000
 
     broken = {"ok": False, "data": None, "error": "game gateway error"}
@@ -330,16 +373,25 @@ def test_prep_dossier_embed_is_readable_and_tolerates_missing_sections():
     partial["kingdom_b"] = dict(partial["kingdom_b"], top_kills={"ok": True, "data": [], "error": None})
     embed = handler._build_dossier_embed(830, 831, partial)
     fields = {field.name: field.value for field in embed.fields}
-    assert fields["🏰 Kingdom 830 · Castle & throne"] == "Unavailable (game gateway error)"
-    assert fields["🤝 K830 top alliances"] == "Unavailable (game gateway error)"
-    assert fields["🗡️ K831 top kills"] == "No ranking returned"
-    assert "Direct match history unavailable" in embed.description
+    assert fields["Kingdom 830"] == "Castle data did not load.\nMatch history did not load."
+    assert fields["K830 top alliances"] == "Did not load."
+    assert fields["K831 top kills"] == "The ranking is empty."
+    assert embed.description == "Their direct matches did not load."
+
+    abroad = _dossier()
+    abroad["kingdom_a"]["castle"]["data"].update(
+        king={"name": "Zero", "abbr": "J4F", "home_kid": 556, "is_foreign": True}, kvk={"victories": 0}
+    )
+    abroad["kingdom_a"]["kvk_history"] = {"ok": True, "data": {"matchCount": 0}, "error": None}
+    embed = handler._build_dossier_embed(830, 831, abroad, pictures=True)
+    assert [field.name for field in embed.fields] == ["Kingdom 830", "Kingdom 831"]
+    assert embed.fields[0].value == "King **Zero** [J4F] from K556\nNo recorded KvK matches yet"
 
     huge = _dossier()
     long_row = {"rank": 1, "name": "N" * 500, "abbr": "TOP", "score": 1}
     for intel in (huge["kingdom_a"], huge["kingdom_b"]):
         intel["top_power"] = {"ok": True, "data": [long_row] * 100, "error": None}
-        intel["castle"]["data"]["recent_reigns"] = [{"name": "@everyone" + "x" * 500, "ts": 1}] * 50
+        intel["castle"]["data"]["king"] = {"name": "@everyone" + "x" * 500, "abbr": "TMN"}
     embed = handler._build_dossier_embed(830, 831, huge)
     assert len(embed) <= 6000 and all(len(field.value) <= 1024 for field in embed.fields)
     assert "@everyone" not in str(embed.fields[0].value)
@@ -358,7 +410,6 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
         assert isinstance(view, KVKCompareView) and view.timeout == 900
         assert [item.label for item in view.children] == ["Prep dossier"]
         assert view.message is message
-        assert "Prep dossier posts a new message" in sent["embed"].footer.text
 
         click = _interaction()
         await view.dossier_button.callback(click)
@@ -368,14 +419,14 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
         click.edit_original_response.assert_awaited_once_with(content="Prep dossier ready.")
         posted = click.followup.send.call_args
         first, second = posted.kwargs["embeds"]
-        assert first.title == "🛡️ KvK prep · K830 vs K831"
-        # Rankings are two picture cards; castle and record stay as text.
+        assert first.title == "KvK prep: kingdom 830 vs 831"
+        # Rankings are two picture cards; the king and the record stay as text.
         assert first.image.url == "attachment://kvk-prep-alliances.png"
         assert second.image.url == "attachment://kvk-prep-players.png"
         assert [file.filename for file in posted.kwargs["files"]] == ["kvk-prep-alliances.png", "kvk-prep-players.png"]
-        assert not any("top alliances" in field.name or "top power" in field.name for field in first.fields)
-        assert any("Castle & throne" in field.name for field in first.fields)
-        assert second.footer.text.startswith("Cached up to 10 min") and not first.footer.text
+        assert [field.name for field in first.fields] == ["Kingdom 830", "Kingdom 831"]
+        # The second embed is there for its picture alone.
+        assert second.title is None and second.description is None and second.footer.text is None
         assert "ephemeral" not in posted.kwargs
 
         # Two dossiers a minute per user: the third click is refused privately.
@@ -393,7 +444,7 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
         stranger.response.send_message.assert_not_awaited()
         stranger.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
         private = stranger.followup.send.call_args.kwargs
-        assert private["ephemeral"] is True and private["embeds"][0].title == "🛡️ KvK prep · K830 vs K831"
+        assert private["ephemeral"] is True and private["embeds"][0].title == "KvK prep: kingdom 830 vs 831"
         stranger.delete_original_response.assert_not_awaited()
 
         # A failed dossier is said privately in place of the receipt.
@@ -401,7 +452,7 @@ def test_comparison_offers_the_public_prep_dossier_as_its_only_button():
         broken = _interaction()
         broken.user.id = 3
         await view.dossier_button.callback(broken)
-        assert broken.edit_original_response.call_args.kwargs["embed"].title == "❌ Something went wrong"
+        assert broken.edit_original_response.call_args.kwargs["embed"].title == "Something went wrong"
         broken.followup.send.assert_not_awaited()
 
         # The button visibly expires.
@@ -446,13 +497,17 @@ def test_history_shows_the_running_kvk_and_prep_points_from_the_data_api():
 
         details.seasons.assert_awaited_once_with(830)
         embed = interaction.followup.send.call_args.kwargs["embed"]
-        field = next(field for field in embed.fields if field.name.startswith("⚔️ KvK now"))
-        assert field.name == "⚔️ KvK now · vs K831 · preparation day 2"
-        assert "🛡️ Defending" in field.value and f"<t:{int(battle.timestamp())}:f>" in field.value
-        assert "Preparation: **3B** vs 2B · ahead by 1B" in field.value
-        assert "Days won: 2 of 2" in field.value and "Day 2: 1B : 500M ✅" in field.value
-        assert "Top of day 2: [ABC]Ann 8M" in field.value
-        assert "Prep points: KingShot Data API" in embed.footer.text
+        # The running KvK takes the place of the sentence about the last match.
+        assert embed.description is None
+        (field,) = embed.fields
+        assert field.name == "KvK now against K831, preparation day 2"
+        assert field.value.split("\n") == [
+            f"Castle battle <t:{int(battle.timestamp())}:f>, K830 defends",
+            "Preparation **3B** to 2B",
+            "Days won: 1 and 2",
+            "Top of day 2: [ABC] Ann 8M",
+        ]
+        assert embed.footer.text is None
         # kingshot.net's row of the same KvK carries the points.
         assert history[0]["prepPoints"] == 3_000_000_000
 
@@ -468,8 +523,24 @@ def test_a_preparation_day_without_a_leader_is_neither_won_nor_lost():
 
     _, text = KVKHandler(object(), object())._details_field(830, record)
 
-    assert "Days won: 1 of 2" in text
-    assert "Day 1: 2 : 1 ✅" in text and "Day 2: 1 : 2 ❌" in text and text.endswith("Day 3: 0 : 0")
+    assert "Days won: 1. Lost: 2" in text.split("\n") and "3" not in text
+
+
+def test_a_finished_kvk_is_told_in_the_past():
+    from datetime import datetime, timedelta
+
+    now = datetime.now(UTC)
+    stages = [int((now - timedelta(days=days)).timestamp()) for days in (16, 15, 14, 13, 9, 8, 5)]
+    days = [{"day": day, "points": 1, "opponentPoints": 2, "leader": 831} for day in (1, 2, 3)]
+    record = KvkRecord(kingdom=830, season=24, opponent=831, attack_side=830, winner=831, stage_times=stages,
+                       prep={"points": 3, "opponentPoints": 6, "days": days})
+
+    name, text = KVKHandler(object(), object())._details_field(830, record)
+
+    assert name == "Last KvK against K831, castle lost"
+    assert text.split("\n") == [
+        f"Castle battle <t:{stages[4]}:f>, K830 attacked", "Preparation **3** to 6", "Days lost: 1, 2 and 3",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -72,31 +72,33 @@ async def test_leaderboard_posts_a_public_card_and_pages_through_the_board():
     sent = ctx.followup.send.call_args.kwargs
     view = sent["view"]
     assert service.requests == [(3, 830)]
-    assert sent["embed"].title == "🏆 Kingdom 830 · Personal Power"
-    assert [file.filename for file in sent["files"]] == ["leaderboard.png"]
+    assert sent["embed"].title == "Kingdom 830 · Personal Power"
+    # The picture has no heading of its own, so its description says what it is.
+    assert [(file.filename, file.description) for file in sent["files"]] == [("leaderboard.png", sent["embed"].title)]
     assert sent["embed"].image.url == "attachment://leaderboard.png"
-    assert sent["embed"].footer.text == "Ranks 1–15 of 40 · power · Page 1/3"
+    assert sent["embed"].footer.text == f"Ranks 1–{PAGE_SIZE} of 40"
     assert view.message is ctx.followup.send.return_value
     assert view.previous_button.disabled and not view.next_button.disabled
     assert view.scope_button.label == "All kingdoms" and not view.scope_button.disabled
     assert [option.value for option in view.board_select.options] == [str(board.type) for board in BOARDS]
     assert [option.label for option in view.board_select.options if option.default] == ["Personal Power"]
     first = view.rows()[0]
-    assert (first.rank, first.label, first.text) == (1, "[KOR] Player 1", "1K")
+    assert (first.rank, first.tag, first.name, first.text) == (1, "KOR", "Player 1", "1K")
 
-    await view.next_button.callback(ctx)
-    await view.next_button.callback(ctx)
+    while not view.next_button.disabled:
+        await view.next_button.callback(ctx)
 
     # Paging draws the next ranks without asking the API again.
     assert service.requests == [(3, 830)]
     edited = ctx.edit_original_response.call_args.kwargs
-    assert edited["embed"].footer.text == "Ranks 31–40 of 40 · power · Page 3/3"
+    last = 40 - (40 % PAGE_SIZE or PAGE_SIZE) + 1
+    assert edited["embed"].footer.text == f"Ranks {last}–40 of 40"
     assert [file.filename for file in edited["attachments"]] == ["leaderboard.png"]
-    assert [row.rank for row in view.rows()] == list(range(31, 41))
+    assert [row.rank for row in view.rows()] == list(range(last, 41))
     assert view.next_button.disabled and not view.previous_button.disabled
 
     await view.previous_button.callback(ctx)
-    assert view.page == 1 and len(view.rows()) == PAGE_SIZE
+    assert view.page == view.page_count - 2 and len(view.rows()) == PAGE_SIZE
 
 
 @pytest.mark.asyncio
@@ -112,14 +114,16 @@ async def test_board_and_scope_can_be_switched_in_the_panel():
     # A new board starts on its first page, and its alliances are named.
     assert service.requests[-1] == (1, 830) and view.page == 0
     assert service.named[-1] == [1, 2, 3]
-    assert [row.label for row in view.rows()] == ["[FFL] FireLeague", "Alliance 1001", "Alliance 1002"]
-    assert ctx.edit_original_response.call_args.kwargs["embed"].title == "🏆 Kingdom 830 · Alliance Power"
+    assert [(row.tag, row.name) for row in view.rows()] == [
+        ("FFL", "FireLeague"), ("", "Alliance 1001"), ("", "Alliance 1002"),
+    ]
+    assert ctx.edit_original_response.call_args.kwargs["embed"].title == "Kingdom 830 · Alliance Power"
     assert view.previous_button.disabled and view.next_button.disabled
 
     await view.scope_button.callback(ctx)
 
     assert service.requests[-1] == (1, None)
-    assert ctx.edit_original_response.call_args.kwargs["embed"].title == "🏆 All kingdoms · Alliance Power"
+    assert ctx.edit_original_response.call_args.kwargs["embed"].title == "All kingdoms · Alliance Power"
     assert view.scope_button.label == "Kingdom 830"
 
     await view.scope_button.callback(ctx)
@@ -163,7 +167,7 @@ async def test_a_board_that_cannot_be_shown_says_why_and_keeps_the_menu():
 
     sent = ctx.followup.send.call_args.kwargs
     assert sent["files"] == []
-    assert sent["embed"].description == "This board has no entries right now."
+    assert sent["embed"].description == "This board has no entries right now." and sent["embed"].footer.text is None
     view = sent["view"]
     assert view.previous_button.disabled and view.next_button.disabled
     assert len(view.board_select.options) == len(BOARDS)
@@ -222,6 +226,10 @@ def test_rows_without_a_name_show_what_is_known():
     assert entry_name(alliances, BoardEntry(1, 83900004, 1.0, "1")) == "Alliance 83900004"
     assert entry_name(alliances, BoardEntry(1, 83900004, 1.0, "1", tag="KOR")) == "Alliance"
     assert entry_name(alliances, BoardEntry(1, 83900004, 1.0, "1", name="Serendipity", tag="KOR")) == "Serendipity"
+    # Every row brings its stand-in along: only the card knows which names its fonts lack.
+    view = LeaderboardView(handler(), 1, board=power, kingdom=830, global_scope=False)
+    view.snapshot = BoardSnapshot(board=power, kingdom=830, entries=[BoardEntry(1, 77, 1.0, "1", name="ღ", tag="KOR")])
+    assert [(row.name, row.stand_in) for row in view.rows()] == [("ღ", "Player 77")]
 
 
 @pytest.mark.asyncio

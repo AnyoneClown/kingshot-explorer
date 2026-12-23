@@ -26,7 +26,7 @@ def panel_classes():
     for module_info in pkgutil.iter_modules(handlers.__path__):
         module = importlib.import_module(f"handlers.{module_info.name}")
         for _, cls in inspect.getmembers(module, inspect.isclass):
-            if cls.__module__ == module.__name__ and issubclass(cls, (discord.ui.View, discord.ui.Modal)):
+            if cls.__module__ == module.__name__ and issubclass(cls, (discord.ui.View, discord.ui.LayoutView, discord.ui.Modal)):
                 found[f"{module_info.name}.{cls.__name__}"] = cls
     return found
 
@@ -44,7 +44,8 @@ PANELS = panel_classes()
 
 
 def test_the_handlers_define_panels():
-    assert "leaderboard_handler.LeaderboardView" in PANELS and len(PANELS) > 5
+    assert {"leaderboard_handler.LeaderboardView", "guild_config_handler.GuildConfigView"} <= set(PANELS)
+    assert len(PANELS) > 5
 
 
 @pytest.mark.parametrize("name", sorted(PANELS))

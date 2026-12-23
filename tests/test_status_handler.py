@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 
 import discord
@@ -28,8 +28,8 @@ class FakeFollowup:
     def __init__(self):
         self.messages = []
 
-    async def send(self, **kwargs):
-        self.messages.append(kwargs)
+    async def send(self, content=None, **kwargs):
+        self.messages.append({"content": content, **kwargs})
 
 
 class FakeBot:
@@ -83,9 +83,11 @@ def field_values(embed: discord.Embed) -> dict[str, str]:
 OPERATOR_ID = 111
 
 
-async def render_status(handler: StatusHandler, user_id: int = OPERATOR_ID):
+async def answer(handler: StatusHandler, user_id: int, locale=discord.Locale.american_english) -> dict:
+    """What ``/status`` sends privately to this user."""
     interaction = SimpleNamespace(
         user=SimpleNamespace(id=user_id),
+        locale=locale,
         response=FakeResponse(),
         followup=FakeFollowup(),
     )
@@ -93,7 +95,19 @@ async def render_status(handler: StatusHandler, user_id: int = OPERATOR_ID):
     assert interaction.response.deferred is True
     assert interaction.response.defer_kwargs == {"thinking": True, "ephemeral": True}
     assert interaction.followup.messages[0]["ephemeral"] is True
-    return interaction.followup.messages[0]["embed"]
+    return interaction.followup.messages[0]
+
+
+async def render_status(handler: StatusHandler) -> discord.Embed:
+    """The technical status, for a bot owner."""
+    return (await answer(handler, OPERATOR_ID))["embed"]
+
+
+async def member_status(handler: StatusHandler, locale=discord.Locale.american_english) -> str:
+    """The sentence anyone else gets, and nothing beside it."""
+    sent = await answer(handler, 999, locale)
+    assert set(sent) == {"content", "ephemeral"}
+    return sent["content"]
 
 
 @pytest.mark.asyncio
@@ -120,10 +134,10 @@ async def test_status_distinguishes_disabled_and_stopped_workers():
     assert fields["AI models"] == "**NVIDIA** · answering\n`nvidia/nemotron-3.5-super-vl-120b-a12b`"
     assert embed.color == EmbedColors.WARNING
 
-    member_fields = field_values(await render_status(handler, user_id=999))
-    assert "AI models" not in member_fields
-    assert "Guilds" not in member_fields
-    assert member_fields["Scheduler"] == "⚠️ Stopped"
+    # A worker that is switched off is not a fault, so members are not told about it.
+    assert await member_status(handler) == (
+        "Not working right now: reminders and event pings. The bot owners can see the details."
+    )
 
 
 @pytest.mark.asyncio
@@ -149,6 +163,40 @@ async def test_enabled_gift_polling_and_data_gateway_failures_affect_health():
     assert fields["Scheduler"] == "✅ Running"
     assert fields["Gift polling"] == "⚠️ Stopped"
     assert embed.color == EmbedColors.WARNING
+
+
+@pytest.mark.asyncio
+async def test_members_get_one_sentence_in_their_language():
+    def handler(*, database=(True, "Reachable"), connected=True, running=True, health=None):
+        worker = FakeWorker(running)
+        worker.is_daily_post_running = lambda: running
+        worker.scheduler_health = lambda: health
+        return StatusHandler(
+            FakeBot(), make_config(), FakeDatabaseHealth(database),
+            event_handler=worker, gift_code_handler=worker, calendar_handler=worker,
+            kingshot_data_service=FakeDataHealth({"success": True, "data": {"status": "ok", "connected": connected}}),
+            started_at=datetime.now(UTC),
+        )
+
+    uk = discord.Locale.ukrainian
+    assert await member_status(handler()) == "Everything works."
+    assert await member_status(handler(), uk) == "Усе працює."
+    assert await member_status(handler(connected=False)) == (
+        "Not working right now: player profiles and rankings. The bot owners can see the details."
+    )
+    assert await member_status(handler(connected=False, running=False), uk) == (
+        "Зараз не працює: нагадування й сповіщення про події, подарункові коди, щоденний календар, "
+        "профілі гравців і рейтинги. Подробиці бачать власники бота."
+    )
+    # Without the database hardly any command works: that is the whole answer.
+    assert await member_status(handler(database=(False, "x"), running=False)) == (
+        "The bot is having trouble, and most commands will not work right now."
+    )
+    # A scheduler that runs but gets nothing done delivers no reminders either.
+    stuck = SimpleNamespace(last_success_at=datetime.now(UTC) - timedelta(minutes=6), summary=lambda: "")
+    assert "reminders and event pings" in await member_status(handler(health=stuck))
+    fields = field_values(await render_status(handler(health=stuck)))
+    assert "No successful run for over 5 minutes" in fields["Scheduler"]
 
 
 @pytest.mark.asyncio

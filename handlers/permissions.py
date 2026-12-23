@@ -49,7 +49,7 @@ def interaction_guild_id(interaction) -> int | None:
 def build_denied_embed(description: str, locale=None) -> discord.Embed:
     """The refusal embed; ``locale`` (an interaction or a locale) picks the title's language."""
     return discord.Embed(
-        title=tr(locale, "🔒 Not allowed", "🔒 Немає доступу"), description=description, color=EmbedColors.WARNING
+        title=tr(locale, "Not allowed", "Немає доступу"), description=description, color=EmbedColors.WARNING
     )
 
 

@@ -16,9 +16,10 @@ from collections.abc import Callable, Sequence
 import discord
 from discord import app_commands
 
-from handlers.i18n import tr, tr_count
+from handlers.i18n import plural, tr, tr_count
+from handlers.kingdom_default import server_kingdom, which_kingdom_embed
 from handlers.permissions import interaction_guild_id
-from handlers.ui import EmbedColors
+from handlers.ui import EmbedColors, site_view
 from services.kingshot_data_service import PROFILES_PER_REQUEST, DataUnavailable
 from services.mightpulse_service import (
     MightPulseUnavailableError,
@@ -27,8 +28,8 @@ from services.player_info_service import uploaded_photo
 from services.player_registry_service import RegistrationOutcome
 from handlers.gift_common import (
     ALLIANCE_LOADING_VALUE,
+    ALLIANCE_NO_KINGDOM_VALUE,
     EMBED_LIST_LIMIT,
-    _player_label,
     bounded_join,
 )
 from config.logging_config import describe_error
@@ -158,15 +159,15 @@ def import_progress(interaction: discord.Interaction, *, every: float = IMPORT_P
         if step == shown["step"] and now - shown["at"] < every:
             return
         if step == "roster":
-            text = tr(interaction, "⏳ Reading the alliance's member list…", "⏳ Читаю список учасників альянсу…")
+            text = tr(interaction, "Reading the alliance's member list…", "Читаю список учасників альянсу…")
         elif step == "ids":
             text = tr(
                 interaction,
-                f"⏳ Finding Governor IDs: {done} of {total} members looked up…",
-                f"⏳ Шукаю ID правителів: перевірено {done} з {total} учасників…",
+                f"Finding Governor IDs: {done} of {total} members looked up…",
+                f"Шукаю ID правителів: перевірено {done} з {total} учасників…",
             )
         elif step == "saving":
-            text = tr(interaction, "⏳ Saving the accounts…", "⏳ Зберігаю акаунти…")
+            text = tr(interaction, "Saving the accounts…", "Зберігаю акаунти…")
         else:
             return
         shown.update(step=step, at=now)
@@ -580,6 +581,26 @@ class GiftAlliancesMixin:
         latest, _, _ = self._get_cached_alliances(kid)
         return latest if latest is not None else alliances or []
 
+    async def _suggest_alliances(
+        self, interaction: discord.Interaction, kingdom: Any, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The alliances to choose from: of the kingdom typed in the command, else of the server's."""
+        if kingdom is None:
+            kingdom = await server_kingdom(self._guild_configuration_service, interaction_guild_id(interaction))
+        if kingdom is None:
+            # An empty list would read as "there are no alliances".
+            return [
+                app_commands.Choice(
+                    name=tr(
+                        interaction,
+                        "Fill in kingdom first, or set this server's kingdom in /settings",
+                        "Спершу заповніть kingdom або вкажіть королівство сервера в /settings",
+                    ),
+                    value=ALLIANCE_NO_KINGDOM_VALUE,
+                )
+            ]
+        return await self._get_alliance_autocomplete_choices(kingdom, current, locale=interaction)
+
     async def _get_alliance_autocomplete_choices(
         self,
         kid: Any,
@@ -608,8 +629,8 @@ class GiftAlliancesMixin:
                 app_commands.Choice(
                     name=tr(
                         locale,
-                        "Still loading alliances — type again in a few seconds",
-                        "Альянси ще завантажуються — введіть знову за кілька секунд",
+                        "The alliances are still loading, type again in a few seconds",
+                        "Альянси ще завантажуються, введіть знову за кілька секунд",
                     ),
                     value=ALLIANCE_LOADING_VALUE,
                 )
@@ -783,45 +804,50 @@ class GiftAlliancesMixin:
     async def _handle_add_alliance_choice_slash(
         self,
         interaction: discord.Interaction,
-        kid: int,
+        kid: int | None,
         alliance: str,
     ) -> None:
-        """Validate a native autocomplete selection, then import its roster."""
+        """Validate a native autocomplete selection, then import its roster.
+
+        ``kid`` None: the kingdom was left empty, so it is the server's from ``/settings``.
+        """
         if not await self._access.require_manager(
             interaction, action="import alliances", action_uk="імпортувати альянси"
         ):
             return
-        # Private: the progress, the refusals and the list of names and IDs are for the
-        # manager who runs the import, not for everyone in the channel.
+        # Private: the progress, the refusals and the names are for the manager who runs
+        # the import, not for everyone in the channel.
         await interaction.response.defer(thinking=True, ephemeral=True)
 
+        if kid is None:
+            kid = await server_kingdom(self._guild_configuration_service, interaction_guild_id(interaction))
         selection = alliance.strip() if isinstance(alliance, str) else ""
-        lookup = await self.look_up_alliances(kid, selection)
+        if kid is None:
+            await interaction.edit_original_response(
+                embed=which_kingdom_embed(
+                    interaction, "`/giftadmin import kingdom:830`", "giftadmin import", in_guild=True
+                )
+            )
+            return
+        if selection == ALLIANCE_NO_KINGDOM_VALUE:
+            # The hint was sent instead of an alliance, with the kingdom filled in since.
+            lookup = AllianceLookup(ALLIANCE_NOT_IN_LIST)
+        else:
+            lookup = await self.look_up_alliances(kid, selection)
         loc = interaction
-        unknown_alliance = tr(loc, "❌ Unknown alliance", "❌ Невідомий альянс")
         refusals = {
             ALLIANCES_INVALID_KINGDOM: (
-                tr(loc, "❌ Invalid kingdom", "❌ Неправильне королівство"),
-                tr(loc, "Enter a positive kingdom ID.", "Введіть додатний номер королівства."),
+                tr(loc, "No such kingdom", "Немає такого королівства"),
+                tr(loc, "Type a kingdom number, for example 830.", "Введіть номер королівства, наприклад 830."),
                 EmbedColors.ERROR,
             ),
-            ALLIANCES_NOT_CONFIGURED: (
-                tr(loc, "❌ KingShot Data API not configured", "❌ KingShot Data API не налаштовано"),
-                tr(
-                    loc,
-                    "Alliance discovery requires the KingShot Data API service. Ask the bot owners to configure it.",
-                    "Для пошуку альянсів потрібна служба KingShot Data API. Попросіть власників бота її налаштувати.",
-                ),
-                EmbedColors.ERROR,
-            ),
+            ALLIANCES_NOT_CONFIGURED: self._import_off(loc),
             ALLIANCES_LOADING: (
-                tr(loc, "⏳ Alliances still loading", "⏳ Альянси ще завантажуються"),
+                tr(loc, "The alliances are still loading", "Альянси ще завантажуються"),
                 tr(
                     loc,
-                    f"The alliance list for kingdom `{kid}` was still loading. Run `/giftadmin import` again in a "
-                    "few seconds and choose from the list, or type the exact 3-character tag.",
-                    f"Список альянсів королівства `{kid}` ще завантажувався. Запустіть `/giftadmin import` знову "
-                    "за кілька секунд і виберіть зі списку або введіть точний тег із 3 символів.",
+                    f"The list of kingdom {kid} was not ready yet. Run `/giftadmin import` again in a few seconds.",
+                    f"Список королівства {kid} ще не був готовий. Запустіть `/giftadmin import` знову за кілька секунд.",
                 ),
                 EmbedColors.WARNING,
             ),
@@ -829,35 +855,31 @@ class GiftAlliancesMixin:
                 tr(loc, "No alliances found", "Альянсів не знайдено"),
                 tr(
                     loc,
-                    f"No alliance leaderboard entries were found in kingdom `{kid}`.",
-                    f"У рейтингу альянсів королівства `{kid}` немає жодного запису.",
+                    f"The game's alliance ranking has nobody from kingdom {kid}. Check the number.",
+                    f"У рейтингу альянсів гри немає нікого з королівства {kid}. Перевірте номер.",
                 ),
                 EmbedColors.WARNING,
             ),
             ALLIANCES_UNAVAILABLE: (
-                tr(loc, "❌ Could not look at the kingdom", "❌ Не вдалося переглянути королівство"),
-                tr(
-                    loc,
-                    "Could not load alliances from the KingShot Data API. Try again in a minute.",
-                    "Не вдалося завантажити альянси з KingShot Data API. Спробуйте ще раз за хвилину.",
-                ),
+                tr(loc, "Could not load the alliances", "Не вдалося завантажити альянси"),
+                tr(loc, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                 EmbedColors.ERROR,
             ),
             ALLIANCE_NOT_IN_LIST: (
-                unknown_alliance,
+                tr(loc, "Which alliance?", "Який альянс?"),
                 tr(
                     loc,
-                    "Choose an alliance from the autocomplete list for this kingdom, or enter its exact 3-character tag.",
-                    "Виберіть альянс зі списку підказок для цього королівства або введіть його точний тег із 3 символів.",
+                    f"Choose one of kingdom {kid}'s top 15 from the suggestions, or type its 3-character tag.",
+                    f"Оберіть у підказках один із топ-15 королівства {kid} або введіть його тег із 3 символів.",
                 ),
-                EmbedColors.ERROR,
+                EmbedColors.INFO,
             ),
             ALLIANCE_WITHOUT_ID: (
-                unknown_alliance,
+                tr(loc, "This alliance cannot be imported", "Цей альянс не можна імпортувати"),
                 tr(
                     loc,
-                    "The selected alliance does not have a valid internal ID. Pick another entry from the list.",
-                    "Вибраний альянс не має правильного внутрішнього ID. Виберіть інший запис зі списку.",
+                    "The game gave no ID for it. Choose another alliance.",
+                    "Гра не дала його ID. Оберіть інший альянс.",
                 ),
                 EmbedColors.ERROR,
             ),
@@ -948,6 +970,7 @@ class GiftAlliancesMixin:
         """
         if defer_response:
             await interaction.response.defer(thinking=True, ephemeral=True)
+        again = tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину.")
 
         async def refuse(title: str, description: str, color=EmbedColors.ERROR) -> None:
             await interaction.edit_original_response(
@@ -958,25 +981,18 @@ class GiftAlliancesMixin:
         guild_id = interaction_guild_id(interaction)
         if guild_id is None:
             await refuse(
-                tr(loc, "❌ Use it in a server", "❌ Скористайтеся на сервері"),
+                tr(loc, "Only in a server", "Лише на сервері"),
                 tr(loc, "Run `/giftadmin import` in a server.", "Запустіть `/giftadmin import` на сервері."),
             )
             return
         if not aid or kid <= 0:
             await refuse(
-                tr(loc, "❌ Alliance or kingdom missing", "❌ Бракує альянсу чи королівства"),
-                tr(loc, "Choose an alliance and a positive kingdom ID.", "Виберіть альянс і додатний номер королівства."),
+                tr(loc, "Alliance or kingdom missing", "Бракує альянсу чи королівства"),
+                tr(loc, "Choose an alliance and its kingdom.", "Оберіть альянс і його королівство."),
             )
             return
         if self._kingshot_data_service is None:
-            await refuse(
-                tr(loc, "❌ KingShot Data API not configured", "❌ KingShot Data API не налаштовано"),
-                tr(
-                    loc,
-                    "Alliance import requires the KingShot Data API service. Ask the bot owners to configure it.",
-                    "Для імпорту альянсу потрібна служба KingShot Data API. Попросіть власників бота її налаштувати.",
-                ),
-            )
+            await refuse(*self._import_off(loc))
             return
 
         try:
@@ -995,30 +1011,29 @@ class GiftAlliancesMixin:
                 alliance_label=alliance_label,
                 progress=import_progress(interaction),
             )
-            not_fetched = tr(loc, "❌ Could not fetch the alliance", "❌ Не вдалося отримати альянс")
+            not_fetched = tr(loc, "Could not load the alliance", "Не вдалося завантажити альянс")
             if done.status == IMPORT_FETCH_FAILED:
-                await refuse(
-                    not_fetched,
-                    (done.error_message or "")[:1000]
-                    + tr(loc, "\nTry again in a minute.", "\nСпробуйте ще раз за хвилину."),
-                )
+                logger.warning("Could not fetch alliance %s of kingdom %s: %s", aid, kid, done.error_message)
+                await refuse(not_fetched, again)
             elif done.status == IMPORT_WRONG_ALLIANCE:
                 await refuse(
                     not_fetched,
                     tr(
                         loc,
-                        "The alliance response does not match the selected alliance ID.",
-                        "Відповідь не відповідає вибраному альянсу.",
-                    ),
+                        "The game answered with a different alliance. ",
+                        "Гра відповіла даними іншого альянсу. ",
+                    )
+                    + again,
                 )
             elif done.status == IMPORT_NO_MEMBERS:
                 await refuse(
-                    tr(loc, "No alliance members found", "Учасників альянсу не знайдено"),
+                    tr(loc, "No members found", "Учасників не знайдено"),
                     tr(
                         loc,
-                        "The alliance response did not include a readable member roster.",
-                        "Відповідь не містила списку учасників, який можна прочитати.",
-                    ),
+                        "The game gave no member list for this alliance. ",
+                        "Гра не дала списку учасників цього альянсу. ",
+                    )
+                    + again,
                     EmbedColors.WARNING,
                 )
             else:
@@ -1046,6 +1061,8 @@ class GiftAlliancesMixin:
                         server_limit=getattr(self._player_registry_service, "server_limit", None),
                         locale=interaction,
                     ),
+                    # The table with every account: who was added is there, not in the reply.
+                    view=site_view(tr(loc, "Accounts on the site", "Акаунти на сайті"), f"/s/{guild_id}/players"),
                 )
                 if done.outcome.added:
                     await self._announce_import(interaction, len(done.outcome.added), done.name)
@@ -1053,14 +1070,8 @@ class GiftAlliancesMixin:
         except Exception as e:
             logger.error("Error adding alliance %s in kingdom %s: %s", aid, kid, e, exc_info=True)
             await refuse(
-                tr(loc, "❌ Could not add the alliance", "❌ Не вдалося додати альянс"),
-                tr(
-                    loc,
-                    "The alliance roster could not be imported. Try again in a minute; if it keeps failing, "
-                    "check `/status` for KingShot Data API and database health.",
-                    "Не вдалося імпортувати список альянсу. Спробуйте ще раз за хвилину; якщо не допоможе, "
-                    "перевірте в `/status` стан KingShot Data API і бази даних.",
-                ),
+                tr(loc, "Could not import the alliance", "Не вдалося імпортувати альянс"),
+                again,
             )
 
     async def _read_alliance_roster(
@@ -1173,6 +1184,19 @@ class GiftAlliancesMixin:
         return profiles
 
     @staticmethod
+    def _import_off(locale) -> tuple[str, str, discord.Color]:
+        """Title, text and color of the refusal on a bot without the game-data service."""
+        return (
+            tr(locale, "The alliance list is not available", "Список альянсів недоступний"),
+            tr(
+                locale,
+                "The bot owners have not set it up. You can still add Governor IDs with **Add my ID** in `/gift`.",
+                "Власники бота його не налаштували. ID правителя можна додати кнопкою **Додати свій ID** у `/gift`.",
+            ),
+            EmbedColors.ERROR,
+        )
+
+    @staticmethod
     def _build_alliance_import_embed(
         roster: AllianceRoster,
         outcome: RegistrationOutcome,
@@ -1183,111 +1207,92 @@ class GiftAlliancesMixin:
         server_limit: int | None = None,
         locale=None,
     ) -> discord.Embed:
-        """The result of ``/giftadmin import``: who was added, who was there, who was skipped."""
+        """The result of ``/giftadmin import``: how many were added, and what the manager may
+        have to do about the rest. The accounts themselves are in the table the button opens."""
         safe_name = discord.utils.escape_markdown(str(name))[:100]
         description = tr(
-            locale,
-            f"Roster imported from **{safe_name}** in kingdom `{kid}`.\n"
-            "The new accounts belong to this server: its managers manage them in `/giftadmin roster`.",
-            f"Список імпортовано з **{safe_name}** у королівстві `{kid}`.\n"
-            "Нові акаунти належать цьому серверу: його менеджери керують ними в `/giftadmin roster`.",
+            locale, f"**{safe_name}**, kingdom {kid}.", f"**{safe_name}**, королівство {kid}."
         )
+        forms = ("account", "accounts"), ("акаунт", "акаунти", "акаунтів")
+        if outcome.added:
+            count = tr_count(locale, len(outcome.added), *forms)
+            title, color = tr(locale, f"Added {count}", f"Додано {count}"), EmbedColors.SUCCESS
+        elif outcome.already_registered:
+            title = tr(locale, "Nobody new to add", "Додавати нікого")
+            color = EmbedColors.INFO
+        elif not roster.profiles and roster.skipped:
+            title = tr(locale, "No Governor IDs found", "ID правителів не знайдено")
+            color = EmbedColors.WARNING
+            description += tr(
+                locale,
+                " The game's member list has no Governor IDs, and gift codes need them. "
+                "Add them with **Add my ID** in `/gift`.",
+                " У списку учасників від гри немає ID правителів, а без них коди не активувати. "
+                "Додайте їх кнопкою **Додати свій ID** у `/gift`.",
+            )
+        else:
+            title = tr(locale, "Nobody was added", "Нікого не додано")
+            color = EmbedColors.WARNING
         if catching_up:
             description += tr(
                 locale,
-                "\nThe codes active right now are being redeemed for the new accounts too.",
-                "\nКоди, чинні зараз, теж уже активуються для нових акаунтів.",
+                " The bot is redeeming the codes active now, which takes a few minutes.",
+                " Чинні коди вже активуються, це займе кілька хвилин.",
             )
-        if outcome.added:
-            members = tr_count(
-                locale, len(outcome.added), ("alliance member", "alliance members"),
-                ("учасника альянсу", "учасників альянсу", "учасників альянсу"),
-            )
-            title, color = tr(locale, f"✅ Added {members}", f"✅ Додано {members}"), EmbedColors.SUCCESS
-        elif outcome.already_registered:
-            title = tr(locale, "ℹ️ Alliance already on the gift-code list", "ℹ️ Альянс уже в списку подарункових кодів")
-            color = EmbedColors.INFO
-        elif not roster.profiles and roster.skipped:
-            title = tr(locale, "⚠️ No Governor IDs available", "⚠️ Немає ID правителів")
-            color = EmbedColors.WARNING
-            description = tr(
-                locale,
-                f"The roster for **{safe_name}** in kingdom `{kid}` contains internal IDs, "
-                "but no connected source supplied Governor IDs. Ask the bot owners to enable "
-                "the alliance roster source, or add Governor IDs with **Add my ID** in `/gift`.",
-                f"Список **{safe_name}** у королівстві `{kid}` містить лише внутрішні ID, а жодне "
-                "підключене джерело не дало ID правителів. Попросіть власників бота ввімкнути джерело "
-                "списків альянсів або додайте ID правителя кнопкою **Додати свій ID** у `/gift`.",
-            )
-        else:
-            title = tr(locale, "⚠️ No alliance members added", "⚠️ Жодного учасника альянсу не додано")
-            color = EmbedColors.WARNING
 
         embed = discord.Embed(title=title, description=description, color=color)
-        if outcome.added:
-            embed.add_field(
-                name=tr(locale, f"Added ({len(outcome.added)})", f"Додано ({len(outcome.added)})"),
-                value=bounded_join(
-                    [_player_label(fid, roster.names.get(fid)) for fid in outcome.added], limit=EMBED_LIST_LIMIT * 2
-                ),
-                inline=False,
-            )
+
+        def add_group(name: str, count: int, text: str) -> None:
+            embed.add_field(name=f"{name}: {count}", value=text, inline=False)
+
         here = set(getattr(outcome, "already_here", None) or ())
         elsewhere = [fid for fid in outcome.already_registered if fid not in here]
         if here:
             reenabled = len(outcome.reenabled)
-            embed.add_field(
-                name=tr(locale, f"Already on this server's list ({len(here)})", f"Уже в списку цього сервера ({len(here)})"),
-                value=(
-                    tr(locale, f"Kept as they are; codes switched on again for {reenabled}.", f"Залишено як є; коди знову ввімкнено для {reenabled}.")
-                    if reenabled else tr(locale, "Kept as they are.", "Залишено як є.")
-                ),
-                inline=False,
+            add_group(
+                tr(locale, "Already on this server's list", "Уже в списку цього сервера"),
+                len(here),
+                tr(
+                    locale,
+                    f"Codes are switched on again for {reenabled} of them.",
+                    f"Коди знову ввімкнено для {reenabled} з них.",
+                )
+                if reenabled else tr(locale, "Nothing changed for them.", "Для них нічого не змінилося."),
             )
         if elsewhere:
             # Nothing more is said about those: whose they are is not this server's business.
-            embed.add_field(
-                name=tr(locale, f"Already on another list ({len(elsewhere)})", f"Уже в іншому списку ({len(elsewhere)})"),
-                value=tr(
+            add_group(
+                tr(locale, "Already on another list", "Уже в іншому списку"),
+                len(elsewhere),
+                tr(
                     locale,
-                    "Gift codes are redeemed for these accounts already; they are managed where they were added.",
-                    "Для цих акаунтів коди вже активуються; ними керують там, де їх додали.",
+                    "They get gift codes already and are managed where they were added.",
+                    "Вони вже отримують коди, а керують ними там, де їх додали.",
                 ),
-                inline=False,
             )
         over_server_limit = getattr(outcome, "over_server_limit", None) or []
         if over_server_limit:
-            over = len(over_server_limit)
-            embed.add_field(
-                name=tr(
+            add_group(
+                tr(locale, "Over the server's limit", "Понад ліміт сервера"),
+                len(over_server_limit),
+                tr(
                     locale,
-                    f"Not added — server limit reached ({over})",
-                    f"Не додано — ліміт сервера вичерпано ({over})",
+                    f"A server can hold {server_limit} accounts added by its members. Remove some in "
+                    "`/giftadmin roster`, then import again.",
+                    f"На сервері може бути {server_limit} акаунтів, доданих учасниками. Вилучіть зайві в "
+                    "`/giftadmin roster` та імпортуйте знову.",
                 ),
-                value=tr(
-                    locale,
-                    f"A server can hold {server_limit} accounts added by its members. "
-                    "Remove accounts in `/giftadmin roster` to make room, then import again.",
-                    f"На сервері може бути {server_limit} акаунтів, доданих учасниками. "
-                    "Вилучіть акаунти в `/giftadmin roster`, щоб звільнити місце, і імпортуйте знову.",
-                ),
-                inline=False,
             )
         if roster.skipped:
-            preview = bounded_join(
-                [f"`{discord.utils.escape_markdown(str(value))[:40]}`" for value in roster.skipped],
-                separator=", ",
-                limit=EMBED_LIST_LIMIT,
-            )
-            embed.add_field(
-                name=tr(locale, f"Skipped ({len(roster.skipped)})", f"Пропущено ({len(roster.skipped)})"),
-                value=tr(
-                    locale,
-                    "No Governor ID was found for these members, so they cannot get gift codes.",
-                    "Для цих учасників не знайдено ID правителя, тож вони не можуть отримувати коди.",
-                )
-                + f"\n{preview}",
-                inline=False,
+            add_group(
+                tr(locale, "No Governor ID", "Без ID правителя"),
+                len(roster.skipped),
+                bounded_join(
+                    [discord.utils.escape_markdown(str(value)[:40]) for value in roster.skipped],
+                    separator=", ",
+                    limit=EMBED_LIST_LIMIT,
+                    locale=locale,
+                ),
             )
         return embed
 
@@ -1295,10 +1300,10 @@ class GiftAlliancesMixin:
     async def _announce_import(interaction: discord.Interaction, added: int, name: str) -> None:
         """One public line that the server's list grew, without the names and IDs."""
         safe_name = discord.utils.escape_markdown(str(name))[:100]
-        noun = "account" if added == 1 else "accounts"
+        verb = "is" if added == 1 else "are"
         try:
             await interaction.followup.send(
-                content=f"📥 Imported {added} {noun} from **{safe_name}** into this server's gift-code list.",
+                content=f"{plural(added, 'account')} of **{safe_name}** {verb} now on this server's gift-code list.",
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.HTTPException:

@@ -38,8 +38,11 @@ SCOPE_GLOBAL = "global"
 
 def entry_name(board: Board, entry: BoardEntry) -> str:
     """A row's name; an id stands in for a name that could not be found."""
-    if entry.name:
-        return entry.name
+    return entry.name or entry_stand_in(board, entry)
+
+
+def entry_stand_in(board: Board, entry: BoardEntry) -> str:
+    """What names a row whose name is unknown, or is in a script the card cannot draw."""
     if board.alliance:
         # A tag alone is a fine label; without one the id is all there is.
         return "Alliance" if entry.tag else f"Alliance {entry.id or 'unknown'}"
@@ -99,6 +102,7 @@ class LeaderboardView(OwnedView):
                 text=entry.text,
                 rank=entry.rank,
                 tag=entry.tag,
+                stand_in=entry_stand_in(self.board, entry),
             )
             for entry in self.page_entries()
         ]
@@ -161,24 +165,21 @@ class LeaderboardView(OwnedView):
                 self.snapshot.title,
                 self.rows(),
                 note=self.board.unit,
-                scale=self.snapshot.top_value,
-                count=len(self.snapshot.entries),
             )
         self._update_controls()
 
     # ---------------------------------------------------------------- message
 
     def files(self) -> list[discord.File]:
-        return card_files(self.card, ranking_card_renderer.LEADERBOARD_FILENAME)
+        return card_files(self.card, ranking_card_renderer.LEADERBOARD_FILENAME, self.snapshot.title)
 
     def build_embed(self) -> discord.Embed:
-        title = f"🏆 {self.snapshot.title}"
+        title = self.snapshot.title
         if self.snapshot.error or not self.snapshot.entries:
             return build_status_embed(
                 title=title,
                 description=self.snapshot.error or "No ranking was returned.",
                 color=EmbedColors.WARNING,
-                footer="Pick another board below",
             )
         entries = self.page_entries()
         embed = discord.Embed(title=title, color=EmbedColors.INFO)
@@ -192,12 +193,7 @@ class LeaderboardView(OwnedView):
                 tag = f"`[{entry.tag}]` " if entry.tag else ""
                 lines.append(f"**#{entry.rank}** {tag}{name} · {entry.text}")
             embed.description = "\n".join(lines)
-        embed.set_footer(
-            text=(
-                f"Ranks {entries[0].rank}–{entries[-1].rank} of {len(self.snapshot.entries)} · "
-                f"{self.board.unit} · Page {self.page + 1}/{self.page_count}"
-            )
-        )
+        embed.set_footer(text=f"Ranks {entries[0].rank}–{entries[-1].rank} of {len(self.snapshot.entries)}")
         return embed
 
     # --------------------------------------------------------------- controls

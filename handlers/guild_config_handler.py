@@ -2,6 +2,10 @@
 
 ``/settings`` is private to the manager who opened it, so it is in their Discord
 language (``handlers.i18n``); what it posts in channels stays English.
+
+Its two panels are ``LayoutView``s: a message made of components only, in which each
+setting's name and value stand beside the control that changes it. Discord allows 40
+components and 4000 characters of text in such a message, and no embed.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from handlers.alliance_notices import alliance_label
 from handlers.calendar_handler import DAILY_POST_TIME
 from handlers.i18n import is_ukrainian, locale_of, tr
 from handlers.permissions import AccessPolicy, manager_only_command, send_denied
-from handlers.ui import EmbedColors, OwnedView, build_status_embed, edit_panel_message, send_ui_error, site_url
+from handlers.ui import OwnedLayout, edit_panel_message, send_ui_error, site_button
 from handlers.update_news_handler import describe_destination
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, GuildConfigurationService, canonical_time_zone
 from services.server_settings import (
@@ -49,51 +53,31 @@ logger = logging.getLogger(__name__)
 _TEXT_CHANNEL_TYPES = [discord.ChannelType.text, discord.ChannelType.news]
 
 
-def _mention_channel(channel_id: int | None, locale=None) -> str:
-    return f"<#{channel_id}>" if channel_id else tr(locale, "Not set", "Не вибрано")
-
-
-def _mention_role(role_id: int | None, locale=None) -> str:
-    return f"<@&{role_id}>" if role_id else tr(locale, "Not set", "Не вибрано")
-
-
-def _translation_summary(languages: tuple[Language, ...], locale=None) -> str:
-    """What chat translation does on this server, for the settings list."""
+def _translation_line(languages: tuple[Language, ...], locale=None) -> str:
+    """What chat translation does with these languages; the menu under it shows which they are."""
     if not languages:
         return tr(
             locale,
-            "**Off** · pick the server's languages in the **Chat translation** menu",
-            "**Вимкнено** · виберіть мови сервера в меню **Переклад чату**",
-        )
-    if len(languages) == 1:
-        return tr(locale, f"other languages → **{languages[0].name}**", f"інші мови → **{languages[0].name}**")
-    return "**" + " ↔ ".join(language.name for language in languages) + "**"
-
-
-def _translation_note(languages: tuple[Language, ...], locale=None) -> str:
-    """What changes in chat after the manager picked these languages."""
-    if not languages:
-        return tr(
-            locale,
-            "Chat translation is off. Members can still right-click a message → "
-            "**Apps → Translate** to read it in their own language.",
-            "Переклад чату вимкнено. Учасники й далі можуть клацнути повідомлення правою кнопкою → "
-            "**Застосунки → Перекласти**, щоб прочитати його своєю мовою.",
+            f"Off. Pick up to {MAX_SERVER_LANGUAGES} languages your members write in.",
+            f"Вимкнено. Оберіть до {MAX_SERVER_LANGUAGES} мов, якими пишуть учасники.",
         )
     if len(languages) == 1:
         name = languages[0].name
         return tr(
             locale,
-            f"Chat messages in other languages now get a reply in **{name}**.",
-            f"Повідомлення іншими мовами тепер отримують відповідь мовою **{name}**.",
+            f"Messages in other languages are translated into {name}.",
+            "Повідомлення іншими мовами бот перекладає цією мовою.",
         )
-    names = " ↔ ".join(language.name for language in languages)
+    if len(languages) == 2:
+        return tr(
+            locale,
+            "Each message is translated into the other language.",
+            "Кожне повідомлення бот перекладає другою з цих мов.",
+        )
     return tr(
         locale,
-        f"Chat is now translated between **{names}**: every message gets a reply in the "
-        f"other language{'s' if len(languages) > 2 else ''}. No roles needed.",
-        f"Тепер чат перекладається між **{names}**: кожне повідомлення отримує відповідь "
-        f"{'іншими мовами' if len(languages) > 2 else 'іншою мовою'}. Ролі не потрібні.",
+        "Each message is translated into the other languages.",
+        "Кожне повідомлення бот перекладає рештою цих мов.",
     )
 
 
@@ -102,19 +86,11 @@ def _alliance_notice_summary(settings, locale=None) -> str:
     aid = getattr(settings, "alliance_notice_aid", None)
     channel_id = getattr(settings, "alliance_notice_channel_id", None)
     if not aid:
-        return tr(
-            locale,
-            "**Off** · press **News & notices** to pick your alliance",
-            "**Вимкнено** · натисніть **Новини й оголошення**, щоб вибрати свій альянс",
-        )
-    name = f"**{discord.utils.escape_markdown(getattr(settings, 'alliance_notice_name', None) or str(aid))}**"
+        return tr(locale, "off", "вимкнено")
+    name = discord.utils.escape_markdown(getattr(settings, "alliance_notice_name", None) or str(aid))
     if not channel_id:
-        return name + tr(
-            locale,
-            " · not posted yet: pick a channel in **News & notices**",
-            " · ще не публікуються: виберіть канал у **Новини й оголошення**",
-        )
-    return f"{name} → <#{channel_id}>"
+        return tr(locale, f"{name}, no channel yet", f"{name}, ще без каналу")
+    return tr(locale, f"{name} in <#{channel_id}>", f"{name} у <#{channel_id}>")
 
 
 # Messages the shared settings code (``services.server_settings``, the calendar) writes in
@@ -131,12 +107,31 @@ _SERVICE_MESSAGES_UK = (
     ),
     (
         re.compile(r"^Pick both a calendar channel and a kingdom to start the daily post\.$"),
-        "Виберіть і канал календаря, і королівство, щоб почалася щоденна публікація.",
+        "Оберіть і канал календаря, і королівство, щоб почалася щоденна публікація.",
+    ),
+    # Why a post failed (``CalendarHandler._send_digest``).
+    *(
+        (
+            re.compile(rf"^Could not post the calendar: {reason}$"),
+            rf"Не вдалося опублікувати календар: {ukrainian}",
+        )
+        for reason, ukrainian in (
+            (r"kingdom (\d+) is not on the kingshot\.net calendar\.", r"королівства \1 немає в календарі kingshot.net."),
+            (r"kingshot\.net is not answering .*", "kingshot.net зараз не відповідає. Спробую ще раз згодом."),
+            (r"the calendar channel belongs to another server\.", "канал календаря належить іншому серверу."),
+            (r"the calendar channel no longer exists\.", "каналу календаря вже немає."),
+            (
+                r"I need View Channel, Send Messages and Embed Links in (<#\d+>)\.",
+                r"у \1 мені потрібні дозволи «Переглядати канал», «Надсилати повідомлення» й «Вбудовувати посилання».",
+            ),
+            (r"Discord rejected the message \((\d+)\)\.", r"Discord відхилив повідомлення (\1)."),
+            (r"Discord could not be reached; .*", "Discord зараз недоступний. Спробую ще раз згодом."),
+        )
     ),
     (re.compile(r"^Could not post the calendar: (.*)$", re.S), r"Не вдалося опублікувати календар: \1"),
     (
         re.compile("^" + re.escape(ROLE_NOT_ASSIGNABLE) + "$"),
-        "Виберіть звичайну роль (не @everyone і не роль бота чи інтеграції).",
+        "Оберіть звичайну роль (не @everyone і не роль бота чи інтеграції).",
     ),
 )
 
@@ -179,11 +174,11 @@ class ServerKingdomModal(discord.ui.Modal, title="Server kingdom"):
         await send_ui_error(interaction, error)
 
 
-class ServerTimezoneModal(discord.ui.Modal, title="Server timezone"):
-    """Asks for the timezone reminder times are entered in."""
+class ServerTimezoneModal(discord.ui.Modal, title="Server time zone"):
+    """Asks for the time zone reminder times are entered in."""
 
     def __init__(self, view: GuildConfigView, *, current: str | None = None):
-        super().__init__(timeout=300, title=tr(view.locale, "Server timezone", "Часовий пояс сервера"))
+        super().__init__(timeout=300, title=tr(view.locale, "Server time zone", "Часовий пояс сервера"))
         self._view = view
         self.time_zone = discord.ui.TextInput(
             placeholder=tr(
@@ -195,7 +190,7 @@ class ServerTimezoneModal(discord.ui.Modal, title="Server timezone"):
             min_length=1,
             max_length=64,
         )
-        self.add_item(discord.ui.Label(text=tr(view.locale, "Timezone", "Часовий пояс"), component=self.time_zone))
+        self.add_item(discord.ui.Label(text=tr(view.locale, "Time zone", "Часовий пояс"), component=self.time_zone))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await self._view.apply_time_zone(interaction, str(self.time_zone.value))
@@ -204,11 +199,83 @@ class ServerTimezoneModal(discord.ui.Modal, title="Server timezone"):
         await send_ui_error(interaction, error)
 
 
-class GuildConfigView(OwnedView):
+class SettingsLayout(OwnedLayout):
+    """What ``/settings`` and its News & notices share: private messages made of components.
+
+    The controls are made once and keep their ids, so a press that arrives while the panel is
+    being redrawn still finds its control; ``_lay_out`` puts them in place around fresh text.
+    """
+
+    def __init__(self, author_id: int, timeout: float, locale=None):
+        super().__init__(author_id, timeout=timeout, locale=locale)
+        # What to say under a setting the next time the panel is drawn, by the setting's key.
+        self._said: dict[str, list[str]] = {}
+
+    async def build(self) -> None:
+        """Read the settings and lay the panel out again."""
+        raise NotImplementedError
+
+    # Not named ``_refresh``: that is discord.py's own view method, called with the
+    # message's components when a message carrying the view is edited.
+    async def _show(self, interaction: discord.Interaction) -> None:
+        await self.build()
+        self.message = await interaction.edit_original_response(view=self)
+
+    async def redraw(self) -> None:
+        """Show the settings again after something changed outside this panel's own controls."""
+        if self.message is None:
+            return
+        await self.build()
+        try:
+            await edit_panel_message(self.message, view=self)
+        except discord.HTTPException:
+            logger.debug("Could not redraw the settings panel", exc_info=True)
+
+    def _saved(self, key: str, more: str = "") -> None:
+        """Say under a setting that it is saved, and what follows from it."""
+        self._said.setdefault(key, []).append("-# " + tr(self.locale, "Saved.", "Збережено.") + (f" {more}" if more else ""))
+
+    def _warn(self, key: str, message: str) -> None:
+        self._said.setdefault(key, []).append(f"⚠️ {message}")
+
+    def _text(self, key: str, name: str, *lines: str | None) -> discord.ui.TextDisplay:
+        """A setting's name, what it does now, and what there is to say about the last change."""
+        return discord.ui.TextDisplay(
+            "\n".join([f"**{name}**", *(line for line in lines if line), *self._said.pop(key, [])])
+        )
+
+    def _lay_out(self, *items: discord.ui.Item) -> None:
+        self.clear_items()
+        self.add_item(discord.ui.Container(*items))
+        # Said once; a message about a setting that is not on this panel is not kept for later.
+        self._said = {}
+
+    @staticmethod
+    def _button(pressed, **kwargs) -> discord.ui.Button:
+        button = discord.ui.Button(**kwargs)
+        button.callback = pressed
+        return button
+
+    @staticmethod
+    def _menu(select, picked):
+        select.callback = picked
+        return select
+
+    def _channel_menu(self, picked) -> discord.ui.ChannelSelect:
+        select = discord.ui.ChannelSelect(
+            channel_types=_TEXT_CHANNEL_TYPES,
+            placeholder=tr(self.locale, "Pick a channel", "Оберіть канал"),
+            min_values=0,
+            max_values=1,
+        )
+        return self._menu(select, picked)
+
+
+class GuildConfigView(SettingsLayout):
     """Ephemeral manager control panel for guild configuration.
 
-    Until the server's kingdom, gift-code channel and calendar channel are all set,
-    the panel opens with a three-step setup checklist; after that it lists the settings.
+    The kingdom, the gift-code channel and the calendar channel come first: until all three
+    are set, the next one says that it is the next step.
     """
 
     def __init__(
@@ -216,7 +283,6 @@ class GuildConfigView(OwnedView):
         *,
         guild_id: int,
         author_id: int,
-        guild_name: str,
         guild_config_service,
         access_policy: AccessPolicy | None = None,
         guild: discord.Guild | None = None,
@@ -225,11 +291,8 @@ class GuildConfigView(OwnedView):
         timeout: float = 600.0,
         locale=None,
     ):
-        super().__init__(author_id, timeout=timeout)
-        # The manager's Discord language: the panel is private to them.
-        self.locale = locale
+        super().__init__(author_id, timeout, locale)
         self._guild_id = guild_id
-        self._guild_name = guild_name
         self._guild_config_service = guild_config_service
         self._access = access_policy or AccessPolicy()
         self._guild = guild
@@ -237,34 +300,31 @@ class GuildConfigView(OwnedView):
         self._calendar = calendar
         # The gift-code handler: posts the gift-code panel in the gift-code channel.
         self._gift = gift
-        # As last shown; lets the kingdom and timezone buttons open a form without a database read.
+        # As last shown; lets the kingdom and time zone buttons open a form without a database read.
         self._kingdom: int | None = None
         self._time_zone: str | None = None
-        # Whether this panel already posted the gift-code panel (nothing stores it).
-        self._panel_posted = False
-        self._warnings: list[str] = []
-        self._notes: list[str] = []
-        if not self._can_post_panel:
-            self.remove_item(self.post_panel_button)
-        self.post_panel_button.label = tr(locale, "Post the gift-code panel", "Опублікувати панель подарункових кодів")
-        self.news_button.label = tr(locale, "News & notices", "Новини й оголошення")
-        self.gift_channel_select.placeholder = tr(
-            locale,
-            "Gift-code channel (new codes, results and the gift-code panel)",
-            "Канал подарункових кодів (нові коди, результати й панель)",
+        # The gift-code channel was just picked here, so it has no gift-code panel yet
+        # (nothing stores whether an older channel has one).
+        self._panel_due = False
+
+        self.kingdom_button = self._button(self._ask_kingdom)
+        self.gift_channel_select = self._channel_menu(self._pick_gift_channel)
+        self.post_panel_button = self._button(
+            self._post_panel, label=tr(locale, "Post the gift-code panel", "Опублікувати панель кодів")
         )
-        self.calendar_channel_select.placeholder = tr(
-            locale,
-            f"Event calendar channel (daily post at {DAILY_POST_TIME:%H:%M} UTC)",
-            f"Канал календаря подій (щодня о {DAILY_POST_TIME:%H:%M} UTC)",
+        self.calendar_channel_select = self._channel_menu(self._pick_calendar_channel)
+        self.news_button = self._button(self._open_news, label=tr(locale, "Change", "Змінити"))
+        self.translation_languages_select = self._menu(
+            discord.ui.Select(
+                placeholder=tr(locale, "Pick languages", "Оберіть мови"), min_values=0, max_values=MAX_SERVER_LANGUAGES
+            ),
+            self._pick_languages,
         )
-        self.manager_role_select.placeholder = tr(
-            locale, "Bot manager role (optional)", "Роль менеджера бота (необов'язково)"
-        )
-        self.translation_languages_select.placeholder = tr(
-            locale,
-            f"Chat translation: the server's languages (up to {MAX_SERVER_LANGUAGES}, none = off)",
-            f"Переклад чату: мови сервера (до {MAX_SERVER_LANGUAGES}, жодної — вимкнено)",
+        self.time_zone_button = self._button(self._ask_time_zone, label=tr(locale, "Change", "Змінити"))
+        self.toggle_random_replies_button = self._button(self._toggle_ai_replies)
+        self.manager_role_select = self._menu(
+            discord.ui.RoleSelect(placeholder=tr(locale, "Pick a role", "Оберіть роль"), min_values=0, max_values=1),
+            self._pick_manager_role,
         )
 
     @property
@@ -280,238 +340,251 @@ class GuildConfigView(OwnedView):
     async def _settings(self):
         return await self._guild_config_service.get_or_create_for_guild(self._guild_id)
 
-    def _channel_warning(self, channel_id: int | None, label: str, *, pictures: bool = False) -> str | None:
-        """Warn when the bot can't post in a configured channel (or can't attach its pictures)."""
+    def _channel_warning(self, channel_id: int | None, *, pictures: bool = False) -> str | None:
+        """Why the bot can't post in a configured channel (or can't attach its pictures there)."""
         if not channel_id or self._guild is None:
             return None
         channel = self._guild.get_channel(channel_id)
         me = getattr(self._guild, "me", None)
         locale = self.locale
         if channel is None:
-            return tr(locale, f"{label}: the channel no longer exists.", f"{label}: цього каналу вже немає.")
+            return tr(locale, "The channel was deleted. Pick another one.", "Канал видалено. Оберіть інший.")
         if me is not None and hasattr(channel, "permissions_for"):
             permissions = channel.permissions_for(me)
             if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
                 return tr(
                     locale,
-                    f"{label}: I need View Channel, Send Messages and Embed Links in {channel.mention}.",
-                    f"{label}: мені потрібні дозволи «Переглядати канал», «Надсилати повідомлення» й "
-                    f"«Вбудовувати посилання» в {channel.mention}.",
+                    f"I can't post in {channel.mention}: I need View Channel, Send Messages and Embed Links there.",
+                    f"Не можу писати в {channel.mention}: потрібні дозволи «Переглядати канал», «Надсилати "
+                    "повідомлення» й «Вбудовувати посилання».",
                 )
             if pictures and not permissions.attach_files:
                 return tr(
                     locale,
-                    f"{label}: without Attach Files in {channel.mention} it is posted as text, not pictures.",
-                    f"{label}: без дозволу «Прикріплювати файли» в {channel.mention} він виходить текстом, без картинок.",
+                    f"Without Attach Files in {channel.mention} it is posted as text, not pictures.",
+                    f"Без дозволу «Прикріплювати файли» в {channel.mention} він виходить текстом, без картинок.",
                 )
         return None
 
-    async def _event_pings_line(self, locale) -> str:
-        """``Event pings: **On** · #channel · /reminders → Event pings``, or Off, or only where
-        they are set when they cannot be read."""
-        where = tr(locale, "`/reminders` → **Event pings**", "`/reminders` → **Сповіщення про події**")
-        label = tr(locale, "Event pings", "Сповіщення про події")
+    async def _event_pings_line(self) -> str:
+        """Whether event pings are on and where they are set: they have no control here."""
+        locale = self.locale
         ping_service = getattr(self._calendar, "ping_service", None)
-        if ping_service is None:
-            return f"{label}: {where}"
         try:
-            pings = await ping_service.get(self._guild_id)
+            pings = await ping_service.get(self._guild_id) if ping_service is not None else None
         except Exception:
             logger.warning("Could not load the event pings of guild %s", self._guild_id, exc_info=True)
-            return f"{label}: {where}"
+            ping_service = None
+        if ping_service is None:
+            return tr(locale, "Set them up in `/reminders`.", "Налаштувати: `/reminders`.")
         if pings is None or not pings.enabled:
-            return f"{label}: **{tr(locale, 'Off', 'Вимкнено')}** · {where}"
-        return f"{label}: **{tr(locale, 'On', 'Увімкнено')}** · <#{pings.channel_id}> · {where}"
+            return tr(locale, "Off. Set them up in `/reminders`.", "Вимкнено. Налаштувати: `/reminders`.")
+        return tr(
+            locale,
+            f"On, in <#{pings.channel_id}>. Change them in `/reminders`.",
+            f"Увімкнено, у <#{pings.channel_id}>. Змінити: `/reminders`.",
+        )
 
-    async def build_embed(self) -> discord.Embed:
-        guild_config = await self._settings()
+    async def build(self) -> None:
+        settings = await self._settings()
+        event_pings = await self._event_pings_line()
         locale = self.locale
-        self._sync_random_replies_button(guild_config.use_random_replies)
-        ai_replies_status = (
-            tr(locale, "On", "Увімкнено") if guild_config.use_random_replies else tr(locale, "Off", "Вимкнено")
-        )
-        gift_channel = getattr(guild_config, "gift_code_channel_id", None)
-        manager_role = getattr(guild_config, "manager_role_id", None)
-        calendar_channel = getattr(guild_config, "calendar_channel_id", None)
-        kingdom = getattr(guild_config, "kingdom_id", None)
-        time_zone = getattr(guild_config, "time_zone", None) or DEFAULT_TIME_ZONE
-        self._kingdom = kingdom
-        self._time_zone = time_zone
-        self._sync_kingdom_button(kingdom)
-        self._sync_time_zone_button(time_zone)
-        self._sync_panel_button(gift_channel)
-        languages = languages_from_setting(getattr(guild_config, "translation_languages", None))
-        self._sync_translation_menu(languages)
-        # Show what is saved inside the menus too, instead of empty placeholders.
-        # Only values the menu can hold: a deleted channel or role, or a channel of
-        # another type, as a default would make Discord reject the whole panel.
-        self.gift_channel_select.default_values = self._defaults(
-            self._selectable_channel(gift_channel), discord.SelectDefaultValueType.channel
-        )
+        kingdom = self._kingdom = getattr(settings, "kingdom_id", None)
+        time_zone = self._time_zone = getattr(settings, "time_zone", None) or DEFAULT_TIME_ZONE
+        gift_channel = getattr(settings, "gift_code_channel_id", None)
+        calendar_channel = getattr(settings, "calendar_channel_id", None)
+        manager_role = getattr(settings, "manager_role_id", None)
+        languages = languages_from_setting(getattr(settings, "translation_languages", None))
+        ai_replies = settings.use_random_replies
+        self._sync_controls(kingdom, languages, ai_replies)
+        # The menus show what is saved, but only what they can hold: a deleted channel or role,
+        # or a channel of another type, as a default would make Discord reject the whole panel.
+        for select, channel_id in (
+            (self.gift_channel_select, gift_channel),
+            (self.calendar_channel_select, calendar_channel),
+        ):
+            select.default_values = self._defaults(
+                self._selectable_channel(channel_id), discord.SelectDefaultValueType.channel
+            )
         self.manager_role_select.default_values = self._defaults(
             self._selectable_role(manager_role), discord.SelectDefaultValueType.role
         )
-        self.calendar_channel_select.default_values = self._defaults(
-            self._selectable_channel(calendar_channel), discord.SelectDefaultValueType.channel
-        )
+        self._warn_about_places(settings, gift_channel, calendar_channel, manager_role)
 
-        gift_label = tr(locale, "Gift-code announcements", "Оголошення подарункових кодів")
-        calendar_label = tr(locale, "Event calendar", "Календар подій")
-        news_label = tr(locale, "Update news", "Новини оновлень")
-        notice_label = tr(locale, "Alliance notice", "Оголошення альянсу")
-        other_settings = [
-            tr(locale, "Bot manager role", "Роль менеджера бота") + f": {_mention_role(manager_role, locale)}",
-            tr(locale, "Reminder timezone", "Часовий пояс нагадувань") + f": **{time_zone}**",
-            tr(locale, "Chat translation", "Переклад чату") + f": {_translation_summary(languages, locale)}",
-            f"{news_label}: {describe_destination(self._guild, guild_config, locale)}",
-            f"{notice_label}: {_alliance_notice_summary(guild_config, locale)}",
-            tr(locale, "AI replies", "Відповіді ШІ") + f": **{ai_replies_status}**",
-            # Event pings have no room among these controls: say whether they are on and where
-            # they are set.
-            await self._event_pings_line(locale),
-        ]
-        lines = [tr(locale, "Server", "Сервер") + f": **{self._guild_name}**"]
-        if kingdom and gift_channel and calendar_channel:
-            lines += [
-                tr(locale, "Kingdom", "Королівство") + f": **{kingdom}**",
-                f"{gift_label}: {_mention_channel(gift_channel, locale)}",
-                f"{calendar_label}: {self._calendar_summary(calendar_channel, kingdom)}",
-                *other_settings,
-                "",
-                tr(
-                    locale,
-                    "Use the buttons and menus below to change a setting. Clear a menu's selection to unset it.",
-                    "Змінюйте налаштування кнопками й меню нижче. Очистіть вибір у меню, щоб скасувати налаштування.",
+        steps = {"kingdom": kingdom, "gift": gift_channel, "calendar": calendar_channel}
+        next_step = next((step for step, value in steps.items() if not value), None)
+        row, section = discord.ui.ActionRow, discord.ui.Section
+        self._lay_out(
+            discord.ui.TextDisplay("## " + tr(locale, "Server settings", "Налаштування сервера")),
+            section(
+                self._text(
+                    "kingdom",
+                    tr(locale, "Kingdom", "Королівство"),
+                    str(kingdom) if kingdom else tr(
+                        locale,
+                        "Start here: the calendar, KvK and the list of alliances need it.",
+                        "Почніть звідси: воно потрібне календарю, KvK і списку альянсів.",
+                    ),
                 ),
-            ]
-        else:
-            lines += ["", *self._checklist(kingdom, gift_channel, calendar_channel), "", *other_settings]
-        warnings = [
-            warning
-            for warning in (
-                self._channel_warning(gift_channel, gift_label),
-                self._channel_warning(calendar_channel, calendar_label, pictures=True),
-                self._channel_warning(
-                    getattr(guild_config, "update_news_channel_id", None)
-                    if getattr(guild_config, "update_news_enabled", True)
-                    else None,
-                    news_label,
-                ),
-                self._channel_warning(
-                    getattr(guild_config, "alliance_notice_channel_id", None)
-                    if getattr(guild_config, "alliance_notice_aid", None)
-                    else None,
-                    notice_label,
-                ),
-            )
-            if warning
-        ] + [_service_message(locale, warning) for warning in self._warnings]
-        notes = [_service_message(locale, note) for note in self._notes]
-        # The same settings on one page of the web site, easier on a phone than five rows of controls.
-        link = site_url(f"/s/{self._guild_id}/settings")
-        lines.extend(
-            ["", tr(locale, f"Also on the web: [this server's settings]({link}).", f"Також на сайті: [налаштування цього сервера]({link}).")]
-        )
-        if notes:
-            lines.extend(["", "✅ " + "\n✅ ".join(notes)])
-        if warnings:
-            lines.extend(["", "⚠️ " + "\n⚠️ ".join(warnings)])
-        self._warnings = []
-        self._notes = []
-        return build_status_embed(
-            title=tr(locale, "Bot settings", "Налаштування бота"),
-            description="\n".join(lines),
-            color=EmbedColors.NEUTRAL,
-            footer=tr(
-                locale,
-                "Managers: Manage Server, the manager role, or the bot owners · "
-                "Members with the manager role may also need the commands enabled in "
-                "Server Settings → Integrations",
-                "Менеджери: дозвіл «Керувати сервером», роль менеджера або власники бота · "
-                "Учасникам із роллю менеджера, можливо, треба ще дозволити команди в "
-                "Налаштуваннях сервера → Інтеграції",
+                accessory=self.kingdom_button,
             ),
-        )
-
-    def _checklist(self, kingdom: int | None, gift_channel: int | None, calendar_channel: int | None) -> list[str]:
-        """The three setup steps: done ones with their value, the next one marked, each with what to press."""
-        locale = self.locale
-        gift_value = _mention_channel(gift_channel, locale)
-        post_label = tr(locale, "Post the gift-code panel", "Опублікувати панель подарункових кодів")
-        set_kingdom = tr(locale, "Set kingdom", "Вибрати королівство")
-        if self._can_post_panel and not self._panel_posted:
-            gift_value += tr(
-                locale, f" · press **{post_label}** to put its buttons there", f" · натисніть **{post_label}**, щоб додати туди кнопки"
-            )
-        steps = (
-            (
-                bool(kingdom),
-                tr(locale, "Kingdom", "Королівство"),
-                f"**{kingdom}**",
-                tr(
-                    locale,
-                    f"press **{set_kingdom}** and enter the kingdom this server plays in.",
-                    f"натисніть **{set_kingdom}** і введіть королівство, у якому грає сервер.",
-                ),
-            ),
-            (
-                bool(gift_channel),
+            self._text(
+                "gift",
                 tr(locale, "Gift codes", "Подарункові коди"),
-                gift_value,
-                tr(
-                    locale,
-                    "pick the channel for new codes and their results in the **Gift-code channel** menu"
-                    + (", then post the gift-code panel there." if self._can_post_panel else "."),
-                    "виберіть канал для нових кодів і їхніх результатів у меню **Канал подарункових кодів**"
-                    + (", тоді опублікуйте там панель подарункових кодів." if self._can_post_panel else "."),
+                self._gift_line(gift_channel, is_next=next_step == "gift"),
+            ),
+            row(self.gift_channel_select),
+            *([row(self.post_panel_button)] if gift_channel and self._can_post_panel else []),
+            self._text(
+                "calendar",
+                tr(locale, "Daily event calendar", "Щоденний календар подій"),
+                self._calendar_line(calendar_channel, kingdom, is_next=next_step == "calendar"),
+            ),
+            row(self.calendar_channel_select),
+            section(
+                self._text(
+                    "news",
+                    tr(locale, "News & notices", "Новини й оголошення"),
+                    tr(locale, "Bot news", "Новини бота") + f": {describe_destination(self._guild, settings, locale)}",
+                    tr(locale, "Alliance notices", "Оголошення альянсу") + f": {_alliance_notice_summary(settings, locale)}",
                 ),
+                accessory=self.news_button,
+            ),
+            self._text("pings", tr(locale, "Event pings", "Сповіщення про події"), event_pings),
+            discord.ui.Separator(),
+            self._text(
+                "translation", tr(locale, "Chat translation", "Переклад чату"), _translation_line(languages, locale)
+            ),
+            row(self.translation_languages_select),
+            section(
+                self._text(
+                    "time_zone",
+                    tr(locale, "Time zone", "Часовий пояс"),
+                    tr(locale, f"{time_zone}, for reminders", f"{time_zone}, для нагадувань"),
+                ),
+                accessory=self.time_zone_button,
+            ),
+            section(
+                self._text(
+                    "ai",
+                    tr(locale, "AI replies", "Відповіді ШІ"),
+                    tr(
+                        locale,
+                        "On. The bot answers mentions and sometimes joins the chat.",
+                        "Увімкнено. Бот відповідає на згадки й часом сам пише в чат.",
+                    )
+                    if ai_replies
+                    else tr(locale, "Off. The bot ignores mentions.", "Вимкнено. На згадки бот не відповідає."),
+                ),
+                accessory=self.toggle_random_replies_button,
+            ),
+            self._text(
+                "role",
+                tr(locale, "Manager role", "Роль менеджера"),
+                None if manager_role else tr(
+                    locale,
+                    "Optional. Its members manage the bot without Manage Server.",
+                    "Необов'язково. З нею керують ботом без дозволу «Керувати сервером».",
+                ),
+            ),
+            row(self.manager_role_select),
+            # The same settings on one page of the web site, with room for longer explanations.
+            row(site_button(tr(locale, "Settings on the site", "Налаштування на сайті"), f"/s/{self._guild_id}/settings")),
+        )
+
+    def _sync_controls(self, kingdom: int | None, languages: tuple[Language, ...], ai_replies: bool) -> None:
+        locale = self.locale
+        self.kingdom_button.label = tr(locale, "Change", "Змінити") if kingdom else tr(locale, "Set", "Вказати")
+        # The first setup step stands out until it is done.
+        self.kingdom_button.style = discord.ButtonStyle.secondary if kingdom else discord.ButtonStyle.primary
+        self.post_panel_button.style = (
+            discord.ButtonStyle.primary if self._panel_due else discord.ButtonStyle.secondary
+        )
+        self.toggle_random_replies_button.label = (
+            tr(locale, "Turn off", "Вимкнути") if ai_replies else tr(locale, "Turn on", "Увімкнути")
+        )
+        chosen = {language.code for language in languages}
+        self.translation_languages_select.options = [
+            discord.SelectOption(
+                label=language.name,
+                value=language.code,
+                description=language.native,
+                emoji=language.flag,
+                default=language.code in chosen,
+            )
+            for language in SERVER_LANGUAGES
+        ]
+
+    def _warn_about_places(
+        self, settings, gift_channel: int | None, calendar_channel: int | None, manager_role: int | None
+    ) -> None:
+        """Say under a setting that its channel or role is gone or closed to the bot."""
+        locale = self.locale
+        news_channel = getattr(settings, "update_news_channel_id", None)
+        notice_channel = getattr(settings, "alliance_notice_channel_id", None)
+        for key, name, warning in (
+            ("gift", "", self._channel_warning(gift_channel)),
+            ("calendar", "", self._channel_warning(calendar_channel, pictures=True)),
+            (
+                "news",
+                tr(locale, "Bot news. ", "Новини бота. "),
+                self._channel_warning(news_channel) if getattr(settings, "update_news_enabled", True) else None,
             ),
             (
-                bool(calendar_channel),
-                tr(locale, "Daily event calendar", "Щоденний календар подій"),
-                self._calendar_summary(calendar_channel, kingdom),
-                tr(
-                    locale,
-                    "pick its channel in the **Event calendar channel** menu.",
-                    "виберіть для нього канал у меню **Канал календаря подій**.",
-                ),
+                "news",
+                tr(locale, "Alliance notices. ", "Оголошення альянсу. "),
+                self._channel_warning(notice_channel) if getattr(settings, "alliance_notice_aid", None) else None,
             ),
-        )
-        done = sum(1 for step in steps if step[0])
-        lines = [
-            tr(
-                locale,
-                f"**Setup: {done} of {len(steps)} steps done**",
-                f"**Налаштування: виконано {done} з {len(steps)} кроків**",
-            )
-        ]
-        next_marked = False
-        for number, (is_done, name, value, todo) in enumerate(steps, 1):
-            if is_done:
-                lines.append(f"✅ **{number}. {name}** — {value}")
-            elif not next_marked:
-                next_marked = True
-                lines.append(f"➡️ **{number}. {name}** — " + tr(locale, f"next: {todo}", f"далі: {todo}"))
-            else:
-                lines.append(f"⬜ **{number}. {name}** — {todo}")
-        return lines
+        ):
+            if warning:
+                self._warn(key, name + warning)
+        if manager_role and self._selectable_role(manager_role) is None:
+            self._warn("role", tr(locale, "The role was deleted. Pick another one.", "Роль видалено. Оберіть іншу."))
 
-    def _calendar_summary(self, channel_id: int | None, kingdom: int | None) -> str:
+    def _gift_line(self, channel_id: int | None, *, is_next: bool) -> str | None:
         locale = self.locale
-        if channel_id and kingdom:
+        if channel_id:
+            return self._not_in_the_menu(channel_id)
+        if is_next:
             return tr(
                 locale,
-                f"<#{channel_id}> · every day at {DAILY_POST_TIME:%H:%M} UTC",
-                f"<#{channel_id}> · щодня о {DAILY_POST_TIME:%H:%M} UTC",
+                "Next: pick the channel for new codes and their results.",
+                "Далі: оберіть канал для нових кодів і їхніх результатів.",
+            )
+        return tr(
+            locale,
+            "The channel for new codes and their results.",
+            "Канал для нових кодів і їхніх результатів.",
+        )
+
+    def _calendar_line(self, channel_id: int | None, kingdom: int | None, *, is_next: bool) -> str | None:
+        locale = self.locale
+        at = f"{DAILY_POST_TIME:%H:%M} UTC"
+        if channel_id and self._guild is not None and self._guild.get_channel(channel_id) is None:
+            # Nothing is posted there: the warning under the name says why.
+            return None
+        if channel_id and not kingdom:
+            return tr(
+                locale, "Not posted yet: set the kingdom first.", "Ще не публікується: спершу вкажіть королівство."
             )
         if channel_id:
-            set_kingdom = tr(locale, "Set kingdom", "Вибрати королівство")
+            elsewhere = self._not_in_the_menu(channel_id)
+            return tr(locale, f"Posted every day at {at}.", f"Публікується щодня о {at}.") + (
+                f" {elsewhere}" if elsewhere else ""
+            )
+        if is_next:
             return tr(
                 locale,
-                f"<#{channel_id}> · not posted yet: press **{set_kingdom}**",
-                f"<#{channel_id}> · ще не публікувався: натисніть **{set_kingdom}**",
+                f"Next: pick its channel. It is posted every day at {at}.",
+                f"Далі: оберіть для нього канал. Публікується щодня о {at}.",
             )
-        return tr(locale, "Not set", "Не вибрано")
+        return tr(locale, f"The day's events, every day at {at}.", f"Події дня, щодня о {at}.")
+
+    def _not_in_the_menu(self, channel_id: int) -> str | None:
+        """Names a saved channel that the menu cannot show (a thread, say); it looks empty then."""
+        if self._selectable_channel(channel_id) or self._guild is None or self._guild.get_channel(channel_id) is None:
+            return None
+        return tr(self.locale, f"Now in <#{channel_id}>.", f"Зараз у <#{channel_id}>.")
 
     def _selectable_channel(self, channel_id: int | None) -> int | None:
         if not channel_id:
@@ -532,149 +605,70 @@ class GuildConfigView(OwnedView):
     def _defaults(object_id: int | None, kind: discord.SelectDefaultValueType) -> list[discord.SelectDefaultValue]:
         return [discord.SelectDefaultValue(id=int(object_id), type=kind)] if object_id else []
 
-    def _sync_random_replies_button(self, enabled: bool) -> None:
-        self.toggle_random_replies_button.style = discord.ButtonStyle.success if enabled else discord.ButtonStyle.secondary
-        self.toggle_random_replies_button.label = (
-            tr(self.locale, "AI replies: on", "Відповіді ШІ: увімк.") if enabled
-            else tr(self.locale, "AI replies: off", "Відповіді ШІ: вимк.")
-        )
+    # ------------------------------------------------------------- the controls
 
-    def _sync_kingdom_button(self, kingdom: int | None) -> None:
-        self.kingdom_button.label = (
-            tr(self.locale, f"Kingdom: {kingdom}", f"Королівство: {kingdom}") if kingdom
-            else tr(self.locale, "Set kingdom", "Вибрати королівство")
-        )
-        # The first setup step stands out until it is done.
-        self.kingdom_button.style = discord.ButtonStyle.secondary if kingdom else discord.ButtonStyle.primary
-
-    def _sync_time_zone_button(self, time_zone: str) -> None:
-        self.time_zone_button.label = tr(self.locale, f"Timezone: {time_zone}", f"Часовий пояс: {time_zone}")[:80]
-
-    def _sync_translation_menu(self, languages: tuple[Language, ...]) -> None:
-        # Fresh options for this panel: the ones on the class are shared by every panel.
-        chosen = {language.code for language in languages}
-        self.translation_languages_select.options = [
-            discord.SelectOption(
-                label=language.name,
-                value=language.code,
-                description=language.native,
-                emoji=language.flag,
-                default=language.code in chosen,
-            )
-            for language in SERVER_LANGUAGES
-        ]
-
-    def _sync_panel_button(self, gift_channel: int | None) -> None:
-        self.post_panel_button.disabled = not gift_channel
-        self.post_panel_button.style = (
-            discord.ButtonStyle.primary if gift_channel and not self._panel_posted else discord.ButtonStyle.secondary
-        )
-
-    # Not named ``_refresh``: that is discord.py's own View method, called with the
-    # message's components when a message carrying the view is edited.
-    async def _show(self, interaction: discord.Interaction) -> None:
-        self.message = await interaction.edit_original_response(embed=await self.build_embed(), view=self)
-
-    async def redraw(self) -> None:
-        """Show the settings again after one was changed outside this panel's own controls."""
-        if self.message is None:
-            return
-        try:
-            await edit_panel_message(self.message, embed=await self.build_embed(), view=self)
-        except discord.HTTPException:
-            logger.debug("Could not redraw the settings panel", exc_info=True)
-
-    @discord.ui.button(label="Set kingdom", emoji="🏰", style=discord.ButtonStyle.secondary, row=0)
-    async def kingdom_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        del button
+    async def _ask_kingdom(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(ServerKingdomModal(self, current=self._kingdom))
 
-    @discord.ui.button(label="Post the gift-code panel", emoji="🎁", style=discord.ButtonStyle.secondary, row=0)
-    async def post_panel_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def _post_panel(self, interaction: discord.Interaction) -> None:
         """Post the gift-code panel in the server's gift-code channel: the one place to post it."""
-        del button
-        post_panel = getattr(self._gift, "post_panel", None)
-        if not callable(post_panel):
-            await interaction.response.send_message(
-                tr(
-                    interaction,
-                    "The gift-code panel is unavailable right now.",
-                    "Панель подарункових кодів зараз недоступна.",
-                ),
-                ephemeral=True,
-            )
-            return
         await interaction.response.defer()
         channel_id = getattr(await self._settings(), "gift_code_channel_id", None)
         guild = self._guild or getattr(interaction, "guild", None)
         get_channel = getattr(guild, "get_channel", None)
         channel = get_channel(channel_id) if channel_id and callable(get_channel) else None
         locale = self.locale
-        if not channel_id:
-            self._warnings.append(
+        if channel is None:
+            # Cleared or deleted since the panel was drawn. A deleted channel is warned about anyway.
+            if not channel_id:
+                self._warn("gift", tr(locale, "Pick the channel first.", "Спершу оберіть канал."))
+            elif self._channel_warning(channel_id) is None:
+                self._warn("gift", tr(locale, "I can't find the channel. Pick it again.", "Не можу знайти канал. Оберіть його ще раз."))
+            await self._show(interaction)
+            return
+        try:
+            await self._gift.post_panel(channel)
+        except discord.HTTPException:
+            logger.info("Could not post the gift-code panel in channel %s", channel_id, exc_info=True)
+            self._warn(
+                "gift",
                 tr(
                     locale,
-                    "Pick the gift-code channel first, then post the gift-code panel.",
-                    "Спершу виберіть канал подарункових кодів, тоді опублікуйте панель.",
-                )
-            )
-        elif channel is None:
-            self._warnings.append(
-                tr(
-                    locale,
-                    f"I can't find <#{channel_id}>. Pick the gift-code channel again.",
-                    f"Не можу знайти <#{channel_id}>. Виберіть канал подарункових кодів ще раз.",
-                )
+                    f"I could not post the panel in <#{channel_id}>. "
+                    "I need View Channel, Send Messages and Embed Links there.",
+                    f"Не вдалося опублікувати панель у <#{channel_id}>. Мені потрібні там дозволи «Переглядати "
+                    "канал», «Надсилати повідомлення» й «Вбудовувати посилання».",
+                ),
             )
         else:
-            try:
-                await post_panel(channel)
-            except discord.HTTPException:
-                logger.info("Could not post the gift-code panel in channel %s", channel_id, exc_info=True)
-                self._warnings.append(
-                    tr(
-                        locale,
-                        f"I could not post the gift-code panel in <#{channel_id}>. "
-                        "I need View Channel, Send Messages and Embed Links there.",
-                        f"Не вдалося опублікувати панель подарункових кодів у <#{channel_id}>. Мені потрібні там "
-                        "дозволи «Переглядати канал», «Надсилати повідомлення» й «Вбудовувати посилання».",
-                    )
+            self._panel_due = False
+            self._said.setdefault("gift", []).append(
+                "-# "
+                + tr(
+                    locale,
+                    f"The panel is posted in <#{channel_id}>. Pin it so members can always find it.",
+                    f"Панель опубліковано в <#{channel_id}>. Закріпіть її, щоб учасники завжди могли її знайти.",
                 )
-            else:
-                self._panel_posted = True
-                self._notes.append(
-                    tr(
-                        locale,
-                        f"The gift-code panel is posted in <#{channel_id}>. Pin it so members can always find it.",
-                        f"Панель подарункових кодів опубліковано в <#{channel_id}>. Закріпіть її, щоб учасники "
-                        "завжди могли її знайти.",
-                    )
-                )
+            )
         await self._show(interaction)
 
-    @discord.ui.button(label="Timezone: UTC", emoji="🕒", style=discord.ButtonStyle.secondary, row=0)
-    async def time_zone_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        del button
+    async def _ask_time_zone(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(ServerTimezoneModal(self, current=self._time_zone))
 
-    @discord.ui.button(label="AI Replies", style=discord.ButtonStyle.secondary, row=0)
-    async def toggle_random_replies_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        del button
+    async def _toggle_ai_replies(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
-        guild_config = await self._settings()
-        updated = await self._guild_config_service.set_use_random_replies_for_guild(
-            self._guild_id,
-            not guild_config.use_random_replies,
+        settings = await self._settings()
+        await self._guild_config_service.set_use_random_replies_for_guild(
+            self._guild_id, not settings.use_random_replies
         )
-        self._sync_random_replies_button(updated.use_random_replies)
+        self._saved("ai")
         await self._show(interaction)
 
-    @discord.ui.button(label="News & notices", emoji="📰", style=discord.ButtonStyle.secondary, row=0)
-    async def news_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        """Open the small panel for the bot's update news and the alliance's notices."""
-        del button
+    async def _open_news(self, interaction: discord.Interaction) -> None:
+        """Open the small panel for the bot's news and the alliance's notices."""
         view = NewsView(self)
-        await interaction.response.send_message(embed=await view.build_embed(), view=view, ephemeral=True)
+        await view.build()
+        await interaction.response.send_message(view=view, ephemeral=True)
         view.message = await interaction.original_response()
         # The list of alliances can take longer than Discord waits for an answer.
         await view.load_alliances()
@@ -709,26 +703,27 @@ class GuildConfigView(OwnedView):
             )
             await self._show(interaction)
             return
-        if warning:
-            self._warnings.append(warning)
         changes = kingdom_changes(kingdom, await self._settings())
-        if "alliance_notice_aid" in changes:
-            self._warnings.append(
-                tr(
-                    self.locale,
-                    "Alliance notices are off: the alliance was in the old kingdom. Press **News & notices** to pick a new one.",
-                    "Оголошення альянсу вимкнено: альянс був зі старого королівства. "
-                    "Натисніть **Новини й оголошення**, щоб вибрати новий.",
-                )
-            )
         if pending_channel_id:
             changes["calendar_channel_id"] = pending_channel_id
         await self._guild_config_service.update_for_guild(self._guild_id, **changes)
+        self._saved("kingdom")
+        if warning:
+            self._warn("kingdom", _service_message(self.locale, warning))
+        if "alliance_notice_aid" in changes:
+            self._warn(
+                "news",
+                tr(
+                    self.locale,
+                    "Alliance notices are off: the alliance was in the old kingdom. Pick a new one.",
+                    "Оголошення альянсу вимкнено: альянс був зі старого королівства. Оберіть новий.",
+                ),
+            )
         await self._post_calendar_now()
         await self._show(interaction)
 
     async def apply_time_zone(self, interaction: discord.Interaction, raw_time_zone: str) -> None:
-        """Save the timezone reminder times are entered in, from the modal."""
+        """Save the time zone reminder times are entered in, from the modal."""
         if interaction.user.id != self.author_id or not await self._access.require_manager(
             interaction, "configure the bot", "налаштовувати бота"
         ):
@@ -739,10 +734,10 @@ class GuildConfigView(OwnedView):
             await interaction.response.send_message(
                 tr(
                     interaction,
-                    f"`{shown}` is not a timezone I know. Use a name from the tz database, such as "
-                    "`Europe/Kyiv`, `America/New_York`, `Asia/Tokyo` or `UTC`. A city alone, like `Kyiv`, works too.",
-                    f"`{shown}` — невідомий мені часовий пояс. Вкажіть назву з бази tz, наприклад "
-                    "`Europe/Kyiv`, `America/New_York`, `Asia/Tokyo` або `UTC`. Підійде й саме місто англійською, як `Kyiv`.",
+                    f"I don't know the time zone `{shown}`. Write it like `Europe/Kyiv`, `America/New_York` or "
+                    "`UTC`. A city alone, like `Kyiv`, works too.",
+                    f"Не знаю часового поясу `{shown}`. Напишіть його так: `Europe/Kyiv`, `America/New_York` або "
+                    "`UTC`. Підійде й саме місто англійською, як `Kyiv`.",
                 ),
                 ephemeral=True,
             )
@@ -750,63 +745,45 @@ class GuildConfigView(OwnedView):
         await interaction.response.defer()
         await self._guild_config_service.update_for_guild(self._guild_id, time_zone=time_zone)
         local_now = datetime.now(ZoneInfo(time_zone))
-        self._notes.append(
-            tr(
-                self.locale,
-                f"Reminder times are entered in **{time_zone}** (it is {local_now:%H:%M} there now).",
-                f"Час нагадувань вводиться за поясом **{time_zone}** (там зараз {local_now:%H:%M}).",
-            )
-        )
+        self._saved("time_zone", tr(self.locale, f"It is {local_now:%H:%M} there now.", f"Там зараз {local_now:%H:%M}."))
         await self._show(interaction)
 
     async def _post_calendar_now(self) -> None:
         """Post today's calendar once the daily post is fully set up, as a visible check."""
         result = await post_calendar_now(self._calendar, self._guild_config_service, self._guild_id)
-        if result is not None:
-            posted, message = result
-            (self._notes if posted else self._warnings).append(message)
+        if result is None:
+            return
+        posted, message = result
+        message = _service_message(self.locale, message)
+        if posted:
+            self._saved("calendar", message)
+        else:
+            self._warn("calendar", message)
 
-    async def _update(self, interaction: discord.Interaction, **changes) -> None:
+    async def _update(self, interaction: discord.Interaction, key: str, more: str = "", **changes) -> None:
         await interaction.response.defer()
         await self._guild_config_service.update_for_guild(self._guild_id, **changes)
+        self._saved(key, more)
         await self._show(interaction)
 
-    @discord.ui.select(
-        cls=discord.ui.ChannelSelect,
-        channel_types=_TEXT_CHANNEL_TYPES,
-        placeholder="Gift-code channel (new codes, results and the gift-code panel)",
-        min_values=0,
-        max_values=1,
-        row=1,
-    )
-    async def gift_channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
-        channel_id = select.values[0].id if select.values else None
-        if channel_id and self._can_post_panel:
-            # A new channel has no panel yet: point at the button that posts one.
-            self._panel_posted = False
-            self._notes.append(
-                tr(
-                    self.locale,
-                    f"New gift codes are announced in <#{channel_id}>. "
-                    "Press **Post the gift-code panel** to put its buttons there.",
-                    f"Нові подарункові коди оголошуються в <#{channel_id}>. "
-                    "Натисніть **Опублікувати панель подарункових кодів**, щоб додати туди кнопки.",
-                )
-            )
-        await self._update(interaction, gift_code_channel_id=channel_id)
+    async def _pick_gift_channel(self, interaction: discord.Interaction) -> None:
+        values = self.gift_channel_select.values
+        # A new channel has no panel yet: point at the button that posts one.
+        self._panel_due = bool(values) and self._can_post_panel
+        more = tr(
+            self.locale,
+            "Post the panel there too: its buttons are how members add their Governor ID.",
+            "Опублікуйте там і панель: її кнопками учасники додають свій ID правителя.",
+        )
+        await self._update(
+            interaction, "gift", more if self._panel_due else "", gift_code_channel_id=values[0].id if values else None
+        )
 
-    @discord.ui.select(
-        cls=discord.ui.ChannelSelect,
-        channel_types=_TEXT_CHANNEL_TYPES,
-        placeholder=f"Event calendar channel (daily post at {DAILY_POST_TIME:%H:%M} UTC)",
-        min_values=0,
-        max_values=1,
-        row=2,
-    )
-    async def calendar_channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
-        channel_id = select.values[0].id if select.values else None
+    async def _pick_calendar_channel(self, interaction: discord.Interaction) -> None:
+        values = self.calendar_channel_select.values
+        channel_id = values[0].id if values else None
         if channel_id is None:
-            await self._update(interaction, calendar_channel_id=None)
+            await self._update(interaction, "calendar", calendar_channel_id=None)
             return
         if not self._kingdom:
             # The post needs a kingdom: ask for it now and save both together.
@@ -819,14 +796,7 @@ class GuildConfigView(OwnedView):
         await self._post_calendar_now()
         await self._show(interaction)
 
-    @discord.ui.select(
-        cls=discord.ui.RoleSelect,
-        placeholder="Bot manager role (optional)",
-        min_values=0,
-        max_values=1,
-        row=3,
-    )
-    async def manager_role_select(self, interaction: discord.Interaction, select: discord.ui.RoleSelect):
+    async def _pick_manager_role(self, interaction: discord.Interaction) -> None:
         if not may_change_manager_role(
             interaction.user, is_operator=self._access.is_super_admin(interaction.user.id)
         ):
@@ -839,34 +809,40 @@ class GuildConfigView(OwnedView):
                 ),
             )
             return
-        role = select.values[0] if select.values else None
+        values = self.manager_role_select.values
+        role = values[0] if values else None
         if role is not None and not role_is_assignable(role):
-            self._warnings.append(ROLE_NOT_ASSIGNABLE)
+            self._warn("role", _service_message(self.locale, ROLE_NOT_ASSIGNABLE))
             await interaction.response.defer()
             await self._show(interaction)
             return
-        await self._update(interaction, manager_role_id=role.id if role is not None else None)
+        if role is None:
+            await self._update(interaction, "role", manager_role_id=None)
+            return
+        more = tr(
+            self.locale,
+            "If its members don't see the commands, allow them in Server Settings → Integrations.",
+            "Якщо учасники з нею не бачать команд, дозвольте їх у Налаштуваннях сервера → Інтеграції.",
+        )
+        await self._update(interaction, "role", more, manager_role_id=role.id)
 
-    @discord.ui.select(
-        placeholder=f"Chat translation: the server's languages (up to {MAX_SERVER_LANGUAGES}, none = off)",
-        min_values=0,
-        max_values=MAX_SERVER_LANGUAGES,
-        options=[discord.SelectOption(label=language.name, value=language.code) for language in SERVER_LANGUAGES],
-        row=4,
-    )
-    async def translation_languages_select(self, interaction: discord.Interaction, select: discord.ui.Select):
+    async def _pick_languages(self, interaction: discord.Interaction) -> None:
         """Chat is translated between the picked languages; with none picked it is off."""
-        setting = setting_from_codes(select.values)
-        self._notes.append(_translation_note(languages_from_setting(setting), self.locale))
-        await self._update(interaction, translation_languages=setting)
+        setting = setting_from_codes(self.translation_languages_select.values)
+        more = tr(
+            self.locale,
+            "Members can still translate one message for themselves: Apps → Translate.",
+            "Окреме повідомлення учасники й далі можуть перекласти для себе: Застосунки → Перекласти.",
+        )
+        await self._update(interaction, "translation", "" if setting else more, translation_languages=setting)
 
 
-class NewsView(OwnedView):
-    """What the bot tells a server by itself: its own update news, and the notices of the
-    server's alliance in the game.
+class NewsView(SettingsLayout):
+    """What the bot tells a server by itself: its own news, and the notices of the server's
+    alliance in the game.
 
-    Opened from the settings panel, whose five rows are taken; every change here is
-    shown there too.
+    Opened from the settings panel, which has no room for three more menus; every change
+    here is shown there too.
     """
 
     ALLIANCE_LIST_SECONDS = 25.0
@@ -874,22 +850,16 @@ class NewsView(OwnedView):
     MAX_ALLIANCES = 25
 
     def __init__(self, parent: GuildConfigView, timeout: float = 300.0):
-        super().__init__(parent.author_id, timeout=timeout)
+        super().__init__(parent.author_id, timeout, parent.locale)
         self._parent = parent
         # The alliances the menu offers, of which kingdom, and whether they are still coming.
         self._alliances: list[dict[str, Any]] = []
         self._alliances_of: int | None = None
         self._loading = True
-        self._note: str | None = None
-        locale = parent.locale
-        self.channel_select.placeholder = tr(
-            locale,
-            "Update news channel (none = the server's general channel)",
-            "Канал новин оновлень (жодного — загальний канал сервера)",
-        )
-        self.notice_channel_select.placeholder = tr(
-            locale, "Channel for the alliance's notices", "Канал для оголошень альянсу"
-        )
+        self.toggle_button = self._button(self._toggle_news)
+        self.channel_select = self._channel_menu(self._pick_news_channel)
+        self.alliance_select = self._menu(discord.ui.Select(min_values=0, max_values=1), self._pick_alliance)
+        self.notice_channel_select = self._channel_menu(self._pick_notice_channel)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await self._parent.interaction_check(interaction)
@@ -907,15 +877,10 @@ class NewsView(OwnedView):
         self._alliances = [alliance for alliance in found if positive_int(alliance.get("aid")) is not None]
         self._alliances_of = kingdom
         self._loading = False
-        if self.message is None:
-            return
-        try:
-            await edit_panel_message(self.message, embed=await self.build_embed(), view=self)
-        except discord.HTTPException:
-            logger.debug("Could not show the alliances in the news panel", exc_info=True)
+        await self.redraw()
 
     def _sync_alliance_menu(self, settings) -> None:
-        locale = self._parent.locale
+        locale = self.locale
         chosen = getattr(settings, "alliance_notice_aid", None)
         options = [
             discord.SelectOption(
@@ -938,126 +903,109 @@ class NewsView(OwnedView):
                 *options[: self.MAX_ALLIANCES - 1],
             ]
         if not getattr(settings, "kingdom_id", None):
-            placeholder = tr(locale, "Alliance: set the server's kingdom first", "Альянс: спершу виберіть королівство сервера")
+            placeholder = tr(locale, "Set the server's kingdom first", "Спершу вкажіть королівство сервера")
         elif self._loading:
             placeholder = tr(locale, "Loading the kingdom's alliances…", "Завантажую альянси королівства…")
         elif not options:
             placeholder = tr(
-                locale,
-                "The list of alliances did not load: open this again later",
-                "Список альянсів не завантажився: відкрийте це ще раз пізніше",
+                locale, "The list did not load. Try again later", "Список не завантажився. Спробуйте пізніше"
             )
         else:
-            placeholder = tr(
-                locale, "Alliance whose notices are posted (none = off)", "Альянс, чиї оголошення публікувати (жодного — вимкнено)"
-            )
+            placeholder = tr(locale, "Pick an alliance", "Оберіть альянс")
         self.alliance_select.placeholder = placeholder
         self.alliance_select.disabled = not options
         # A menu cannot be sent without options, even one that is switched off.
         self.alliance_select.options = options or [discord.SelectOption(label="—", value="none")]
 
-    async def build_embed(self) -> discord.Embed:
-        settings = await self._parent._settings()
+    async def build(self) -> None:
+        parent, locale = self._parent, self.locale
+        settings = await parent._settings()
         enabled = getattr(settings, "update_news_enabled", True)
-        locale = self._parent.locale
-        self.toggle_button.label = (
-            tr(locale, "Turn off update news", "Вимкнути новини оновлень") if enabled
-            else tr(locale, "Turn on update news", "Увімкнути новини оновлень")
-        )
-        self.toggle_button.style = discord.ButtonStyle.secondary if enabled else discord.ButtonStyle.success
+        self.toggle_button.label = tr(locale, "Turn off", "Вимкнути") if enabled else tr(locale, "Turn on", "Увімкнути")
+        news_channel = getattr(settings, "update_news_channel_id", None)
         notice_channel = getattr(settings, "alliance_notice_channel_id", None)
-        for select, channel_id in (
-            (self.channel_select, getattr(settings, "update_news_channel_id", None)),
-            (self.notice_channel_select, notice_channel),
-        ):
-            select.default_values = GuildConfigView._defaults(
-                self._parent._selectable_channel(channel_id), discord.SelectDefaultValueType.channel
+        for select, channel_id in ((self.channel_select, news_channel), (self.notice_channel_select, notice_channel)):
+            select.default_values = parent._defaults(
+                parent._selectable_channel(channel_id), discord.SelectDefaultValueType.channel
             )
         self._sync_alliance_menu(settings)
-        posted_in = tr(locale, "Posted in", "Де публікується")
-        alliance = getattr(settings, "alliance_notice_name", None)
-        notice_label = tr(locale, "Alliance notice", "Оголошення альянсу")
-        lines = [
-            "**" + tr(locale, "Update news", "Новини оновлень") + "**",
-            tr(
-                locale,
-                "When the bot learns something new, it posts a short note about it, "
-                "written in the server's chat languages.",
-                "Коли бот навчається чогось нового, він публікує коротку замітку про це "
-                "мовами чату сервера.",
+        for key, warning in (
+            ("news", parent._channel_warning(news_channel) if enabled else None),
+            ("notices", parent._channel_warning(notice_channel)),
+        ):
+            if warning:
+                self._warn(key, warning)
+
+        alliance = getattr(settings, "alliance_notice_aid", None)
+        if alliance and notice_channel:
+            state = tr(locale, "To stop them, clear the alliance.", "Щоб вимкнути, зніміть вибір альянсу.")
+        elif alliance:
+            state = tr(
+                locale, "Nothing is posted until you pick a channel.", "Поки не обрано канал, нічого не публікується."
+            )
+        else:
+            state = None
+        self._lay_out(
+            discord.ui.TextDisplay("## " + tr(locale, "News & notices", "Новини й оголошення")),
+            discord.ui.Section(
+                self._text(
+                    "news",
+                    tr(locale, "Bot news", "Новини бота"),
+                    tr(locale, "Short notes about what is new in the bot.", "Короткі повідомлення про нове в боті."),
+                    # The menu shows a chosen channel; anything else has to be said.
+                    None
+                    if enabled and parent._selectable_channel(news_channel)
+                    else tr(locale, "Now: ", "Зараз: ") + describe_destination(parent._guild, settings, locale),
+                ),
+                accessory=self.toggle_button,
             ),
-            f"{posted_in}: {describe_destination(self._parent._guild, settings, locale)}",
-            "",
-            f"**{notice_label}**",
-            tr(
-                locale,
-                "When an R4 or R5 writes a new notice in the game, the bot posts it in this server, "
-                "translated into the server's chat languages.",
-                "Коли R4 або R5 пише в грі нове оголошення, бот публікує його на цьому сервері "
-                "із перекладом мовами чату сервера.",
+            discord.ui.ActionRow(self.channel_select),
+            discord.ui.Separator(),
+            self._text(
+                "notices",
+                tr(locale, "Alliance notices", "Оголошення альянсу"),
+                tr(
+                    locale,
+                    "When an R4 or R5 changes the alliance's notice in the game, the bot posts it in the "
+                    "channel you pick below, in your chat languages.",
+                    "Коли R4 або R5 змінює оголошення альянсу в грі, бот публікує його в каналі, який ви оберете "
+                    "нижче, мовами вашого чату.",
+                ),
+                state,
+                parent._not_in_the_menu(notice_channel) if notice_channel else None,
             ),
-            tr(locale, "Alliance", "Альянс")
-            + f": {'**' + discord.utils.escape_markdown(alliance) + '**' if alliance else tr(locale, 'Not set', 'Не вибрано')}",
-            f"{posted_in}: {_mention_channel(notice_channel, locale)}",
-            "",
-            tr(
-                locale,
-                "Pick from the menus below. Clear the update news channel to use the server's general "
-                "channel; clear the alliance to stop its notices.",
-                "Вибирайте в меню нижче. Очистіть канал новин оновлень, щоб публікувати їх у загальному "
-                "каналі сервера; очистіть альянс, щоб зупинити його оголошення.",
-            ),
-        ]
-        if self._note:
-            lines += ["", f"✅ {self._note}"]
-        warning = self._parent._channel_warning(notice_channel, notice_label)
-        if warning:
-            lines += ["", f"⚠️ {warning}"]
-        self._note = None
-        return build_status_embed(
-            title=tr(locale, "News & notices", "Новини й оголошення"),
-            description="\n".join(lines),
-            color=EmbedColors.NEUTRAL,
+            discord.ui.ActionRow(self.alliance_select),
+            discord.ui.ActionRow(self.notice_channel_select),
         )
 
-    async def _save(self, interaction: discord.Interaction, **changes) -> None:
+    async def _save(self, interaction: discord.Interaction, key: str, **changes) -> None:
         if not interaction.response.is_done():
             await interaction.response.defer()
         settings = await self._parent._guild_config_service.update_for_guild(self._parent._guild_id, **changes)
         channel_id = getattr(settings, "alliance_notice_channel_id", None)
-        if "alliance_notice_last" in changes and channel_id and getattr(settings, "alliance_notice_aid", None):
-            locale = self._parent.locale
-            self._note = tr(
-                locale,
-                f"The alliance's current notice appears in <#{channel_id}> in a few minutes, then every new one.",
-                f"Поточне оголошення альянсу з'явиться в <#{channel_id}> за кілька хвилин, а далі — кожне нове.",
+        starts = "alliance_notice_last" in changes and channel_id and getattr(settings, "alliance_notice_aid", None)
+        self._saved(
+            key,
+            tr(
+                self.locale,
+                f"The current notice appears in <#{channel_id}> in a few minutes, then every new one.",
+                f"Поточне оголошення з'явиться в <#{channel_id}> за кілька хвилин, далі кожне нове.",
             )
-        self.message = await interaction.edit_original_response(embed=await self.build_embed(), view=self)
+            if starts
+            else "",
+        )
+        await self._show(interaction)
         await self._parent.redraw()
 
-    @discord.ui.select(
-        cls=discord.ui.ChannelSelect,
-        channel_types=_TEXT_CHANNEL_TYPES,
-        placeholder="Update news channel (none = the server's general channel)",
-        min_values=0,
-        max_values=1,
-        row=0,
-    )
-    async def channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
-        channel_id = select.values[0].id if select.values else None
-        await self._save(interaction, **update_news_channel_changes(channel_id))
+    async def _pick_news_channel(self, interaction: discord.Interaction) -> None:
+        values = self.channel_select.values
+        await self._save(interaction, "news", **update_news_channel_changes(values[0].id if values else None))
 
-    @discord.ui.select(
-        placeholder="Alliance whose notices are posted (none = off)",
-        min_values=0,
-        max_values=1,
-        options=[discord.SelectOption(label="—", value="none")],
-        row=1,
-    )
-    async def alliance_select(self, interaction: discord.Interaction, select: discord.ui.Select):
-        aid = positive_int(select.values[0]) if select.values else None
+    async def _pick_alliance(self, interaction: discord.Interaction) -> None:
+        values = self.alliance_select.values
+        aid = positive_int(values[0]) if values else None
         if aid is None:
-            await self._save(interaction, **alliance_notice_changes(None, None))
+            await self._save(interaction, "notices", **alliance_notice_changes(None, None))
             return
         await interaction.response.defer()
         settings = await self._parent._settings()
@@ -1065,26 +1013,17 @@ class NewsView(OwnedView):
             # The kingdom was changed while this panel was open: offer that one's alliances.
             await self.load_alliances()
             return
-        name = next((option.label for option in select.options if option.value == str(aid)), f"Alliance {aid}")
-        await self._save(interaction, **alliance_notice_changes(aid, name))
+        options = self.alliance_select.options
+        name = next((option.label for option in options if option.value == str(aid)), f"Alliance {aid}")
+        await self._save(interaction, "notices", **alliance_notice_changes(aid, name))
 
-    @discord.ui.select(
-        cls=discord.ui.ChannelSelect,
-        channel_types=_TEXT_CHANNEL_TYPES,
-        placeholder="Channel for the alliance's notices",
-        min_values=0,
-        max_values=1,
-        row=2,
-    )
-    async def notice_channel_select(self, interaction: discord.Interaction, select: discord.ui.ChannelSelect):
-        channel_id = select.values[0].id if select.values else None
-        await self._save(interaction, **alliance_notice_channel_changes(channel_id))
+    async def _pick_notice_channel(self, interaction: discord.Interaction) -> None:
+        values = self.notice_channel_select.values
+        await self._save(interaction, "notices", **alliance_notice_channel_changes(values[0].id if values else None))
 
-    @discord.ui.button(label="Turn off update news", style=discord.ButtonStyle.secondary, row=3)
-    async def toggle_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        del button
+    async def _toggle_news(self, interaction: discord.Interaction) -> None:
         settings = await self._parent._settings()
-        await self._save(interaction, update_news_enabled=not getattr(settings, "update_news_enabled", True))
+        await self._save(interaction, "news", update_news_enabled=not getattr(settings, "update_news_enabled", True))
 
 
 class GuildConfigHandler:
@@ -1102,7 +1041,7 @@ class GuildConfigHandler:
         self._bot = bot
         self._guild_config_service = guild_config_service
         self._calendar_handler = calendar_handler
-        # Posts the gift-code panel for the setup checklist (``post_panel(channel)``).
+        # Posts the gift-code panel in the gift-code channel (``post_panel(channel)``).
         self._gift_handler = gift_handler
         self._admin_user_ids = admin_user_ids or set()
         self._access = access_policy or AccessPolicy(
@@ -1112,7 +1051,7 @@ class GuildConfigHandler:
         logger.info("GuildConfigHandler initialized")
 
     def register_commands(self):
-        @self._bot.tree.command(name="settings", description="Server settings: kingdom, channels, translation, update news, timezone, manager role, AI replies")
+        @self._bot.tree.command(name="settings", description="Server settings: kingdom, channels, translation, bot news, time zone, manager role, AI replies")
         @manager_only_command
         async def configure(interaction: discord.Interaction):
             await self._handle_configure(interaction)
@@ -1136,7 +1075,6 @@ class GuildConfigHandler:
         view = GuildConfigView(
             guild_id=interaction.guild.id,
             author_id=interaction.user.id,
-            guild_name=interaction.guild.name,
             guild_config_service=self._guild_config_service,
             access_policy=self._access,
             guild=interaction.guild if isinstance(interaction.guild, discord.Guild) else None,
@@ -1144,7 +1082,5 @@ class GuildConfigHandler:
             gift=self._gift_handler,
             locale=locale_of(interaction),
         )
-        view.message = await interaction.edit_original_response(
-            embed=await view.build_embed(),
-            view=view,
-        )
+        await view.build()
+        view.message = await interaction.edit_original_response(view=view)

@@ -1,4 +1,7 @@
+import ast
 import asyncio
+import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
@@ -8,10 +11,13 @@ import pytest
 from db.models import GuildConfiguration
 from handlers.update_news_handler import (
     NEWS_FOOTER,
+    NEWS_FOOTER_UK,
+    UKRAINIAN_NAMES,
     UpdateNewsHandler,
     describe_destination,
     general_channel,
     keeps_code_spans,
+    with_ukrainian_names,
 )
 from services import update_news
 from services.guild_configuration_service import GuildConfigurationService
@@ -30,6 +36,62 @@ def test_the_bundled_news_file_is_valid_and_has_something_to_say():
     assert notes and len({note.id for note in notes}) == len(notes)
     update_news.load_update_news.cache_clear()
     assert update_news.load_update_news() == notes
+
+
+# The newest entry written before the rules for length: older entries are left as posted.
+LAST_LONG_ENTRY = "2026-12-alliance-notices"
+# A name in backticks that is a command, a prefix command or something typed, not a label.
+_TYPED = re.compile(r"[/!].*")
+
+
+def broken_rules(note: UpdateNote) -> list[str]:
+    """What an entry has against the rules at the top of assets/update_news.toml."""
+    problems = []
+    if len(note.text) > 400:
+        problems.append(f"{note.id}: the text has {len(note.text)} characters, up to 400 are allowed")
+    if len(re.split(r"\n\s*\n", note.text.strip())) > 2:
+        problems.append(f"{note.id}: more than 2 paragraphs")
+    for word in ("Claude", "Anthropic", "NVIDIA", "Nemotron", "GPT", "Gemini"):
+        if word.lower() in f"{note.title} {note.text}".lower():
+            problems.append(f"{note.id}: names a model ({word})")
+    for name in re.findall(r"`([^`\n]+)`", note.text):
+        if not _TYPED.fullmatch(name) and name not in UKRAINIAN_NAMES:
+            problems.append(f"{note.id}: `{name}` has no Ukrainian name in UKRAINIAN_NAMES")
+    return problems
+
+
+def test_new_entries_are_short_and_name_buttons_people_can_find():
+    notes = parse_update_news(update_news.UPDATE_NEWS_PATH.read_text(encoding="utf-8"))
+    ids = [note.id for note in notes]
+    new = notes[ids.index(LAST_LONG_ENTRY) + 1 :]
+    assert [problem for note in new for problem in broken_rules(note)] == []
+
+    # The rules themselves catch what they are for.
+    fine = "Notices are posted here.\n\nIn `/settings`, open `News & notices`."
+    assert broken_rules(UpdateNote("fine", "T", fine)) == []
+    assert len(broken_rules(UpdateNote("long", "T", "one\n\ntwo\n\n" + "x" * 400))) == 2
+    assert "has no Ukrainian name" in broken_rules(UpdateNote("name", "T", "Press `Do it`."))[0]
+    assert "names a model" in broken_rules(UpdateNote("model", "T", "Claude answers now."))[0]
+
+
+def test_the_ukrainian_names_are_what_the_panels_show():
+    """A note may only name a button by the label a manager with a Ukrainian Discord sees."""
+    pairs = set()
+    for path in (Path(__file__).parents[1] / "handlers").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and len(node.args) == 3:
+                english, ukrainian = node.args[1:]
+                if isinstance(english, ast.Constant) and isinstance(ukrainian, ast.Constant):
+                    pairs.add((english.value, ukrainian.value))
+    assert set(UKRAINIAN_NAMES.items()) - pairs == set()
+
+
+def test_a_ukrainian_note_gives_both_names_of_a_button():
+    both = "«Новини й оголошення» (`News & notices`)"
+    assert with_ukrainian_names("У `/settings` натисніть `News & notices`.") == f"У `/settings` натисніть {both}."
+    # The model may have put quotes around the name already.
+    assert with_ukrainian_names("Натисніть «`News & notices`».") == f"Натисніть {both}."
+    assert with_ukrainian_names("Напишіть `!en` або `Something else`.") == "Напишіть `!en` або `Something else`."
 
 
 def test_every_picture_of_the_bundled_news_has_its_general_version():
@@ -245,7 +307,7 @@ def test_a_server_new_to_update_news_gets_the_newest_note_in_its_general_channel
 
     (embeds,) = general.sent
     (embed,) = embeds
-    assert embed.title == "📰 Title 5" and embed.description == "Text 5 with `/settings`"
+    assert embed.title == "Title 5" and embed.description == "Text 5 with `/settings`"
     assert embed.footer.text == NEWS_FOOTER
     assert marker(service) == "note-5"
     # The next start has nothing more to say.
@@ -258,7 +320,7 @@ def test_a_server_that_fell_behind_gets_the_newest_notes_oldest_first():
 
     assert post(FakeGuild(system_channel=general), service) == 3
 
-    assert [embeds[0].title for embeds in general.sent] == ["📰 Title 3", "📰 Title 4", "📰 Title 5"]
+    assert [embeds[0].title for embeds in general.sent] == ["Title 3", "Title 4", "Title 5"]
     assert marker(service) == "note-5"
 
 
@@ -323,7 +385,7 @@ def test_news_is_posted_in_the_servers_languages_in_one_message():
     assert embeds[1].description == "<Ukrainian> Text 5 with `/settings`"
     # One footer, under the last language, in that language.
     assert [embed.footer.text for embed in embeds] == [None, None, f"<German> {NEWS_FOOTER}"]
-    assert "`" not in NEWS_FOOTER and NEWS_FOOTER.endswith("in /settings")
+    assert "`" not in NEWS_FOOTER and "/settings" in NEWS_FOOTER
     # English is never sent to the model.
     assert {language for _, language in translator.calls} == {"Ukrainian", "German"}
 
@@ -342,7 +404,7 @@ def test_pictures_come_under_the_text_in_the_servers_kingdom_version(tmp_path):
     assert [embed.image.url for embed in embeds[2:]] == ["attachment://site-777.png", "attachment://bot.png"]
     assert general.files == [["site-777.png", "bot.png"]]
     # The footer closes the post, under the last picture.
-    assert [embed.footer.text for embed in embeds] == [None, None, None, f"<Ukrainian> {NEWS_FOOTER}"]
+    assert [embed.footer.text for embed in embeds] == [None, None, None, NEWS_FOOTER_UK]
 
     # Another kingdom, or none, gets the general pictures.
     general = FakeChannel(10)
@@ -358,8 +420,9 @@ def test_translations_are_made_once_for_all_servers():
     handler = UpdateNewsHandler(SimpleNamespace(guilds=guilds), service, translator, notes=NOTES)
 
     assert asyncio.run(handler.post_pending()) == 2
-    assert len(translator.calls) == 3  # title, text and footer, not twice
-    assert all(channel.sent[0][0].title == "📰 <Ukrainian> Title 5" for channel in channels)
+    # Title and text, not twice; the Ukrainian footer is written by hand.
+    assert len(translator.calls) == 2
+    assert all(channel.sent[0][0].title == "<Ukrainian> Title 5" for channel in channels)
 
 
 def test_a_translation_that_fails_or_breaks_a_command_name_falls_back_to_english_once():
@@ -372,7 +435,7 @@ def test_a_translation_that_fails_or_breaks_a_command_name_falls_back_to_english
         (embeds,) = general.sent
         # Not the same English text twice.
         assert [embed.description for embed in embeds] == ["Text 5 with `/settings`"]
-        assert embeds[0].title == "📰 Title 5" and embeds[0].footer.text == NEWS_FOOTER
+        assert embeds[0].title == "Title 5" and embeds[0].footer.text == NEWS_FOOTER
 
     assert keeps_code_spans("Run `/settings` now", "Запустіть `/settings` зараз")
     assert not keeps_code_spans("Run `/settings` now", "Запустіть `/налаштування` зараз")
@@ -512,7 +575,8 @@ def test_settings_say_where_the_news_goes():
     guild = FakeGuild(system_channel=general)
     settings = lambda **values: SimpleNamespace(**values)  # noqa: E731
 
-    assert describe_destination(guild, settings()) == "<#10> · the general channel"
+    assert describe_destination(guild, settings()) == "<#10>, by default"
     assert describe_destination(guild, settings(update_news_channel_id=20)) == "<#20>"
-    assert describe_destination(guild, settings(update_news_enabled=False, update_news_channel_id=20)) == "**Off**"
-    assert describe_destination(FakeGuild(), settings()).startswith("no general channel I can post in")
+    assert describe_destination(guild, settings(update_news_enabled=False, update_news_channel_id=20)) == "off"
+    assert describe_destination(FakeGuild(), settings()) == "nowhere, no channel is picked"
+    assert describe_destination(guild, settings(), "uk") == "<#10>, за замовчуванням"

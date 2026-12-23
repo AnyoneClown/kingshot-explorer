@@ -18,11 +18,11 @@ _UK: dict[str, str] = {
         "Створіть нагадування в каналі, де можете писати."
     ),
     reminder_rules.BOT_CANNOT_POST: (
-        "Я не можу писати в цьому каналі. Дайте мені тут **View Channel** і **Send Messages** "
+        "Я не можу писати в цьому каналі. Дайте мені тут дозволи **Переглядати канал** і **Надсилати повідомлення** "
         "або створіть нагадування в каналі, де я можу писати."
     ),
     reminder_rules.BOT_CANNOT_PING: (
-        "Я не маю в цьому каналі дозволу **Mention @everyone, @here and All Roles**, тож нагадування "
+        "Я не маю в цьому каналі дозволу згадувати **@everyone, @here і всі ролі**, тож нагадування "
         "вийде без сповіщення. Надайте дозвіл, щоб воно справді когось покликало."
     ),
     # services/reminder_rules.py
@@ -33,10 +33,10 @@ _UK: dict[str, str] = {
         "наприклад Europe/Kyiv або America/New_York."
     ),
     "That local time does not exist because the clocks move forward. Choose another time.": (
-        "Такого місцевого часу немає: годинники переводять уперед. Виберіть інший час."
+        "Такого місцевого часу немає: годинники переводять уперед. Оберіть інший час."
     ),
     "That local time occurs twice when the clocks move back. Choose a time outside that hour.": (
-        "Такий місцевий час настає двічі, коли годинники переводять назад. Виберіть час поза цією годиною."
+        "Такий місцевий час настає двічі, коли годинники переводять назад. Оберіть час поза цією годиною."
     ),
     f"Provide a reminder message between 1 and {reminder_rules.MAX_MESSAGE_LENGTH} characters.": (
         f"Напишіть текст нагадування: від 1 до {reminder_rules.MAX_MESSAGE_LENGTH} символів."
@@ -45,13 +45,13 @@ _UK: dict[str, str] = {
         f"Повтор — від 1 до {reminder_rules.MAX_REPEAT_DAYS} днів або порожньо для одноразового нагадування."
     ),
     "The reminder must be in the future. Choose a later date or time.": (
-        "Нагадування має бути в майбутньому. Виберіть пізніші дату або час."
+        "Нагадування має бути в майбутньому. Оберіть пізніші дату або час."
     ),
     # services/calendar_ping_service.py: check_ping_settings
-    "Pick how many minutes before: 5, 10, 15, 30, 60.": "Виберіть, за скільки хвилин: 5, 10, 15, 30, 60.",
-    "Pick at most 25 events.": "Виберіть не більше 25 подій.",
-    "Pick events from the calendar.": "Виберіть події з календаря.",
-    "Pick a role of this server.": "Виберіть роль цього сервера.",
+    "Pick how many minutes before: 5, 10, 15, 30, 60.": "Оберіть, за скільки хвилин: 5, 10, 15, 30, 60.",
+    "Pick at most 25 events.": "Оберіть не більше 25 подій.",
+    "Pick events from the calendar.": "Оберіть події з календаря.",
+    "Pick a role of this server.": "Оберіть роль цього сервера.",
     "You can't post in this channel, so you can't have pings posted there.": (
         "Ви не можете писати в цьому каналі, тож сповіщення туди налаштувати не можна."
     ),

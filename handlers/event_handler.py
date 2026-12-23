@@ -2,6 +2,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, UTC
 import logging
+import re
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -9,7 +10,7 @@ import discord
 from discord.ext import commands, tasks
 
 from handlers.confirm_view import ConfirmView
-from handlers.i18n import locale_of, plural, plural_uk, tr, tr_count
+from handlers.i18n import locale_of, plural_uk, tr
 from handlers.permissions import AccessPolicy
 from handlers.reminder_texts import rule_text
 from handlers.ui import (
@@ -46,19 +47,40 @@ from config.logging_config import describe_error
 logger = logging.getLogger(__name__)
 
 DISCORD_MESSAGE_LIMIT = 2000
+# How much of a reminder the /reminders panel shows: a first line this long is its title,
+# and only a text from before the form's limit is longer than the second number.
+PANEL_TITLE_LIMIT = 80
+PANEL_TEXT_LIMIT = 1900
 
 
-def format_targets(role_names: list[str]) -> str:
+def format_targets(role_names: list[str], locale=None) -> str:
     """Human-readable ping targets for previews and cards (never sent as a mention)."""
     labels = ping_labels(role_names)
     if not labels:
-        return "nobody (posted without a ping)"
+        return tr(locale, "nobody", "нікого")
     return discord.utils.escape_markdown(", ".join(labels))
 
 
 def _short_label(message: str, limit: int = 60) -> str:
     text = " ".join(str(message).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+# Line starts and mentions that Discord formats in a text but not in an embed's title.
+_NOT_IN_A_TITLE = re.compile(r"^\s*(#{1,3} |-# |>|```)|<(@[!&]?|#)\d+>")
+
+
+def split_title(message: str) -> tuple[str | None, str]:
+    """A reminder's first line as the panel's title, and the rest of its text under it.
+
+    So the text is read once. Without a title when the first line is too long for one, or
+    holds what Discord shows as typed in a title (a heading, a quote, a mention) or formatting
+    that goes on in the next line: the whole text is then in the second part.
+    """
+    first, _, rest = message.strip().partition("\n")
+    if 0 < len(first.strip()) <= PANEL_TITLE_LIMIT and not _NOT_IN_A_TITLE.search(first) and first.count("**") % 2 == 0:
+        return first.strip(), rest.strip()
+    return None, message.strip()
 
 
 def _chunk_message(content: str, limit: int = DISCORD_MESSAGE_LIMIT) -> list[str]:
@@ -99,11 +121,11 @@ class SchedulerHealth:
     sent_count: int
     missed_count: int
 
-    def summary(self, *, include_errors: bool = True) -> str:
+    def summary(self) -> str:
         """Compact multi-line text for a status embed field (under 1024 characters).
 
         Error text can contain database details and other servers' reminder IDs, so
-        ``/status`` passes ``include_errors`` only for bot operators.
+        ``/status`` shows this to the bot owners only.
         """
         lines = []
         if self.last_run_at is None:
@@ -111,7 +133,7 @@ class SchedulerHealth:
         else:
             lines.append(f"Last run <t:{int(self.last_run_at.timestamp())}:R>")
         lines.append(f"Sent {self.sent_count} · Failed {self.failed_count} · Missed {self.missed_count}")
-        if self.last_error and include_errors:
+        if self.last_error:
             when = f" (<t:{int(self.last_error_at.timestamp())}:R>)" if self.last_error_at else ""
             lines.append(f"Last error{when}: {self.last_error[:300]}")
         return "\n".join(lines)
@@ -420,7 +442,7 @@ class EventListView(OwnedView):
         self.can_manage = can_manage
         self.locale = locale
         self.index = 0
-        self.select_event.placeholder = tr(locale, "Choose a reminder", "Виберіть нагадування")
+        self.select_event.placeholder = tr(locale, "Choose a reminder", "Оберіть нагадування")
         self.edit.label = tr(locale, "Edit reminder", "Змінити нагадування")
         self.cancel.label = tr(locale, "Cancel reminder", "Скасувати нагадування")
         self.create.label = tr(locale, "Create reminder", "Створити нагадування")
@@ -428,7 +450,6 @@ class EventListView(OwnedView):
         if pings:
             self.pings_button = discord.ui.Button(
                 label=tr(locale, "Event pings", "Сповіщення про події"),
-                emoji="🔔",
                 style=discord.ButtonStyle.secondary,
                 custom_id=PINGS_BUTTON_ID,
                 row=1,
@@ -538,7 +559,6 @@ class EventListView(OwnedView):
                 when=event.event_time,
                 message=event.message,
                 repeat_every_days=event.repeat_every_days,
-                targets=format_targets(event.role_names),
                 has_problem=bool(event.last_error),
             )
             for number, event in enumerate(self.events, 1)
@@ -548,20 +568,27 @@ class EventListView(OwnedView):
         """The selected reminder's embed with the dashboard card of all reminders.
 
         The card is drawn again for every selection (it highlights the selected
-        reminder); without one the embed stands on its own.
+        reminder); without one the embed stands on its own. A single reminder gets no
+        card: it would only draw what the embed says.
         """
         if not self.events:
             return self.empty_embed(), []
+        embed = self.embed()
+        if len(self.events) == 1:
+            return embed, []
         card = await render_card(
             reminder_card_renderer.render_reminders_card,
             self.card_rows(),
             datetime.now(UTC),
             selected=self.index,
         )
-        embed = self.embed(pictures=bool(card))
         if card:
             embed.set_image(url=f"attachment://{reminder_card_renderer.CARD_FILENAME}")
-        return embed, card_files(card, reminder_card_renderer.CARD_FILENAME)
+        return embed, card_files(
+            card,
+            reminder_card_renderer.CARD_FILENAME,
+            tr(self.locale, "The reminders of this channel", "Нагадування цього каналу"),
+        )
 
     def empty_embed(self) -> discord.Embed:
         locale = self.locale
@@ -579,32 +606,32 @@ class EventListView(OwnedView):
             description=tr(locale, f"Nothing is scheduled here. {hint}", f"Тут нічого не заплановано. {hint}"),
         )
 
-    def embed(self, *, pictures: bool = False) -> discord.Embed:
-        """Details of the selected reminder. With ``pictures`` the short facts share one row."""
+    def embed(self) -> discord.Embed:
+        """The selected reminder: its text, when it comes, whom it pings and what went wrong."""
         if not self.events:
             return self.empty_embed()
         locale = self.locale
         event = self.events[self.index]
-        active = tr_count(
-            locale, len(self.events), ("active reminder", "active reminders"),
-            ("активне нагадування", "активні нагадування", "активних нагадувань"),
-        )
-        embed = build_status_embed(
-            title=tr(locale, f"Reminder #{self.index + 1}", f"Нагадування #{self.index + 1}"),
-            description=tr(locale, f"{active} in this channel.", f"У цьому каналі {active}."),
+        title, text = split_title(event.message)
+        if len(text) > PANEL_TEXT_LIMIT:
+            text = text[: PANEL_TEXT_LIMIT - 1] + "…"
+        embed = discord.Embed(
+            title=title or tr(locale, f"Reminder #{self.index + 1}", f"Нагадування #{self.index + 1}"),
+            description=text or None,
+            color=EmbedColors.WARNING if event.last_error else EmbedColors.INFO,
         )
         embed.add_field(
-            name=tr(locale, "Next reminder", "Наступне нагадування"),
+            name=tr(locale, "Next time", "Наступний раз"),
             value=self.handler._format_discord_timestamp(event.event_time),
-            inline=pictures,
+            inline=True,
         )
         embed.add_field(
             name=tr(locale, "Repeat", "Повтор"),
             value=self.handler._format_repeat(event.repeat_every_days, locale),
-            inline=pictures,
+            inline=True,
         )
         embed.add_field(
-            name=tr(locale, "Pings", "Кого кличе"), value=format_targets(event.role_names)[:1024], inline=pictures
+            name=tr(locale, "Pings", "Згадки"), value=format_targets(event.role_names, locale)[:1024], inline=True
         )
         if event.last_sent_at is not None:
             embed.add_field(
@@ -614,31 +641,13 @@ class EventListView(OwnedView):
             )
         if event.last_error:
             embed.add_field(name=tr(locale, "Last problem", "Остання проблема"), value=event.last_error[:1024], inline=False)
-            embed.color = EmbedColors.WARNING
-        message = event.message[:1900]
-        for offset in range(0, len(message), 950):
-            embed.add_field(
-                name=tr(locale, "Message", "Текст") if offset == 0 else tr(locale, "Message (continued)", "Текст (далі)"),
-                value=message[offset : offset + 950],
-                inline=False,
-            )
-        footer = tr(
-            locale,
-            f"Reminder {self.index + 1}/{len(self.events)} · Times use your Discord timezone",
-            f"Нагадування {self.index + 1}/{len(self.events)} · Час показано у вашому часовому поясі Discord",
-        )
         if len(self.events) > self.MENU_SIZE:
-            footer += tr(
-                locale,
-                f" · The menu lists {self.MENU_PAGE_SIZE} at a time",
-                f" · У меню по {self.MENU_PAGE_SIZE} за раз",
-            )
-        embed.set_footer(text=footer)
-        if len(event.message) > 1900:
-            embed.description += tr(
-                locale,
-                " Message preview shortened to 1900 characters.",
-                " Попередній перегляд тексту скорочено до 1900 символів.",
+            embed.set_footer(
+                text=tr(
+                    locale,
+                    f"The menu shows {self.MENU_PAGE_SIZE} reminders at a time.",
+                    f"У меню по {self.MENU_PAGE_SIZE} нагадування за раз.",
+                )
             )
         return embed
 
@@ -683,7 +692,7 @@ class EventListView(OwnedView):
         try:
             embed, files = await self.build_message()
             if notice:
-                embed.description = notice
+                embed.description = "\n\n".join(part for part in (notice, embed.description) if part)
             await edit_panel_message(
                 self.message,
                 embed=embed,
@@ -779,8 +788,8 @@ class EventListView(OwnedView):
                 title=tr(interaction, f"Cancel “{label}”?", f"Скасувати «{label}»?")[:256],
                 description=tr(
                     interaction,
-                    "The reminder stops immediately. This cannot be undone.",
-                    "Нагадування зупиниться одразу. Скасувати це не можна.",
+                    "It will not be posted again and cannot be brought back.",
+                    "Нагадування більше не надійде, і повернути його не можна.",
                 ),
                 color=EmbedColors.WARNING,
             ),
@@ -843,7 +852,11 @@ class EventListView(OwnedView):
             logger.warning("Could not refresh reminders after cancelling %s", event_id, exc_info=True)
             self.events = [event for event in self.events if event.id != event_id]
         await self._redraw(
-            f"“{label}” cancelled. {plural(len(self.events), 'active reminder')} left."
+            tr(
+                self.locale,
+                f"“{label}” is cancelled. Reminders left: {len(self.events)}.",
+                f"«{label}» скасовано. Лишилося нагадувань: {len(self.events)}.",
+            )
             if self.events
             else None
         )
@@ -1095,7 +1108,7 @@ class EventHandler:
             message,
             repeat_every_days,
         )
-        targets = format_targets(role_names)
+        targets = format_targets(role_names, locale)
         embed = build_status_embed(
             title=(
                 tr(locale, "Preview reminder changes", "Перегляд змін нагадування") if event
@@ -1118,12 +1131,19 @@ class EventHandler:
             value=f"{reminder_time.astimezone(ZoneInfo(time_zone)):%Y-%m-%d %H:%M %Z} · {time_zone}",
             inline=False,
         )
-        embed.add_field(
-            name=tr(locale, "Repeat", "Повтор"), value=self._format_repeat(repeat_every_days, locale), inline=False
-        )
+        repeat = self._format_repeat(repeat_every_days, locale)
+        if repeat_every_days is not None:
+            # Said here, where the time is chosen, and not again every time the reminder is shown.
+            repeat += tr(
+                locale,
+                ", always at the same UTC time. Local time moves by an hour when the clocks change.",
+                ", завжди в той самий час за UTC. Коли годинники переводять, місцевий час зсувається на годину.",
+            )
+        embed.add_field(name=tr(locale, "Repeat", "Повтор"), value=repeat, inline=False)
         if warnings:
+            embed.color = EmbedColors.WARNING
             embed.add_field(
-                name=tr(locale, "⚠️ No ping", "⚠️ Без сповіщення"), value="\n\n".join(warnings)[:1024], inline=False
+                name=tr(locale, "No ping", "Без сповіщення"), value="\n\n".join(warnings)[:1024], inline=False
             )
         for offset in range(0, len(message), 950):
             embed.add_field(
@@ -1134,10 +1154,8 @@ class EventHandler:
         embed.set_footer(
             text=tr(
                 locale,
-                f"Entered in the server's timezone ({time_zone}); managers change it in /settings. "
-                "Nothing is saved until you press Save reminder.",
-                f"Час уведено в часовому поясі сервера ({time_zone}); менеджери змінюють його в /settings. "
-                "Нічого не збережено, доки ви не натиснете «Зберегти нагадування».",
+                "The server's time zone is set in /settings.",
+                "Часовий пояс сервера задають у /settings.",
             )
         )
         return draft, embed
@@ -1546,14 +1564,8 @@ class EventHandler:
         if repeat_every_days is None:
             return tr(locale, "Does not repeat", "Не повторюється")
         if repeat_every_days == 1:
-            interval = tr(locale, "Every day", "Щодня")
-        else:
-            days = plural_uk(repeat_every_days, "день", "дні", "днів")
-            interval = tr(
-                locale, f"Every {repeat_every_days} days", ("Кожен " if days.endswith("день") else "Кожні ") + days
-            )
+            return tr(locale, "Every day", "Щодня")
+        days = plural_uk(repeat_every_days, "день", "дні", "днів")
         return tr(
-            locale,
-            f"{interval} at the same UTC time. Local time may shift with daylight saving.",
-            f"{interval} в той самий час UTC. Місцевий час може зсуватися через літній час.",
+            locale, f"Every {repeat_every_days} days", ("Кожен " if days.endswith("день") else "Кожні ") + days
         )

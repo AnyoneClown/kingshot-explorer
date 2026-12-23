@@ -48,6 +48,7 @@ from services.player_registry_service import PlayerRegistryService
 from handlers.gift_common import (
     ACCOUNT_ERROR_HINTS,
     AUTO_REDEEM_PENDING,
+    _player_label,
     bounded_join,
 )
 from handlers.gift_alliances import GiftAlliancesMixin
@@ -269,32 +270,31 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
         @admin.command(name="import", description="Import an alliance into the gift-code list")
         @app_commands.describe(
-            kid="Kingdom ID",
             alliance="Top-15 alliance by power (may take a moment to load)",
+            kingdom="Kingdom number. Leave empty to use this server's kingdom",
         )
         async def add_alliance(
             interaction: discord.Interaction,
-            kid: int,
             alliance: str,
+            kingdom: app_commands.Range[int, 1, 99999] | None = None,
         ):
             """Add an alliance selected from the kingdom's autocomplete results."""
-            await self._handle_add_alliance_choice_slash(interaction, kid, alliance)
+            await self._handle_add_alliance_choice_slash(interaction, kingdom, alliance)
 
         @add_alliance.autocomplete("alliance")
         async def alliance_autocomplete(
             interaction: discord.Interaction,
             current: str,
         ) -> list[app_commands.Choice[str]]:
-            """Offer alliances from the kingdom option without exposing their IDs."""
-            kid = getattr(interaction.namespace, "kid", None)
-            return await self._get_alliance_autocomplete_choices(kid, current, locale=interaction)
+            """Offer the alliances of the typed kingdom, or of the server's, without exposing their IDs."""
+            return await self._suggest_alliances(interaction, getattr(interaction.namespace, "kingdom", None), current)
 
-        @add_alliance.autocomplete("kid")
-        async def kid_autocomplete(
+        @add_alliance.autocomplete("kingdom")
+        async def kingdom_autocomplete(
             interaction: discord.Interaction,
             current: int,
         ) -> list[app_commands.Choice[int]]:
-            """Accept a positive kingdom ID while warming its alliance cache."""
+            """Accept a positive kingdom number while warming its alliance cache."""
             return await self._get_kid_autocomplete_choices(interaction, current)
 
         @admin.command(name="roster", description="Manage the accounts added to the gift-code list in this server")
@@ -559,7 +559,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 ]
                 await self._announce_auto_redemption(
                     code, results, final=True, players=targets,
-                    note="The code expired before the remaining players could be retried.",
+                    note="The code expired before the bot could try the others again.",
                 )
         except Exception:
             logger.exception("Could not finalize the announcements of expired code '%s'", code)
@@ -841,19 +841,19 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
     # How the fix is put to each reader of the paused-accounts notice.
     PAUSED_FIX_CHANNEL = (
-        "Check the Governor ID in game (a kingdom transfer or a typo are the usual causes). "
-        "Whoever added the account replaces a wrong ID (Remove, then Add my ID) or presses "
-        "**Switch codes on** once it works, under **My accounts** in `/gift` or on the web site."
+        "Check the Governor ID in the game: a typo or a move to another kingdom is the usual cause. "
+        "Whoever added the account then opens **My accounts** in `/gift` or on the web site and "
+        "removes a wrong ID and adds the right one, or presses **Switch codes on** if the ID is right."
     )
     PAUSED_FIX_OWNER = (
-        "Check the Governor ID in game (a kingdom transfer or a typo are the usual causes). "
-        "Replace a wrong ID (Remove, then add it again) or press **Switch codes on** once it works, "
-        "under **My accounts** on the web site."
+        "Check the Governor ID in the game: a typo or a move to another kingdom is the usual cause. "
+        "Then open **My accounts** on the web site: remove a wrong ID and add the right one, or press "
+        "**Switch codes on** if the ID is right."
     )
     PAUSED_FIX_OPERATORS = (
-        "Check the Governor ID in game (a kingdom transfer or a typo are the usual causes). "
-        "Whoever added it replaces a wrong ID (Remove, then Add my ID) or presses **Switch codes on** "
-        "once it works under **My accounts** in `/gift`; managers do the same in `/giftadmin roster`."
+        "A typo in the Governor ID or a move to another kingdom is the usual cause. Whoever added the "
+        "account fixes it under **My accounts** in `/gift`; the server's managers can do the same in "
+        "`/giftadmin roster`."
     )
 
     def _build_disabled_accounts_embed(
@@ -868,18 +868,18 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
         def line(player: Any) -> str:
             text = (
-                f"{discord.utils.escape_markdown(str(player.player_name or 'Unnamed player'))[:60]} · "
-                f"`{player.player_id}` — {ACCOUNT_ERROR_HINTS.get(player.error_code, 'invalid account')} "
-                f"({plural(player.failed_codes, 'code')})"
+                f"{_player_label(player.player_id, player.player_name)}: "
+                f"{ACCOUNT_ERROR_HINTS.get(player.error_code, 'invalid account')} on "
+                f"{plural(player.failed_codes, 'code')}"
             )
             owner = (owners or {}).get(str(player.player_id))
-            return f"{text} · <@{owner}>" if owner else text
+            return f"{text}, added by <@{owner}>" if owner else text
 
         embed = discord.Embed(
-            title=f"⏸️ Codes off for {plural(len(failing), 'failing account')}",
+            title=f"Codes switched off for {plural(len(failing), 'account')}",
             description=(
-                f"These accounts {scope} failed as invalid on the latest gift codes and never received one, "
-                "so the bot switched their codes off:\n\n" + bounded_join([line(p) for p in failing], limit=3000)
+                f"The game refused {'this account' if len(failing) == 1 else 'these accounts'} {scope} on the latest "
+                "gift codes, so the bot stopped trying.\n\n" + bounded_join([line(p) for p in failing], limit=3000)
             ),
             color=EmbedColors.WARNING,
         )
@@ -937,7 +937,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             if not await self._send_dm(owner, embed=embed, view=site_view("My accounts", "/me/players")):
                 logger.info("Could not DM user %s about their paused accounts", owner)
 
-        embed = self._build_disabled_accounts_embed(failing, scope="(every server)", owners=owners)
+        embed = self._build_disabled_accounts_embed(failing, scope="(from every server)", owners=owners)
         for admin_id in sorted(self._access.super_admin_ids):
             if not await self._send_dm(admin_id, embed=embed):
                 logger.info("Could not DM operator %s about paused accounts", admin_id)

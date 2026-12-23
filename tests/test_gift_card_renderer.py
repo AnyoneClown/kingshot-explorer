@@ -1,13 +1,11 @@
 import io
-from datetime import datetime, timedelta, UTC
 
+import pytest
 from PIL import Image
 
 from services import card_drawing
 from services import gift_card_renderer as renderer
 from services.gift_card_renderer import build_redemption_stats, kingdom_rows, render_redemption_card
-
-NOW = datetime(2026, 11, 11, 8, tzinfo=UTC)
 
 
 def results(*groups):
@@ -33,6 +31,20 @@ def height(points):
     return round(points * card_drawing.SCALE)
 
 
+@pytest.fixture
+def drawn(monkeypatch):
+    """Every text a card draws, in order."""
+    texts = []
+    text = card_drawing.Card.text
+
+    def recording(self, x, y, value, *args, **kwargs):
+        texts.append(value)
+        return text(self, x, y, value, *args, **kwargs)
+
+    monkeypatch.setattr(card_drawing.Card, "text", recording)
+    return texts
+
+
 def test_stats_count_statuses_overall_and_per_kingdom():
     stats = build_redemption_stats(
         "CODE",
@@ -45,8 +57,7 @@ def test_stats_count_statuses_overall_and_per_kingdom():
         ),
     )
 
-    assert stats.total == 12 and stats.received == 8 and stats.rewarded == 10
-    assert stats.coverage == 83
+    assert stats.total == 12
     assert stats.counts == {"success": 8, "already_redeemed": 2, "api_rejected": 1, "invalid_id": 1, "skipped": 0}
     first, second = stats.kingdoms
     assert (first.kingdom, first.total, first.rewarded, first.label) == ("795", 8, 7, "Kingdom 795")
@@ -72,10 +83,8 @@ def test_stats_prefer_the_kingdom_resolved_while_redeeming():
 def test_empty_stats_do_not_divide_by_zero():
     stats = build_redemption_stats("CODE", [])
 
-    assert (stats.total, stats.coverage, stats.kingdoms) == (0, 0, ())
-    assert opened(render_redemption_card(stats, now=NOW)).height == height(
-        card_drawing.HEADER_HEIGHT + renderer.HERO_HEIGHT + renderer.SUMMARY_HEIGHT
-    )
+    assert (stats.total, stats.kingdoms) == (0, ())
+    assert opened(render_redemption_card(stats)).height == height(card_drawing.HEADER_HEIGHT + renderer.SUMMARY_HEIGHT)
 
 
 def test_small_kingdoms_are_folded_into_one_row():
@@ -88,12 +97,21 @@ def test_small_kingdoms_are_folded_into_one_row():
     assert len(kingdom_rows(build_redemption_stats("CODE", results(("795", "success", 2), ("830", "success", 1))))) == 2
 
 
-def test_a_roster_without_any_known_kingdom_has_no_kingdom_section():
-    stats = build_redemption_stats("CODE", [{"player_id": "1", "status_category": "success"}])
+def test_one_more_kingdom_beside_unknown_accounts_is_not_called_unknown():
+    kingdoms = [(str(700 + index), "success", 10 - index) for index in range(5)]
+    rows = kingdom_rows(build_redemption_stats("CODE", results(*kingdoms, (None, "success", 1))))
+
+    assert (rows[-1].label, rows[-1].total) == ("1 more kingdom", 6 + 1)
+
+
+@pytest.mark.parametrize("kingdom", ["795", None])
+def test_accounts_of_one_kingdom_get_no_kingdom_section(kingdom):
+    # Its only row would repeat the totals above it.
+    stats = build_redemption_stats("CODE", results((kingdom, "success", 3), (kingdom, "api_rejected", 1)))
 
     assert kingdom_rows(stats) == []
-    card = opened(render_redemption_card(stats, now=NOW))
-    assert card.height == height(card_drawing.HEADER_HEIGHT + renderer.HERO_HEIGHT + renderer.SUMMARY_HEIGHT)
+    card = opened(render_redemption_card(stats))
+    assert card.height == height(card_drawing.HEADER_HEIGHT + renderer.SUMMARY_HEIGHT)
 
 
 def test_card_shows_every_status_that_occurred_and_a_row_per_kingdom():
@@ -108,32 +126,52 @@ def test_card_shows_every_status_that_occurred_and_a_row_per_kingdom():
         ),
     )
 
-    card = opened(render_redemption_card(stats, expires_at=NOW + timedelta(days=9), now=NOW))
+    card = opened(render_redemption_card(stats))
 
     assert card.format == "PNG" and card.width == height(card_drawing.CARD_WIDTH)
     assert card.height == height(
-        card_drawing.HEADER_HEIGHT * 2
-        + renderer.HERO_HEIGHT
-        + renderer.SUMMARY_HEIGHT
-        + 2 * renderer.KINGDOM_ROW_HEIGHT
-        + 8
+        card_drawing.HEADER_HEIGHT + renderer.SUMMARY_HEIGHT + 2 * renderer.KINGDOM_ROW_HEIGHT + 10
     )
     assert card.width > card.height
     # One rejected and one invalid account among 150 still get their color on the bar.
     assert {card_drawing.GOOD, card_drawing.BLUE, card_drawing.RED, card_drawing.AMBER} <= colors(card)
 
 
-def test_card_accepts_a_naive_or_past_expiry_and_a_very_long_code():
-    stats = build_redemption_stats("X" * 80, results(("795", "success", 1)))
+def test_card_has_what_the_post_does_not_say(drawn):
+    stats = build_redemption_stats("KINGSHOT2026", results(("795", "success", 3), ("830", "invalid_id", 1)))
 
-    for expires_at in (None, datetime(2026, 11, 1), datetime(2026, 12, 1), NOW - timedelta(days=1)):
-        assert opened(render_redemption_card(stats, title="Redeeming…", expires_at=expires_at, now=NOW)).width
+    render_redemption_card(stats, title="Result so far")
+
+    # The code is there for a saved picture; its expiry and the share of accounts with the
+    # reward are in the text above the card.
+    assert drawn == [
+        "4 accounts", "Result so far", "KINGSHOT2026",
+        "3", "Received", "1", "Invalid ID",
+        "Kingdom 795", "3 of 3", "Kingdom 830", "0 of 1",
+    ]
 
 
-def test_statuses_without_accounts_get_no_tile_color_but_received_is_always_shown():
+def test_a_very_long_code_is_cut_and_five_large_results_fit(monkeypatch):
+    ends = []
+    text = card_drawing.Card.text
+
+    def recording(self, x, y, value, *args, anchor="ls", **kwargs):
+        width = text(self, x, y, value, *args, anchor=anchor, **kwargs)
+        ends.append(x + width if anchor[0] == "l" else x)
+        return width
+
+    monkeypatch.setattr(card_drawing.Card, "text", recording)
+    statuses = zip(("success", "already_redeemed", "api_rejected", "invalid_id", "skipped"), (2912, 1204, 35, 112, 240))
+    render_redemption_card(build_redemption_stats("X" * 80, results(*[("795", *status) for status in statuses])))
+
+    assert max(ends) <= card_drawing.CARD_WIDTH - card_drawing.PADDING + 0.5
+
+
+def test_results_nobody_got_are_left_out_but_received_is_always_there(drawn):
     stats = build_redemption_stats("CODE", results(("795", "already_redeemed", 3)))
 
-    card = colors(opened(render_redemption_card(stats, title="No new rewards", accent=card_drawing.MUTED, now=NOW)))
+    card = colors(opened(render_redemption_card(stats, accent=card_drawing.MUTED)))
 
-    assert card_drawing.GOOD in card  # the "Received 0" tile
-    assert card_drawing.RED not in card and card_drawing.AMBER not in card
+    assert drawn[-4:] == ["0", "Received", "3", "Already had it"]
+    # A zero is not a success: it is not green.
+    assert not {card_drawing.GOOD, card_drawing.RED, card_drawing.AMBER} & card

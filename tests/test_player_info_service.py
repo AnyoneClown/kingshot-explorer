@@ -181,11 +181,15 @@ async def test_stats_renders_modern_profile_without_second_profile_request():
 
     assert len(sent) == 1
     embed = sent[0]["embed"]
-    assert embed.title == "📊 Governor"
-    fields = {field.name: field.value for field in embed.fields}
-    assert fields["Governor ID"] == "`123949113`"
-    assert fields["Kingdom"] == "830"
-    assert fields["Power"] == "123,456,789"
+    assert embed.title == "Governor"
+    assert embed.description.split("\n") == [
+        "Kingdom 830",
+        "Power **123,456,789**",
+        "Town Center 30",
+        "Governor ID `123949113`",
+        "",
+        "Mystic Trial and Arena heroes could not be loaded. Try again in a few minutes.",
+    ]
     api.get_player_by_fid.assert_awaited_once_with("123949113")
     api.get_player.assert_not_awaited()
 
@@ -225,8 +229,8 @@ async def test_stats_accepts_uid_and_tracks_canonical_governor_id():
 
     send.assert_awaited_once()
     embed = send.await_args.kwargs["embed"]
-    assert embed.title == "📊 Chikawa"
-    assert {field.name: field.value for field in embed.fields}["Governor ID"] == "`402436144`"
+    assert embed.title == "Chikawa"
+    assert "Governor ID `402436144`" in embed.description
     api.get_player_by_fid.assert_awaited_once_with("100404437")
     api.get_player.assert_awaited_once_with("100404437")
     api.search_leaderboard.assert_awaited_once_with(20, "100404437", "830")
@@ -239,11 +243,11 @@ async def test_stats_accepts_uid_and_tracks_canonical_governor_id():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("uid_result, expected_title, tracks_failure", [
     ({"success": True, "data": {"uid": 999999999999, "fid": None, "name": None}},
-     "❌ Player not found", True),
-    ({"success": True, "data": {"error": "uid not found"}}, "❌ Player not found", True),
+     "Player not found", True),
+    ({"success": True, "data": {"error": "uid not found"}}, "Player not found", True),
     ({"success": False, "error_message": "gateway unavailable"},
-     "❌ Player lookup unavailable", False),
-    ({"success": True, "data": None}, "❌ Player lookup unavailable", False),
+     "Player lookup unavailable", False),
+    ({"success": True, "data": None}, "Player lookup unavailable", False),
 ])
 async def test_stats_distinguishes_unknown_uids_from_uid_lookup_failures(
     uid_result, expected_title, tracks_failure,
@@ -303,7 +307,7 @@ async def test_stats_reports_gateway_failure_without_calling_player_not_found():
     await handler._handle_player_stats_slash(interaction, "123949113")
 
     send.assert_not_awaited()
-    assert interaction.edit_original_response.await_args.kwargs["embed"].title == "❌ Player lookup unavailable"
+    assert interaction.edit_original_response.await_args.kwargs["embed"].title == "Player lookup unavailable"
     tracking.track_player_lookup.assert_not_awaited()
 
 

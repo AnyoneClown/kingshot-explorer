@@ -235,6 +235,8 @@ class KvKDossierService:
                     "rank": _int(entry.get("rank")) or index + 1,
                     "name": _text(entry.get("name")),
                     "abbr": _text(alliance.get("abbr")),
+                    # Who it is when no font of the card can draw the name.
+                    "uid": _int(entry.get("uid")),
                     "score": _int(entry.get("score")),
                 }
             )

@@ -10,12 +10,12 @@ import pytest
 from discord.ext import commands
 
 from handlers.gift_code_handler import GiftCodeHandler
-from handlers.gift_common import ALLIANCE_LOADING_VALUE
+from handlers.gift_common import ALLIANCE_LOADING_VALUE, ALLIANCE_NO_KINGDOM_VALUE
 from services.kingshot_data_service import KingshotDataService
 from services.mightpulse_service import MightPulseUnavailableError
 
 LOADING = discord.app_commands.Choice(
-    name="Still loading alliances — type again in a few seconds",
+    name="The alliances are still loading, type again in a few seconds",
     value=ALLIANCE_LOADING_VALUE,
 )
 
@@ -44,8 +44,8 @@ class FakeFollowup:
 
 
 class FakeInteraction:
-    def __init__(self, *, kid=None, manage_guild=True):
-        self.namespace = SimpleNamespace(kid=kid)
+    def __init__(self, *, kingdom=None, manage_guild=True):
+        self.namespace = SimpleNamespace(kingdom=kingdom)
         self.guild_id = 999
         self.user = SimpleNamespace(
             id=111,
@@ -154,7 +154,7 @@ def _build_handler(service, *, bot=None, directory=None):
 
 
 @pytest.mark.asyncio
-async def test_command_autocompletes_kid_and_alliance_and_prefetches_selected_kingdom():
+async def test_command_autocompletes_kingdom_and_alliance_and_prefetches_selected_kingdom():
     service = FakeRankedAllianceService(
         _result(
             {
@@ -175,14 +175,17 @@ async def test_command_autocompletes_kid_and_alliance_and_prefetches_selected_ki
         handler.register_commands()
         command = bot.tree.get_command("giftadmin").get_command("import")
         assert command is not None
-        assert [parameter.name for parameter in command.parameters] == ["kid", "alliance"]
-        assert command.parameters[0].type is discord.AppCommandOptionType.integer
+        # The kingdom may be left empty: it is the server's own then.
+        assert [(parameter.name, parameter.required) for parameter in command.parameters] == [
+            ("alliance", True), ("kingdom", False),
+        ]
+        assert command.parameters[0].type is discord.AppCommandOptionType.string
         assert command.parameters[0].autocomplete is True
-        assert command.parameters[1].type is discord.AppCommandOptionType.string
+        assert command.parameters[1].type is discord.AppCommandOptionType.integer
         assert command.parameters[1].autocomplete is True
 
-        interaction = FakeInteraction(kid=830)
-        kid_callback = command._params["kid"].autocomplete
+        interaction = FakeInteraction(kingdom=830)
+        kid_callback = command._params["kingdom"].autocomplete
         assert kid_callback is not None
         kid_choices = await kid_callback(interaction, 830)
         assert [(choice.name, choice.value) for choice in kid_choices] == [("830", 830)]
@@ -777,7 +780,7 @@ async def test_submission_rejects_values_outside_kingdom_snapshot(selection):
     await handler._handle_add_alliance_choice_slash(interaction, 830, selection)
     handler._handle_add_alliance_slash.assert_not_awaited()
     assert service.calls == []
-    assert "unknown alliance" in interaction.edits[0]["embed"].title.lower()
+    assert interaction.edits[0]["embed"].title == "Which alliance?"
 
 
 @pytest.mark.asyncio
@@ -791,7 +794,53 @@ async def test_submitting_the_loading_placeholder_explains_instead_of_failing():
 
     handler._handle_add_alliance_slash.assert_not_awaited()
     assert service.calls == []
-    assert interaction.edits[0]["embed"].title == "⏳ Alliances still loading"
+    assert interaction.edits[0]["embed"].title == "The alliances are still loading"
+    assert "kingdom 830" in interaction.edits[0]["embed"].description
+
+
+def _in_server_of(kingdom, *alliances):
+    """The handler in a server whose ``/settings`` name ``kingdom`` (None: none chosen)."""
+    handler = _build_handler(FakeRankedAllianceService(_result(*alliances)))
+    handler._guild_configuration_service = SimpleNamespace(
+        get_settings=AsyncMock(return_value=SimpleNamespace(kingdom_id=kingdom))
+    )
+    handler._handle_add_alliance_slash = AsyncMock()
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_an_import_without_a_kingdom_uses_the_servers():
+    alliance = {"aid": 83900009, "abbr": "FKA", "name": "Fate Kills All", "member_count": 88, "power": 200, "rank": 1}
+    handler = _in_server_of(830, alliance)
+
+    choices = await handler._suggest_alliances(FakeInteraction(), None, "")
+    assert [choice.value for choice in choices] == ["83900009"]
+    await handler._handle_add_alliance_choice_slash(FakeInteraction(), None, "FKA")
+    assert handler._handle_add_alliance_slash.await_args.kwargs["kid"] == 830
+
+    # A kingdom that was typed wins over the server's.
+    handler._get_alliance_autocomplete_choices = AsyncMock(return_value=[])
+    await handler._suggest_alliances(FakeInteraction(), 795, "")
+    assert handler._get_alliance_autocomplete_choices.await_args.args == (795, "")
+
+
+@pytest.mark.asyncio
+async def test_an_import_where_no_kingdom_is_known_says_how_to_give_one():
+    handler = _in_server_of(None)
+
+    # The menu says so too: an empty one would read as "there are no alliances".
+    (hint,) = await handler._suggest_alliances(FakeInteraction(), None, "")
+    assert hint.value == ALLIANCE_NO_KINGDOM_VALUE and "/settings" in hint.name and len(hint.name) <= 100
+    unknown = FakeInteraction()
+    await handler._handle_add_alliance_choice_slash(unknown, None, hint.value)
+    reply = unknown.edits[0]["embed"]
+    assert reply.title == "Which kingdom?" and "`/giftadmin import kingdom:830`" in reply.description
+
+    # The hint sent as the alliance, with the kingdom filled in since: only the alliance is missing.
+    chosen = FakeInteraction()
+    await handler._handle_add_alliance_choice_slash(chosen, 830, hint.value)
+    assert chosen.edits[0]["embed"].title == "Which alliance?"
+    handler._handle_add_alliance_slash.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -807,7 +856,7 @@ async def test_addalliance_is_manager_only_and_denies_before_loading():
     assert interaction.response.defer_kwargs is None
     denial = interaction.response.sent[0]
     assert denial["ephemeral"] is True
-    assert denial["embed"].title == "🔒 Not allowed"
+    assert denial["embed"].title == "Not allowed"
     assert service.calls == []
 
 
