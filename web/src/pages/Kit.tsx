@@ -68,7 +68,7 @@ const COLUMNS: Column<Row>[] = [
       <>
         <span className="primary">{row.name}</span>
         <span className="sub">ID {row.id}</span>
-        <span className="sub narrow-only">{t(`Kingdom ${row.kingdom}`, `Королівство ${row.kingdom}`)}</span>
+        <span className="sub narrow-only">{t(`Kingdom ${row.kingdom}`, `Кор-во ${row.kingdom}`)}</span>
       </>
     ),
   },

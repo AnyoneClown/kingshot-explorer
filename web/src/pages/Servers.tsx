@@ -73,9 +73,9 @@ const COLUMNS: Column<GuildRow>[] = [
       return on.length ? on.join(", ") : <span className="dim">{t("nothing", "нічого")}</span>;
     },
   },
-  { key: "tz", header: t("Time zone", "Часовий пояс"), kind: "dim", render: (guild) => guild.timeZone ?? "UTC" },
+  { key: "tz", header: t("Time zone", "Часовий пояс"), kind: "dim", narrow: "drop", render: (guild) => guild.timeZone ?? "UTC" },
   { key: "roster", header: t("Players", "Гравців"), kind: "num", sort: (guild) => guild.rosterPlayers, render: (guild) => num(guild.rosterPlayers) },
-  { key: "reminders", header: t("Reminders", "Нагадувань"), kind: "num", sort: (guild) => guild.reminders, render: (guild) => num(guild.reminders) },
+  { key: "reminders", header: t("Reminders", "Нагадувань"), kind: "num", narrow: "drop", sort: (guild) => guild.reminders, render: (guild) => num(guild.reminders) },
   { key: "uses", header: t("Commands in 30 days", "Команд за 30 днів"), kind: "num", sort: (guild) => guild.uses30d, render: (guild) => num(guild.uses30d) },
   {
     key: "last",

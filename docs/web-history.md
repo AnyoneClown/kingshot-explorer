@@ -53,6 +53,23 @@ server's kingdom, read-only for accounts added elsewhere) went away at the same 
 
 ## Verification performed
 
+### Shifted event pictures and a look over every page (2026-12-23)
+
+The owner saw event pictures lying outside their tiles. Cause: the tile of an alliance
+event had the class `alliance`, which was also the class of a row in the alliance picker;
+its padding and columns moved the picture by 10px. Both classes now have names of their own.
+The rest of the change came from going through the pages: the event pings form regrouped,
+with its own save bar; cut-off tables fade and drop detail columns; two-line rows keep off
+the lines; the KvK record and the comparison share two equal columns, and the history fits
+in one of them on a laptop; quieter removing buttons; the legal links line up with the page.
+
+Checked in a browser over a made-up database (no production data): Ukrainian and English,
+the dark and the light theme, 390, 900, 1100, 1440 and 1920px, as an owner and as a member.
+The light theme was checked on three pages only (overview, calendar, reminders). Saving and
+turning off the pings ran against a stand-in for the bot, not against Discord. Tests:
+`web/tests/pages.test.tsx` (events by category, saving and discarding, the tiles' class
+names; it fails with the old class).
+
 ### Technical debt and speed (2026-12-14)
 
 Measured on the Pi with the deployed image, its code against the new (best of 2, a

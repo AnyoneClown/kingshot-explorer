@@ -1,8 +1,9 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
 import { LANG, t } from "../i18n";
 import { SortIcon } from "./bits";
+import { useScrollEdges } from "./scrollEdges";
 import { Checkbox } from "./ui";
 
 export interface Column<T> {
@@ -18,8 +19,10 @@ export interface Column<T> {
    * columns; what it hides is better shown as a `.sub` line under the name (or left to the
    * row's own page). Put the columns that matter on a phone first: the first one stays in
    * view while the rest scroll sideways, and it must name the row.
+   * "drop": a detail that also gives way on a laptop, or beside a drawer, before the table has
+   * to scroll; what it says must be in the row's drawer.
    */
-  narrow?: "hide";
+  narrow?: "hide" | "drop";
   render: (row: T) => ReactNode;
   /** Makes the column sortable in the browser by this value. */
   sort?: (row: T) => string | number | null;
@@ -62,10 +65,10 @@ function compare(a: string | number | null, b: string | number | null): number {
   return String(a).localeCompare(String(b), LANG, { numeric: true, sensitivity: "base" });
 }
 
-/** The cell's classes: its kind, "row-name" for the first column (it stays on a phone), "wide-only". */
+/** The cell's classes: its kind, "row-name" for the first column (it stays on a phone), and when it gives way. */
 function cellClass<T>(column: Column<T>, first: boolean, head: boolean): string | undefined {
   const kind = column.kind === "action" ? "act" : head && column.kind !== "num" ? undefined : column.kind;
-  return [kind, first && "row-name", column.narrow === "hide" && "wide-only"].filter(Boolean).join(" ") || undefined;
+  return [kind, first && "row-name", column.narrow && "wide-only", column.narrow === "drop" && "roomy-only"].filter(Boolean).join(" ") || undefined;
 }
 
 export function Table<T>({ label, columns, rows, rowKey, rowHref, onOpen, selectedKey, initialSort, stale, picked, onPick, pickLabel, canPick }: Props<T>) {
@@ -104,8 +107,11 @@ export function Table<T>({ label, columns, rows, rowKey, rowHref, onOpen, select
     });
   }, [rows, columns, sort]);
 
+  const wrap = useRef<HTMLDivElement>(null);
+  useScrollEdges(wrap, columns);
+
   return (
-    <div className={stale ? "table-wrap stale" : "table-wrap"}>
+    <div ref={wrap} className={stale ? "table-wrap stale" : "table-wrap"}>
       <table aria-label={label}>
         <thead>
           <tr>

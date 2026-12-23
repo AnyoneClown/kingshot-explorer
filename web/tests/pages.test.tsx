@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 
 import { asked, channel, later, me, overview, pause, player, players, refuse, site } from "./site";
@@ -89,6 +89,31 @@ test("a deleted role or channel is named as such and must be replaced before sav
   fireEvent.change(select("Mention"), { target: { value: "" } });
   fireEvent.change(select("Channel"), { target: { value: "11" } });
   expect(save.disabled).toBe(false);
+});
+
+test("the events to ping are listed by category, and a pick can be saved or thrown away", async () => {
+  const choices = [choice("ev-a", "Event A"), { ...choice("bear-hunt", "Event B"), category: "ALLIANCE" }];
+  const { container } = site("/s/1/reminders", (path) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/calendar-pings")) return pings({ choices });
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+  });
+  const alliance = within(await screen.findByRole("group", { name: "Alliance" }));
+  const box = alliance.getByRole("checkbox", { name: /Event B/ }) as HTMLInputElement;
+  screen.getByText("1 of 2 picked");
+  const bar = within(screen.getByRole("region", { name: "Save the event pings" }));
+  bar.getByText("Everything is saved.");
+
+  fireEvent.click(box);
+  screen.getByText("2 of 2 picked");
+  bar.getByText("changes not saved yet");
+  fireEvent.click(bar.getByRole("button", { name: "Discard changes" }));
+  expect(box.checked).toBe(false);
+  bar.getByText("Everything is saved.");
+
+  // A picture's tile has class names of its own only: a bare "alliance" took the rule of another list.
+  for (const tile of container.querySelectorAll(".event-art")) expect([...tile.classList].filter((name) => !name.startsWith("event-art"))).toEqual([]);
 });
 
 test("a list stays on screen when its reload fails for a moment, and says it may be old", async () => {

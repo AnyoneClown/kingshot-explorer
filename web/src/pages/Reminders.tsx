@@ -3,7 +3,7 @@ import { Link } from "react-router";
 
 import type { ReminderRow } from "../types";
 import { send, useApi } from "../api";
-import { Empty, Failure, Loading, Mention, Tag, When } from "../components/bits";
+import { Empty, Failure, Loading, Mention, When } from "../components/bits";
 import { ReminderState, ServerLink, reminderSchedule } from "../components/domain";
 import { type Column, Table } from "../components/Table";
 import { Button, ConfirmDialog } from "../components/ui";
@@ -25,11 +25,7 @@ const COLUMNS: Column<ReminderRow>[] = [
     render: (reminder) => (
       <>
         <span className="primary">{messageText(reminder.message)}</span>
-        {reminder.fromCalendar && (
-          <span className="sub">
-            <Tag tone="quiet">{t("event ping", "сповіщення про подію")}</Tag>
-          </span>
-        )}
+        {reminder.fromCalendar && <span className="sub">{t("event ping", "сповіщення про подію")}</span>}
         {reminder.lastError && <span className="sub">{t("Error:", "Помилка:")} {reminder.lastError}</span>}
       </>
     ),

@@ -6,7 +6,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import type { ChannelRow, JobView, ReminderCancelled, ReminderResult, ServerReminder, ServerReminders } from "../types";
 import { ApiError, send, useApi } from "../api";
-import { CopyId, Empty, Failure, Loading, Mention, Tag, When } from "../components/bits";
+import { CopyId, Empty, Failure, Loading, Mention, When } from "../components/bits";
 import { ReminderState } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, Table } from "../components/Table";
@@ -129,26 +129,18 @@ const COLUMNS: Column<ServerReminder>[] = [
     header: t("Text", "Текст"),
     kind: "wrap",
     render: (reminder) => (
-      <>
-        {reminder.events.length > 0 ? (
-          <span className="reminder-events">
-            <EventArtStack events={reminder.events} />
-            <span className="primary clamp">{reminder.events.map((event) => event.title).join(", ")}</span>
-          </span>
-        ) : (
-          <span className="primary clamp">{messageText(reminder.message)}</span>
-        )}
-        {reminder.fromCalendar && (
-          <span className="sub">
-            <Tag tone="quiet">{t("event ping", "сповіщення про подію")}</Tag>
-          </span>
-        )}
-        {reminder.lastError && (
-          <span className="sub">
-            {t("Error:", "Помилка:")} {reminder.lastError}
-          </span>
-        )}
-      </>
+      <span className="reminder-row">
+        <EventArtStack events={reminder.events} most={3} />
+        <span className="reminder-words">
+          <span className="primary clamp">{reminder.events.length > 0 ? reminder.events.map((event) => event.title).join(", ") : messageText(reminder.message)}</span>
+          {reminder.fromCalendar && <span className="sub">{t("event ping", "сповіщення про подію")}</span>}
+          {reminder.lastError && (
+            <span className="sub bad-text">
+              {t("Error:", "Помилка:")} {reminder.lastError}
+            </span>
+          )}
+        </span>
+      </span>
     ),
   },
   { key: "state", header: t("State", "Стан"), render: (reminder) => <ReminderState reminder={reminder} /> },
@@ -278,15 +270,10 @@ export function ServerRemindersPage() {
         ) : data.reminders.length === 0 ? (
           <Empty
             title={state === "active" ? t("No active reminders", "Активних нагадувань немає") : t("No reminders yet", "Нагадувань ще немає")}
-            actions={
-              <Button variant="primary" onClick={openNew}>
-                {t("New reminder", "Нове нагадування")}
-              </Button>
-            }
           >
             {state === "active"
-              ? t("Create one here or with /reminders in Discord. Sent and cancelled ones are under “All”.", "Створіть його тут або командою /reminders у Discord. Надіслані та скасовані є під «Усі».")
-              : t("Create one here or with /reminders in Discord.", "Створіть його тут або командою /reminders у Discord.")}
+              ? t("Create one with “New reminder” above or with /reminders in Discord. Sent and cancelled ones are under “All”.", "Створіть його кнопкою «Нове нагадування» вгорі або командою /reminders у Discord. Надіслані та скасовані є під «Усі».")
+              : t("Create one with “New reminder” above or with /reminders in Discord.", "Створіть його кнопкою «Нове нагадування» вгорі або командою /reminders у Discord.")}
           </Empty>
         ) : (
           <Table
@@ -373,9 +360,9 @@ function ReminderDrawer({ id, changes, pingsLink, onClose, onEdit, onCancel }: D
       ) : (
         <>
           {reminder.events.length > 0 && (
-            <p className="reminder-events">
+            <div className="reminder-pictures">
               <EventArtStack events={reminder.events} small={false} />
-            </p>
+            </div>
           )}
           <blockquote className="reminder-text">{messageText(reminder.message)}</blockquote>
           <dl className="props">

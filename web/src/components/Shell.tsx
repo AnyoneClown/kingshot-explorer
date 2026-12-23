@@ -10,6 +10,7 @@ import { useFrameTitle } from "../pageTitle";
 import { setTheme, useTheme } from "../theme";
 import { confirmLeaving } from "../unsaved";
 import { Avatar, LanguageButton, SearchIcon, SignOutIcon, ThemeIcon } from "./bits";
+import { useScrollEdges } from "./scrollEdges";
 import { RoleBadge, ServerSwitcher, useToast } from "./ui";
 import { BrandMark, Drift, KeepScene } from "./Winter";
 
@@ -139,23 +140,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
   // The strip fades out on each side that has more to scroll to, so it shows that it scrolls.
   // Marked again on every page: another server or role may list other sections.
-  useEffect(() => {
-    const strip = sections.current;
-    if (!strip) return;
-    const mark = () => {
-      const room = strip.scrollWidth - strip.clientWidth;
-      strip.toggleAttribute("data-more-before", room > 1 && strip.scrollLeft > 1);
-      strip.toggleAttribute("data-more-after", room > 1 && strip.scrollLeft < room - 1);
-    };
-    mark();
-    strip.addEventListener("scroll", mark, { passive: true });
-    const resized = new ResizeObserver(mark);
-    resized.observe(strip);
-    return () => {
-      strip.removeEventListener("scroll", mark);
-      resized.disconnect();
-    };
-  }, [pathname]);
+  useScrollEdges(sections, pathname);
 
   // A move to another page (not a drawer or a filter of this one) focuses its heading.
   const content = useRef<HTMLDivElement>(null);

@@ -172,7 +172,7 @@ export function Checkbox({ checked, onChange, indeterminate = false, disabled, l
   );
   if (hideLabel) return box;
   return (
-    <label className={disabled ? "choice disabled" : "choice"}>
+    <label className={["choice", picture !== undefined && "pictured", disabled && "disabled"].filter(Boolean).join(" ")}>
       {box}
       {picture}
       <span>

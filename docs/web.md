@@ -547,7 +547,9 @@ game:
   same `images/events/<event id>.png` the bot draws on its cards, built into the site as
   static files (`web/src/eventArt.tsx`, `import.meta.glob`; the Dockerfile copies
   `images/events` into the site's build stage, and `vite.config.ts` lets the development
-  server read it). An event without bundled artwork gets its first letter instead. The
+  server read it). An event without bundled artwork gets its first letter instead. A tile's
+  class names all start with `event-art`: a bare `alliance` also matched the rows of the
+  alliance picker and pushed the picture off its tile (a test keeps it so). The
   Reminders page uses the same pictures: beside each event and Bear Trap under Event pings,
   in "Next pings", and in the reminders list for a calendar ping (a reminder's `events`:
   `art`, `title`, `category`, from the ping's stored details or, for an older ping, from its
@@ -709,14 +711,23 @@ Added on 2026-12-13 with the UI/UX overhaul.
   a tap says it; below 400px the role's sign stands in for the picture, so the server
   switcher keeps room). A long server name in a button ("Add to …") is cut with an
   ellipsis instead of widening the page. Toasts rise above a bar stuck to the foot of the
-  window: the selection bar and the settings save bar. Tables keep the name column (and the checkbox,
+  window: the selection bar and the save bars of the settings and the event pings. Tables keep the name column (and the checkbox,
   when rows can be picked) in view; a column marked `narrow: "hide"` is left out on phones,
   and what it held moves under the name where it matters (the Players list shows Name,
   Codes and Last code; the redemption log puts the player first and the game's answer under
   the result). A row that opens something has a link in its first cell; rows themselves
   are not tab stops and sort buttons have no `aria-pressed`. Below 1280px the drawer is a
   modal dialog (the page behind is inert) and the search palette is a modal `<dialog>`.
-- **The look.** Amber is for the main action and the current place; a switch that is on is
+- **Tables that don't fit.** A table wider than its place fades out at the right edge until it
+  is scrolled to the end (`useScrollEdges` in `web/src/components/scrollEdges.ts`, shared
+  with the strip of sections; not over a column of buttons, which stays in view). A column
+  marked `narrow: "drop"` is left out where the table has less than 1240px (a laptop, or a
+  drawer beside the list), so what it says must also be in the row's drawer: "Updated" of
+  the players, the time zone and reminders of the owners' servers list.
+- **The look.** Amber is for the main action and the current place; a main button that can't
+  be pressed yet is grey, not dimmed amber. A button that removes something is red in its
+  words and edge on a page, where it only opens a question, and filled red in the dialog
+  that asks. A switch that is on is
   ice-blue. Notes come in a few kinds of boxed callout. Empty and failed game data use one
   block (`GameUnavailable`). `/kit` shows all of these in their states.
 
@@ -764,8 +775,12 @@ What the pages do since that day, briefly:
 - **Reminders.** A closed reminder dialog keeps its draft until Cancel or a save. The form
   shows the typed time on the visitor's clock too and refuses a past time at once. A line
   above the list leads to the event pings.
-- **Event pings.** Save is enabled only for a change and reads "Turn the pings on" while
-  they are off; **Turn off** asks first, and the picks stay in the form. A channel or role
+- **Event pings.** The form goes from where and when, to the events under their categories
+  (a picked one is on ice, with a count of the picks), to the Bear Traps; each part says on
+  the left what it is about, as the settings do. The save bar stays at the foot of the window while
+  something is not saved, and **Discard changes** puts the saved pings back. Save is enabled
+  only for a change and reads "Turn the pings on" while
+  they are off; **Turn off**, beside the "on" mark at the top, asks first, and the picks stay in the form. A channel or role
   deleted in Discord is shown as deleted and must be replaced before saving. Bear Trap times are
   checked while typing (`HH:MM`, or `YYYY-MM-DD HH:MM` within 60 days, game time UTC) and
   shown on the server's clock; a time the API refuses is shown under its own trap (the

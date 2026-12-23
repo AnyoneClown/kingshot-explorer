@@ -71,10 +71,10 @@ function historyColumns(rows: KvkMatch[]): Column<KvkMatch>[] {
       render: (match) => {
         const note = castleNote(match);
         return (
-          <span className="kvk-castle">
+          <>
             <Outcome value={match.castle} />
-            {note && <span className="dim">{note}</span>}
-          </span>
+            {note && <span className="sub">{note}</span>}
+          </>
         );
       },
     },

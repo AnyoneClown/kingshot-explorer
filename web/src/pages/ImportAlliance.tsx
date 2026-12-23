@@ -337,7 +337,7 @@ function Choices({ alliances, tag, value, onChange }: { alliances: AllianceChoic
   return (
     <div className="alliances" role="radiogroup" aria-label={t("Alliances", "Альянси")}>
       {alliances.map((alliance) => (
-        <label key={alliance.aid} className={value === alliance.aid ? "alliance picked" : "alliance"}>
+        <label key={alliance.aid} className={value === alliance.aid ? "alliance-row picked" : "alliance-row"}>
           <input type="radio" name={name} checked={value === alliance.aid} onChange={() => onChange(alliance.aid)} />
           <span className="alliance-tag">{alliance.tag ?? "···"}</span>
           <span className="alliance-name">{alliance.name ?? t("No name yet", "Назви ще немає")}</span>
@@ -348,7 +348,7 @@ function Choices({ alliances, tag, value, onChange }: { alliances: AllianceChoic
         </label>
       ))}
       {tag && (
-        <label className={value === `tag:${tag}` ? "alliance picked" : "alliance"}>
+        <label className={value === `tag:${tag}` ? "alliance-row picked" : "alliance-row"}>
           <input type="radio" name={name} checked={value === `tag:${tag}`} onChange={() => onChange(`tag:${tag}`)} />
           <span className="alliance-tag">{tag.toUpperCase()}</span>
           <span className="alliance-name">{t("Not in the list: ask the bot for this exact tag", "Немає у списку: запитати бота за цим точним тегом")}</span>

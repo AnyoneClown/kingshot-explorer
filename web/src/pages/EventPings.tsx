@@ -10,8 +10,8 @@ import { Link } from "react-router";
 import type { CalendarPings, CalendarPingsResult, JobView } from "../types";
 import { ApiError, send, useApi } from "../api";
 import { Failure, Loading, Tag } from "../components/bits";
-import { Button, Checkbox, ConfirmDialog, SelectField, Spinner, TextField, useToast } from "../components/ui";
-import { channelLabel, gameTime, onClock } from "../format";
+import { Button, Checkbox, ConfirmDialog, SelectField, Spinner, TextField, useBottomBarSpace, useToast } from "../components/ui";
+import { channelLabel, gameTime, num, onClock } from "../format";
 import { t } from "../i18n";
 import { useUnsavedChanges } from "../unsaved";
 import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../jobs";
@@ -26,6 +26,15 @@ const CATEGORY_NAMES: Record<string, string> = {
   DEALS: t("Deals", "Знижки"),
   SPECIAL: t("Other", "Інше"),
 };
+
+/** The calendar's events under their categories, in the order the names above are listed. */
+function byCategory(choices: CalendarPings["choices"]): { category: string; name: string; choices: CalendarPings["choices"] }[] {
+  const names = Object.keys(CATEGORY_NAMES);
+  const categories = [...new Set([...names, ...choices.map((choice) => choice.category)])];
+  return categories
+    .map((category) => ({ category, name: CATEGORY_NAMES[category] ?? category, choices: choices.filter((choice) => choice.category === category) }))
+    .filter((group) => group.choices.length > 0);
+}
 
 const TRAP_FORMAT = t(
   "Write the Bear Trap time as HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).",
@@ -206,6 +215,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
   // An edit makes the last refusal or answer old news.
   const change = (next: (current: Form) => Form) => {
     setForm((current) => current && next(current));
+    setResult(null);
     if (run.refusal !== undefined) run.reset();
   };
 
@@ -226,6 +236,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
       return { ...current, events, traps: { ...current.traps, [trap]: value } };
     });
   const calendarChoices = (data?.choices ?? []).filter((choice) => !choice.slot.startsWith("bear-trap-"));
+  const calendarPicked = form ? calendarChoices.filter((choice) => form.events.includes(choice.slot)).length : 0;
 
   // The traps as typed: the moment each stands for, or what is wrong with it.
   const traps = Object.fromEntries(TRAPS.map((trap) => [trap, form ? readTrap(form.traps[trap] ?? "") : null]));
@@ -269,6 +280,11 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
   else if (deleted) whyNot = t("Pick a channel and a role that are still in the server.", "Оберіть канал і роль, які ще є на сервері.");
   else if (trapProblems.length > 0) whyNot = t("Correct the Bear Trap time first.", "Спершу виправте час Bear Trap.");
 
+  // Stuck to the foot of the window while something is not saved, as the settings' bar is.
+  const saveBar = useRef<HTMLDivElement>(null);
+  const saveBarStuck = dirty || working;
+  useBottomBarSpace(saveBar, saveBarStuck);
+
   const chosenChannel = data?.channels.find((channel) => channel.id === (data.channelId ?? ""));
 
   return (
@@ -278,12 +294,19 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
           <h2>{t("Event pings", "Сповіщення про події")}</h2>
           <p>
             {t(
-              "Before each start of the calendar events you pick, the bot posts a ping in a channel. Events that start together share one ping; one that started already is never pinged late. The same as /calendar → Event pings in Discord.",
-              "Перед кожним початком обраних подій календаря бот надсилає сповіщення в канал. Події, що починаються разом, мають одне сповіщення; про подію, що вже почалася, бот не сповіщає. Те саме, що /calendar → Event pings у Discord.",
+              "Before each start of the calendar events you pick, the bot posts a ping in a channel. The same as /calendar → Event pings in Discord.",
+              "Перед кожним початком обраних подій календаря бот надсилає сповіщення в канал. Те саме, що /calendar → Event pings у Discord.",
             )}
           </p>
         </div>
-        {data?.enabled && <Tag tone="good">{t("on", "увімкнено")}</Tag>}
+        {data?.enabled && (
+          <div className="pings-on">
+            <Tag tone="good">{t("on", "увімкнено")}</Tag>
+            <Button small variant="destructive" disabled={working} onClick={() => setConfirmOff(true)}>
+              {t("Turn off", "Вимкнути")}
+            </Button>
+          </div>
+        )}
       </div>
       {error && (!data || adopt.current) ? (
         <Failure message={error} retry={reload} />
@@ -295,11 +318,59 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
           <Link to={`${scope.base}/settings`}>{t("Set the kingdom in the settings", "Вкажіть королівство в налаштуваннях")}</Link>
         </p>
       ) : (
-        <div className="form">
+        <div className="pings-form">
           {/* Greyed out while the bot saves: an edit made meanwhile would be replaced by what was saved. */}
-          <fieldset className="saving-fields form" disabled={working}>
-            <fieldset className="event-choices">
-              <legend className="form-label">{t("Events", "Події")}</legend>
+          <fieldset className="saving-fields" disabled={working}>
+            <PingPart title={t("Where and when", "Де і коли")} text={t("Events that start together share one ping. One that has started already is never pinged late.", "Події, що починаються разом, мають одне сповіщення. Про подію, що вже почалася, бот не сповіщає.")}>
+              <div className="ping-fields">
+                <SelectField
+                  label={t("Channel", "Канал")}
+                  value={form.channelId}
+                  error={gone.channel ? t("This channel is not in the server any more. Pick another one.", "Цього каналу вже немає на сервері. Оберіть інший.") : undefined}
+                  onChange={(event) => change((current) => ({ ...current, channelId: event.target.value }))}
+                  warning={
+                    data.channels.find((channel) => channel.id === form.channelId)?.botCanPost === false
+                      ? t("The bot can't post in this channel now: give it View Channel and Send Messages there in Discord.", "Зараз бот не може писати в цьому каналі: дайте йому там у Discord права «Переглядати канал» і «Надсилати повідомлення».")
+                      : undefined
+                  }
+                >
+                  <option value="">{t("Pick a channel", "Оберіть канал")}</option>
+                  <ChannelOptions channels={data.channels} />
+                  {gone.channel && <option value={form.channelId}>{t("A channel that was deleted", "Канал, який видалили")}</option>}
+                </SelectField>
+                <SelectField label={t("When", "Коли")} value={String(form.lead)} onChange={(event) => change((current) => ({ ...current, lead: Number(event.target.value) }))}>
+                  {data.leadChoices.map((minutes) => (
+                    <option key={minutes} value={minutes}>
+                      {t(`${minutes} minutes before`, `за ${minutes} хв`)}
+                    </option>
+                  ))}
+                </SelectField>
+                <SelectField
+                  label={t("Mention", "Кого згадати")}
+                  hint={t("Without a role: @everyone, when you may mention everyone there.", "Без ролі: @everyone, якщо ви можете згадувати всіх у цьому каналі.")}
+                  value={form.roleId}
+                  error={gone.role ? t("This role is not in the server any more. Pick another one, or @everyone.", "Цієї ролі вже немає на сервері. Оберіть іншу або @everyone.") : undefined}
+                  onChange={(event) => change((current) => ({ ...current, roleId: event.target.value }))}
+                >
+                  <option value="">@everyone</option>
+                  {gone.role && <option value={form.roleId}>{t("A role that was deleted", "Роль, яку видалили")}</option>}
+                  {roles.map((role) => (
+                    <option key={role.id} value={role.id}>
+                      @{role.name}
+                    </option>
+                  ))}
+                </SelectField>
+              </div>
+            </PingPart>
+            <PingPart
+              title={t("Events", "Події")}
+              text={t(`What the calendar lists for your kingdom. Starts are on the server's clock (${data.timeZone}).`, `Те, що є в календарі вашого королівства. Початок — за годинником сервера (${data.timeZone}).`)}
+              count={
+                calendarChoices.length > 0
+                  ? t(`${num(calendarPicked)} of ${num(calendarChoices.length)} picked`, `Обрано ${num(calendarPicked)} з ${num(calendarChoices.length)}`)
+                  : undefined
+              }
+            >
               {data.refreshing && calendarChoices.length === 0 ? (
                 <p className="count">
                   <Spinner size={12} /> {t("Loading the calendar…", "Завантажую календар…")}
@@ -307,28 +378,32 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
               ) : calendarChoices.length === 0 ? (
                 <p className="count">{t("The calendar has no events to pick right now.", "У календарі зараз немає подій на вибір.")}</p>
               ) : (
-                <div className="event-grid">
-                  {calendarChoices.map((choice) => (
-                    <Checkbox
-                      key={choice.slot}
-                      checked={form.events.includes(choice.slot)}
-                      onChange={(on) => toggle(choice.slot, on)}
-                      picture={<EventArt art={artOf(choice.slot)} title={choice.title} category={choice.category} small />}
-                      label={choice.title}
-                      hint={[CATEGORY_NAMES[choice.category] ?? choice.category, choice.nextStart ? t(`next ${onClock(choice.nextStart, data.timeZone)}`, `далі ${onClock(choice.nextStart, data.timeZone)}`) : t("no start ahead", "найближчого початку немає")].join(" · ")}
-                    />
-                  ))}
-                </div>
+                byCategory(calendarChoices).map((group) => (
+                  <div key={group.category} className="event-group" role="group" aria-labelledby={`pings-${group.category}`}>
+                    <h4 id={`pings-${group.category}`}>{group.name}</h4>
+                    <div className="event-grid">
+                      {group.choices.map((choice) => (
+                        <Checkbox
+                          key={choice.slot}
+                          checked={form.events.includes(choice.slot)}
+                          onChange={(on) => toggle(choice.slot, on)}
+                          picture={<EventArt art={artOf(choice.slot)} title={choice.title} category={choice.category} small />}
+                          label={choice.title}
+                          hint={choice.nextStart ? onClock(choice.nextStart, data.timeZone) : t("no start ahead", "найближчого початку немає")}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))
               )}
-            </fieldset>
-            <fieldset className="event-choices">
-              <legend className="form-label">{t("Bear Trap", "Bear Trap")}</legend>
-              <p className="form-hint">
-                {t(
-                  "Each trap opens every two days at the time your R4/R5 set. Give its next opening in game time (UTC), not on the server's clock: 19:30, or 2026-12-11 19:30. Leave it empty for no pings.",
-                  "Кожна пастка відкривається раз на два дні в час, який встановили R4/R5. Вкажіть найближче відкриття за ігровим часом (UTC), а не за годинником сервера: 19:30 або 2026-12-11 19:30. Порожнє поле — без сповіщень.",
-                )}
-              </p>
+            </PingPart>
+            <PingPart
+              title="Bear Trap"
+              text={t(
+                "Each trap opens every two days at the time your R4/R5 set. Type its next opening in game time (UTC), not on the server's clock: 19:30, or 2026-12-11 19:30. Empty means no pings.",
+                "Кожна пастка відкривається раз на два дні в час, який встановили R4/R5. Вкажіть найближче відкриття за ігровим часом (UTC), а не за годинником сервера: 19:30 або 2026-12-11 19:30. Порожнє поле — без сповіщень.",
+              )}
+            >
               <div className="ping-fields">
                 {TRAPS.map((trap) => {
                   const row = data.bearTraps?.find((entry) => entry.trap === trap);
@@ -338,7 +413,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                   const at = row?.nextStart && typed === row.value ? row.nextStart : read && "at" in read ? read.at : null;
                   const problem = read && "problem" in read ? read.problem : refusedAt?.trap === trap ? refusedAt.text : undefined;
                   return (
-                    <div key={trap} className="form">
+                    <div key={trap} className="ping-trap">
                       <TextField
                         label={t(`Bear Trap ${trap}: next opening (UTC)`, `Bear Trap ${trap}: найближче відкриття (UTC)`)}
                         placeholder="19:30"
@@ -348,10 +423,12 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                         error={problem}
                         hint={
                           at
-                            ? t(
-                                `UTC ${onClock(at, "UTC", false)} = ${onClock(at, data.timeZone)} on the server's clock (${data.timeZone}), then every two days.`,
-                                `UTC ${onClock(at, "UTC", false)} = ${onClock(at, data.timeZone)} за годинником сервера (${data.timeZone}), далі раз на два дні.`,
-                              )
+                            ? data.timeZone === "UTC"
+                              ? t(`${onClock(at, "UTC")}, then every two days.`, `${onClock(at, "UTC")}, далі раз на два дні.`)
+                              : t(
+                                  `UTC ${onClock(at, "UTC", false)} = ${onClock(at, data.timeZone)} on the server's clock (${data.timeZone}), then every two days.`,
+                                  `UTC ${onClock(at, "UTC", false)} = ${onClock(at, data.timeZone)} за годинником сервера (${data.timeZone}), далі раз на два дні.`,
+                                )
                             : undefined
                         }
                       />
@@ -366,66 +443,33 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                   );
                 })}
               </div>
-            </fieldset>
-            <div className="ping-fields">
-              <SelectField
-                label={t("Channel", "Канал")}
-                value={form.channelId}
-                error={gone.channel ? t("This channel is not in the server any more. Pick another one.", "Цього каналу вже немає на сервері. Оберіть інший.") : undefined}
-                onChange={(event) => change((current) => ({ ...current, channelId: event.target.value }))}
-                warning={
-                  data.channels.find((channel) => channel.id === form.channelId)?.botCanPost === false
-                    ? t("The bot can't post in this channel now: give it View Channel and Send Messages there in Discord.", "Зараз бот не може писати в цьому каналі: дайте йому там у Discord права «Переглядати канал» і «Надсилати повідомлення».")
-                    : undefined
-                }
-              >
-                <option value="">{t("Pick a channel", "Оберіть канал")}</option>
-                <ChannelOptions channels={data.channels} />
-                {gone.channel && <option value={form.channelId}>{t("A channel that was deleted", "Канал, який видалили")}</option>}
-              </SelectField>
-              <SelectField label={t("When", "Коли")} value={String(form.lead)} onChange={(event) => change((current) => ({ ...current, lead: Number(event.target.value) }))}>
-                {data.leadChoices.map((minutes) => (
-                  <option key={minutes} value={minutes}>
-                    {t(`${minutes} minutes before`, `за ${minutes} хв`)}
-                  </option>
-                ))}
-              </SelectField>
-              <SelectField
-                label={t("Mention", "Кого згадати")}
-                hint={t("Without a role: @everyone, when you may mention everyone there.", "Без ролі: @everyone, якщо ви можете згадувати всіх у цьому каналі.")}
-                value={form.roleId}
-                error={gone.role ? t("This role is not in the server any more. Pick another one, or @everyone.", "Цієї ролі вже немає на сервері. Оберіть іншу або @everyone.") : undefined}
-                onChange={(event) => change((current) => ({ ...current, roleId: event.target.value }))}
-              >
-                <option value="">@everyone</option>
-                {gone.role && <option value={form.roleId}>{t("A role that was deleted", "Роль, яку видалили")}</option>}
-                {roles.map((role) => (
-                  <option key={role.id} value={role.id}>
-                    @{role.name}
-                  </option>
-                ))}
-              </SelectField>
-            </div>
+            </PingPart>
           </fieldset>
-          <p className="form-hint">
-            {t(
-              `Event times here are on the server's clock (${data.timeZone}); Bear Trap times are typed in game time (UTC). A single ping can be cancelled in the list above.`,
-              `Час подій тут за годинником сервера (${data.timeZone}); час Bear Trap вводиться за ігровим часом (UTC). Окреме сповіщення можна скасувати у списку вище.`,
-            )}
-          </p>
-          {state}
-          <div className="manage-actions">
-            <Button variant="primary" busy={working} disabled={incomplete || deleted || trapProblems.length > 0 || unchanged} onClick={() => save(form.events)}>
-              {data.enabled ? t("Save pings", "Зберегти сповіщення") : t("Turn the pings on", "Увімкнути сповіщення")}
-            </Button>
-            {data.enabled && (
-              <Button variant="destructive" disabled={working} onClick={() => setConfirmOff(true)}>
-                {t("Turn off", "Вимкнути")}
+          {/* The form is long: the bar stays in view while there is something to save or say. */}
+          <div ref={saveBar} className={saveBarStuck ? "save-bar" : "save-bar idle"} role="region" aria-label={t("Save the event pings", "Зберегти сповіщення про події")}>
+            <div className="save-bar-state">
+              {state ??
+                (whyNot && (dirty || !data.enabled) ? (
+                  <span className={dirty ? undefined : "dim"}>{whyNot}</span>
+                ) : dirty ? (
+                  <span>
+                    <strong>{t("Event pings:", "Сповіщення про події:")}</strong> {t("changes not saved yet", "зміни ще не збережено")}
+                  </span>
+                ) : data.enabled ? (
+                  <span className="dim">{t("Everything is saved.", "Усе збережено.")}</span>
+                ) : (
+                  <span className="dim">{t("The pings are off.", "Сповіщення вимкнено.")}</span>
+                ))}
+            </div>
+            <div className="save-bar-actions">
+              <Button disabled={working || !dirty} onClick={() => baseline && change(() => baseline)}>
+                {t("Discard changes", "Скасувати зміни")}
               </Button>
-            )}
-            {dirty && !working && <span className="pings-unsaved">{t("Not saved yet", "Ще не збережено")}</span>}
+              <Button variant="primary" busy={working} disabled={incomplete || deleted || trapProblems.length > 0 || unchanged} onClick={() => save(form.events)}>
+                {data.enabled ? t("Save pings", "Зберегти сповіщення") : t("Turn the pings on", "Увімкнути сповіщення")}
+              </Button>
+            </div>
           </div>
-          {whyNot && <p className="form-hint">{whyNot}</p>}
           <ConfirmDialog
             open={confirmOff}
             destructive
@@ -446,28 +490,39 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                 )}
           </ConfirmDialog>
           {data.upcoming.length > 0 && (
-            <>
-              <h3>{t("Next pings", "Найближчі сповіщення")}</h3>
+            <PingPart title={t("Next pings", "Найближчі сповіщення")} text={t("They are in the list above too: open one there to cancel it alone.", "Вони є і в списку вгорі: відкрийте там одне, щоб скасувати лише його.")}>
               <ul className="mini">
                 {data.upcoming.map((ping) => (
-                  <li key={ping.id}>
-                    <div className="line">
-                      <span className="reminder-events">
-                        <EventArtStack events={ping.events} />
-                        <span>{ping.events.length ? ping.events.map((event) => event.title).join(", ") : ping.message.split(" · ")[0].replace(/^⏰\s*/, "")}</span>
+                  <li key={ping.id} className="next-ping">
+                    <EventArtStack events={ping.events} most={3} />
+                    <span className="next-ping-words">
+                      <span className="primary">{ping.events.length ? ping.events.map((event) => event.title).join(", ") : ping.message.split(" · ")[0].replace(/^⏰\s*/, "")}</span>
+                      <span className="sub">
+                        {ping.channelName ? `#${ping.channelName}` : ping.channelId}, {ping.roles.length ? ping.roles.map((role) => (role.startsWith("@") ? role : `@${role}`)).join(", ") : t("no mention", "без згадки")}
                       </span>
-                      <span className="right">{onClock(ping.reminderTime, data.timeZone)}</span>
-                    </div>
-                    <div className="detail">
-                      {ping.channelName ? `#${ping.channelName}` : ping.channelId} · {ping.roles.length ? ping.roles.map((role) => (role.startsWith("@") ? role : `@${role}`)).join(", ") : t("no mention", "без згадки")}
-                    </div>
+                    </span>
+                    <span className="next-ping-when">{onClock(ping.reminderTime, data.timeZone)}</span>
                   </li>
                 ))}
               </ul>
-            </>
+            </PingPart>
           )}
         </div>
       )}
+    </section>
+  );
+}
+
+/** One part of the form: what it is about on the left, its controls beside it (under it where there is no room). */
+function PingPart({ title, text, count, children }: { title: string; text: string; count?: string; children: ReactNode }) {
+  return (
+    <section className="ping-part">
+      <div className="ping-part-head">
+        <h3>{title}</h3>
+        <p>{text}</p>
+        {count && <p className="ping-count">{count}</p>}
+      </div>
+      <div className="ping-part-body">{children}</div>
     </section>
   );
 }

@@ -45,7 +45,7 @@
   .kvk-page .kvk-match {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    column-gap: 64px;
+    column-gap: 48px;
     align-items: start;
   }
 
@@ -64,8 +64,8 @@
 
   .kvk-page .kvk-lower {
     display: grid;
-    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-    column-gap: 64px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 48px;
     align-items: start;
   }
 
@@ -479,11 +479,19 @@
   font-weight: 600;
 }
 
+/* Four figures in one row, or two and two: never three and one left over. */
 .kvk-page .kvk-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 18px 52px;
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: space-between;
+  gap: 18px 24px;
   margin-bottom: 26px;
+}
+
+@container kvk (min-width: 1080px) and (max-width: 1320px) {
+  .kvk-page .kvk-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .kvk-page .kvk-stats dt {
@@ -521,16 +529,16 @@
 
 .kvk-page .kvk-history td {
   height: 40px;
+  padding-block: 5px;
 }
 
-.kvk-page .kvk-castle {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
+/* Six columns in half a laptop's page: they stand a little closer than in the site's other tables. */
+.kvk-page .kvk-history :is(th, td):not(:first-child) {
+  padding-left: 7px;
 }
 
-.kvk-page .kvk-castle .dim {
-  font-size: 14px;
+.kvk-page .kvk-history :is(th, td):not(:last-child) {
+  padding-right: 7px;
 }
 
 /* --- comparison ------------------------------------------------------------------- */
@@ -679,6 +687,10 @@
   .kvk-page .kvk-role,
   .kvk-page .kvk-verdict span {
     font-size: 14px;
+  }
+
+  .kvk-page .kvk-verdict span {
+    max-width: none;
   }
 
   .kvk-page .kvk-days :is(th, td):first-child,

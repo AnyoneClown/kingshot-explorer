@@ -40,7 +40,7 @@ const NAME: Column<PlayerRow> = {
     <Named picture={<Avatar src={player.avatar} name={player.name ?? player.playerId} square fallback={defaultPortrait} />}>
       <span className="primary">{player.name ?? t("No name", "Без імені")}</span>
       <span className="sub">ID {player.playerId}</span>
-      {player.kingdom && <span className="sub narrow-only">{t(`Kingdom ${player.kingdom}`, `Королівство ${player.kingdom}`)}</span>}
+      {player.kingdom && <span className="sub narrow-only">{t(`Kingdom ${player.kingdom}`, `Кор-во ${player.kingdom}`)}</span>}
     </Named>
   ),
 };
@@ -130,7 +130,7 @@ function serverFilterLabel(value: string, name: string | null): string {
 }
 
 const CREATED: Column<PlayerRow> = { key: "created", header: t("Added", "Додано"), kind: "dim", narrow: "hide", render: (player) => date(player.createdAt) };
-const UPDATED: Column<PlayerRow> = { key: "updated", header: t("Updated", "Оновлено"), kind: "dim", narrow: "hide", render: (player) => <When iso={player.updatedAt} /> };
+const UPDATED: Column<PlayerRow> = { key: "updated", header: t("Updated", "Оновлено"), kind: "dim", narrow: "drop", render: (player) => <When iso={player.updatedAt} /> };
 
 /**
  * The gift-code accounts of one server, of every server at once (an owner), or with `mine`
@@ -1063,6 +1063,14 @@ function PlayerDrawer({ id, api, mode, onClose, onChanged }: DrawerProps) {
             </dd>
             <dt>{t("Added", "Додано")}</dt>
             <dd>{date(player.createdAt)}</dd>
+            {player.canManage && (
+              <>
+                <dt>{t("Updated", "Оновлено")}</dt>
+                <dd>
+                  <When iso={player.updatedAt} />
+                </dd>
+              </>
+            )}
             <dt>{t("Gift codes", "Подарункові коди")}</dt>
             <dd>
               {/* Codes, each once with its best outcome: "already had it" has the reward, so it is no failure. */}
