@@ -1608,7 +1608,7 @@ From the UI/UX overhaul (2026-12-13):
   `services/` (some `services/reminder_rules.py` checks, `services/server_settings.py`
   messages that `/settings` does not map), the private copy of a shared panel someone else
   opens by pressing it (calendar, leaderboard, KvK comparison: the copy keeps the shared
-  panel's English labels), and the operator-only values of `/status`. The rule in
+  panel's English labels), and the last scheduler error in the owners' `/status`. The rule in
   `assets/update_news.toml` that "the bot's buttons are in English" holds now only for what
   a channel sees.
 - Signing out asks only when unsaved changes would be lost; a mistaken sign-out tap otherwise

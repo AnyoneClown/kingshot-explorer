@@ -189,7 +189,8 @@ in a server without a calendar channel is offered "Post the daily calendar here"
   the kingdom in the `custom_id` (`calendar:<tab>:<kingdom>`), so buttons of old posts keep
   opening the right kingdom after restarts. They open a private panel for whoever presses them.
   A post made by the worker is the bot's own message, so its buttons reach the bot.
-- `/status` shows the loop as **Calendar Posts**, from the worker's report in Redis.
+- `/status` names the daily calendar when the loop is stopped, from the worker's report in
+  Redis, and tells a server manager when the bot cannot post in the calendar's channel.
 
 The post time is the constant `DAILY_POST_TIME` in `handlers/calendar_handler.py`.
 

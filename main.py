@@ -581,11 +581,15 @@ class TranslatorBot:
             usage_stats_service=self.usage_stats_service,
             llm_usage=self.llm_usage,
             claude_health=self.claude_health,
+            guild_configuration_service=self.guild_configuration_service,
+            ping_service=self.calendar_ping_service,
         )
         self.help_handler = HelpHandler(
             self.bot,
             admin_user_ids=config.admin_user_ids,
             access_policy=self.access_policy,
+            guild_configuration_service=self.guild_configuration_service,
+            sees_pictures=self.chat_image_loader is not None,
         )
 
         # Shutdown runs in reverse registration order: these stop background work

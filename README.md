@@ -31,18 +31,19 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   ping per start, also across restarts, none after the event began, and the same rules for
   `@everyone` and channels as `/reminders` ([event calendar](docs/event-calendar.md#event-pings)).
 - Update news: after a deploy the bot tells every server what is new, once, in the
-  server's chat languages. The notes are written by hand in `assets/update_news.toml`
-  (one `[[update]]` per post, new ones at the bottom; the file explains its rules). A
-  note can show pictures from `assets/update_news/`, in its kingdom's version for a server
-  whose kingdom has one. A
-  server gets them in its general channel (Discord's system channel, else a channel
-  called `general`) until a manager picks another channel or turns them off with the
-  **News & notices** button of `/settings`. A server that is new to the notes, or that just
-  added the bot, never gets the history; one that fell behind gets the newest three.
+  server's chat languages, one after another. The notes are written by hand in
+  `assets/update_news.toml` (one `[[update]]` per post, new ones at the bottom): at most three
+  lines, one per command, up to 100 characters each. A command in backticks becomes a link
+  that opens it. A note can show pictures from `assets/update_news/`, in its kingdom's version
+  for a server whose kingdom has one. Until a manager picks a channel in `/settings` or turns
+  the news off there, a server gets them in its gift-code channel, and without one in its
+  general channel (Discord's system channel, else a channel called `general`). A server that
+  is new to the notes, or that just added the bot, never gets the history; one that fell
+  behind gets the newest three, and none up to `CLOSED_THROUGH` in `services/update_news.py`.
 - Alliance notices: under `/settings` → **News & notices**, or on the site's settings page, a
   manager picks one of the kingdom's strongest alliances and a channel. The bot posts that
-  alliance's notice from the game there, in the server's chat languages and in the original,
-  within about ten minutes of each change
+  alliance's notice from the game there in the server's chat languages, within about ten
+  minutes of each change; an original in another language opens with the button under it
   ([alliance notices](docs/kingshot-data-api.md#alliance-notices)). This is the one feature
   that needs `KS_DATA_API_KEY`: without the key nothing is posted.
 - KvK news: with a channel picked in the same place, the bot posts the server's KvK as it
@@ -541,9 +542,10 @@ Additional commands are provided by translation, event, player info, KVK, and da
 - `kingdom` is optional in `/scout`, `/kvk`, `/leaderboard` and `/calendar`: left empty,
   the server's kingdom from `/settings` is used.
 - `/status` tells everyone in one sentence whether everything works or which features do
-  not. The bot owners also see the details: Discord, the database, the game data API,
-  the worker's background loops (from the report it writes to Redis), reminder delivery,
-  model names, error texts, and the most used commands of all servers in the last 30 days.
+  not. A server manager also reads which of the server's channels the bot cannot post in, and
+  why. The bot owners also read why a feature is down (the database, the game data API, the
+  worker's background loops from the report it writes to Redis), which AI provider answers,
+  what it cost since the start, and the three commands used most in the last 30 days.
   Usage is stored as one counter per command, server and UTC day (`command_usage_daily`,
   kept 180 days), without user data.
 - The bot owners (`ADMIN_USER_IDS`) get a private message when something stays broken, and
@@ -577,8 +579,9 @@ docker compose up -d translator-bot-local worker
   shaping) are left out, and a name with none left gives way to the alliance tag and the
   player's ID.
 - `/help` is one private screen: a line for each command, as a clickable mention that opens
-  the real command (plain text when Discord's command IDs are not known yet), and a button
-  that opens the site. Manager commands are listed for server managers only, and it is in
+  the real command (plain text when Discord's command IDs are not known yet), what the bot
+  does in the chat as far as it is on in this server (answers to a mention, the translation
+  languages), and a button that opens the site. Manager commands are listed for server managers only, and it is in
   Ukrainian for a Ukrainian Discord client. The old prefix `!help` only points to `/help`. Links to the site use `WEB_PUBLIC_URL` when the bot has
   it, else https://kingshot.anyoneclown.com.
 - `/calendar [kingdom]` posts the kingdom's event calendar (data: kingshot.net) as
@@ -676,8 +679,8 @@ With `ANTHROPIC_API_KEY` set, translation uses `ANTHROPIC_MODEL` (default
 `claude-haiku-5-5`) and replies to mentions use `ANTHROPIC_CHAT_MODEL` (default
 `claude-sonnet-5-5`, with the same read-only tools). When Claude's credit is used up, its
 key or model is rejected, or it keeps failing, the NVIDIA models below answer instead and
-Claude is tried again later; `/status` shows bot owners which provider is answering and
-what the models have used. See [AI providers](docs/ai-providers.md). Embeddings for the
+Claude is tried again later; `/status` tells the bot owners which provider is answering and
+what it cost. See [AI providers](docs/ai-providers.md). Embeddings for the
 knowledge base always use NVIDIA.
 
 On NVIDIA, contextual replies use the OpenAI SDK against the NIM endpoint, streaming
