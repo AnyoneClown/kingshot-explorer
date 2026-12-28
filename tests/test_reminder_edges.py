@@ -2,6 +2,7 @@
 is down, Discord's answer is lost, a panel is old, the bot left the server."""
 
 import asyncio
+import re
 import time
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
@@ -15,15 +16,18 @@ from sqlalchemy.orm import Session
 import services.event_scheduler_service as scheduler_module
 from db.models import DiscordGuild, ScheduledReminder
 from handlers.calendar_pings import CalendarPingView, bear_trap_lines
-from handlers.event_handler import EventHandler, EventListView, seconds_to_next_minute
-from handlers.reminder_texts import rule_text
+from handlers.event_handler import EventHandler, EventListView, _missing_roles, seconds_to_next_minute
+from handlers.reminder_texts import (
+    form_problem, last_problem, mentioned, ping_problem, ping_warning, plain_text, repeat_words,
+)
 from handlers.ui import send_nonce
 from services.calendar_ping_service import (
-    MAX_EVENTS, BearTrap, CalendarPingService, PingSettings, event_choices, parse_bear_trap_time,
+    MAX_EVENTS, BearTrap, CalendarPingService, PingSettings, check_ping_settings, event_choices, parse_bear_trap_time,
 )
 from services.event_scheduler_service import EventSchedulerService
 from services.kingshot_calendar_service import CalendarUnavailableError, KingdomCalendar
 from services.kvk_tracker import tracked_kingdoms
+from services.reminder_rules import NO_PING, ReminderProblem, check_reminder, ping_labels, read_typed_time, typed_when
 from tests.test_calendar_handler import make_handler, settings
 from tests.test_calendar_handler import utc as november
 from tests.test_calendar_ping_service import CHANNEL, GUILD, NOON, NOW, World, event, utc
@@ -32,6 +36,7 @@ from tests.test_event_scheduler_loop import FakeChannel, _setup
 from tests.test_kingshot_calendar_service import WEEK_ONE, WEEK_TWO, FakeCalendarService, payload
 
 DOWN = CalendarUnavailableError("kingshot.net timed out")
+UK = discord.Locale.ukrainian
 
 
 # --- the calendar when kingshot.net fails --------------------------------------------------
@@ -196,12 +201,12 @@ async def test_an_event_ping_is_not_edited_in_reminders():
     handler = EventHandler(world.scheduler, Mock(), {7})
     events = await world.scheduler.get_events_for_channel(CHANNEL)
     view = EventListView(handler, 7, CHANNEL, events, True)
-    assert view.edit.disabled and not view.cancel.disabled
+    assert view.edit not in view.children and view.cancel in view.children
+    assert view.embed().description.endswith("Set under Event pings. Here you can cancel this one.")
     clicked = guild_interaction(7)
     clicked.channel_id, clicked.data = CHANNEL, {"custom_id": f"event:edit:{events[0].id}"}
     await view.edit.callback(clicked)
     clicked.response.send_modal.assert_not_awaited()
-    assert "Event pings" in clicked.response.send_message.call_args.kwargs["embed"].description
 
 
 @pytest.mark.asyncio
@@ -229,7 +234,7 @@ async def test_an_old_panel_edits_the_reminder_as_it_is_now():
     await service.cancel_event(123, old[0].id)
     late = guild_interaction(7)
     await form.on_submit(late)
-    assert "no longer" in late.response.send_message.call_args.kwargs["embed"].description
+    assert late.response.send_message.call_args.kwargs["embed"].title == "This reminder is over"
 
 
 @pytest.mark.asyncio
@@ -347,68 +352,192 @@ def test_chosen_events_keep_their_place_in_a_full_menu():
 
 
 @pytest.mark.asyncio
-async def test_the_ukrainian_panel_is_ukrainian_and_reads_the_next_pings_once():
+async def test_the_ukrainian_panel_is_ukrainian_and_reads_the_next_ping_once():
     running = event("hall-of-heroes", NOW - timedelta(hours=1), category="GROWTH")
     calendar = KingdomCalendar(kingdom=830, fetched_at=NOW, current_week=1, events=(running,))
-    service = SimpleNamespace(now=lambda: NOW, upcoming=AsyncMock(return_value=[]))
+    service = SimpleNamespace(now=lambda: NOW, next_ping=AsyncMock(return_value=None))
     saved = PingSettings(GUILD, CHANNEL, 10, None, ("everyone",), ("hall-of-heroes", "castle-battle"))
-    uk = SimpleNamespace(locale=discord.Locale.ukrainian)
+    guild = SimpleNamespace(id=GUILD, roles=[], get_channel=lambda channel_id: None)
     view = CalendarPingView(
-        service, None, author_id=1, guild=SimpleNamespace(id=GUILD, roles=[]), calendar=calendar, settings=saved,
-        default_channel_id=None, time_zone="UTC", locale=uk,
+        service, None, author_id=1, guild=guild, calendar=calendar, settings=saved,
+        default_channel_id=None, time_zone="UTC", locale=UK,
     )
+    await view.build()
     assert {option.value: option.description for option in view.event_select.options} == {
         "hall-of-heroes": "Триває зараз", "castle-battle": "Зараз немає в календарі",
     }
-    for _ in range(3):
-        await view.build_embed()
-    service.upcoming.assert_awaited_once()
-    assert "кожні 2 дні о 19:30 UTC" in bear_trap_lines([BearTrap(1, NOW.replace(hour=19, minute=30))], NOW, uk)
-    for wrong in ("25:00", "tomorrow", "2027-06-01 10:00"):
-        with pytest.raises(ValueError) as error:
-            parse_bear_trap_time(wrong, NOW)
-        assert rule_text(uk, str(error.value)) != str(error.value) == rule_text(None, str(error.value))
+    service.next_ping.assert_awaited_once()
+    assert "19:30 UTC, кожні 2 дні" in bear_trap_lines([BearTrap(1, NOW.replace(hour=19, minute=30))], NOW, UK)
 
 
-@pytest.mark.parametrize(("days", "text"), [(2, "Кожні 2 дні"), (7, "Кожні 7 днів"), (21, "Кожен 21 день")])
-def test_a_repeat_reads_right_in_ukrainian(days, text):
-    assert EventHandler._format_repeat(days, SimpleNamespace(locale=discord.Locale.ukrainian)) == text
+# --- what is said about it all ---------------------------------------------------------------------
 
 
-def test_every_reason_of_the_rules_has_its_ukrainian():
-    from services import calendar_ping_service, reminder_rules
-    from services.reminder_rules import ReminderProblem, check_reminder
+@pytest.mark.parametrize(
+    ("days", "english", "ukrainian"),
+    [
+        (None, "", ""), (1, "every day", "щодня"), (2, "every 2 days", "кожні 2 дні"), (7, "every 7 days", "кожні 7 днів"),
+        (21, "every 21 days", "кожен 21 день"),
+    ],
+)
+def test_a_repeat_reads_right_in_both_languages(days, english, ukrainian):
+    assert (repeat_words(days), repeat_words(days, UK)) == (english, ukrainian)
 
-    def reasons():
-        for arguments in (
-            dict(message="", date="2099-01-01", time="10:00"), dict(message="x", date="x", time="10:00"),
-            dict(message="x", date="2020-01-01", time="10:00"), dict(message="x", date="2099-01-01", time="1:00", tz="No/Zone"),
-            dict(message="x", date="2099-03-29", time="03:30", tz="Europe/Kyiv"),
-            dict(message="x", date="2099-10-25", time="03:30", tz="Europe/Kyiv"),
-            dict(message="x", date="2099-01-01", time="10:00", repeat=999),
-        ):
-            try:
-                check_reminder(arguments["message"], arguments.get("repeat"), date=arguments["date"],
-                               time=arguments["time"], time_zone=arguments.get("tz", "UTC"))
-            except ReminderProblem as problem:
-                yield str(problem)
-        yield from (reminder_rules.AUTHOR_CANNOT_POST, reminder_rules.BOT_CANNOT_POST, reminder_rules.BOT_CANNOT_PING)
-        yield calendar_ping_service.check_events(["x"] * 26)
-        yield calendar_ping_service.check_events([5])
-        can, cannot = (discord.Permissions(view_channel=True, send_messages=yes) for yes in (True, False))
-        guild = SimpleNamespace(roles=[])
-        channel = SimpleNamespace(permissions_for=lambda me: cannot)
-        common = dict(guild=guild, channel=channel, me=object(), events=["castle-battle"])
-        check = calendar_ping_service.check_ping_settings
-        yield check(permissions=can, role_id=None, lead_minutes=7, **common).message
-        yield check(permissions=can, role_id=5, lead_minutes=10, **common).message
-        yield check(permissions=cannot, role_id=None, lead_minutes=10, **common).message
-        yield check(permissions=can, role_id=None, lead_minutes=10, **common).message
-        channel.permissions_for = lambda me: can
-        yield from (text for _, text in check(permissions=can, role_id=None, lead_minutes=10, **common).warnings)
-        all_may = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
-        yield from (text for _, text in check(permissions=all_may, role_id=None, lead_minutes=10, **common).warnings)
 
-    uk = SimpleNamespace(locale=discord.Locale.ukrainian)
-    found = list(reasons())
-    assert len(found) == 18 and [text for text in found if rule_text(uk, text) == text] == []
+def refused(**changed):
+    """Why the rules refuse a reminder that differs in ``changed`` from a good one."""
+    typed = {"message": "x", "when": "2099-01-01 10:00", "tz": "UTC", "repeat": None} | changed
+    with pytest.raises(ReminderProblem) as error:
+        day, clock = typed_when(typed["when"], typed["tz"], NOW)
+        check_reminder(typed["message"], typed["repeat"], date=day, time=clock, time_zone=typed["tz"], now=NOW)
+    return error.value
+
+
+def test_every_reason_of_the_rules_is_said_in_both_languages():
+    found = [
+        refused(message=" "), refused(when="tomorrow"), refused(when="2020-01-01 10:00"), refused(tz="No/Zone"),
+        refused(when="2099-03-29 03:30", tz="Europe/Kyiv"), refused(when="2099-10-25 03:30", tz="Europe/Kyiv"),
+        refused(repeat=999), ReminderProblem("cannot_post", "x"), ReminderProblem("bot_cannot_post", "x"),
+    ]
+    assert len({problem.code for problem in found}) == len(found)
+    for problem in found:
+        english = form_problem(None, problem, when="typed", repeat="999")
+        ukrainian = form_problem(UK, problem, when="typed", repeat="999")
+        # A title says what happened, a text what to do, and nobody reads our own words for it.
+        assert all(english) and all(ukrainian) and not set(english) & set(ukrainian)
+        assert not english[0].endswith(".") and english[1].endswith(".") and problem.code not in " ".join(english)
+        assert re.search("[а-яіїєґ]", ukrainian[0]) and re.search("[а-яіїєґ]", ukrainian[1])
+
+
+def test_every_refusal_of_the_event_pings_is_said_in_both_languages():
+    can, cannot = (discord.Permissions(view_channel=True, send_messages=yes) for yes in (True, False))
+    channel = SimpleNamespace(permissions_for=lambda me: cannot)
+    common = dict(guild=SimpleNamespace(roles=[]), channel=channel, me=object(), events=["castle-battle"], lead_minutes=10)
+    refusals = [
+        check_ping_settings(permissions=can, role_id=5, **common).code,
+        check_ping_settings(permissions=cannot, role_id=None, **common).code,
+        check_ping_settings(permissions=can, role_id=None, **common).code,
+        check_ping_settings(permissions=can, role_id=None, **common | {"lead_minutes": 7}).code,
+    ]
+    assert refusals[:3] == ["unknown_role", "cannot_post", "bot_cannot_post"]
+    channel.permissions_for = lambda me: can
+    everyone = discord.Permissions(view_channel=True, send_messages=True, mention_everyone=True)
+    warnings = [
+        code for permissions in (can, everyone)
+        for code, _ in check_ping_settings(permissions=permissions, role_id=None, **common).warnings
+    ]
+    assert warnings == ["ping_dropped", "bot_cannot_ping"]
+    said = [ping_problem(None, code, 5) for code in refusals] + [(ping_warning(None, code),) for code in warnings]
+    translated = [ping_problem(UK, code, 5) for code in refusals] + [(ping_warning(UK, code),) for code in warnings]
+    assert len(set(said)) == len(said) and not {part for texts in said for part in texts} & {
+        part for texts in translated for part in texts
+    }
+    # Who picks nobody is not warned about a mention nobody asked for.
+    assert check_ping_settings(permissions=can, role_id=None, nobody=True, **common).warnings == []
+
+
+@pytest.mark.parametrize(
+    ("stored", "english", "ukrainian"),
+    [
+        ("Missed: not delivered within 30 minutes of 2026-12-10 12:00 UTC (bot or Discord unavailable).",
+         "it was not posted at <t:1796904000:f>, because the bot or Discord was not working",
+         "його не надіслано <t:1796904000:f>, бо бот або Discord не працював"),
+        ("Missing permission to send messages in this channel.", "I may not write in this channel",
+         "я не можу писати в цьому каналі"),
+        ("The bot can no longer access this channel.", "I can't see this channel any more", "я більше не бачу цього каналу"),
+        ("Discord error 503: Service Unavailable", "Discord did not answer", "Discord не відповів"),
+        ("Its role was deleted, so it was not pinged.", "the role was deleted, so it was not mentioned",
+         "роль видалено, тож її не згадано"),
+        ("Roles not found, so not pinged: R4, R5", "the roles R4, R5 were not found, so they were not mentioned",
+         "ролі R4, R5 не знайдено, тож їх не згадано"),
+        # Nothing is lost when the scheduler learns to say something new.
+        ("Something new", "Something new", "Something new"),
+    ],
+)
+def test_what_went_wrong_last_time_is_read_in_the_managers_language(stored, english, ukrainian):
+    assert last_problem(None, stored) == english and last_problem(UK, stored) == ukrainian
+
+
+def test_the_schedulers_own_errors_are_all_known():
+    """A reworded error of the scheduler would reach a Ukrainian manager in English."""
+    missing = [_missing_roles(names) for names in (["R4"], ["R4", "R5"], ["123456789012345678"], ["1" * 18, "R4"])]
+    for stored in missing:
+        assert re.search("[а-яіїєґ]", last_problem(UK, stored)) and "123456" not in stored
+    assert last_problem(None, missing[-1]) == (
+        "the role was deleted, so it was not mentioned; the role R4 was not found, so it was not mentioned"
+    )
+
+
+# --- reading a time --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        # The next one of that clock time.
+        ("20:00", "2026-12-28 20:00"), ("8:05", "2026-12-29 08:05"), ("17:30", "2026-12-29 17:30"), ("20.30", "2026-12-28 20:30"),
+        # The day comes first; a day that is over for this year is the next year's.
+        ("31.12 20:00", "2026-12-31 20:00"), ("1.1 9:00", "2027-01-01 09:00"), ("31.12, 20:00", "2026-12-31 20:00"),
+        ("15.06 20:00", "2027-06-15 20:00"),
+        # Yesterday is a mistake to be told about, not a year from now.
+        ("27.12 20:00", "2026-12-27 20:00"), ("28.12 17:00", "2026-12-28 17:00"),
+        ("31.12.2027 20:00", "2027-12-31 20:00"), ("31.12.27 20:00", "2027-12-31 20:00"), ("27.12.2026 20:00", "2026-12-27 20:00"),
+        ("2026-12-31 20:00", "2026-12-31 20:00"), ("2026-12-31T20:00", "2026-12-31 20:00"), ("  2026.12.31   20:00 ", "2026-12-31 20:00"),
+        ("29.02 20:00", None),
+        # A day without its time, another order, words.
+        ("10.12", None), ("31/12 20:00", None), ("12/31/2026 8pm", None), ("8pm", None), ("20", None), ("", None),
+        ("24:00", None), ("20:60", None), ("31.02 20:00", None), ("2026-13-01 20:00", None),
+    ],
+)
+def test_a_time_is_read_as_people_write_it(typed, expected):
+    now = datetime(2026, 12, 28, 17, 30)
+    found = read_typed_time(typed, now)
+    assert (f"{found:%Y-%m-%d %H:%M}" if found else None) == expected
+
+
+def test_a_leap_day_is_read_when_there_is_one():
+    assert read_typed_time("29.02 20:00", datetime(2027, 12, 28)) == datetime(2028, 2, 29, 20)
+
+
+def test_a_clock_time_is_the_servers_not_utc():
+    # 23:30 in Kyiv on the 10th, when it is still 21:30 UTC.
+    now = datetime(2026, 12, 10, 21, 30, tzinfo=UTC)
+    assert typed_when("23:00", "Europe/Kyiv", now) == ("2026-12-11", "23:00")
+    assert typed_when("23:45", "Europe/Kyiv", now) == ("2026-12-10", "23:45")
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [("11.12 19:30", "2026-12-11 19:30"), ("09.12 19:30", "2026-12-09 19:30"), ("2026-12-11 19:30", "2026-12-11 19:30")],
+)
+def test_a_trap_takes_the_nearest_such_day(typed, expected):
+    assert f"{parse_bear_trap_time(typed, NOW):%Y-%m-%d %H:%M}" == expected
+
+
+# --- names ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("typed", "plain"),
+    [
+        ("⏰ **Castle Battle** starts at 14:00 (Europe/Kyiv) · <t:1798659000:R>", "⏰ Castle Battle starts at 14:00 (Europe/Kyiv)"),
+        ("## Bear Trap", "Bear Trap"), ("> quoted __text__", "quoted text"), ("- first", "first"),
+        ("Rally <@&5> in <#7>, see </reminders:9>!", "Rally in, see /reminders!"),
+        ("**bold that goes on", "bold that goes on"), ("R4_meeting_notes at 5 * 3", "R4_meeting_notes at 5 * 3"),
+        ("`code` ~~old~~ ||secret|| *it* _too_", "code old secret it too"), ("[Guide](https://a.b/c)", "Guide"),
+        ("<:bear:123> Trap", "Trap"), ("<@&5>", ""),
+    ],
+)
+def test_a_name_has_no_codes_in_it(typed, plain):
+    assert plain_text(typed) == plain
+
+
+def test_roles_are_named_for_a_picture_and_mentioned_in_a_text():
+    gone = "123456789012345678"
+    guild = SimpleNamespace(id=GUILD, roles=[SimpleNamespace(id=55, name="Officers")])
+    stored = ["everyone", "@here", "55", "Officers", "R_4", gone]
+    assert ping_labels(stored, guild) == ["@everyone", "@here", "@Officers", "@R_4", "@deleted role"]
+    assert mentioned(stored, guild) == "@everyone, @here, <@&55>, @R\\_4, a deleted role"
+    assert mentioned([gone], guild, UK) == "видалену роль"
+    assert mentioned([NO_PING], guild) == "" and ping_labels([NO_PING], guild) == []
+    assert mentioned([]) == "@everyone"

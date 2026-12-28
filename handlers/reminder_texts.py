@@ -1,76 +1,304 @@
-"""The Ukrainian of what the shared reminder and event-ping rules answer.
+"""What reminders and event pings are called, and what is said about them, in both languages.
 
-``services/reminder_rules.py`` and ``services/calendar_ping_service.py`` give their reasons
-as English sentences: Discord and the web site share them, and the site shows its own words
-by their codes. In a private Discord form the reader gets them in their language from here.
+``services/reminder_rules.py`` and ``services/calendar_ping_service.py`` give a code and an
+English sentence for everything they refuse: the web site has words of its own for each code,
+and Discord says them from here, in the reader's language.
 """
 
 from __future__ import annotations
 
+import re
+from datetime import datetime, timedelta, UTC
 from typing import Any
+from collections.abc import Callable
 
-from handlers.i18n import tr
-from services import reminder_rules
+import discord
 
-_UK: dict[str, str] = {
-    reminder_rules.AUTHOR_CANNOT_POST: (
-        "Ви не можете писати в цьому каналі, тож не можете планувати тут нагадування. "
-        "Створіть нагадування в каналі, де можете писати."
-    ),
-    reminder_rules.BOT_CANNOT_POST: (
-        "Я не можу писати в цьому каналі. Дайте мені тут дозволи **Переглядати канал** і **Надсилати повідомлення** "
-        "або створіть нагадування в каналі, де я можу писати."
-    ),
-    reminder_rules.BOT_CANNOT_PING: (
-        "Я не маю в цьому каналі дозволу згадувати **@everyone, @here і всі ролі**, тож нагадування "
-        "вийде без сповіщення. Надайте дозвіл, щоб воно справді когось покликало."
-    ),
-    # services/reminder_rules.py
-    "Use YYYY-MM-DD for the date and HH:MM for the time.": "Вкажіть дату як РРРР-ММ-ДД, а час як ГГ:ХХ.",
-    "The server's timezone is not valid. A server manager can set it in /settings, "
-    "for example Europe/Kyiv or America/New_York.": (
-        "Часовий пояс сервера неправильний. Менеджер сервера може задати його в /settings, "
-        "наприклад Europe/Kyiv або America/New_York."
-    ),
-    "That local time does not exist because the clocks move forward. Choose another time.": (
-        "Такого місцевого часу немає: годинники переводять уперед. Оберіть інший час."
-    ),
-    "That local time occurs twice when the clocks move back. Choose a time outside that hour.": (
-        "Такий місцевий час настає двічі, коли годинники переводять назад. Оберіть час поза цією годиною."
-    ),
-    f"Provide a reminder message between 1 and {reminder_rules.MAX_MESSAGE_LENGTH} characters.": (
-        f"Напишіть текст нагадування: від 1 до {reminder_rules.MAX_MESSAGE_LENGTH} символів."
-    ),
-    f"Repeat interval must be between 1 and {reminder_rules.MAX_REPEAT_DAYS} days, or blank for a one-time reminder.": (
-        f"Повтор — від 1 до {reminder_rules.MAX_REPEAT_DAYS} днів або порожньо для одноразового нагадування."
-    ),
-    "The reminder must be in the future. Choose a later date or time.": (
-        "Нагадування має бути в майбутньому. Оберіть пізніші дату або час."
-    ),
-    # services/calendar_ping_service.py: check_ping_settings
-    "Pick how many minutes before: 5, 10, 15, 30, 60.": "Оберіть, за скільки хвилин: 5, 10, 15, 30, 60.",
-    "Pick at most 25 events.": "Оберіть не більше 25 подій.",
-    "Pick events from the calendar.": "Оберіть події з календаря.",
-    "Pick a role of this server.": "Оберіть роль цього сервера.",
-    "You can't post in this channel, so you can't have pings posted there.": (
-        "Ви не можете писати в цьому каналі, тож сповіщення туди налаштувати не можна."
-    ),
-    "The bot can't post in this channel.": "Бот не може писати в цьому каналі.",
-    "You can't mention that in this channel, so the pings are posted without a mention.": (
-        "Ви не можете згадувати це в цьому каналі, тож сповіщення виходитимуть без згадки."
-    ),
-    "The bot may not mention that here: pings are posted without notifying anyone.": (
-        "Бот не може згадувати це тут: сповіщення виходитимуть, нікого не кличучи."
-    ),
-    # services/calendar_ping_service.py: parse_bear_trap_time
-    "Use HH:MM for the time, for example 19:30.": "Вкажіть час як ГГ:ХХ, наприклад 19:30.",
-    "Use HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).": (
-        "Вкажіть ГГ:ХХ (найближче) або РРРР-ММ-ДД ГГ:ХХ, за ігровим часом (UTC)."
-    ),
-    "Give an opening within the next few days.": "Вкажіть відкриття в найближчі кілька днів.",
-}
+from handlers.command_mentions import mention
+from handlers.i18n import plural_uk, tr
+from services.calendar_ping_service import parse_details
+from services.event_scheduler_service import ScheduledEvent
+from services.reminder_rules import (
+    EVERYONE_NAMES,
+    HERE_NAMES,
+    MAX_MESSAGE_LENGTH,
+    MAX_REPEAT_DAYS,
+    NO_PING,
+    ReminderProblem,
+    find_role,
+)
+
+# --- names, where Discord formats nothing: menus, questions, pictures ----------------------
+
+# What Discord draws as a time, a mention, a command or an emoji only inside a text.
+DISCORD_CODES = re.compile(r"<t:-?\d+(?::[A-Za-z])?>|<@[!&]?\d+>|<#\d+>|<a?:\w+:\d+>")
+_COMMAND = re.compile(r"</([^:<>]+):\d+>")
+_LINE_START = re.compile(r"^\s*(?:#{1,3} |-# |>{1,3} |[-*] )+")
+_LINK = re.compile(r"\[([^\]]+)\]\(<?https?://[^)]*\)")
+_FORMATTED = re.compile(r"(\*{1,3}|~~|\|\||`{1,3}|__)(?=\S)(.+?)(?<=\S)\1|(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)")
 
 
-def rule_text(source: Any, text: str) -> str:
-    """``text``, a sentence of the shared rules, in the reader's language."""
-    return tr(source, text, _UK.get(text, text))
+def plain_text(text: str) -> str:
+    """One line of a message without what only a formatted text shows: ``**``, ``<t:…>``, mentions."""
+    text = _COMMAND.sub(r"/\1", DISCORD_CODES.sub(" ", str(text)))
+    text = _LINK.sub(r"\1", _LINE_START.sub("", text))
+    before = None
+    while before != text:
+        before, text = text, _FORMATTED.sub(lambda found: found[2] or found[3], text)
+    # Bold that goes on in the next line is left open here.
+    text = " ".join(text.replace("**", "").split())
+    return re.sub(r" ([,.;:!?])", r"\1", text).strip(" ·")
+
+
+def reminder_name(event: ScheduledEvent, limit: int = 80) -> str:
+    """What a reminder is called in a list: the events of an event ping, the first line with
+    words of any other. Empty when it has none."""
+    details = parse_details(event.calendar_details) if event.from_calendar else None
+    if details is not None:
+        name = details.names
+    else:
+        name = next(filter(None, map(plain_text, event.message.splitlines())), "")
+    return name if len(name) <= limit else name[: limit - 1].rstrip() + "…"
+
+
+def repeat_words(days: int | None, locale: Any = None) -> str:
+    """``every 2 days`` / ``кожні 2 дні``; empty for a reminder that comes once."""
+    if not days:
+        return ""
+    if days == 1:
+        return tr(locale, "every day", "щодня")
+    counted = plural_uk(days, "день", "дні", "днів")
+    return tr(locale, f"every {days} days", ("кожен " if counted.endswith("день") else "кожні ") + counted)
+
+
+def mentioned(role_names: Any, guild: Any = None, locale: Any = None) -> str:
+    """Whom a stored reminder mentions, for a private text: ``@everyone, <@&5>``. Empty for
+    nobody; a reminder stored without targets has always mentioned @everyone."""
+    found = []
+    for name in [str(name).strip() for name in role_names or () if str(name).strip()] or ["everyone"]:
+        lowered = name.casefold()
+        if lowered == NO_PING:
+            continue
+        if lowered in EVERYONE_NAMES or lowered in HERE_NAMES:
+            found.append("@here" if lowered in HERE_NAMES else "@everyone")
+            continue
+        role = find_role(guild, name)
+        if role is not None:
+            found.append(f"<@&{role.id}>")
+        elif name.isdigit():
+            found.append(tr(locale, "a deleted role", "видалену роль"))
+        else:
+            found.append(discord.utils.escape_markdown(f"@{name.lstrip('@')}"))
+    return ", ".join(dict.fromkeys(found))
+
+
+# --- why a reminder cannot be saved --------------------------------------------------------
+
+
+def form_problem(
+    source: Any, problem: ReminderProblem, *, when: str = "", repeat: str = "", tomorrow: datetime | None = None
+) -> tuple[str, str]:
+    """(title, text) for a reminder that cannot be saved: what happened, and what to do.
+
+    ``when`` and ``repeat`` are as typed; ``tomorrow`` is the day of the examples.
+    """
+    code = problem.code
+    day = tomorrow or datetime.now(UTC) + timedelta(days=1)
+    if code == "invalid_time":
+        return (
+            tr(source, f"I can't read the time “{when}”", f"Не вдалося прочитати час «{when}»"),
+            tr(
+                source,
+                f"Write 20:00, {day:%d.%m} 20:00 or {day:%Y-%m-%d} 20:00.",
+                f"Напишіть 20:00, {day:%d.%m} 20:00 або {day:%Y-%m-%d} 20:00.",
+            ),
+        )
+    if code == "time_in_past":
+        stamp = f"<t:{int(problem.at.timestamp())}:F>" if problem.at is not None else f"“{when}”"
+        return (
+            tr(source, "That time has already passed", "Цей час уже минув"),
+            tr(source, f"It was {stamp}. Write a later one.", f"Це було {stamp}. Вкажіть пізніший."),
+        )
+    if code == "time_does_not_exist":
+        return (
+            tr(source, "There is no such time that day", "Того дня такого часу немає"),
+            tr(
+                source,
+                "The clocks move forward over it. Choose another time.",
+                "Годинники саме тоді переводять уперед. Оберіть інший час.",
+            ),
+        )
+    if code == "time_is_ambiguous":
+        return (
+            tr(source, "That time comes twice that day", "Того дня цей час настає двічі"),
+            tr(
+                source,
+                "The clocks move back then. Choose a time outside that hour.",
+                "Годинники саме тоді переводять назад. Оберіть час поза цією годиною.",
+            ),
+        )
+    if code == "invalid_repeat":
+        return (
+            tr(source, f"“{repeat}” is not a number of days", f"«{repeat}» не є кількістю днів"),
+            tr(
+                source,
+                f"Write a whole number from 1 to {MAX_REPEAT_DAYS}, or leave it empty for a reminder that comes once.",
+                f"Напишіть ціле число від 1 до {MAX_REPEAT_DAYS} або залиште поле порожнім для одного разу.",
+            ),
+        )
+    if code == "invalid_message":
+        return (
+            tr(source, "The text is empty or too long", "Текст порожній або задовгий"),
+            tr(
+                source,
+                f"Write from 1 to {MAX_MESSAGE_LENGTH} characters.",
+                f"Напишіть від 1 до {MAX_MESSAGE_LENGTH} символів.",
+            ),
+        )
+    if code == "invalid_time_zone":
+        return (
+            tr(source, "The server's time zone is not valid", "Часовий пояс сервера неправильний"),
+            tr(
+                source,
+                f"A server manager can set it in {mention('settings')}, for example Europe/Kyiv.",
+                f"Менеджер сервера може вказати його в {mention('settings')}, наприклад Europe/Kyiv.",
+            ),
+        )
+    if code == "bot_cannot_post":
+        return (
+            tr(source, "I can't post in this channel", "Я не можу писати в цьому каналі"),
+            tr(
+                source,
+                "Give me **View Channel** and **Send Messages** here.",
+                "Дайте мені тут дозволи **Переглядати канал** і **Надсилати повідомлення**.",
+            ),
+        )
+    assert code == "cannot_post", code
+    return (
+        tr(source, "You can't post in this channel", "Ви не можете писати в цьому каналі"),
+        tr(
+            source,
+            "Create the reminder in a channel where you may write.",
+            "Створіть нагадування в каналі, де можете писати.",
+        ),
+    )
+
+
+def cannot_mention(source: Any, whom: str) -> str:
+    """The author may not mention ``whom`` in the reminder's channel."""
+    return tr(
+        source,
+        f"You may not mention {whom} in this channel, so the reminder is posted without that mention.",
+        f"Ви не можете згадувати {whom} у цьому каналі, тож нагадування вийде без цієї згадки.",
+    )
+
+
+def bot_cannot_mention(source: Any) -> str:
+    return tr(
+        source,
+        "I may not mention that in this channel, so nobody is notified. Give me **Mention @everyone, @here, and "
+        "All Roles** here, or make the role mentionable.",
+        "Я не можу згадувати це в цьому каналі, тож сповіщення ніхто не отримає. Дайте мені тут дозвіл "
+        "**Згадувати @everyone, @here та всі ролі** або зробіть роль доступною для згадок.",
+    )
+
+
+# --- why event pings cannot be saved -------------------------------------------------------
+
+
+def ping_problem(source: Any, code: str, channel_id: int | None) -> tuple[str, str]:
+    """(title, text) for a choice ``check_ping_settings`` refuses."""
+    if code == "cannot_post":
+        return (
+            tr(source, "You can't post in that channel", "Ви не можете писати в тому каналі"),
+            tr(
+                source,
+                "Pings go only where you may write yourself. Pick another channel.",
+                "Сповіщення виходять лише там, де можете писати ви. Оберіть інший канал.",
+            ),
+        )
+    if code == "bot_cannot_post":
+        return (
+            tr(source, "I can't post in that channel", "Я не можу писати в тому каналі"),
+            tr(
+                source,
+                f"Give me **View Channel** and **Send Messages** in <#{channel_id}>, or pick another channel.",
+                f"Дайте мені в <#{channel_id}> дозволи **Переглядати канал** і **Надсилати повідомлення** "
+                "або оберіть інший канал.",
+            ),
+        )
+    if code == "unknown_role":
+        return (
+            tr(source, "That role was deleted", "Цю роль видалено"),
+            tr(source, "Pick another one.", "Оберіть іншу."),
+        )
+    return (
+        tr(source, "This can't be saved", "Це не вдалося зберегти"),
+        tr(source, f"Run {mention('reminders')} and open the pings again.", f"Виконайте {mention('reminders')} і відкрийте сповіщення знову."),
+    )
+
+
+def ping_warning(source: Any, code: str) -> str:
+    """What a manager is told about pings that are saved but will not notify as chosen."""
+    if code == "ping_dropped":
+        return tr(
+            source,
+            "You may not mention that in this channel, so the pings are posted without a mention.",
+            "Ви не можете згадувати це в цьому каналі, тож сповіщення виходитимуть без згадки.",
+        )
+    return bot_cannot_mention(source)
+
+
+# --- what went wrong the last time ---------------------------------------------------------
+
+
+def _missed(found: re.Match) -> tuple[str, str]:
+    due = datetime.strptime(found[2], "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
+    moment = f"<t:{int(due.timestamp())}:f>"
+    return (
+        f"it was not posted at {moment}, because the bot or Discord was not working",
+        f"його не надіслано {moment}, бо бот або Discord не працював",
+    )
+
+
+def _roles_missing(found: re.Match) -> tuple[str, str]:
+    names = found[2]
+    if found[1] == "Role":
+        return f"the role {names} was not found, so it was not mentioned", f"роль {names} не знайдено, тож її не згадано"
+    return f"the roles {names} were not found, so they were not mentioned", f"ролі {names} не знайдено, тож їх не згадано"
+
+
+# What the scheduler stores in ``last_error``, always in English (handlers/event_handler.py,
+# services/event_scheduler_service.py), and how a manager reads it.
+_STORED: tuple[tuple[re.Pattern[str], Callable[[re.Match], tuple[str, str]]], ...] = (
+    (re.compile(r"^Missed: not delivered within (\d+) minutes of (\d{4}-\d\d-\d\d \d\d:\d\d) UTC"), _missed),
+    (
+        re.compile(r"Only part of the reminder was posted"),
+        lambda found: ("only a part of the text was posted", "вийшла лише частина тексту"),
+    ),
+    (
+        re.compile(r"^Missing permission to send messages|^This channel cannot receive messages"),
+        lambda found: ("I may not write in this channel", "я не можу писати в цьому каналі"),
+    ),
+    (
+        re.compile(r"^The bot can no longer access this channel"),
+        lambda found: ("I can't see this channel any more", "я більше не бачу цього каналу"),
+    ),
+    (
+        re.compile(r"^Discord error (\d+)|^Network error"),
+        lambda found: ("Discord did not answer", "Discord не відповів"),
+    ),
+    (
+        re.compile(r"Its role was deleted"),
+        lambda found: ("the role was deleted, so it was not mentioned", "роль видалено, тож її не згадано"),
+    ),
+    (re.compile(r"\b(Roles?) not found, so not pinged: (.+)$"), _roles_missing),
+)
+
+
+def last_problem(source: Any, stored: str) -> str:
+    """The stored error of a reminder as its manager reads it, without the title before it."""
+    found = [words(match) for pattern, words in _STORED if (match := pattern.search(stored))]
+    if not found:
+        return stored
+    return "; ".join(tr(source, english, ukrainian) for english, ukrainian in found)

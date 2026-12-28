@@ -171,7 +171,7 @@ async def test_reminders_ping_stored_roles_and_fall_back_to_everyone():
 async def test_long_legacy_messages_are_split_and_only_the_first_part_pings():
     channel = FakeChannel(1)
     handler = EventHandler(Mock(), Mock(), {7})
-    warning = await handler._send_event_notification(channel, ["everyone"], "x" * 2500)
+    _, warning = await handler._send_event_notification(channel, ["everyone"], "x" * 2500)
     assert warning is None
     assert [len(content) for content, _ in channel.sent] == [2000, 510]
     assert channel.sent[1][1]["allowed_mentions"].everyone is False
@@ -218,7 +218,7 @@ def test_failed_continuation_after_ping_counts_as_delivered():
                 raise discord.HTTPException(SimpleNamespace(status=503, reason="busy"), "busy")
             sent.append(content)
 
-    warning = asyncio.run(handler._send_event_notification(Channel(), ["everyone"], "x" * 2500))
+    _, warning = asyncio.run(handler._send_event_notification(Channel(), ["everyone"], "x" * 2500))
 
     assert len(sent) == 1 and sent[0].startswith("@everyone")
     assert warning and "Only part of the reminder was posted" in warning

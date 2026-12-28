@@ -1,19 +1,19 @@
 """What a calendar ping looks like in Discord.
 
 A ping (``services/calendar_ping_service.py``) stores what it shows in
-``scheduled_reminders.calendar_details``. When it is due, the scheduler posts:
+``scheduled_reminders.calendar_details``. When it is due, the scheduler posts a plain message
+in the server's language:
 
-- **content**: the mention and one short line (``Castle Battle starts in 10 min``). This is
-  what a phone notification shows, so it names the events and how soon. It is not said again
-  below: the line is true at the moment of the ping, the embed counts on from there.
-- **an embed** in the category color: the start as Discord timestamps, so it counts down
-  and reads in each member's own clock. For one event also when it ends and the game time
-  (UTC).
-- **a picture** (``services/ping_card_renderer.py``): the events' artwork, run and length.
+- the mention and one short line (``Castle Battle starts in 10 min``): this is what a phone
+  notification shows, so it comes first and names the events and how soon;
+- one line with the time in each reader's own clock, counting down;
+- the events' picture (``services/ping_card_renderer.py``), which has the game time (UTC), the
+  length and a row for each event.
 
-Without **Attach Files** in the channel, or when a picture cannot be drawn, the embed says it
-all in text instead. A ping written before ``calendar_details`` existed has none and is
-posted as its text, as before.
+Without **Attach Files** in the channel, or when the picture cannot be drawn, the message says
+in text what the picture would. A ping written before ``calendar_details`` existed has none and
+is posted as its text, as before. The scheduler removes the message when its events are over
+(``calendar_ping_service.post_removal_time``).
 """
 
 from __future__ import annotations
@@ -24,116 +24,138 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
 from collections.abc import Sequence
+from typing import Any
 
 import discord
 
+from handlers.i18n import is_ukrainian, tr
 from services.calendar_ping_service import PingDetails, PingItem, parse_details  # noqa: F401  (re-exported)
-from services.ping_card_renderer import (
-    category_color,
-    render_ping_card,
-    short_duration,
-    starts_in,
-)
+from services.ping_card_renderer import render_ping_card, starts_in
 
 logger = logging.getLogger(__name__)
 
 IMAGE_NAME = "event-ping.png"
 # Names written out in the notification line; the rest are counted.
 NAMES_IN_LINE = 3
-# Events the text-only embed lists; the rest are counted.
+# Events the version without the picture lists at most; the rest are counted.
 EVENTS_IN_TEXT = 15
+MESSAGE_LIMIT = 2000
 
 
-def _names(items: Sequence[PingItem]) -> str:
+def _names(items: Sequence[PingItem], locale: Any = None) -> str:
     shown = [f"**{item.title}**" for item in items[:NAMES_IN_LINE]]
     if len(items) > NAMES_IN_LINE:
-        shown.append(f"{len(items) - NAMES_IN_LINE} more")
+        rest = len(items) - NAMES_IN_LINE
+        shown.append(tr(locale, f"{rest} more", f"ще {rest}"))
     if len(shown) == 1:
         return shown[0]
-    return ", ".join(shown[:-1]) + " and " + shown[-1]
+    return ", ".join(shown[:-1]) + tr(locale, " and ", " і ") + shown[-1]
 
 
-def notification_line(details: PingDetails, now: datetime) -> str:
+def _soon_uk(start: datetime, now: datetime) -> str:
+    """``за 10 хв``, ``за 1 год 5 хв``: ``starts_in`` in Ukrainian; empty once the moment came."""
+    seconds = (start - now).total_seconds()
+    if seconds < 60:
+        return ""
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return "за " + " ".join(part for part in (hours and f"{hours} год", minutes and f"{minutes} хв") if part)
+
+
+def notification_line(details: PingDetails, now: datetime, locale: Any = None) -> str:
     """``Castle Battle starts in 10 min``: the line a phone notification shows."""
-    verb = "starts" if len(details.items) == 1 else "start"
-    return f"{_names(details.items)} {verb} {starts_in(details.start, now)}"
+    names, one = _names(details.items, locale), len(details.items) == 1
+    if not is_ukrainian(locale):
+        return f"{names} {'starts' if one else 'start'} {starts_in(details.start, now)}"
+    soon = _soon_uk(details.start, now)
+    if not soon:
+        return f"{names} {'починається' if one else 'починаються'} зараз"
+    return f"{names} {'почнеться' if one else 'почнуться'} {soon}"
 
 
-def _until(item: PingItem) -> str:
-    """``until 20:00 (6h)`` in the reader's own clock, with the date when it runs over days."""
-    length = item.end - item.start
-    style = "t" if length < timedelta(days=1) else "f"
-    return f"until <t:{int(item.end.timestamp())}:{style}> ({short_duration(length)})"
+def _end(item: PingItem) -> str:
+    """The end on the reader's clock, with its date when the event runs over days."""
+    style = "t" if item.end - item.start < timedelta(days=1) else "f"
+    return f"<t:{int(item.end.timestamp())}:{style}>"
 
 
-def _item_line(item: PingItem) -> str:
-    line = f"**{item.title}**"
-    if item.day_precision:
-        line += ", the hour is not announced"
-    elif item.end is not None:
-        line += f" {_until(item)}"
-    return f"{line}, date estimated" if item.estimated else line
-
-
-def build_embed(details: PingDetails, *, with_image: bool) -> discord.Embed:
-    items = details.items
-    first = items[0]
+def _time_line(details: PingDetails, locale: Any) -> str:
+    """When, in the reader's own time: ``14:00 to 20:00 your time (in 10 minutes)``."""
+    first = details.items[0]
     stamp = int(details.start.timestamp())
-    lines = []
-    if all(item.day_precision for item in items):
-        lines.append(f"<t:{stamp}:D>, the hour is not announced")
-        game_time = None
+    if all(item.day_precision for item in details.items):
+        return tr(
+            locale, f"<t:{stamp}:D>, the hour is not announced yet", f"<t:{stamp}:D>, годину ще не оголошено"
+        )
+    if len(details.items) == 1 and first.end is not None:
+        when = tr(locale, f"<t:{stamp}:t> to {_end(first)}", f"з <t:{stamp}:t> до {_end(first)}")
     else:
-        lines.append(f"<t:{stamp}:R> · <t:{stamp}:t>")
-        game_time = f"{details.start:%H:%M} UTC in the game"
+        when = f"<t:{stamp}:t>"
+    return when + tr(locale, " your time", " за вашим часом") + f" (<t:{stamp}:R>)"
+
+
+def _estimated_line(items: Sequence[PingItem], locale: Any) -> str | None:
+    unsure = [item for item in items if item.estimated]
+    if not unsure:
+        return None
+    if len(unsure) == len(items):
+        return tr(locale, "The game has not confirmed this date.", "Гра ще не підтвердила цієї дати.")
+    names = _names(unsure, locale)
+    return tr(locale, f"The game has not confirmed the date of {names}.", f"Гра ще не підтвердила дату: {names}.")
+
+
+def _without_picture(details: PingDetails, lines: Sequence[str], locale: Any) -> str:
+    """The message with what the picture would show: the game time and every event."""
+    items = details.items
+    lines = list(lines)
+    if not all(item.day_precision for item in items):
+        lines.append(tr(locale, f"{details.start:%H:%M} UTC in the game", f"{details.start:%H:%M} UTC у грі"))
     if len(items) == 1:
-        if first.end is not None and not first.day_precision:
-            until = _until(first)
-            lines.append(until[0].upper() + until[1:])
-        if game_time:
-            lines.append(game_time)
-        if first.estimated:
-            lines.append("The date is estimated: the game has not confirmed it.")
-    elif not with_image:
-        # The picture has the game time and a row for each event.
-        if game_time:
-            lines.append(game_time)
-        lines.append("")
-        lines.extend(_item_line(item) for item in items[:EVENTS_IN_TEXT])
-        if len(items) > EVENTS_IN_TEXT:
-            lines.append(f"and {len(items) - EVENTS_IN_TEXT} more")
-    one_category = len({item.category for item in items}) == 1
-    color = category_color(first.category if one_category else "PACK")
-    embed = discord.Embed(description="\n".join(lines)[:4000], color=discord.Color.from_rgb(*color))
-    if with_image:
-        embed.set_image(url=f"attachment://{IMAGE_NAME}")
-    return embed
+        return "\n".join(lines)
+    rows = []
+    for item in items:
+        until = ""
+        if item.end is not None and not item.day_precision:
+            until = tr(locale, f", until {_end(item)}", f", до {_end(item)}")
+        rows.append(f"- **{item.title}**{until}")
+    for count in range(min(len(rows), EVENTS_IN_TEXT), -1, -1):
+        rest = len(rows) - count
+        more = [tr(locale, f"and {rest} more", f"і ще {rest}")] if rest and count else []
+        text = "\n".join([*lines, *rows[:count], *more])
+        if len(text) <= MESSAGE_LIMIT:
+            break
+    return text
 
 
 @dataclass
 class PingPost:
     content: str
-    embed: discord.Embed
-    # The text-only embed, for a channel where the bot may not attach files.
-    plain_embed: discord.Embed
+    # For a channel where the bot may not attach files.
+    plain_content: str
     image: bytes | None = None
+    # What a screen reader says instead of the picture.
+    alt: str = ""
 
     def file(self) -> discord.File | None:
-        # The line above the picture says what it shows; it is what a screen reader reads out.
         if not self.image:
             return None
-        return discord.File(io.BytesIO(self.image), filename=IMAGE_NAME, description=self.content.splitlines()[-1])
+        return discord.File(io.BytesIO(self.image), filename=IMAGE_NAME, description=self.alt)
 
 
-async def build_post(details: PingDetails, mentions: str, now: datetime | None = None) -> PingPost:
-    """Everything a ping posts; the picture is drawn off the event loop."""
+async def build_post(
+    details: PingDetails, mentions: str, now: datetime | None = None, locale: Any = None
+) -> PingPost:
+    """Everything a ping posts, in ``locale``; the picture (in English) is drawn off the event loop."""
     now = now or datetime.now(UTC)
-    line = notification_line(details, now)
-    content = f"{mentions}\n{line}" if mentions else line
-    plain = build_embed(details, with_image=False)
+    first_line = notification_line(details, now, locale)
+    lines = [
+        line
+        for line in (mentions, first_line, _time_line(details, locale), _estimated_line(details.items, locale))
+        if line
+    ]
+    plain = _without_picture(details, lines, locale)
     try:
         image = await asyncio.to_thread(render_ping_card, details.items, now)
     except Exception:
         logger.warning("Could not draw the picture of a calendar ping", exc_info=True)
-        return PingPost(content, plain, plain)
-    return PingPost(content, build_embed(details, with_image=True), plain, image)
+        return PingPost(plain, plain)
+    return PingPost("\n".join(lines), plain, image, first_line.replace("**", ""))

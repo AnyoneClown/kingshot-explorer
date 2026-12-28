@@ -15,6 +15,7 @@ from handlers.chat_actions import (
     make_player_card_tool,
     register_chat_actions,
     reminder_local_time,
+    reminder_saved,
     send_chat_posts,
 )
 from handlers.event_handler import EventHandler
@@ -127,9 +128,14 @@ def test_a_manager_gets_a_preview_that_saves_only_when_they_press_save():
     service.schedule_event.assert_not_awaited()
 
     (post,) = context.outbox.posts
-    assert post.embeds[0].title == "Preview reminder"
-    assert post.embeds[0].description.startswith("<@10>, check the time")
+    stamp = int(datetime(2026, 12, 6, 18, 0, tzinfo=UTC).timestamp())
+    # What it says, then when, how often and whom it mentions; the buttons say the rest.
+    assert post.embeds[0].title is None and not post.embeds[0].fields
+    assert post.embeds[0].description == (
+        f"**Bear trap in 10 minutes!**\n<t:{stamp}:F> (20:00 Europe/Kyiv), every 2 days, pings @everyone"
+    )
     preview = post.view
+    assert [item.label for item in preview.children] == ["Save reminder", "Discard"]
     sent = SimpleNamespace(id=99)
     post.on_sent(sent)
     assert preview.message is sent
@@ -154,6 +160,48 @@ def test_a_manager_gets_a_preview_that_saves_only_when_they_press_save():
         789, datetime(2026, 12, 6, 18, 0, tzinfo=UTC), ["everyone"], "Bear trap in 10 minutes!", 2,
     )
     assert service.schedule_event.call_args.kwargs == {"guild_id": 456, "created_by_user_id": 10}
+    # One line in place of the draft; the chat reply above it is not touched.
+    ended = press.edit_original_response.call_args.kwargs
+    assert "content" not in ended and ended["view"] is None and ended["embed"].description == (
+        f"Reminder saved for <t:{stamp}:F>, every 2 days. Change it in `/reminders`."
+    )
+
+
+def test_a_request_in_ukrainian_gets_its_preview_in_ukrainian():
+    tool, _ = reminder_tool()
+    context = context_for(chat_message())
+    data = run(tool, {"language": "uk", "message": "Ведмежа пастка", "time": "20:00", "repeat_every_days": 1}, context)["data"]
+    assert data["note"].endswith("Зберегти нагадування; tell them so in one line.")
+    (post,) = context.outbox.posts
+    stamp = int(datetime(2026, 12, 6, 18, 0, tzinfo=UTC).timestamp())
+    assert post.embeds[0].description.splitlines() == [
+        "**Ведмежа пастка**", f"<t:{stamp}:F> (20:00 Europe/Kyiv), щодня, згадає @everyone",
+    ]
+    assert [item.label for item in post.view.children] == ["Зберегти нагадування", "Відкинути"]
+    assert reminder_saved(post.view.event, "uk") == (
+        f"Нагадування збережено на <t:{stamp}:F>, щодня. Змінити можна в `/reminders`."
+    )
+
+
+def test_a_draft_nobody_decided_on_says_that_it_was_not_saved():
+    service = SimpleNamespace(schedule_event=AsyncMock(return_value=True))
+    tool, _ = reminder_tool(service)
+    context = context_for(chat_message())
+    run(tool, {"language": "uk", "message": "Ведмежа пастка", "time": "20:00"}, context)
+    (post,) = context.outbox.posts
+    sent = SimpleNamespace(id=99, edit=AsyncMock())
+    post.on_sent(sent)
+    asyncio.run(post.view.on_timeout())
+    ended = sent.edit.call_args.kwargs
+    assert ended["embed"].description == "Нагадування не збережено." and ended["view"] is None
+    service.schedule_event.assert_not_awaited()
+
+
+def test_a_text_with_formatting_of_its_own_is_shown_as_it_is():
+    tool, _ = reminder_tool()
+    context = context_for(chat_message())
+    run(tool, {"message": "**Bear** trap\nBring infantry", "time": "20:00"}, context)
+    assert context.outbox.posts[0].embeds[0].description.startswith("**Bear** trap\nBring infantry\n<t:")
 
 
 def test_only_the_member_who_asked_can_save_the_preview():
@@ -177,8 +225,8 @@ def test_a_reminder_without_ping_rights_is_previewed_without_a_ping():
     data = run(tool, {"message": "Bear trap!", "time": "20:00"}, context)["data"]
 
     assert data["pings"] == []
-    fields = {field.name for field in context.outbox.posts[0].embeds[0].fields}
-    assert "No ping" in fields
+    text = context.outbox.posts[0].embeds[0].description
+    assert "pings nobody" in text and "You may not mention @everyone in this channel" in text
 
 
 def test_a_reminder_in_the_past_or_without_text_is_refused():

@@ -28,7 +28,12 @@ from zoneinfo import ZoneInfo
 import discord
 
 from handlers.calendar_handler import TAB_TODAY, build_digest_view, calendar_error_message
+from handlers.command_mentions import mention
+from handlers.event_handler import EventPreview
+from handlers.i18n import tr
+from handlers.reminder_texts import mentioned, repeat_words
 from handlers.setup_prompts import bot_can_attach
+from handlers.ui import EmbedColors
 from services.chat_tools import ChatOutbox, ChatPost, ChatTool, ChatToolRegistry, ToolContext, ToolError
 from services.player_info_service import PlayerInfoUnavailableError
 from services.reminder_rules import MAX_MESSAGE_LENGTH, MAX_REPEAT_DAYS, NO_PING, ping_labels
@@ -161,6 +166,33 @@ def reminder_local_time(
     return target.strftime("%Y-%m-%d"), clock
 
 
+def reminder_preview(draft: Any, warnings: list[str], time_zone: str, guild: Any, locale: str) -> discord.Embed:
+    """A reminder asked for in the chat, short: what it says, then when, how often and whom it mentions."""
+    # Bold unless the text brings formatting of its own, which two more asterisks would break.
+    plain = "\n" not in draft.message and not set("*_`~|") & set(draft.message)
+    whom = mentioned(draft.role_names, guild, locale)
+    clock = f"{draft.event_time.astimezone(ZoneInfo(time_zone)):%H:%M}"
+    facts = [
+        f"<t:{int(draft.event_time.timestamp())}:F> ({clock} {time_zone})",
+        repeat_words(draft.repeat_every_days, locale),
+        tr(locale, f"pings {whom}", f"згадає {whom}") if whom else tr(locale, "pings nobody", "нікого не згадає"),
+    ]
+    text = [f"**{draft.message}**" if plain else draft.message, ", ".join(filter(None, facts)), *warnings]
+    return discord.Embed(description="\n".join(text), color=EmbedColors.INFO)
+
+
+def reminder_saved(draft: Any, locale: str) -> str:
+    """The line the preview turns into once the reminder is saved."""
+    when = ", ".join(
+        filter(None, (f"<t:{int(draft.event_time.timestamp())}:F>", repeat_words(draft.repeat_every_days, locale)))
+    )
+    return tr(
+        locale,
+        f"Reminder saved for {when}. Change it in {mention('reminders')}.",
+        f"Нагадування збережено на {when}. Змінити можна в {mention('reminders')}.",
+    )
+
+
 def make_create_reminder_tool(event_handler: Any, *, now_provider=None) -> ChatTool:
     now_provider = now_provider or (lambda: datetime.now(UTC))
 
@@ -188,11 +220,13 @@ def make_create_reminder_tool(event_handler: Any, *, now_provider=None) -> ChatT
             except (TypeError, ValueError):
                 raise ToolError("repeat_every_days must be a whole number of days.") from None
 
+        # Everyone in the channel reads the preview: it is in the language of the request.
+        locale = "uk" if str(arguments.get("language") or "").strip().lower().startswith("uk") else "en"
         time_zone = await event_handler.server_time_zone(guild.id)
         now = now_provider()
         day, clock = reminder_local_time(arguments, time_zone, now)
         try:
-            draft, embed = event_handler.build_preview(
+            draft, warnings = event_handler.build_draft(
                 permissions=channel.permissions_for(author),
                 guild=guild,
                 channel=channel,
@@ -200,8 +234,10 @@ def make_create_reminder_tool(event_handler: Any, *, now_provider=None) -> ChatT
                 time=clock,
                 message=text,
                 repeat_every_days=repeat,
+                role_names=["everyone"],
                 time_zone=time_zone,
                 now=now,
+                locale=locale,
             )
         except ValueError as error:
             if getattr(error, "code", None) == "time_in_past":
@@ -218,11 +254,10 @@ def make_create_reminder_tool(event_handler: Any, *, now_provider=None) -> ChatT
         key = f"reminder:{draft.event_time.isoformat()}:{draft.message}:{draft.repeat_every_days}"
         if outbox.has(key):
             return {"status": "already_posted"}
-        embed.description = (
-            f"{author.mention}, check the time and the message, then press **Save reminder**. "
-            + (embed.description or "").removeprefix("Check the time and the message, then save. ")
+        view = EventPreview(
+            event_handler, author.id, channel.id, draft, reminder_saved(draft, locale), in_chat=True, locale=locale
         )
-        view = event_handler.preview_view(author.id, channel.id, draft, embed)
+        embed = reminder_preview(draft, warnings, time_zone, guild, locale)
         outbox.add(key, ChatPost(embeds=[embed], view=view, on_sent=_remember_message(view)))
         local = draft.event_time.astimezone(ZoneInfo(time_zone))
         return {
@@ -235,7 +270,7 @@ def make_create_reminder_tool(event_handler: Any, *, now_provider=None) -> ChatT
             "pings": [] if draft.role_names == [NO_PING] else ping_labels(draft.role_names),
             "note": (
                 "A preview is posted under your reply. Nothing is saved until the person who asked presses "
-                "Save reminder; tell them so in one line."
+                f"{view.save.label}; tell them so in one line."
             ),
         }
 
@@ -250,6 +285,11 @@ def make_create_reminder_tool(event_handler: Any, *, now_provider=None) -> ChatT
         parameters={
             "type": "object",
             "properties": {
+                "language": {
+                    "type": "string",
+                    "enum": ["en", "uk"],
+                    "description": "The language of the request: uk when it is in Ukrainian, en otherwise.",
+                },
                 "message": {
                     "type": "string",
                     "description": (

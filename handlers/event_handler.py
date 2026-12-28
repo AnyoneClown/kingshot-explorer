@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, UTC
+from datetime import datetime, timedelta, UTC
 import logging
 import re
 from zoneinfo import ZoneInfo
@@ -9,16 +9,28 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
+from handlers.command_mentions import mention
 from handlers.confirm_view import ConfirmView
-from handlers.i18n import locale_of, plural_uk, tr
+from handlers.form_again import FORM_TIMEOUT_SECONDS, answer_form, offer_form_again
+from handlers.i18n import locale_of, tr
 from handlers.permissions import AccessPolicy
-from handlers.reminder_texts import rule_text
+from handlers.reminder_texts import (
+    DISCORD_CODES,
+    bot_cannot_mention,
+    cannot_mention,
+    form_problem,
+    last_problem,
+    mentioned,
+    reminder_name,
+    repeat_words,
+)
 from handlers.ui import (
     EmbedColors,
     OwnedView,
-    build_status_embed,
     card_files,
     edit_panel_message,
+    failure_embed,
+    problem_embed,
     render_card,
     send_nonce,
 )
@@ -27,21 +39,27 @@ from services.reminder_card_renderer import ReminderRow
 from services.event_scheduler_service import (
     DEFAULT_GRACE_PERIOD,
     IEventSchedulerService,
+    PostedPing,
     ScheduledEvent,
 )
 from handlers.calendar_ping_post import build_post, parse_details
 from handlers.calendar_pings import PINGS_BUTTON_ID
+from services.calendar_ping_service import post_removal_time
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
 from services.reminder_rules import (
     EVERYONE_NAMES,
     HERE_NAMES,
     NO_PING,
+    ReminderProblem,
     author_targets,
     bot_permission_problems,
     check_reminder,
     find_role,
     ping_labels,
+    role_target,
+    typed_when,
 )
+from services.translation_languages import post_locale
 from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
@@ -53,28 +71,19 @@ PANEL_TITLE_LIMIT = 80
 PANEL_TEXT_LIMIT = 1900
 
 
-def format_targets(role_names: list[str], locale=None) -> str:
-    """Human-readable ping targets for previews and cards (never sent as a mention)."""
-    labels = ping_labels(role_names)
-    if not labels:
-        return tr(locale, "nobody", "нікого")
-    return discord.utils.escape_markdown(", ".join(labels))
-
-
-def _short_label(message: str, limit: int = 60) -> str:
-    text = " ".join(str(message).split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+# Roles one reminder may mention: the form's menu holds as many.
+MAX_MENTIONED_ROLES = 5
 
 
 # Line starts and mentions that Discord formats in a text but not in an embed's title.
-_NOT_IN_A_TITLE = re.compile(r"^\s*(#{1,3} |-# |>|```)|<(@[!&]?|#)\d+>")
+_NOT_IN_A_TITLE = re.compile(rf"^\s*(#{{1,3}} |-# |>|```)|{DISCORD_CODES.pattern}|</[^<>]+:\d+>|\]\(")
 
 
 def split_title(message: str) -> tuple[str | None, str]:
     """A reminder's first line as the panel's title, and the rest of its text under it.
 
     So the text is read once. Without a title when the first line is too long for one, or
-    holds what Discord shows as typed in a title (a heading, a quote, a mention) or formatting
+    holds what Discord shows as typed in a title (a heading, a quote, a mention, a time) or formatting
     that goes on in the next line: the whole text is then in the second part.
     """
     first, _, rest = message.strip().partition("\n")
@@ -106,6 +115,8 @@ class DeliveryOutcome:
     retry: bool = False
     # The channel is gone for good: stop the reminder even if it repeats.
     deactivate: bool = False
+    # The message an event ping was posted as, to remove it when its events are over.
+    message_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -150,16 +161,38 @@ def when_label(time_zone: str, locale=None) -> str:
 
 
 def _missing_roles(missing: list[str]) -> str:
-    """The reminder's "Last problem" about roles that no longer exist (stored, shown in English)."""
-    noun = "Role" if len(missing) == 1 else "Roles"
-    return f"{noun} not found, so not pinged: {', '.join(missing)}"
+    """What is stored about roles that no longer exist (``reminder_texts.last_problem`` shows it).
+
+    A role picked in the form is stored by its id, which names nothing once it is deleted."""
+    names = [name for name in missing if not name.isdigit()]
+    parts = ["Its role was deleted, so it was not pinged."] if len(names) < len(missing) else []
+    if names:
+        parts.append(f"{'Role' if len(names) == 1 else 'Roles'} not found, so not pinged: {', '.join(names)}")
+    return " ".join(parts)
+
+
+def _clocks_change(zone: ZoneInfo, moment: datetime) -> bool:
+    """Whether the clocks of ``zone`` are moved during a year, so a repeat shifts by an hour there."""
+    return len({(moment + timedelta(days=days)).astimezone(zone).utcoffset() for days in range(0, 360, 60)}) > 1
+
+
+@dataclass(frozen=True)
+class TypedReminder:
+    """The reminder form as it was sent, to open it again when it cannot be saved."""
+
+    when: str
+    message: str
+    repeat: str
+    role_ids: tuple[int, ...]
 
 
 class EventForm(discord.ui.Modal):
-    """Create or edit a reminder: when it is posted, what it says, how often it repeats.
+    """Create or edit a reminder: when it is posted, what it says, whom it mentions, how often
+    it repeats.
 
     The date and time are entered in the server's timezone (``/settings``), passed in
     as ``time_zone`` so the label, the default and the parsing all use the same one.
+    ``typed`` are the values of a form that could not be saved: it opens again with them.
     """
 
     def __init__(
@@ -170,7 +203,9 @@ class EventForm(discord.ui.Modal):
         *,
         event: ScheduledEvent | None = None,
         time_zone: str = DEFAULT_TIME_ZONE,
+        guild=None,
         panel: "EventListView | None" = None,
+        typed: TypedReminder | None = None,
         locale=None,
     ):
         super().__init__(
@@ -178,7 +213,7 @@ class EventForm(discord.ui.Modal):
                 tr(locale, "Edit reminder", "Змінити нагадування") if event
                 else tr(locale, "Create reminder", "Створити нагадування")
             ),
-            timeout=300,
+            timeout=FORM_TIMEOUT_SECONDS,
         )
         self.handler, self.author_id, self.channel_id, self.event = (
             handler,
@@ -187,112 +222,202 @@ class EventForm(discord.ui.Modal):
             event,
         )
         self.time_zone = time_zone
+        self.guild = guild
         # The /reminders panel this form was opened from; it is redrawn after saving.
         self.panel = panel
-        message = event.message if event else ""
-        repeat_every_days = event.repeat_every_days if event else None
-        self.when_default = (
-            event.event_time.astimezone(ZoneInfo(time_zone)).strftime("%Y-%m-%d %H:%M") if event else None
-        )
+        self.locale = locale_of(locale)
+        self.reopened = typed is not None
+        zone = ZoneInfo(time_zone)
+        # How the form shows the stored time: sent back unchanged, it keeps the stored moment.
+        self.stored_when = event.event_time.astimezone(zone).strftime("%Y-%m-%d %H:%M") if event else None
+        self.tomorrow = datetime.now(zone) + timedelta(days=1)
+        if typed is None:
+            typed = TypedReminder(
+                when=self.stored_when or "",
+                message=event.message if event else "",
+                repeat=str(event.repeat_every_days or "") if event else "",
+                role_ids=self._stored_roles(),
+            )
         self.when = discord.ui.TextInput(
-            placeholder=tr(
-                locale, "YYYY-MM-DD HH:MM, for example 2026-12-24 18:30", "РРРР-ММ-ДД ГГ:ХХ, наприклад 2026-12-24 18:30"
-            ),
-            default=self.when_default,
-            max_length=16,
+            placeholder=tr(locale, f"20:00 or {self.tomorrow:%d.%m} 20:00", f"20:00 або {self.tomorrow:%d.%m} 20:00"),
+            default=typed.when or None,
+            max_length=20,
         )
         self.message_input = discord.ui.TextInput(
             style=discord.TextStyle.paragraph,
-            default=message or None,
-            max_length=4000 if event and len(message) > 1900 else 1900,
+            default=typed.message or None,
+            max_length=4000 if len(typed.message) > 1900 else 1900,
         )
-        self.repeat = discord.ui.TextInput(
+        self.roles = discord.ui.RoleSelect(
+            placeholder="@here" if self._mentions_here() else tr(locale, "Nobody", "Нікого"),
+            min_values=0,
+            max_values=max(MAX_MENTIONED_ROLES, len(typed.role_ids)),
             required=False,
-            default=str(repeat_every_days) if repeat_every_days else None,
-            max_length=3,
+            default_values=[
+                discord.SelectDefaultValue(id=role_id, type=discord.SelectDefaultValueType.role)
+                for role_id in typed.role_ids
+            ],
         )
+        self.repeat = discord.ui.TextInput(required=False, default=typed.repeat or None, max_length=3)
         for text, field in (
             (when_label(time_zone, locale), self.when),
             (tr(locale, "Reminder message", "Текст нагадування"), self.message_input),
-            (tr(locale, "Repeat every N days (blank = once)", "Повторювати кожні N днів (порожньо — раз)"), self.repeat),
+            (tr(locale, "Who to mention (empty: nobody)", "Кого згадати (порожньо — нікого)"), self.roles),
+            (tr(locale, "Repeat every N days (empty: once)", "Повторювати кожні N днів (порожньо — раз)"), self.repeat),
         ):
             self.add_item(discord.ui.Label(text=text, component=field))
+
+    def _stored_roles(self) -> tuple[int, ...]:
+        """The roles the edited reminder mentions, as the menu shows them. @everyone is a role
+        there too, with the server's id. A role that was deleted is not offered again."""
+        if self.event is None or self.guild is None:
+            return ()
+        found = []
+        for name in self.event.role_names or ["everyone"]:
+            if name.strip().casefold() in EVERYONE_NAMES:
+                found.append(self.guild.id)
+            elif name.strip().casefold() not in (NO_PING, *HERE_NAMES):
+                role = find_role(self.guild, name)
+                if role is not None:
+                    found.append(role.id)
+        return tuple(dict.fromkeys(found))
+
+    def _mentions_here(self) -> bool:
+        """An old reminder to @here, which no menu offers: it stays while the menu is empty."""
+        return self.event is not None and any(name.casefold() in HERE_NAMES for name in self.event.role_names)
+
+    def _targets(self) -> list[str]:
+        picked = [role_target(role) for role in self.roles.values]
+        return picked or (["@here"] if self._mentions_here() else [NO_PING])
 
     async def on_submit(self, interaction: discord.Interaction):
         if not await self.handler._can_manage(interaction, self.author_id, self.channel_id):
             return
-        when = self.when.value.strip()
-        try:
-            date, time = when.split()
-            repeat = int(self.repeat.value) if self.repeat.value.strip() else None
-        except ValueError:
-            await self.handler._send_error(
-                interaction,
-                tr(
-                    interaction,
-                    "Use YYYY-MM-DD HH:MM for the date and time, and a whole number of days to repeat.",
-                    "Вкажіть дату й час як РРРР-ММ-ДД ГГ:ХХ, а повтор — цілим числом днів.",
-                ),
-            )
-            return
+        when, repeat = self.when.value.strip(), self.repeat.value.strip()
         event = self.event
         if event is not None:
             # The reminder as it is now: it may have been posted, or changed on the site,
             # since the panel was drawn.
             event = await self.handler.current_reminder(self.channel_id, event)
             if event is None or event.from_calendar:
-                await self.handler._send_error(interaction, self.handler._no_longer_active(interaction))
+                await self.handler._send_gone(interaction)
                 return
         # An untouched time keeps the stored instant: a local time inside a
         # clock-change hour could not be entered again.
-        keep_time = event.event_time if event is not None and when == self.when_default else None
+        keep_time = event.event_time if event is not None and when == self.stored_when else None
+        try:
+            try:
+                days = int(repeat) if repeat else None
+            except ValueError:
+                raise ReminderProblem("invalid_repeat", "Repeat must be a whole number of days.") from None
+            date, time = ("", "") if keep_time else typed_when(when, self.time_zone)
+            draft, warnings = self.handler.build_draft(
+                permissions=getattr(interaction, "permissions", None),
+                guild=getattr(interaction, "guild", None),
+                channel=getattr(interaction, "channel", None),
+                date=date,
+                time=time,
+                message=self.message_input.value,
+                repeat_every_days=days,
+                time_zone=self.time_zone,
+                role_names=self._targets(),
+                event=event,
+                keep_time=keep_time,
+                locale=interaction,
+            )
+        except ReminderProblem as problem:
+            await self._explain(interaction, problem, when, repeat)
+            return
         await self.handler._show_preview(
+            interaction, draft, warnings, self.time_zone, panel=self.panel, reopened=self.reopened
+        )
+
+    async def _explain(self, interaction, problem: ReminderProblem, when: str, repeat: str) -> None:
+        """Say what is wrong, with the form as it was typed one press away."""
+        typed = TypedReminder(
+            self.when.value, self.message_input.value, self.repeat.value, tuple(role.id for role in self.roles.values)
+        )
+        title, text = form_problem(interaction, problem, when=when, repeat=repeat, tomorrow=self.tomorrow)
+        about_time = problem.code in {"invalid_time", "time_in_past", "time_does_not_exist", "time_is_ambiguous"}
+        await offer_form_again(
             interaction,
-            date,
-            time,
-            self.message_input.value,
-            repeat,
-            self.time_zone,
-            event=event,
-            panel=self.panel,
-            keep_time=keep_time,
+            title=title,
+            text=text + tr(interaction, " Your text is kept.", " Ваш текст збережено."),
+            label=(
+                tr(interaction, "Fix the time", "Виправити час") if about_time
+                else tr(interaction, "Open the form again", "Відкрити форму знову")
+            ),
+            make_form=lambda: EventForm(
+                self.handler,
+                self.author_id,
+                self.channel_id,
+                event=self.event,
+                time_zone=self.time_zone,
+                guild=self.guild,
+                panel=self.panel,
+                typed=typed,
+                locale=interaction,
+            ),
+            reopened=self.reopened,
         )
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
         logger.error("Reminder form failed", exc_info=(type(error), error, error.__traceback__))
         await self.handler._send_error(
             interaction,
-            tr(
-                interaction,
-                "The reminder could not be prepared. Reopen /reminders.",
-                "Не вдалося підготувати нагадування. Відкрийте /reminders знову.",
-            ),
+            tr(interaction, "The reminder was not saved", "Нагадування не збережено"),
+            tr(interaction, "Something failed on my side. Try again in a minute.", "Збій на моєму боці. Спробуйте ще раз за хвилину."),
+            failed=True,
         )
 
 
 class EventPreview(OwnedView):
+    """Save or discard a draft. Its message becomes one sentence once that is decided.
+
+    ``saved_text`` is that sentence after saving. ``in_chat``: the draft was asked for in the
+    chat, so everyone sees it, in an embed under the bot's reply.
+    """
+
     def __init__(
         self,
         handler,
         author_id: int,
         channel_id: int,
         event: ScheduledEvent,
-        embed: discord.Embed,
+        saved_text: str,
+        *,
         panel: "EventListView | None" = None,
+        in_chat: bool = False,
         locale=None,
     ):
-        super().__init__(author_id)
-        self.handler, self.channel_id, self.event, self.embed = (
-            handler,
-            channel_id,
-            event,
-            embed,
-        )
+        super().__init__(author_id, timeout=FORM_TIMEOUT_SECONDS)
+        self.handler, self.channel_id, self.event = handler, channel_id, event
+        self.saved_text = saved_text
         self.panel = panel
+        self.in_chat = in_chat
         self.locale = locale
         self.saving = False
         self.save.label = tr(locale, "Save reminder", "Зберегти нагадування")
         self.discard.label = tr(locale, "Discard", "Відкинути")
+
+    def _ended(self, text: str) -> dict:
+        """The message with ``text`` instead of the draft; the chat reply above it stays."""
+        if self.in_chat:
+            return {"embed": discord.Embed(description=text, color=EmbedColors.INFO), "view": None}
+        return {"content": text, "embed": None, "view": None}
+
+    def _not_saved(self) -> str:
+        return tr(self.locale, "The reminder was not saved.", "Нагадування не збережено.")
+
+    async def on_timeout(self) -> None:
+        if not self.in_chat or self.message is None:
+            await super().on_timeout()
+            return
+        # Everyone reads this one: without its buttons it would look like a saved reminder.
+        try:
+            await edit_panel_message(self.message, **self._ended(self._not_saved()))
+        except discord.HTTPException:
+            logger.debug("Could not close an expired reminder draft", exc_info=True)
 
     @staticmethod
     async def _already_submitted(interaction: discord.Interaction) -> None:
@@ -308,22 +433,23 @@ class EventPreview(OwnedView):
             self.channel_id,
         )
 
-    @discord.ui.button(label="Save reminder", style=discord.ButtonStyle.success)
+    @discord.ui.button(label="Save reminder", style=discord.ButtonStyle.primary)
     async def save(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self.handler._can_manage(interaction, self.author_id, self.channel_id):
             return
         if self.saving:
             await self._already_submitted(interaction)
             return
+        not_saved = tr(interaction, "The reminder was not saved", "Нагадування не збережено")
         problem, targets, _ = self.handler._author_targets(interaction, self.event.role_names)
         if problem or targets != list(self.event.role_names):
             await self.handler._send_error(
                 interaction,
-                rule_text(interaction, problem) if problem
-                else tr(
+                not_saved,
+                tr(
                     interaction,
-                    "Your permissions in this channel changed. Open the reminder form again.",
-                    "Ваші дозволи в цьому каналі змінилися. Відкрийте форму нагадування знову.",
+                    f"Your permissions in this channel changed. Create the reminder again in {mention('reminders')}.",
+                    f"Ваші дозволи в цьому каналі змінилися. Створіть нагадування знову в {mention('reminders')}.",
                 ),
             )
             return
@@ -355,35 +481,33 @@ class EventPreview(OwnedView):
             self.saving = False
             await self.handler._send_error(
                 interaction,
+                not_saved,
                 tr(
                     interaction,
-                    "The reminder could not be saved right now. Press Save reminder again in a moment.",
-                    "Зараз не вдалося зберегти нагадування. Натисніть «Зберегти нагадування» ще раз за мить.",
+                    "Something failed on my side. Press **Save reminder** again in a minute.",
+                    "Збій на моєму боці. Натисніть **Зберегти нагадування** ще раз за хвилину.",
                 ),
+                failed=True,
             )
             return
         if not saved:
             self.saving = False
-            await self.handler._send_error(
-                interaction,
-                tr(
+            if event.event_time <= datetime.now(UTC):
+                await self.handler._send_error(
                     interaction,
-                    "This reminder is no longer active or its time has passed. Reopen /reminders.",
-                    "Це нагадування вже неактивне або його час минув. Відкрийте /reminders знову.",
-                ),
-            )
+                    not_saved,
+                    tr(
+                        interaction,
+                        f"Its time passed while this preview was open. Create it again in {mention('reminders')}.",
+                        f"Його час минув, поки перегляд був відкритий. Створіть його знову в {mention('reminders')}.",
+                    ),
+                )
+            else:
+                await self.handler._send_gone(interaction)
             return
         self.stop()
-        self.embed.title = (
-            tr(interaction, "Reminder updated", "Нагадування змінено") if event.id is not None
-            else tr(interaction, "Reminder saved", "Нагадування збережено")
-        )
-        self.embed.description = tr(
-            interaction, "Saved. Edit or cancel it in `/reminders`.", "Збережено. Змінити чи скасувати його можна в `/reminders`."
-        )
-        self.embed.color = EmbedColors.SUCCESS
         await interaction.edit_original_response(
-            embed=self.embed, view=None, allowed_mentions=discord.AllowedMentions.none()
+            **self._ended(self.saved_text), allowed_mentions=discord.AllowedMentions.none()
         )
         if self.panel is not None:
             await self.panel.reload(select=event)
@@ -397,29 +521,23 @@ class EventPreview(OwnedView):
             return
         self.stop()
         self.saving = True
-        await interaction.response.edit_message(
-            embed=build_status_embed(
-                title=tr(interaction, "Draft discarded", "Чернетку відкинуто"),
-                description=tr(interaction, "No reminder was changed.", "Жодне нагадування не змінено."),
-            ),
-            view=None,
-        )
+        await interaction.response.edit_message(**self._ended(self._not_saved()))
 
 
 class EventListView(OwnedView):
-    """The channel's reminders in one message: a menu, and for managers edit, cancel and create.
+    """The channel's reminders in one private message: a menu, and for managers create, edit
+    and cancel.
 
     It also serves a channel without reminders, where managers still get **Create reminder**.
     In a server it carries **Event pings** too, the server's pings before calendar events
     and Bear Traps (``handlers/calendar_pings.py``): reminders are where managers look for
-    them. Anyone may press that one; anyone else who presses another control gets their
-    own private copy of the panel.
+    them, and members may see what is set there.
 
-    ``locale`` is the reader's language for a panel only they see (the empty state, a
-    private copy); the panel posted in the channel is English (``handlers.i18n``).
+    ``locale`` is the reader's language (``handlers.i18n``); the picture is English.
     """
 
-    PANEL_TIMEOUT_SECONDS = 900.0
+    # A private message can be changed for 15 minutes only.
+    PANEL_TIMEOUT_SECONDS = 840.0
     # Discord allows 25 options per menu. A longer list is shown 23 at a time, with an
     # "earlier" and a "later" entry to move through it.
     MENU_SIZE = 25
@@ -434,18 +552,20 @@ class EventListView(OwnedView):
         events: list[ScheduledEvent],
         can_manage: bool,
         *,
+        guild=None,
         pings: bool = False,
         locale=None,
     ):
         super().__init__(author_id, timeout=self.PANEL_TIMEOUT_SECONDS)
         self.handler, self.channel_id, self.events = handler, channel_id, list(events)
         self.can_manage = can_manage
+        # Names the roles, which reminders keep by their ids.
+        self.guild = guild
         self.locale = locale
         self.index = 0
         self.select_event.placeholder = tr(locale, "Choose a reminder", "Оберіть нагадування")
-        self.edit.label = tr(locale, "Edit reminder", "Змінити нагадування")
-        self.cancel.label = tr(locale, "Cancel reminder", "Скасувати нагадування")
         self.create.label = tr(locale, "Create reminder", "Створити нагадування")
+        self.edit.label = tr(locale, "Edit reminder", "Змінити нагадування")
         self.pings_button: discord.ui.Button | None = None
         if pings:
             self.pings_button = discord.ui.Button(
@@ -460,39 +580,9 @@ class EventListView(OwnedView):
     async def _open_pings(self, interaction: discord.Interaction) -> None:
         await self.handler.open_pings(interaction)
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        # Anyone may look at the server's pings; only a manager gets their controls.
-        if (getattr(interaction, "data", None) or {}).get("custom_id") == PINGS_BUTTON_ID:
-            return True
-        return await super().interaction_check(interaction)
-
-    async def send_private_copy(self, interaction: discord.Interaction) -> bool:
-        """Someone else's press: their own panel at the same reminder, privately.
-
-        A manager's copy has the edit, cancel and create controls, a member's only the menu.
-        """
-        await interaction.response.defer(thinking=True, ephemeral=True)
-        copy = EventListView(
-            self.handler,
-            interaction.user.id,
-            self.channel_id,
-            self.events,
-            await self.handler._access.can_manage(interaction),
-            pings=self.pings_button is not None,
-            locale=locale_of(interaction),
-        )
-        copy.index = self.index
-        copy._refresh_controls()
-        embed, files = await copy.build_message()
-        copy.message = await interaction.followup.send(
-            embed=embed,
-            view=copy,
-            files=files,
-            ephemeral=True,
-            wait=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-        return True
+    def _name(self, event: ScheduledEvent) -> str:
+        """What the reminder is called in the menu, a question and the picture."""
+        return reminder_name(event) or tr(self.locale, "Reminder", "Нагадування")
 
     def _menu_start(self) -> int:
         if len(self.events) <= self.MENU_SIZE:
@@ -502,23 +592,29 @@ class EventListView(OwnedView):
     def _refresh_controls(self):
         self.index = min(max(0, self.index), max(0, len(self.events) - 1))
         # Members only browse; an empty channel has nothing to pick, edit or cancel.
-        wanted = [self.select_event] if self.events else []
+        shown = self.events[self.index] if self.events else None
+        wanted = [self.select_event] if shown is not None else []
         if self.can_manage:
-            wanted += [self.edit, self.cancel] if self.events else []
             wanted.append(self.create)
+            # A ping before an event is set under **Event pings**; here it can be cancelled.
+            if shown is not None and not shown.from_calendar:
+                wanted.append(self.edit)
+            if shown is not None:
+                wanted.append(self.cancel)
         if self.pings_button is not None:
             wanted.append(self.pings_button)
         if list(self.children) != wanted:
             self.clear_items()
             for item in wanted:
                 self.add_item(item)
-        if not self.events:
+        if shown is None:
             return
-        event_id = self.events[self.index].id
-        # A ping before a calendar event is set in **Event pings**; here it can be cancelled.
-        self.edit.disabled = self.events[self.index].from_calendar
-        self.edit.custom_id = f"event:edit:{event_id}"
-        self.cancel.custom_id = f"event:cancel:{event_id}"
+        self.edit.custom_id = f"event:edit:{shown.id}"
+        self.cancel.custom_id = f"event:cancel:{shown.id}"
+        self.cancel.label = (
+            tr(self.locale, "Cancel this ping", "Скасувати це сповіщення") if shown.from_calendar
+            else tr(self.locale, "Cancel reminder", "Скасувати нагадування")
+        )
         paged = len(self.events) > self.MENU_SIZE
         start = self._menu_start()
         end = min(len(self.events), start + (self.MENU_PAGE_SIZE if paged else self.MENU_SIZE))
@@ -529,12 +625,11 @@ class EventListView(OwnedView):
                 discord.SelectOption(
                     label=tr(self.locale, f"Earlier reminders ({first + 1}–{start})", f"Раніші нагадування ({first + 1}–{start})"),
                     value=f"{self.PAGE_PREFIX}{first}",
-                    emoji="⬆️",
                 )
             )
         options.extend(
             discord.SelectOption(
-                label=f"#{index + 1} · {_short_label(event.message, 80)}"[:100],
+                label=f"#{index + 1} {self._option(event)}"[:100],
                 value=str(event.id),
                 default=index == self.index,
             )
@@ -546,40 +641,45 @@ class EventListView(OwnedView):
                 discord.SelectOption(
                     label=tr(self.locale, f"Later reminders ({end + 1}–{last})", f"Пізніші нагадування ({end + 1}–{last})"),
                     value=f"{self.PAGE_PREFIX}{end}",
-                    emoji="⬇️",
                 )
             )
         self.select_event.options = options
 
+    def _option(self, event: ScheduledEvent) -> str:
+        if not event.from_calendar:
+            return self._name(event)
+        kind = tr(self.locale, "event ping", "сповіщення про подію")
+        return f"{reminder_name(event, 60) or tr(self.locale, 'Reminder', 'Нагадування')} ({kind})"
+
     def card_rows(self) -> list[ReminderRow]:
-        """Every reminder of the channel as a row of the dashboard card."""
+        """Every reminder of the channel as a row of the dashboard card, in plain English words."""
         return [
             ReminderRow(
                 number=number,
                 when=event.event_time,
-                message=event.message,
+                message=reminder_name(event, 160),
                 repeat_every_days=event.repeat_every_days,
-                targets=format_targets(event.role_names),
+                targets=", ".join(ping_labels(event.role_names, self.guild)) or "nobody",
                 has_problem=bool(event.last_error),
             )
             for number, event in enumerate(self.events, 1)
         ]
 
     async def build_message(self) -> tuple[discord.Embed, list[discord.File]]:
-        """The selected reminder's embed with the dashboard card of all reminders.
+        """The selected reminder's text with the dashboard card of all reminders.
 
         The card is drawn again for every selection (it highlights the selected
-        reminder); without one the embed stands on its own.
+        reminder); without one the text says what the card would.
         """
         if not self.events:
             return self.empty_embed(), []
-        embed = self.embed()
         card = await render_card(
             reminder_card_renderer.render_reminders_card,
             self.card_rows(),
             datetime.now(UTC),
             selected=self.index,
         )
+        embed = self.embed(with_card=card is not None)
         if card:
             embed.set_image(url=f"attachment://{reminder_card_renderer.CARD_FILENAME}")
         return embed, card_files(
@@ -589,77 +689,71 @@ class EventListView(OwnedView):
         )
 
     def empty_embed(self) -> discord.Embed:
-        locale = self.locale
-        hint = (
-            tr(locale, "Press **Create reminder** to add one.", "Натисніть **Створити нагадування**, щоб додати.")
-            if self.can_manage
-            else tr(
-                locale,
-                "A server manager can create one with `/reminders`.",
-                "Менеджер сервера може створити його через `/reminders`.",
-            )
-        )
-        return build_status_embed(
-            title=tr(locale, "No reminders in this channel", "У цьому каналі немає нагадувань"),
-            description=tr(locale, f"Nothing is scheduled here. {hint}", f"Тут нічого не заплановано. {hint}"),
+        return discord.Embed(
+            title=tr(self.locale, "No reminders in this channel", "У цьому каналі немає нагадувань"),
+            description=(
+                None if self.can_manage
+                else tr(self.locale, "A server manager can create one.", "Створити його може менеджер сервера.")
+            ),
+            color=EmbedColors.INFO,
         )
 
-    def embed(self) -> discord.Embed:
-        """The selected reminder: its text, when it comes, whom it pings and what went wrong."""
+    def embed(self, *, with_card: bool = True) -> discord.Embed:
+        """The selected reminder: its whole text, when it comes, whom it mentions and what went
+        wrong. ``with_card``: the picture beside it already says how often it repeats."""
         if not self.events:
             return self.empty_embed()
         locale = self.locale
         event = self.events[self.index]
-        title, text = split_title(event.message)
-        if len(text) > PANEL_TEXT_LIMIT:
-            text = text[: PANEL_TEXT_LIMIT - 1] + "…"
-        embed = discord.Embed(
+        moment = f"<t:{int(event.event_time.timestamp())}"
+        whom = mentioned(event.role_names, self.guild, locale)
+        whom = (
+            tr(locale, f"mentions {whom}", f"згадує {whom}") if whom
+            else tr(locale, "mentions nobody", "нікого не згадує")
+        )
+        if event.from_calendar:
+            title = discord.utils.escape_markdown(self._name(event))
+            text = ""
+            facts = [
+                f"{moment}:F>, {moment}:R>, {whom}",
+                tr(locale, "Set under Event pings.", "Налаштовано у «Сповіщеннях про події».")
+                + (
+                    tr(locale, " Here you can cancel this one.", " Тут можна скасувати лише це сповіщення.")
+                    if self.can_manage
+                    else ""
+                ),
+            ]
+        else:
+            title, text = split_title(event.message)
+            if len(text) > PANEL_TEXT_LIMIT:
+                text = text[: PANEL_TEXT_LIMIT - 1] + "…"
+            repeat = "" if with_card else repeat_words(event.repeat_every_days, locale)
+            facts = [
+                tr(locale, "Next time: ", "Наступний раз: ")
+                + ", ".join(part for part in (f"{moment}:F>", repeat, whom) if part)
+            ]
+        if event.last_error:
+            problem = discord.utils.escape_markdown(last_problem(locale, event.last_error))[:600]
+            facts.append(tr(locale, "Last time it went wrong: ", "Минулого разу не вдалося: ") + problem)
+        return discord.Embed(
             title=title or tr(locale, f"Reminder #{self.index + 1}", f"Нагадування #{self.index + 1}"),
-            description=text or None,
+            description="\n\n".join(part for part in (text, "\n".join(facts)) if part),
             color=EmbedColors.WARNING if event.last_error else EmbedColors.INFO,
         )
-        embed.add_field(
-            name=tr(locale, "Next time", "Наступний раз"),
-            value=self.handler._format_discord_timestamp(event.event_time),
-            inline=True,
-        )
-        embed.add_field(
-            name=tr(locale, "Repeat", "Повтор"),
-            value=self.handler._format_repeat(event.repeat_every_days, locale),
-            inline=True,
-        )
-        embed.add_field(
-            name=tr(locale, "Pings", "Згадки"), value=format_targets(event.role_names, locale)[:1024], inline=True
-        )
-        if event.last_sent_at is not None:
-            embed.add_field(
-                name=tr(locale, "Last sent", "Востаннє надіслано"),
-                value=self.handler._format_discord_timestamp(event.last_sent_at),
-                inline=False,
-            )
-        if event.last_error:
-            embed.add_field(name=tr(locale, "Last problem", "Остання проблема"), value=event.last_error[:1024], inline=False)
-        if len(self.events) > self.MENU_SIZE:
-            embed.set_footer(
-                text=tr(
-                    locale,
-                    f"The menu shows {self.MENU_PAGE_SIZE} reminders at a time.",
-                    f"У меню по {self.MENU_PAGE_SIZE} нагадування за раз.",
-                )
-            )
-        return embed
 
     async def _render(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         self._refresh_controls()
         embed, files = await self.build_message()
-        await interaction.response.edit_message(
+        # Kept fresh: a private message is edited through the last press for 15 minutes only.
+        self.message = await interaction.edit_original_response(
             embed=embed,
             view=self,
             attachments=files,
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    async def reload(self, *, select: ScheduledEvent | None = None, notice: str | None = None) -> None:
+    async def reload(self, *, select: ScheduledEvent | None = None) -> None:
         """Load the channel's reminders again and redraw the panel's message.
 
         Called after a reminder was saved or cancelled from another (private) message,
@@ -681,16 +775,14 @@ class EventListView(OwnedView):
                 ),
                 self.index,
             )
-        await self._redraw(notice)
+        await self._redraw()
 
-    async def _redraw(self, notice: str | None = None) -> None:
+    async def _redraw(self) -> None:
         self._refresh_controls()
         if self.message is None:
             return
         try:
             embed, files = await self.build_message()
-            if notice:
-                embed.description = "\n\n".join(part for part in (notice, embed.description) if part)
             await edit_panel_message(
                 self.message,
                 embed=embed,
@@ -712,7 +804,11 @@ class EventListView(OwnedView):
             )
         await self._render(interaction)
 
-    @discord.ui.button(label="Edit reminder", style=discord.ButtonStyle.primary, row=1)
+    @discord.ui.button(label="Create reminder", style=discord.ButtonStyle.primary, row=1)
+    async def create(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.handler.open_reminder_form(interaction, panel=self)
+
+    @discord.ui.button(label="Edit reminder", style=discord.ButtonStyle.secondary, row=1)
     async def edit(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self.handler._can_manage(interaction, self.author_id, self.channel_id):
             return
@@ -720,28 +816,17 @@ class EventListView(OwnedView):
         event = next((event for event in self.events if event.id == event_id), None)
         if event is not None:
             event = await self.handler.current_reminder(self.channel_id, event)
-        if event is None:
-            await self.handler._send_error(interaction, self.handler._no_longer_active(interaction))
-            return
-        if event.from_calendar:
-            await self.handler._send_error(
-                interaction,
-                tr(
-                    interaction,
-                    "This ping comes from the server's event pings. Change its time, channel or role under "
-                    "**Event pings**; here it can only be cancelled.",
-                    "Це сповіщення створене налаштуванням «Сповіщення про події». Час, канал чи роль змінюйте там; "
-                    "тут його можна лише скасувати.",
-                ),
-            )
+        if event is None or event.from_calendar:
+            await self.handler._send_gone(interaction)
             return
         if len(event.message) > 4000:
             await self.handler._send_error(
                 interaction,
+                tr(interaction, "This text is too long for the form", "Цей текст задовгий для форми"),
                 tr(
                     interaction,
-                    "This legacy message exceeds the form limit. Create a shorter reminder, then cancel this one.",
-                    "Цей старий текст задовгий для форми. Створіть коротше нагадування, а це скасуйте.",
+                    "Create a shorter reminder, then cancel this one.",
+                    "Створіть коротше нагадування, а це скасуйте.",
                 ),
             )
             return
@@ -752,45 +837,60 @@ class EventListView(OwnedView):
                 self.channel_id,
                 event=event,
                 time_zone=await self.handler._time_zone(interaction),
+                guild=getattr(interaction, "guild", None),
                 panel=self,
                 locale=interaction,
             )
         )
 
-    @discord.ui.button(label="Cancel reminder", style=discord.ButtonStyle.danger, row=1)
+    @discord.ui.button(label="Cancel reminder", style=discord.ButtonStyle.secondary, row=1)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
         if not await self.handler._can_manage(interaction, self.author_id, self.channel_id):
             return
         event_id = int(interaction.data["custom_id"].rsplit(":", 1)[1])
         event = next((event for event in self.events if event.id == event_id), None)
         if event is None:
-            await self.handler._send_error(interaction, self.handler._no_longer_active(interaction))
+            await self.handler._send_gone(interaction)
             return
 
         async def confirm(confirm_interaction: discord.Interaction):
-            await self._confirm_cancel(confirm_interaction, event_id, label)
+            await self._confirm_cancel(confirm_interaction, event)
 
-        label = discord.utils.escape_markdown(_short_label(event.message))
+        name = discord.utils.escape_markdown(self._name(event))
+        if event.from_calendar:
+            title = tr(interaction, f"Cancel the ping for {name}?", f"Скасувати сповіщення про {name}?")
+            text = tr(
+                interaction,
+                "Only this ping is cancelled. The next ones go out as usual.",
+                "Скасується лише це сповіщення. Наступні вийдуть, як завжди.",
+            )
+            confirm_label = tr(interaction, "Cancel this ping", "Скасувати це сповіщення")
+            kept = (
+                tr(interaction, "Ping kept", "Сповіщення залишено"),
+                tr(interaction, f"The ping for {name} goes out as planned.", f"Сповіщення про {name} вийде за планом."),
+            )
+        else:
+            title = tr(interaction, f"Cancel “{name}”?", f"Скасувати «{name}»?")
+            text = tr(
+                interaction,
+                "It will not be posted again and cannot be brought back.",
+                "Нагадування більше не надійде, і повернути його не можна.",
+            )
+            confirm_label = tr(interaction, "Cancel reminder", "Скасувати нагадування")
+            kept = (
+                tr(interaction, "Reminder kept", "Нагадування залишено"),
+                tr(interaction, f"“{name}” is still scheduled.", f"«{name}» і далі заплановане."),
+            )
         prompt = ConfirmView(
             interaction.user.id,
             on_confirm=confirm,
-            confirm_label=tr(interaction, "Cancel reminder", "Скасувати нагадування"),
+            confirm_label=confirm_label,
             keep_label=tr(interaction, "Keep", "Залишити"),
-            kept_title=tr(interaction, "Reminder kept", "Нагадування залишено"),
-            kept_description=tr(
-                interaction, f"“{label}” is still scheduled.", f"«{label}» і далі заплановане."
-            ),
+            kept_title=kept[0],
+            kept_description=kept[1],
         )
         await interaction.response.send_message(
-            embed=build_status_embed(
-                title=tr(interaction, f"Cancel “{label}”?", f"Скасувати «{label}»?")[:256],
-                description=tr(
-                    interaction,
-                    "It will not be posted again and cannot be brought back.",
-                    "Нагадування більше не надійде, і повернути його не можна.",
-                ),
-                color=EmbedColors.WARNING,
-            ),
+            embed=problem_embed(title[:256], text),
             view=prompt,
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
@@ -800,74 +900,56 @@ class EventListView(OwnedView):
         except discord.HTTPException:
             logger.debug("Could not load the cancel confirmation message", exc_info=True)
 
-    async def _confirm_cancel(self, interaction: discord.Interaction, event_id: int, label: str):
+    async def _confirm_cancel(self, interaction: discord.Interaction, event: ScheduledEvent):
         if not await self.handler._can_manage(interaction, self.author_id, self.channel_id):
             return
         await interaction.response.defer()
-        not_cancelled = tr(interaction, "Reminder not cancelled", "Нагадування не скасовано")
         try:
-            cancelled = await self.handler._scheduler_service.cancel_event(self.channel_id, event_id)
+            cancelled = await self.handler._scheduler_service.cancel_event(self.channel_id, event.id)
         except Exception:
-            logger.exception("Could not cancel reminder %s", event_id)
+            logger.exception("Could not cancel reminder %s", event.id)
             await interaction.edit_original_response(
-                embed=build_status_embed(
-                    title=not_cancelled,
-                    description=tr(
-                        interaction,
-                        "The reminder could not be cancelled right now. Try again in a moment.",
-                        "Зараз не вдалося скасувати нагадування. Спробуйте ще раз за мить.",
-                    ),
-                    color=EmbedColors.WARNING,
+                embed=failure_embed(
+                    tr(interaction, "The reminder was not cancelled", "Нагадування не скасовано"),
+                    tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                 ),
                 view=None,
             )
             return
-        if not cancelled:
-            await interaction.edit_original_response(
-                embed=build_status_embed(
-                    title=not_cancelled,
-                    description=self.handler._no_longer_active(interaction),
-                    color=EmbedColors.WARNING,
+        name = discord.utils.escape_markdown(self._name(event))
+        answer = (
+            discord.Embed(
+                title=(
+                    tr(interaction, "Ping cancelled", "Сповіщення скасовано") if event.from_calendar
+                    else tr(interaction, "Reminder cancelled", "Нагадування скасовано")
                 ),
-                view=None,
-            )
-            return
-        await interaction.edit_original_response(
-            embed=build_status_embed(
-                title=tr(interaction, "Reminder cancelled", "Нагадування скасовано"),
-                description=tr(interaction, f"“{label}” was cancelled.", f"«{label}» скасовано."),
+                description=tr(interaction, f"“{name}” will not be posted.", f"«{name}» не вийде."),
                 color=EmbedColors.SUCCESS,
-            ),
-            view=None,
+            )
+            if cancelled
+            else problem_embed(*self.handler._no_longer_active(interaction))
         )
-        await self._refresh_after_cancel(event_id, label)
+        await interaction.edit_original_response(embed=answer, view=None)
+        await self._refresh_after_cancel(event.id)
 
-    async def _refresh_after_cancel(self, event_id: int, label: str):
+    async def _refresh_after_cancel(self, event_id: int):
         """Update the list after a cancellation; a failed reload drops the reminder locally."""
         try:
             self.events = await self.handler._scheduler_service.get_events_for_channel(self.channel_id)
         except Exception:
             logger.warning("Could not refresh reminders after cancelling %s", event_id, exc_info=True)
             self.events = [event for event in self.events if event.id != event_id]
-        await self._redraw(
-            tr(
-                self.locale,
-                f"“{label}” is cancelled. Reminders left: {len(self.events)}.",
-                f"«{label}» скасовано. Лишилося нагадувань: {len(self.events)}.",
-            )
-            if self.events
-            else None
-        )
-
-    @discord.ui.button(label="Create reminder", style=discord.ButtonStyle.success, row=1)
-    async def create(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.handler.open_reminder_form(interaction, panel=self)
+        await self._redraw()
 
 
 class EventHandler:
     """Handles event scheduling Discord commands and the reminder scheduler."""
 
     GRACE_PERIOD = DEFAULT_GRACE_PERIOD
+    # Posts of old event pings removed in one pass, so a backlog never holds up the reminders.
+    OLD_PINGS_PER_PASS = 5
+    # A post Discord fails to remove for this long is left where it is.
+    GIVE_UP_REMOVING_AFTER = timedelta(days=1)
     SCHEDULER_RESTART_DELAY_SECONDS = 30.0
 
     def __init__(
@@ -910,23 +992,23 @@ class EventHandler:
             return event
         return next((found for found in active if found.id == event.id), None)
 
-    async def _send_error(
-        self,
-        interaction: discord.Interaction,
-        description: str,
-        *,
-        title: str | None = None,
-    ):
-        """A private problem, ``description`` already in the reader's language."""
+    @staticmethod
+    async def _send_error(interaction: discord.Interaction, title: str, text: str, *, failed: bool = False):
+        """A private refusal in the reader's language: what happened, then what to do.
+        ``failed``: the bot or a service is at fault, not the reader."""
         send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
-        await send(
-            embed=build_status_embed(
-                title=title or tr(interaction, "Reminder not saved", "Нагадування не збережено"),
-                description=description,
-                color=EmbedColors.WARNING,
-            ),
-            ephemeral=True,
+        await send(embed=(failure_embed if failed else problem_embed)(title, text), ephemeral=True)
+
+    @staticmethod
+    def _no_longer_active(interaction) -> tuple[str, str]:
+        reminders = mention("reminders")
+        return (
+            tr(interaction, "This reminder is over", "Цього нагадування вже немає"),
+            tr(interaction, f"Run {reminders} to see the current ones.", f"Актуальні нагадування: {reminders}."),
         )
+
+    async def _send_gone(self, interaction: discord.Interaction) -> None:
+        await self._send_error(interaction, *self._no_longer_active(interaction))
 
     async def _can_manage(
         self,
@@ -941,32 +1023,31 @@ class EventHandler:
         if author_id is not None and interaction.user.id != author_id:
             await self._send_error(
                 interaction,
+                tr(interaction, "This reminder is someone else's draft", "Це чернетка іншої людини"),
                 tr(
                     interaction,
-                    "Only the person who opened this form can submit it.",
-                    "Надіслати цю форму може лише той, хто її відкрив.",
+                    f"Create your own in {mention('reminders')}.",
+                    f"Створіть власне нагадування в {mention('reminders')}.",
                 ),
             )
             return False
         if interaction.channel_id is None or (channel_id is not None and interaction.channel_id != channel_id):
             await self._send_error(
-                interaction, tr(interaction, "Use this in the reminder's channel.", "Скористайтеся цим у каналі нагадування.")
+                interaction,
+                tr(interaction, "This reminder is in another channel", "Це нагадування іншого каналу"),
+                tr(
+                    interaction,
+                    f"Run {mention('reminders')} in the channel where it is posted.",
+                    f"Виконайте {mention('reminders')} у каналі, де воно виходить.",
+                ),
             )
             return False
         return True
 
-    @staticmethod
-    def _no_longer_active(interaction) -> str:
-        return tr(
-            interaction,
-            "This reminder is no longer active. Reopen /reminders.",
-            "Це нагадування вже неактивне. Відкрийте /reminders знову.",
-        )
-
     def register_commands(self):
         @self._bot.tree.command(
             name="reminders",
-            description="This channel's reminders; server managers create, edit and cancel them",
+            description="Reminders of this channel and pings before the kingdom's events",
         )
         async def list_events(interaction: discord.Interaction):
             await self._handle_list_events(interaction)
@@ -993,6 +1074,7 @@ class EventHandler:
                     interaction.user.id,
                     interaction.channel_id,
                     time_zone=await self._time_zone(interaction),
+                    guild=getattr(interaction, "guild", None),
                     panel=panel,
                     locale=interaction,
                 )
@@ -1001,48 +1083,62 @@ class EventHandler:
     async def _show_preview(
         self,
         interaction: discord.Interaction,
-        date: str,
-        time: str,
-        message: str,
-        repeat_every_days: int | None,
+        draft: ScheduledEvent,
+        warnings: list[str],
         time_zone: str = DEFAULT_TIME_ZONE,
         *,
-        event: ScheduledEvent | None = None,
         panel: EventListView | None = None,
-        keep_time: datetime | None = None,
+        reopened: bool = False,
     ):
-        """Show what will be saved. ``date`` and ``time`` are when the reminder is posted, in ``time_zone``."""
-        if not await self._can_manage(interaction):
-            return
-        try:
-            draft, embed = self.build_preview(
-                permissions=getattr(interaction, "permissions", None),
-                guild=getattr(interaction, "guild", None),
-                channel=getattr(interaction, "channel", None),
-                date=date,
-                time=time,
-                message=message,
-                repeat_every_days=repeat_every_days,
-                time_zone=time_zone,
-                event=event,
-                keep_time=keep_time,
-                locale=interaction,
-            )
-        except ValueError as error:
-            await self._send_error(interaction, rule_text(interaction, str(error)))
-            return
+        """The reminder as its channel will read it, and under it when it comes and what to know."""
+        guild = getattr(interaction, "guild", None)
+        stamp = f"<t:{int(draft.event_time.timestamp())}:F>"
         view = EventPreview(
-            self, interaction.user.id, interaction.channel_id, draft, embed, panel=panel, locale=locale_of(interaction)
+            self,
+            interaction.user.id,
+            interaction.channel_id,
+            draft,
+            tr(interaction, f"Saved. It is posted {stamp}.", f"Збережено. Вийде {stamp}."),
+            panel=panel,
+            locale=locale_of(interaction),
         )
-        await interaction.response.send_message(
-            embed=embed,
-            view=view,
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
+        chunks, _, _ = self._post_text(guild, draft.role_names, draft.message)
+        embed = discord.Embed(
+            description=self._when_text(interaction, draft, time_zone),
+            color=EmbedColors.WARNING if warnings else EmbedColors.INFO,
         )
-        view.message = await interaction.original_response()
+        if len(chunks) > 1:
+            warnings = [
+                tr(
+                    interaction,
+                    "The text and the mentions do not fit one message: the rest comes in a second one.",
+                    "Текст зі згадками не вміщається в одне повідомлення: решта вийде другим.",
+                ),
+                *warnings,
+            ]
+        if warnings:
+            embed.description += "\n\n" + "\n\n".join(warnings)
+        await answer_form(interaction, reopened=reopened, content=chunks[0], embed=embed, view=view)
 
-    def build_preview(
+    @staticmethod
+    def _when_text(source, draft: ScheduledEvent, time_zone: str) -> str:
+        """``Posted <t:…:F> (20:00 Europe/Kyiv), then every 2 days``, and what a clock change
+        does to a repeat."""
+        zone = ZoneInfo(time_zone)
+        repeat = repeat_words(draft.repeat_every_days, source)
+        stamp = f"<t:{int(draft.event_time.timestamp())}:F> ({draft.event_time.astimezone(zone):%H:%M} {time_zone})"
+        text = tr(source, f"Posted {stamp}", f"Вийде {stamp}")
+        if repeat:
+            text += tr(source, f", then {repeat}", f", далі {repeat}")
+            if _clocks_change(zone, draft.event_time):
+                text += "\n" + tr(
+                    source,
+                    "It keeps its UTC time: when the clocks change, it comes an hour earlier or later.",
+                    "Час за UTC не змінюється: коли годинники переводять, воно виходить на годину раніше чи пізніше.",
+                )
+        return text
+
+    def build_draft(
         self,
         *,
         permissions,
@@ -1052,111 +1148,35 @@ class EventHandler:
         time: str,
         message: str,
         repeat_every_days: int | None,
+        role_names: list[str],
         time_zone: str = DEFAULT_TIME_ZONE,
         event: ScheduledEvent | None = None,
         keep_time: datetime | None = None,
         now: datetime | None = None,
         locale=None,
-    ) -> tuple[ScheduledEvent, discord.Embed]:
-        """(the reminder as it would be saved, its preview), or ``ValueError`` with the reason.
+    ) -> tuple[ScheduledEvent, list[str]]:
+        """(the reminder as it would be saved, what its author should know), or ``ReminderProblem``.
 
-        ``permissions`` are the author's in ``channel``, where the reminder is posted.
-        The caller checks that the author may manage reminders. The preview is private,
-        in ``locale``; the reasons come from ``services.reminder_rules`` in English.
+        ``permissions`` are the author's in ``channel``, where the reminder is posted, and
+        ``role_names`` whom they want to mention (``[NO_PING]``: nobody). The caller checks that
+        the author may manage reminders. The warnings are in ``locale``.
         """
         message, reminder_time = check_reminder(
             message, repeat_every_days, date=date, time=time, time_zone=time_zone, keep_time=keep_time, now=now
         )
         in_thread = isinstance(channel, discord.Thread)
-        problem, role_names, dropped = author_targets(
-            permissions, guild, event.role_names if event else ["everyone"], in_thread=in_thread
-        )
+        problem, targets, dropped = author_targets(permissions, guild, role_names, in_thread=in_thread)
         if problem:
-            raise ValueError(problem)
-        blocked, permission_warning = bot_permission_problems(
-            channel, getattr(guild, "me", None), role_names, in_thread=in_thread
+            raise ReminderProblem("cannot_post", problem)
+        blocked, bot_warning = bot_permission_problems(
+            channel, getattr(guild, "me", None), targets, guild=guild, in_thread=in_thread
         )
         if blocked:
-            raise ValueError(blocked)
-        warnings = [rule_text(locale, permission_warning)] if permission_warning else []
-        if dropped and event is None:
-            warnings.append(
-                tr(
-                    locale,
-                    "You can't mention @everyone in this channel, so the reminder will be posted without a ping. "
-                    "A member who may mention @everyone here can create it with one.",
-                    "Ви не можете згадувати @everyone у цьому каналі, тож нагадування вийде без сповіщення. "
-                    "Учасник, якому тут можна згадувати @everyone, може створити його зі сповіщенням.",
-                )
-            )
-        elif dropped:
-            warnings.append(
-                tr(
-                    locale,
-                    f"You can't mention {format_targets(dropped)} in this channel, so saving turns that ping off. "
-                    "Press Discard to keep the reminder as it is.",
-                    f"Ви не можете згадувати {format_targets(dropped)} у цьому каналі, тож збереження вимкне це "
-                    "сповіщення. Натисніть «Відкинути», щоб залишити нагадування як є.",
-                )
-            )
-        draft = ScheduledEvent(
-            event.id if event else None,
-            reminder_time,
-            role_names,
-            message,
-            repeat_every_days,
-        )
-        targets = format_targets(role_names, locale)
-        embed = build_status_embed(
-            title=(
-                tr(locale, "Preview reminder changes", "Перегляд змін нагадування") if event
-                else tr(locale, "Preview reminder", "Перегляд нагадування")
-            ),
-            description=tr(locale, "Check the time and the message, then save. ", "Перевірте час і текст, тоді збережіть. ")
-            + (
-                tr(locale, f"The reminder will ping {targets}.", f"Нагадування сповістить {targets}.")
-                if role_names != [NO_PING]
-                else tr(locale, "The reminder will be posted without a ping.", "Нагадування вийде без сповіщення.")
-            ),
-        )
-        embed.add_field(
-            name=tr(locale, "Posted", "Коли вийде"),
-            value=self._format_discord_timestamp(reminder_time),
-            inline=False,
-        )
-        embed.add_field(
-            name=tr(locale, "Server time", "Час сервера"),
-            value=f"{reminder_time.astimezone(ZoneInfo(time_zone)):%Y-%m-%d %H:%M %Z} · {time_zone}",
-            inline=False,
-        )
-        repeat = self._format_repeat(repeat_every_days, locale)
-        if repeat_every_days is not None:
-            # Said here, where the time is chosen, and not again every time the reminder is shown.
-            repeat += tr(
-                locale,
-                ", always at the same UTC time. Local time moves by an hour when the clocks change.",
-                ", завжди в той самий час за UTC. Коли годинники переводять, місцевий час зсувається на годину.",
-            )
-        embed.add_field(name=tr(locale, "Repeat", "Повтор"), value=repeat, inline=False)
-        if warnings:
-            embed.color = EmbedColors.WARNING
-            embed.add_field(
-                name=tr(locale, "No ping", "Без сповіщення"), value="\n\n".join(warnings)[:1024], inline=False
-            )
-        for offset in range(0, len(message), 950):
-            embed.add_field(
-                name=tr(locale, "Message", "Текст") if offset == 0 else tr(locale, "Message (continued)", "Текст (далі)"),
-                value=message[offset : offset + 950],
-                inline=False,
-            )
-        embed.set_footer(
-            text=tr(
-                locale,
-                "The server's time zone is set in /settings.",
-                "Часовий пояс сервера задають у /settings.",
-            )
-        )
-        return draft, embed
+            raise ReminderProblem("bot_cannot_post", blocked)
+        warnings = [bot_cannot_mention(locale)] if bot_warning else []
+        if dropped:
+            warnings.append(cannot_mention(locale, mentioned(dropped, guild, locale)))
+        return ScheduledEvent(event.id if event else None, reminder_time, targets, message, repeat_every_days), warnings
 
     async def server_time_zone(self, guild_id: int | None) -> str:
         """The server's timezone from ``/settings`` (UTC when unset or unavailable)."""
@@ -1175,8 +1195,9 @@ class EventHandler:
         if self.open_pings_panel is None:
             await self._send_error(
                 interaction,
-                tr(interaction, "Event pings are unavailable right now.", "Сповіщення про події зараз недоступні."),
-                title=tr(interaction, "Event pings unavailable", "Сповіщення про події недоступні"),
+                tr(interaction, "Event pings are not available now", "Сповіщення про події зараз недоступні"),
+                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+                failed=True,
             )
             return
         await self.open_pings_panel(interaction)
@@ -1184,10 +1205,6 @@ class EventHandler:
     async def can_manage_member(self, member, guild_id: int | None) -> bool:
         """Whether ``member`` may create reminders in ``guild_id`` (a server manager)."""
         return await self._access.is_guild_manager(member, guild_id)
-
-    def preview_view(self, author_id: int, channel_id: int, draft: ScheduledEvent, embed: discord.Embed) -> "EventPreview":
-        """Save and Discard buttons for a preview, usable only by ``author_id``."""
-        return EventPreview(self, author_id, channel_id, draft, embed)
 
     def _author_targets(self, interaction, role_names) -> tuple[str | None, list[str], list[str]]:
         """(blocking problem, targets the author may ping, targets dropped) for whoever
@@ -1200,29 +1217,15 @@ class EventHandler:
             in_thread=isinstance(getattr(interaction, "channel", None), discord.Thread),
         )
 
-    @staticmethod
-    def _channel_permission_problems(interaction, role_names) -> tuple[str | None, str | None]:
-        """(blocking problem, warning) about the bot's permissions where the reminder will post.
-
-        Slash commands work in channels the bot cannot write to, so without this check
-        a reminder could be saved that can never be delivered.
-        """
-        channel = getattr(interaction, "channel", None)
-        return bot_permission_problems(
-            channel,
-            getattr(getattr(interaction, "guild", None), "me", None),
-            role_names,
-            in_thread=isinstance(channel, discord.Thread),
-        )
-
     async def _handle_list_events(self, interaction: discord.Interaction):
-        unavailable = tr(interaction, "Reminders unavailable", "Нагадування недоступні")
+        """``/reminders``: the panel, for the person who asked only."""
         if interaction.channel_id is None:
             await self._send_error(
-                interaction, tr(interaction, "Use /reminders in a channel.", "Скористайтеся /reminders у каналі."), title=unavailable
+                interaction,
+                tr(interaction, "Reminders belong to a channel", "Нагадування належать каналу"),
+                tr(interaction, "Run the command in a channel of a server.", "Виконайте команду в каналі сервера."),
             )
             return
-        # Defer privately so errors stay private; the panel itself is posted publicly.
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
             events = await self._scheduler_service.get_events_for_channel(interaction.channel_id)
@@ -1230,12 +1233,9 @@ class EventHandler:
             logger.exception("Could not load reminders for channel %s", interaction.channel_id)
             await self._send_error(
                 interaction,
-                tr(
-                    interaction,
-                    "The reminders could not be loaded right now. Try /reminders again in a moment.",
-                    "Зараз не вдалося завантажити нагадування. Спробуйте /reminders ще раз за мить.",
-                ),
-                title=unavailable,
+                tr(interaction, "The reminders did not load", "Нагадування не завантажилися"),
+                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+                failed=True,
             )
             return
         view = EventListView(
@@ -1244,33 +1244,20 @@ class EventHandler:
             interaction.channel_id,
             events,
             await self._access.can_manage(interaction),
+            guild=getattr(interaction, "guild", None),
             pings=self.open_pings_panel is not None and getattr(interaction, "guild_id", None) is not None,
-            # Without reminders the panel stays private, in the reader's language; the list
-            # is posted in the channel, in English.
-            locale=None if events else locale_of(interaction),
+            locale=locale_of(interaction),
         )
         embed, files = await view.build_message()
-        if not events:
-            # Nothing to show the channel: the empty state stays private. Managers get
-            # the Create button, and the message turns into the list once one is saved.
-            if view.children:
-                view.message = await interaction.edit_original_response(embed=embed, view=view)
-            else:
-                await interaction.edit_original_response(embed=embed)
-            return
-        await interaction.edit_original_response(content=tr(interaction, "Reminders ready.", "Нагадування готові."))
-        view.message = await interaction.followup.send(
+        message = await interaction.edit_original_response(
             embed=embed,
-            view=view,
-            wait=True,
-            ephemeral=False,
-            files=files,
+            attachments=files,
             allowed_mentions=discord.AllowedMentions.none(),
+            # A member in a channel without reminders gets nothing to press.
+            **({"view": view} if view.children else {}),
         )
-        try:
-            await interaction.delete_original_response()
-        except discord.HTTPException:
-            logger.debug("Could not remove the private reminders receipt", exc_info=True)
+        if view.children:
+            view.message = message
 
     # ------------------------------------------------------------------ scheduler
 
@@ -1382,7 +1369,41 @@ class EventHandler:
             except Exception as error:
                 self._note_failure(f"Reminder #{event.id}: {error}")
                 logger.exception("Unexpected failure while delivering reminder #%s", event.id)
+        await self._remove_old_pings()
         self._last_success_at = datetime.now(UTC)
+
+    async def _remove_old_pings(self) -> None:
+        """Remove a few posts of event pings whose events are over: "starts in 10 min" is no
+        news then. Reminders that somebody wrote stay. Never raises."""
+        try:
+            for post in await self._scheduler_service.posts_to_remove(self.OLD_PINGS_PER_PASS):
+                if self._scheduler_stopped and self._scheduler_loop is not None:
+                    return
+                if not await self._remove_post(post):
+                    if datetime.now(UTC) - post.due_at < self.GIVE_UP_REMOVING_AFTER:
+                        # Discord does not answer: the others can wait for the next pass too.
+                        return
+                    logger.warning("Giving up on removing event ping %s", post.message_id)
+                await self._scheduler_service.forget_post(post)
+        except Exception:
+            logger.warning("Could not remove old event pings; trying again next minute", exc_info=True)
+
+    async def _remove_post(self, post: PostedPing) -> bool:
+        """Delete a posted ping. True when nothing is left to do: it is gone, or the bot can no
+        longer get at it. False when Discord failed and it is worth another try."""
+        channel, failure = await self._resolve_channel(post.channel_id)
+        if failure is not None:
+            return not failure.retry
+        try:
+            # The bot needs no permission to delete a message of its own.
+            await channel.get_partial_message(post.message_id).delete()
+        except (discord.NotFound, discord.Forbidden) as error:
+            logger.info("Event ping %s could not be removed: %s", post.message_id, describe_error(error))
+        except discord.HTTPException as error:
+            return not self._http_failure(error, "removing an event ping").retry
+        except (TimeoutError, aiohttp.ClientError, OSError):
+            return False
+        return True
 
     async def _deliver(self, event: ScheduledEvent) -> None:
         key = (event.id, event.event_time)
@@ -1409,6 +1430,12 @@ class EventHandler:
                 error=outcome.error,
                 retry=outcome.retry,
                 deactivate=outcome.deactivate,
+                message_id=outcome.message_id,
+                remove_at=(
+                    post_removal_time(event.calendar_details, event.expires_at or event.event_time)
+                    if outcome.message_id
+                    else None
+                ),
             )
         except Exception as error:
             self._note_failure(f"Could not record reminder #{event.id}: {error}")
@@ -1453,9 +1480,10 @@ class EventHandler:
         try:
             details = parse_details(event.calendar_details) if event.from_calendar else None
             if details is not None:
-                warning = await self._send_calendar_ping(channel, event.role_names, details, nonce)
+                locale = await self._post_locale(event.guild_id)
+                sent, warning = await self._send_calendar_ping(channel, event.role_names, details, nonce, locale)
             else:
-                warning = await self._send_event_notification(channel, event.role_names, event.message, nonce)
+                sent, warning = await self._send_event_notification(channel, event.role_names, event.message, nonce)
         except discord.Forbidden:
             return DeliveryOutcome(False, "Missing permission to send messages in this channel.", retry=False)
         except discord.NotFound:
@@ -1467,11 +1495,18 @@ class EventHandler:
         except Exception as error:
             logger.exception("Unexpected error while sending reminder #%s", event.id)
             return DeliveryOutcome(False, f"Unexpected error while sending the reminder: {error}", retry=True)
-        return DeliveryOutcome(True, warning)
+        return DeliveryOutcome(True, warning, message_id=getattr(sent, "id", None) if event.from_calendar else None)
 
-    @staticmethod
-    def _find_role(guild, name: str):
-        return find_role(guild, name)
+    async def _post_locale(self, guild_id: int | None) -> str:
+        """The language of what the bot posts by itself in this server; English when it is unknown."""
+        service = self._guild_configuration_service
+        if guild_id is None or service is None:
+            return "en"
+        try:
+            return post_locale(await service.get_settings(guild_id))
+        except Exception:
+            logger.warning("Could not load the languages of guild %s; posting in English", guild_id, exc_info=True)
+            return "en"
 
     def _resolve_mentions(self, guild, role_names: list[str]):
         """Return (mention text, allowed mentions, missing role names)."""
@@ -1486,7 +1521,7 @@ class EventHandler:
                 everyone = True
                 parts.append("@here" if lowered in HERE_NAMES else "@everyone")
                 continue
-            role = self._find_role(guild, name)
+            role = find_role(guild, name)
             if role is None:
                 missing.append(name)
             elif getattr(role, "is_default", lambda: False)():
@@ -1503,19 +1538,22 @@ class EventHandler:
         )
         return " ".join(dict.fromkeys(parts)), allowed, missing
 
+    def _post_text(self, guild, role_names: list[str], message: str):
+        """(the messages a reminder is posted as, allowed mentions, missing role names)."""
+        mentions, allowed, missing = self._resolve_mentions(guild, role_names)
+        return _chunk_message(f"{mentions}\n{message}" if mentions else message), allowed, missing
+
     async def _send_event_notification(
         self,
         channel: discord.abc.Messageable,
         role_names: list[str],
         message: str,
         nonce: int | None = None,
-    ) -> str | None:
-        """Post a reminder pinging its roles (or @everyone). Returns a warning, if any."""
-        mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
-        content = f"{mentions}\n{message}" if mentions else message
-        chunks = _chunk_message(content)
+    ) -> tuple[discord.Message | None, str | None]:
+        """Post a reminder pinging its roles (or @everyone): (its first message, a warning if any)."""
+        chunks, allowed, missing = self._post_text(getattr(channel, "guild", None), role_names, message)
         # The first chunk carries the ping; failures there propagate so the send is retried.
-        await channel.send(chunks[0], allowed_mentions=allowed, nonce=nonce)
+        sent = await channel.send(chunks[0], allowed_mentions=allowed, nonce=nonce)
         warnings = []
         for chunk in chunks[1:]:
             try:
@@ -1528,42 +1566,27 @@ class EventHandler:
                 break
         if missing:
             warnings.append(_missing_roles(missing))
-        return " ".join(warnings)[:500] or None
+        return sent, " ".join(warnings)[:500] or None
 
     async def _send_calendar_ping(
-        self, channel, role_names: list[str], details, nonce: int | None = None
-    ) -> str | None:
-        """Post a calendar ping with its picture (``handlers/calendar_ping_post.py``)."""
+        self, channel, role_names: list[str], details, nonce: int | None = None, locale: str = "en"
+    ) -> tuple[discord.Message | None, str | None]:
+        """Post a calendar ping with its picture (``handlers/calendar_ping_post.py``): (its
+        message, a warning if any)."""
         mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
-        post = await build_post(details, mentions)
+        post = await build_post(details, mentions, locale=locale)
         warnings = []
         file = post.file()
         if file is None:
-            await channel.send(post.content, embed=post.embed, allowed_mentions=allowed, nonce=nonce)
+            sent = await channel.send(post.plain_content, allowed_mentions=allowed, nonce=nonce)
         else:
             try:
-                await channel.send(post.content, embed=post.embed, file=file, allowed_mentions=allowed, nonce=nonce)
+                sent = await channel.send(post.content, file=file, allowed_mentions=allowed, nonce=nonce)
             except discord.Forbidden:
                 # Most likely no Attach Files here: nothing was posted, so posting again
                 # without the picture pings once. Without Send Messages this raises again.
-                await channel.send(post.content, embed=post.plain_embed, allowed_mentions=allowed, nonce=nonce)
+                sent = await channel.send(post.plain_content, allowed_mentions=allowed, nonce=nonce)
                 warnings.append("Posted without the picture: the bot may not attach files in this channel.")
         if missing:
             warnings.append(_missing_roles(missing))
-        return " ".join(warnings)[:500] or None
-
-    @staticmethod
-    def _format_discord_timestamp(value: datetime) -> str:
-        unix_ts = int(value.timestamp())
-        return f"<t:{unix_ts}:F> (<t:{unix_ts}:R>)"
-
-    @staticmethod
-    def _format_repeat(repeat_every_days: int | None, locale=None) -> str:
-        if repeat_every_days is None:
-            return tr(locale, "Does not repeat", "Не повторюється")
-        if repeat_every_days == 1:
-            return tr(locale, "Every day", "Щодня")
-        days = plural_uk(repeat_every_days, "день", "дні", "днів")
-        return tr(
-            locale, f"Every {repeat_every_days} days", ("Кожен " if days.endswith("день") else "Кожні ") + days
-        )
+        return sent, " ".join(warnings)[:500] or None

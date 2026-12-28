@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -5,7 +6,8 @@ from unittest.mock import AsyncMock, Mock
 import discord
 import pytest
 
-from handlers.event_handler import EventHandler, EventListView, format_targets, split_title, when_label
+from handlers import command_mentions
+from handlers.event_handler import EventForm, EventHandler, EventListView, split_title, when_label
 from handlers.permissions import AccessPolicy
 from services.event_scheduler_service import EventSchedulerService, ScheduledEvent
 from services.reminder_rules import NO_PING, parse_event_time
@@ -60,6 +62,45 @@ def field_label(modal, field):
     return label.text
 
 
+def role(role_id, name, *, mentionable=True, default=False):
+    return SimpleNamespace(
+        id=role_id, name=name, mentionable=mentionable, mention=f"<@&{role_id}>", is_default=lambda: default
+    )
+
+
+EVERYONE = role(10, "@everyone", mentionable=False, default=True)
+OFFICERS = role(55, "Officers")
+GUILD = SimpleNamespace(id=10, me=None, roles=[EVERYONE, OFFICERS])
+
+
+def in_guild(user_id=7, *, permissions=CAN_PING, locale=None, custom_id="", guild=GUILD):
+    """A press or a sent form of someone in the server ``guild``."""
+    item = interaction(user_id, custom_id=custom_id, permissions=permissions)
+    item.guild, item.guild_id, item.locale = guild, 10, locale
+    item.delete_original_response = AsyncMock()
+    return item
+
+
+async def submit(form, sender, *, when="2099-01-01 18:30", message="Bear Trap", repeat="", roles=()):
+    """Send ``form`` with these values; what the sender is answered."""
+    form.when._value, form.message_input._value, form.repeat._value = when, message, repeat
+    form.roles._values = list(roles)
+    await form.on_submit(sender)
+    answer = sender.response.edit_message if form.reopened else sender.response.send_message
+    return answer.call_args.kwargs if answer.call_args else None
+
+
+async def draft(handler, author, *, event=None, time_zone="UTC", panel=None, **values):
+    """Fill the reminder form as ``author``; what they are answered."""
+    form = EventForm(
+        handler, author.user.id, 123, event=event, time_zone=time_zone, guild=getattr(author, "guild", None),
+        panel=panel, locale=author,
+    )
+    if event is not None and "roles" not in values:
+        values["roles"] = [found for found in GUILD.roles if found.id in form._stored_roles()]
+    return await submit(form, author, **values)
+
+
 def test_timezone_conversion_rejects_dst_gaps_overlaps_and_bad_zones():
     assert parse_event_time("2099-01-01", "18:30", "Europe/Kyiv") == datetime(2099, 1, 1, 16, 30, tzinfo=UTC)
     for date, time, zone, reason in [
@@ -92,25 +133,31 @@ async def test_creating_requires_preview_confirmation_and_rechecks_authorization
     opened = interaction()
     await handler.open_reminder_form(opened)
     modal = opened.response.send_modal.call_args.args[0]
-    # When it is posted, the message, the repeat: no timezone and no "minutes before".
+    # When it is posted, the message, whom it mentions, the repeat: no timezone and no "minutes before".
     assert modal.title == "Create reminder"
     assert [item.text for item in modal.children] == [
-        "Date and time (UTC)", "Reminder message", "Repeat every N days (blank = once)",
+        "Date and time (UTC)", "Reminder message", "Who to mention (empty: nobody)", "Repeat every N days (empty: once)",
     ]
-    assert [item.component for item in modal.children] == [modal.when, modal.message_input, modal.repeat]
-    modal.when._value = "2099-01-01 18:30"
-    modal.message_input._value = "Alliance prep"
-    modal.repeat._value = "2"
-    await modal.on_submit(denied)
-    assert await service.get_events_for_channel(123) == []
-    submitted = interaction()
-    await modal.on_submit(submitted)
-    sent = submitted.response.send_message.call_args.kwargs
+    assert [item.component for item in modal.children] == [modal.when, modal.message_input, modal.roles, modal.repeat]
+    # The hint never names a day that is over.
+    assert modal.when.placeholder == f"20:00 or {datetime.now(UTC) + timedelta(days=1):%d.%m} 20:00"
+    assert not modal.roles.required and modal.roles.min_values == 0 and modal.roles.default_values == []
+    assert await submit(modal, denied) and await service.get_events_for_channel(123) == []
+
+    sent = await submit(modal, interaction(), message="Alliance prep", repeat="2", roles=[EVERYONE])
     preview = sent["view"]
-    assert sent["ephemeral"] and sent["embed"].title == "Preview reminder"
+    # What the channel will read, and under it when.
+    assert sent["ephemeral"] and sent["content"] == "@everyone\nAlliance prep"
+    assert not sent["allowed_mentions"].everyone
+    stamp = int(datetime(2099, 1, 1, 18, 30, tzinfo=UTC).timestamp())
+    assert sent["embed"].description == f"Posted <t:{stamp}:F> (18:30 UTC), then every 2 days"
+    assert sent["embed"].title is None and sent["embed"].fields == []
     assert await service.get_events_for_channel(123) == []
     # The reminder is posted at the entered time, not some minutes before it.
     assert preview.event.event_time == datetime(2099, 1, 1, 18, 30, tzinfo=UTC)
+    assert [(item.label, item.style) for item in preview.children] == [
+        ("Save reminder", discord.ButtonStyle.primary), ("Discard", discord.ButtonStyle.secondary),
+    ]
     handler._access = AccessPolicy(set())
     await preview.save.callback(interaction())
     assert await service.get_events_for_channel(123) == []
@@ -123,55 +170,150 @@ async def test_creating_requires_preview_confirmation_and_rechecks_authorization
     events = await service.get_events_for_channel(123)
     assert len(events) == 1 and events[0].repeat_every_days == 2
     assert events[0].created_by_user_id == 7 and events[0].role_names == ["everyone"]
-    assert saved.edit_original_response.call_args.kwargs["embed"].title == "Reminder saved"
+    # One sentence in place of the preview.
+    ended = saved.edit_original_response.call_args.kwargs
+    assert (ended["content"], ended["embed"], ended["view"]) == (f"Saved. It is posted <t:{stamp}:F>.", None, None)
 
 
 @pytest.mark.asyncio
-async def test_bad_form_input_is_explained_and_nothing_is_previewed():
+async def test_a_discarded_draft_says_that_nothing_was_saved():
+    service = EventSchedulerService()
+    sent = await draft(EventHandler(service, Mock(), {7}), in_guild(locale=UK))
+    pressed = in_guild(locale=UK)
+    await sent["view"].discard.callback(pressed)
+    assert pressed.response.edit_message.call_args.kwargs == {
+        "content": "Нагадування не збережено.", "embed": None, "view": None,
+    }
+    assert await service.get_events_for_channel(123) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("values", "title", "text", "button"),
+    [
+        ({"when": "31/12 8pm"}, "I can't read the time “31/12 8pm”", "Write 20:00, {day} 20:00 or {date} 20:00.", "Fix the time"),
+        ({"when": "2001-01-01 18:30"}, "That time has already passed", "It was <t:978373800:F>. Write a later one.", "Fix the time"),
+        ({"repeat": "weekly"}, "“weekly” is not a number of days", "Write a whole number from 1 to 365", "Open the form again"),
+        ({"repeat": "400"}, "“400” is not a number of days", "Write a whole number from 1 to 365", "Open the form again"),
+        ({"message": "   "}, "The text is empty or too long", "from 1 to 1900 characters", "Open the form again"),
+    ],
+)
+async def test_a_form_that_cannot_be_read_opens_again_as_it_was_typed(values, title, text, button):
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    typed = {"when": "2099-01-01 18:30", "message": "Bring your best heroes", "repeat": "2", "roles": [OFFICERS]} | values
+    answer = await draft(handler, in_guild(), **typed)
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
+    assert answer["ephemeral"] and answer["embed"].title == title
+    assert text.format(day=f"{tomorrow:%d.%m}", date=f"{tomorrow:%Y-%m-%d}") in answer["embed"].description
+    assert answer["embed"].description.endswith("Your text is kept.")
+    assert [(item.label, item.style) for item in answer["view"].children] == [(button, discord.ButtonStyle.primary)]
+
+    pressed = in_guild()
+    await answer["view"].open_again.callback(pressed)
+    form = pressed.response.send_modal.call_args.args[0]
+    assert (form.when.default, form.message_input.default, form.repeat.default) == (
+        typed["when"], typed["message"], typed["repeat"],
+    )
+    assert [value.id for value in form.roles.default_values] == [55]
+    # Sent right this time, the preview takes the place of the problem.
+    fixed = in_guild()
+    preview = await submit(form, fixed, when="2099-01-01 20:00", message="Bring your best heroes", repeat="2")
+    fixed.response.send_message.assert_not_awaited()
+    assert preview["content"] == "Bring your best heroes" and preview["view"].event.repeat_every_days == 2
+
+
+@pytest.mark.asyncio
+async def test_a_second_mistake_offers_the_form_once_more_in_ukrainian():
     handler = EventHandler(EventSchedulerService(), Mock(), {7})
-    for when, repeat, message, reason in [
-        ("tomorrow", "", "Bear Trap", "YYYY-MM-DD HH:MM"),
-        ("2099-01-01 18:30", "weekly", "Bear Trap", "whole number of days"),
-        ("2099-01-01 18:30", "400", "Bear Trap", "between 1 and 365 days"),
-        ("2001-01-01 18:30", "", "Bear Trap", "must be in the future"),
-        ("2099-01-01 18:30", "", "   ", "between 1 and 1900 characters"),
-    ]:
-        opened = interaction()
-        await handler.open_reminder_form(opened)
-        modal = opened.response.send_modal.call_args.args[0]
-        modal.when._value, modal.repeat._value, modal.message_input._value = when, repeat, message
-        submitted = interaction()
-        await modal.on_submit(submitted)
-        sent = submitted.response.send_message.call_args.kwargs
-        assert sent["ephemeral"] and "view" not in sent
-        assert sent["embed"].title == "Reminder not saved" and reason in sent["embed"].description
+    first = await draft(handler, in_guild(locale=UK), when="завтра о восьмій", message="Ведмідь")
+    assert first["embed"].title == "Не вдалося прочитати час «завтра о восьмій»"
+    assert first["embed"].description.startswith("Напишіть 20:00, ")
+    assert first["embed"].description.endswith(" Ваш текст збережено.")
+    assert first["view"].children[0].label == "Виправити час"
+    pressed = in_guild(locale=UK)
+    await first["view"].open_again.callback(pressed)
+    form = pressed.response.send_modal.call_args.args[0]
+    assert form.message_input.default == "Ведмідь"
+    second = await submit(form, in_guild(locale=UK), when="25:00", message="Ведмідь прийшов")
+    pressed = in_guild(locale=UK)
+    await second["view"].open_again.callback(pressed)
+    form = pressed.response.send_modal.call_args.args[0]
+    assert (form.when.default, form.message_input.default) == ("25:00", "Ведмідь прийшов")
+
+
+@pytest.mark.asyncio
+async def test_a_short_time_means_the_next_one_on_the_servers_clock():
+    handler = EventHandler(EventSchedulerService(), Mock(), {7})
+    before = datetime.now(UTC)
+    sent = await draft(handler, in_guild(), when="20:00", time_zone="Europe/Kyiv")
+    when = sent["view"].event.event_time
+    assert before < when <= before + timedelta(days=1, hours=1)
+    assert "(20:00 Europe/Kyiv)" in sent["embed"].description
+
+
+@pytest.mark.asyncio
+async def test_a_reminder_mentions_only_whom_its_author_picks():
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    nobody = await draft(handler, in_guild(), message="R4 meeting")
+    assert nobody["content"] == "R4 meeting" and nobody["view"].event.role_names == [NO_PING]
+    both = await draft(handler, in_guild(), message="R4 meeting", roles=[OFFICERS, EVERYONE])
+    # A role is stored by its id: a new name does not silence it.
+    assert both["view"].event.role_names == ["55", "everyone"]
+    assert both["content"] == "<@&55> @everyone\nR4 meeting"
+
+    await both["view"].save.callback(in_guild())
+    (event,) = await service.get_events_for_channel(123)
+    panel = EventListView(handler, 7, 123, [event], True, guild=GUILD)
+    assert panel.embed().description.endswith(", mentions <@&55>, @everyone")
+    assert panel.card_rows()[0].targets == "@Officers, @everyone"
+    # The form shows them again when the reminder is edited.
+    clicked = in_guild(custom_id=f"event:edit:{event.id}")
+    await panel.edit.callback(clicked)
+    form = clicked.response.send_modal.call_args.args[0]
+    assert [value.id for value in form.roles.default_values] == [55, 10]
+
+
+@pytest.mark.asyncio
+async def test_editing_an_old_reminder_keeps_whom_it_mentions():
+    service = EventSchedulerService()
+    handler = EventHandler(service, Mock(), {7})
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
+
+    def form(*role_names):
+        event = ScheduledEvent(id=1, event_time=time, role_names=list(role_names), message="Bear")
+        return EventForm(handler, 7, 123, event=event, guild=GUILD)
+
+    # Stored by name, stored without targets (always @everyone), a role that is gone, nobody.
+    assert form("Officers")._stored_roles() == (55,)
+    assert form()._stored_roles() == (10,) == form("everyone")._stored_roles()
+    assert form("R5", "Officers")._stored_roles() == (55,) and form(NO_PING)._stored_roles() == ()
+    # No menu has @here: it stays while nothing else is picked, and the empty menu says so.
+    here = form("@here")
+    assert here.roles.placeholder == "@here" and here._targets() == ["@here"]
+    here.roles._values = [OFFICERS]
+    assert here._targets() == ["55"]
 
 
 @pytest.mark.asyncio
 async def test_reminder_times_are_entered_in_the_servers_timezone():
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7}, guild_configuration_service=zone_settings("Europe/Kyiv"))
-    opened = guild_interaction(7)
+    opened = in_guild()
     await handler.open_reminder_form(opened)
     modal = opened.response.send_modal.call_args.args[0]
-    assert field_label(modal, modal.when) == "Date and time (Europe/Kyiv)" and len(modal.children) == 3
-    modal.when._value = "2099-01-01 18:30"
-    modal.message_input._value = "Bear Trap"
-    modal.repeat._value = ""
-    submitted = guild_interaction(7)
-    await modal.on_submit(submitted)
-    sent = submitted.response.send_message.call_args.kwargs
+    assert field_label(modal, modal.when) == "Date and time (Europe/Kyiv)"
+    sent = await submit(modal, in_guild())
     assert sent["view"].event.event_time == datetime(2099, 1, 1, 16, 30, tzinfo=UTC)
-    fields = {field.name: field.value for field in sent["embed"].fields}
-    assert fields["Server time"] == "2099-01-01 18:30 EET · Europe/Kyiv"
-    assert sent["embed"].footer.text == "The server's time zone is set in /settings."
-    await sent["view"].save.callback(guild_interaction(7))
+    # The day is Discord's own timestamp, in the reader's zone; the hour also as it was typed.
+    assert sent["embed"].description == "Posted <t:4070968200:F> (18:30 Europe/Kyiv)"
+    await sent["view"].save.callback(in_guild())
 
     # Editing shows the stored time in the same timezone.
     (event,) = await service.get_events_for_channel(123)
     view = EventListView(handler, 7, 123, [event], True)
-    clicked = guild_interaction(7)
-    clicked.data = {"custom_id": f"event:edit:{event.id}"}
+    clicked = in_guild(custom_id=f"event:edit:{event.id}")
     await view.edit.callback(clicked)
     edit_form = clicked.response.send_modal.call_args.args[0]
     assert edit_form.title == "Edit reminder" and edit_form.when.default == "2099-01-01 18:30"
@@ -207,23 +349,20 @@ async def test_an_untouched_time_inside_a_clock_change_hour_can_still_be_saved()
     clicked.data = {"custom_id": f"event:edit:{event.id}"}
     await view.edit.callback(clicked)
     form = clicked.response.send_modal.call_args.args[0]
-    form.when._value = form.when.default
-    form.message_input._value = "Bear Trap, bring heroes"
-    form.repeat._value = ""
-    submitted = guild_interaction(7)
-    await form.on_submit(submitted)
-    assert submitted.response.send_message.call_args.kwargs["view"].event.event_time == ambiguous
+    kept = await submit(form, in_guild(), when=form.when.default, message="Bear Trap, bring heroes")
+    assert kept["view"].event.event_time == ambiguous
 
     # Typing that time anew cannot say which of the two is meant.
-    form.when._value = "2099-11-01 01:31"
-    retyped = guild_interaction(7)
-    await form.on_submit(retyped)
-    assert "occurs twice" in retyped.response.send_message.call_args.kwargs["embed"].description
+    retyped = await submit(form, in_guild(), when="2099-11-01 01:31")
+    assert retyped["embed"].title == "That time comes twice that day"
 
 
 @pytest.mark.parametrize(
     "message",
-    ["# Bear Trap\nBring heroes", "> quoted\nmore", "Meet in <#555>\nat 19:00", "<@&7> get ready\nnow", "**Bear\nTrap** soon"],
+    [
+        "# Bear Trap\nBring heroes", "> quoted\nmore", "Meet in <#555>\nat 19:00", "<@&7> get ready\nnow",
+        "**Bear\nTrap** soon", "Castle <t:1798659000:R>\nBring heroes", "See </reminders:5>", "[Guide](https://a.b)\nread it",
+    ],
 )
 def test_a_first_line_that_a_title_would_show_as_typed_stays_in_the_text(message):
     assert split_title(message) == (None, message)
@@ -242,14 +381,16 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
         await service.schedule_event(123, time + timedelta(hours=index), ["everyone"], "x" * 1900)
     events = await service.get_events_for_channel(123)
     view = EventListView(handler, 7, 123, events, True)
-    # No Previous/Next: the menu and the three actions are all there is.
-    assert labels(view) == ["Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder"]
+    # No Previous/Next: the menu and the three actions are all there is, one of them coloured.
+    assert labels(view) == ["Choose a reminder", "Create reminder", "Edit reminder", "Cancel reminder"]
+    assert [item.style for item in view.children[1:]] == [
+        discord.ButtonStyle.primary, discord.ButtonStyle.secondary, discord.ButtonStyle.secondary,
+    ]
     # More than a menu holds: 23 reminders and an entry that opens the rest.
     options = view.select_event.options
     assert len(options) == 24 and options[-1].label == "Later reminders (24–26)"
     assert all(len(option.label) <= 100 for option in options)
-    assert all(len(field.value) <= 1024 for field in view.embed().fields)
-    assert len(view.embed()) < 6000 and view.embed().footer.text == "The menu shows 23 reminders at a time."
+    assert len(view.embed()) < 6000 and view.embed().footer.text is None
     view.select_event._values = [options[-1].value]
     await view.select_event.callback(interaction())
     assert view.index == 23
@@ -258,35 +399,20 @@ async def test_long_lists_stay_reachable_and_edit_and_cancel_use_stable_ids():
     view.select_event._values = [str(events[25].id)]
     await view.select_event.callback(interaction())
     assert view.index == 25 and view.embed().title == "Reminder #26"
-    # Someone else's press opens their own private copy at the same reminder, not a refusal.
-    stranger = interaction(8)
-    assert not await view.interaction_check(stranger)
-    stranger.response.send_message.assert_not_awaited()
-    stranger.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
-    copy = stranger.followup.send.call_args.kwargs
-    assert copy["ephemeral"] is True and copy["view"].author_id == 8 and copy["view"].index == 25
-    assert copy["embed"].title == "Reminder #26"
-    # Not a manager: the copy has only the menu.
-    assert labels(copy["view"]) == ["Choose a reminder"]
-
     view.index = 0
     view._refresh_controls()
     opened = interaction(custom_id=f"event:edit:{events[0].id}")
     await view.edit.callback(opened)
     modal = opened.response.send_modal.call_args.args[0]
     assert field_label(modal, modal.when) == "Date and time (UTC)" and modal.when.default == "2099-01-01 12:00"
-    assert len(modal.children) == 3
-    modal.when._value = "2099-01-03 12:00"
-    modal.message_input._value = "Edited"
-    modal.repeat._value = ""
-    submitted = interaction()
-    await modal.on_submit(submitted)
-    preview = submitted.response.send_message.call_args.kwargs["view"]
-    assert submitted.response.send_message.call_args.kwargs["embed"].title == "Preview reminder changes"
+    preview = (await submit(modal, interaction(), when="2099-01-03 12:00", message="Edited"))["view"]
     assert preview.event.id == events[0].id
     assert preview.event.event_time == datetime(2099, 1, 3, 12, 0, tzinfo=UTC)
     await service.cancel_event(123, events[0].id)
-    await preview.save.callback(interaction())
+    too_late = interaction()
+    too_late.response.is_done.return_value = True
+    await preview.save.callback(too_late)
+    assert too_late.followup.send.call_args.kwargs["embed"].title == "This reminder is over"
     assert len(await service.get_events_for_channel(123)) == 25
     stale = interaction(custom_id=f"event:cancel:{events[0].id}")
     await view.cancel.callback(stale)
@@ -352,29 +478,35 @@ async def test_managers_are_resolved_by_access_policy_and_there_is_one_command()
 @pytest.mark.asyncio
 async def test_saved_reminders_record_guild_and_creator():
     service = SimpleNamespace(schedule_event=AsyncMock(return_value=True))
-    handler = EventHandler(service, Mock(), {7})
-    submitted = guild_interaction(manage_guild=True)
-    await handler._show_preview(submitted, "2099-02-01", "18:30", "Bear Trap", None)
-    preview = submitted.response.send_message.call_args.kwargs["view"]
-    await preview.save.callback(guild_interaction(manage_guild=True))
+    handler = EventHandler(service, Mock(), {8})
+    sent = await draft(handler, in_guild(8), when="01.02.2099 18:30", roles=[EVERYONE])
+    await sent["view"].save.callback(in_guild(8))
     assert service.schedule_event.call_args.args == (
         123, datetime(2099, 2, 1, 18, 30, tzinfo=UTC), ["everyone"], "Bear Trap", None,
     )
     assert service.schedule_event.call_args.kwargs == {"guild_id": 10, "created_by_user_id": 8}
 
     service.schedule_event.side_effect = RuntimeError("database unavailable")
-    again = guild_interaction(manage_guild=True)
-    await handler._show_preview(again, "2099-02-01", "18:30", "Bear Trap", None)
-    preview = again.response.send_message.call_args.kwargs["view"]
-    failed = guild_interaction(manage_guild=True)
+    preview = (await draft(handler, in_guild(8)))["view"]
+    failed = in_guild(8)
     failed.response.is_done = Mock(return_value=True)
     await preview.save.callback(failed)
-    assert failed.followup.send.call_args.kwargs["ephemeral"]
+    said = failed.followup.send.call_args.kwargs
+    assert said["ephemeral"] and said["embed"].title == "The reminder was not saved"
+    assert said["embed"].description == "Something failed on my side. Press **Save reminder** again in a minute."
     assert not preview.saving  # The draft can be saved again.
+
+    # Its time passed while the preview was open: nothing was "over", so that is not said.
+    service.schedule_event = AsyncMock(return_value=False)
+    object.__setattr__(preview.event, "event_time", datetime(2020, 1, 1, tzinfo=UTC))
+    late = in_guild(8)
+    late.response.is_done = Mock(return_value=True)
+    await preview.save.callback(late)
+    assert late.followup.send.call_args.kwargs["embed"].description.startswith("Its time passed while")
 
 
 @pytest.mark.asyncio
-async def test_reminders_list_handles_database_errors_and_posts_public_panel():
+async def test_the_panel_is_private_and_in_the_readers_language():
     service = SimpleNamespace(get_events_for_channel=AsyncMock(side_effect=RuntimeError("db down")))
     handler = EventHandler(service, Mock(), {7})
     failed = guild_interaction()
@@ -382,7 +514,8 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
     await handler._handle_list_events(failed)
     assert failed.response.defer.call_args.kwargs["ephemeral"]
     sent = failed.followup.send.call_args.kwargs
-    assert sent["ephemeral"] and sent["embed"].title == "Reminders unavailable"
+    assert sent["ephemeral"] and sent["embed"].title == "The reminders did not load"
+    assert sent["embed"].description == "Try again in a minute."
 
     time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
     service.get_events_for_channel = AsyncMock(return_value=[
@@ -393,32 +526,112 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
         ),
     ])
     member = guild_interaction()
+    member.locale = UK
     await handler._handle_list_events(member)
-    sent = member.followup.send.call_args.kwargs
-    assert sent["ephemeral"] is False and sent["view"].timeout == 900
+    # Nothing is posted in the channel, with reminders as without them.
+    member.followup.send.assert_not_awaited()
+    member.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+    sent = member.edit_original_response.call_args.kwargs
+    # A private message can be changed for 15 minutes only.
+    assert sent["view"].timeout == 840 and sent["view"].message is member.edit_original_response.return_value
     # Members can browse but get no buttons to manage reminders.
-    assert labels(sent["view"]) == ["Choose a reminder"]
-    assert sent["embed"].title == "Bear Trap" and sent["embed"].description is None
-    assert sent["view"].select_event.options[0].label == "#1 · Bear Trap"
-    fields = {field.name: field.value for field in sent["embed"].fields}
-    assert fields["Pings"] == "@Officers" and "Missing permission" in fields["Last problem"]
-    # A single reminder has its dashboard card too.
+    assert labels(sent["view"]) == ["Оберіть нагадування"]
+    assert sent["view"].select_event.options[0].label == "#1 Bear Trap"
+    stamp = int(time.timestamp())
+    assert sent["embed"].title == "Bear Trap" and sent["embed"].description == (
+        f"Наступний раз: <t:{stamp}:F>, згадує @Officers\n"
+        "Минулого разу не вдалося: я не можу писати в цьому каналі"
+    )
+    # A single reminder has its picture too.
     assert sent["embed"].image.url == "attachment://reminders.png"
-    assert [file.filename for file in sent["files"]] == ["reminders.png"]
+    assert [file.filename for file in sent["attachments"]] == ["reminders.png"]
+    assert sent["attachments"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
     (row,) = sent["view"].card_rows()
     assert (row.number, row.title, row.targets, row.has_problem) == (1, "Bear Trap", "@Officers", True)
-    member.delete_original_response.assert_awaited_once()
 
-    service.get_events_for_channel.return_value *= 2
     manager = guild_interaction(manage_guild=True)
     await handler._handle_list_events(manager)
-    listed = manager.followup.send.call_args.kwargs
-    assert listed["embed"].image.url == "attachment://reminders.png"
-    assert [file.filename for file in listed["files"]] == ["reminders.png"]
-    assert listed["files"][0].fp.read(8) == b"\x89PNG\r\n\x1a\n"
-    assert labels(manager.followup.send.call_args.kwargs["view"]) == [
-        "Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder",
+    assert labels(manager.edit_original_response.call_args.kwargs["view"]) == [
+        "Choose a reminder", "Create reminder", "Edit reminder", "Cancel reminder",
     ]
+
+
+def ping(event_id=9, *titles, **changes):
+    """The reminder of an event ping, as the scheduler hands it out."""
+    start = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
+    details = json.dumps({"tz": "UTC", "events": [
+        {"slot": "x", "title": title, "category": "WAR", "start": start.isoformat()} for title in titles
+    ]})
+    return ScheduledEvent(**{
+        "id": event_id, "event_time": start - timedelta(minutes=10), "role_names": ["everyone"],
+        "message": f"⏰ {titles[0]} starts at 14:00 (Europe/Kyiv) · <t:{int(start.timestamp())}:R>",
+        "channel_id": 123, "from_calendar": True, "calendar_details": details, "expires_at": start,
+    } | changes)
+
+
+@pytest.mark.asyncio
+async def test_an_event_ping_is_named_by_its_events_and_only_cancelled_here():
+    handler = EventHandler(EventSchedulerService(), Mock(), {7})
+    written = ScheduledEvent(
+        id=1, event_time=datetime(2099, 1, 2, tzinfo=UTC), role_names=[NO_PING],
+        message="**Alliance tech**: donate <t:1798659000:R>\nEvery bit helps.",
+    )
+    panel = EventListView(handler, 7, 123, [ping(9, "Bear Trap 1"), written], True, guild=GUILD)
+    panel.message = SimpleNamespace(edit=AsyncMock())
+    # Nothing in a menu or a picture shows a code or an asterisk.
+    assert [option.label for option in panel.select_event.options] == ["#1 Bear Trap 1 (event ping)", "#2 Alliance tech: donate"]
+    assert [row.title for row in panel.card_rows()] == ["Bear Trap 1", "Alliance tech: donate"]
+    # The ping is set elsewhere: no Edit, and the text says where.
+    assert labels(panel) == ["Choose a reminder", "Create reminder", "Cancel this ping"]
+    stamp = int((datetime(2099, 1, 1, 12, 0, tzinfo=UTC) - timedelta(minutes=10)).timestamp())
+    embed = panel.embed()
+    assert embed.title == "Bear Trap 1" and embed.description == (
+        f"<t:{stamp}:F>, <t:{stamp}:R>, mentions @everyone\nSet under Event pings. Here you can cancel this one."
+    )
+    assert EventListView(handler, 8, 123, [ping(9, "Bear Trap 1")], False).embed().description.endswith("Set under Event pings.")
+    ukrainian = EventListView(handler, 7, 123, [ping(9, "Bear Trap 1", "Castle Battle")], True, locale=UK)
+    assert ukrainian.select_event.options[0].label == "#1 Bear Trap 1, Castle Battle (сповіщення про подію)"
+    assert ukrainian.embed().description.endswith(
+        "Налаштовано у «Сповіщеннях про події». Тут можна скасувати лише це сповіщення."
+    )
+    assert labels(ukrainian)[-1] == "Скасувати це сповіщення"
+
+    clicked = interaction(custom_id="event:cancel:9")
+    await panel.cancel.callback(clicked)
+    asked = clicked.response.send_message.call_args.kwargs
+    assert asked["embed"].title == "Cancel the ping for Bear Trap 1?"
+    assert asked["embed"].description == "Only this ping is cancelled. The next ones go out as usual."
+    assert [(item.label, item.style) for item in asked["view"].children] == [
+        ("Cancel this ping", discord.ButtonStyle.danger), ("Keep", discord.ButtonStyle.secondary),
+    ]
+    clicked.locale = UK
+    await panel.cancel.callback(clicked)
+    asked = clicked.response.send_message.call_args.kwargs
+    assert asked["embed"].title == "Скасувати сповіщення про Bear Trap 1?"
+    assert asked["embed"].description == "Скасується лише це сповіщення. Наступні вийдуть, як завжди."
+
+    # A press on an old panel, after the reminder at hand became a ping, opens no form either.
+    handler._scheduler_service = SimpleNamespace(get_events_for_channel=AsyncMock(return_value=[ping(9, "Bear Trap 1")]))
+    stale = interaction(custom_id="event:edit:9")
+    await panel.edit.callback(stale)
+    stale.response.send_modal.assert_not_awaited()
+    assert stale.response.send_message.call_args.kwargs["embed"].title == "This reminder is over"
+
+
+@pytest.mark.asyncio
+async def test_commands_in_answers_can_be_pressed(monkeypatch):
+    monkeypatch.setattr(command_mentions, "_IDS", {"reminders": 77})
+    handler = EventHandler(EventSchedulerService(), Mock(), {7})
+    gone = interaction()
+    gone.locale = UK
+    await handler._send_gone(gone)
+    embed = gone.response.send_message.call_args.kwargs["embed"]
+    assert (embed.title, embed.description) == ("Цього нагадування вже немає", "Актуальні нагадування: </reminders:77>.")
+
+    elsewhere = interaction(channel_id=999)
+    assert not await handler._can_manage(elsewhere, 7, 123)
+    embed = elsewhere.response.send_message.call_args.kwargs["embed"]
+    assert embed.title == "This reminder is in another channel" and "</reminders:77>" in embed.description
 
 
 @pytest.mark.asyncio
@@ -430,32 +643,28 @@ async def test_a_channel_without_reminders_still_offers_create_and_fills_in_afte
     await handler._handle_list_events(member)
     shown = member.edit_original_response.call_args.kwargs
     assert shown["embed"].title == "No reminders in this channel" and "view" not in shown
-    assert "A server manager can create one with `/reminders`." in shown["embed"].description
+    assert shown["embed"].description == "A server manager can create one."
     member.followup.send.assert_not_awaited()  # Nothing is posted in the channel.
 
     manager = guild_interaction(manage_guild=True)
     await handler._handle_list_events(manager)
     shown = manager.edit_original_response.call_args.kwargs
     panel = shown["view"]
-    assert "Press **Create reminder** to add one." in shown["embed"].description
-    assert labels(panel) == ["Create reminder"]
+    # The button says the rest.
+    assert shown["embed"].description is None and labels(panel) == ["Create reminder"]
     manager.followup.send.assert_not_awaited()
 
     clicked = guild_interaction(manage_guild=True)
     await panel.create.callback(clicked)
     form = clicked.response.send_modal.call_args.args[0]
-    form.when._value = "2099-01-01 18:30"
-    form.message_input._value = "Bear Trap"
-    form.repeat._value = ""
-    submitted = guild_interaction(manage_guild=True)
-    await form.on_submit(submitted)
-    await submitted.response.send_message.call_args.kwargs["view"].save.callback(guild_interaction(manage_guild=True))
+    sent = await submit(form, guild_interaction(manage_guild=True))
+    await sent["view"].save.callback(guild_interaction(manage_guild=True))
 
     # The panel that was empty now shows the new reminder with all its controls.
     (event,) = await service.get_events_for_channel(123)
     redrawn = panel.message.edit.call_args.kwargs
     assert redrawn["embed"].title == "Bear Trap" and redrawn["view"] is panel
-    assert labels(panel) == ["Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder"]
+    assert labels(panel) == ["Choose a reminder", "Create reminder", "Edit reminder", "Cancel reminder"]
 
     # Cancelling the last one brings the empty state back, Create included.
     cancel_click = guild_interaction(manage_guild=True)
@@ -478,10 +687,8 @@ async def test_saving_from_the_panel_selects_the_saved_reminder_and_survives_a_f
     panel = EventListView(handler, 7, 123, await service.get_events_for_channel(123), True)
     panel.message = SimpleNamespace(edit=AsyncMock())
 
-    await handler._show_preview(interaction(), "2099-06-01", "09:00", "Second", None, panel=panel)
-    submitted = interaction()
-    await handler._show_preview(submitted, "2099-06-01", "09:00", "Second", None, panel=panel)
-    await submitted.response.send_message.call_args.kwargs["view"].save.callback(interaction())
+    sent = await draft(handler, interaction(), when="2099-06-01 09:00", message="Second", panel=panel)
+    await sent["view"].save.callback(interaction())
     assert [event.message for event in panel.events] == ["First", "Second"] and panel.index == 1
     assert panel.message.edit.call_args.kwargs["embed"].title == "Second"
 
@@ -513,13 +720,17 @@ async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(m
     click = interaction()
     view.select_event._values = ["2"]
     await view.select_event.callback(click)
-    edited = click.response.edit_message.call_args.kwargs
+    click.response.defer.assert_awaited_once()  # A picture may take longer than Discord waits.
+    edited = click.edit_original_response.call_args.kwargs
+    # The panel is edited through its last press: the first one's right to it ends in 15 minutes.
+    assert view.message is click.edit_original_response.return_value
     # Every selection redraws the card with that reminder highlighted and replaces the attachment.
     assert selections == [(3, 1)]
     assert [file.filename for file in edited["attachments"]] == ["reminders.png"]
     assert edited["embed"].title == "Reminder 2" and edited["embed"].image.url == "attachment://reminders.png"
-    assert edited["embed"].footer.text is None
-    assert [field.inline for field in edited["embed"].fields[:3]] == [True, True, True]
+    # The picture says how often it repeats; the text only what the picture lacks.
+    stamp = int(events[1].event_time.timestamp())
+    assert edited["embed"].description == f"Next time: <t:{stamp}:F>, mentions @everyone" and not edited["embed"].fields
     assert [option.default for option in view.select_event.options] == [False, True, False]
 
     def broken(rows, now, *, selected=0):
@@ -527,12 +738,10 @@ async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(m
 
     monkeypatch.setattr("services.reminder_card_renderer.render_reminders_card", broken)
     click = interaction()
-    view.select_event._values = ["3"]
     await view.select_event.callback(click)
-    edited = click.response.edit_message.call_args.kwargs
+    edited = click.edit_original_response.call_args.kwargs
     assert edited["attachments"] == [] and edited["embed"].image.url is None
-    assert edited["embed"].title == "Reminder 3"
-    assert [field.inline for field in edited["embed"].fields[:3]] == [True, True, True]
+    assert edited["embed"].description == f"Next time: <t:{stamp}:F>, every 7 days, mentions @everyone"
 
 
 @pytest.mark.asyncio
@@ -541,20 +750,20 @@ async def test_the_panel_shows_a_reminders_text_once():
 
     def panel(message, **changes):
         event = ScheduledEvent(id=1, event_time=time, role_names=[NO_PING], message=message, **changes)
-        return EventListView(EventHandler(EventSchedulerService(), Mock(), {7}), 7, 123, [event], True, locale=UK).embed()
+        view = EventListView(EventHandler(EventSchedulerService(), Mock(), {7}), 7, 123, [event], True, locale=UK)
+        return view.embed(with_card=False)
 
     # The first line is the title, the rest stands under it.
     embed = panel("Bear Trap 1\nBring **infantry**.\nNo solo rallies.", repeat_every_days=2)
-    assert embed.title == "Bear Trap 1" and embed.description == "Bring **infantry**.\nNo solo rallies."
-    stamp = int(time.timestamp())
-    assert [(field.name, field.value) for field in embed.fields] == [
-        ("Наступний раз", f"<t:{stamp}:F> (<t:{stamp}:R>)"), ("Повтор", "Кожні 2 дні"), ("Згадки", "нікого"),
-    ]
-    assert panel("Bear Trap 1").description is None
+    when = f"Наступний раз: <t:{int(time.timestamp())}:F>"
+    assert embed.title == "Bear Trap 1" and embed.description == (
+        f"Bring **infantry**.\nNo solo rallies.\n\n{when}, кожні 2 дні, нікого не згадує"
+    )
+    assert panel("Bear Trap 1").description == f"{when}, нікого не згадує"
     # A first line too long for a title: the whole text is read below.
     long = "Bear Trap 1 opens, " * 8
     embed = panel(long)
-    assert embed.title == "Нагадування #1" and embed.description == long.strip()
+    assert embed.title == "Нагадування #1" and embed.description.startswith(long.strip() + "\n\n")
 
 
 @pytest.mark.asyncio
@@ -579,32 +788,38 @@ async def test_cancelling_speaks_the_readers_language_and_keeps_the_next_reminde
     confirmed = interaction()
     confirmed.locale = UK
     await asked["view"].confirm_button.callback(confirmed)
+    done = confirmed.edit_original_response.call_args.kwargs["embed"]
+    assert (done.title, done.description) == ("Нагадування скасовано", "«First» не вийде.")
+    # The confirmation says it: the panel only shows what is left.
     shown = panel.message.edit.call_args.kwargs["embed"]
-    assert shown.title == "Second"
-    assert shown.description == "«First» скасовано. Лишилося нагадувань: 1.\n\nBring infantry."
+    assert shown.title == "Second" and shown.description.startswith("Bring infantry.\n\nНаступний раз: ")
 
-
-async def _preview(handler, author, *, event=None):
-    """Submit the reminder form as ``author``; return the preview's view and embed."""
-    await handler._show_preview(author, "2099-01-01", "18:30", "Bear Trap", None, "UTC", event=event)
-    sent = author.response.send_message.call_args.kwargs
-    return sent.get("view"), sent["embed"]
+    # A database that does not answer: said in red, and nothing changes.
+    handler._scheduler_service = SimpleNamespace(cancel_event=AsyncMock(side_effect=RuntimeError("db")))
+    clicked = interaction(custom_id=f"event:cancel:{events[1].id}")
+    await panel.cancel.callback(clicked)
+    failed = interaction()
+    await clicked.response.send_message.call_args.kwargs["view"].confirm_button.callback(failed)
+    said = failed.edit_original_response.call_args.kwargs["embed"]
+    assert said.title == "The reminder was not cancelled" and said.description == "Try again in a minute."
+    assert [event.message for event in panel.events] == ["Second\nBring infantry."]
 
 
 @pytest.mark.asyncio
 async def test_the_preview_warns_that_a_repeat_keeps_its_utc_time():
     handler = EventHandler(EventSchedulerService(), Mock(), {7})
-    repeats = {}
-    for repeat in (None, 2):
-        author = interaction()
-        await handler._show_preview(author, "2099-01-01", "18:30", "Bear Trap", repeat, "Europe/Kyiv")
-        fields = author.response.send_message.call_args.kwargs["embed"].fields
-        repeats[repeat] = next(field.value for field in fields if field.name == "Repeat")
-    # Nothing moves for a reminder that comes once.
-    assert "clocks" not in repeats[None]
-    assert repeats[2] == (
-        "Every 2 days, always at the same UTC time. Local time moves by an hour when the clocks change."
+
+    async def said(repeat, time_zone, locale=None):
+        return (await draft(handler, in_guild(locale=locale), repeat=repeat, time_zone=time_zone))["embed"].description
+
+    # Nothing moves for a reminder that comes once, or where the clocks are never changed.
+    assert "clocks" not in await said("", "Europe/Kyiv") + await said("2", "UTC") + await said("2", "Asia/Tokyo")
+    assert (await said("2", "Europe/Kyiv")).endswith(
+        " (18:30 Europe/Kyiv), then every 2 days\n"
+        "It keeps its UTC time: when the clocks change, it comes an hour earlier or later."
     )
+    ukrainian = await said("1", "Europe/Kyiv", UK)
+    assert ukrainian.startswith("Вийде <t:") and " (18:30 Europe/Kyiv), далі щодня\nЧас за UTC не змінюється" in ukrainian
 
 
 @pytest.mark.asyncio
@@ -612,35 +827,51 @@ async def test_a_manager_who_cannot_ping_everyone_saves_a_reminder_without_a_pin
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7})
     quiet = discord.Permissions(view_channel=True, send_messages=True)
-    preview, embed = await _preview(handler, interaction(permissions=quiet))
-    assert preview.event.role_names == [NO_PING]
-    assert "without a ping" in embed.description
-    assert "can't mention @everyone" in next(field.value for field in embed.fields if field.name == "No ping")
+    sent = await draft(handler, in_guild(permissions=quiet), roles=[EVERYONE])
+    preview = sent["view"]
+    assert preview.event.role_names == [NO_PING] and sent["content"] == "Bear Trap"
+    assert sent["embed"].description.endswith(
+        "You may not mention @everyone in this channel, so the reminder is posted without that mention."
+    )
 
-    await preview.save.callback(interaction(permissions=quiet))
+    await preview.save.callback(in_guild(permissions=quiet))
     (saved,) = await service.get_events_for_channel(123)
-    assert saved.role_names == [NO_PING] and format_targets(saved.role_names) == "nobody"
+    assert saved.role_names == [NO_PING]
     mentions, allowed, missing = handler._resolve_mentions(None, saved.role_names)
     assert (mentions, allowed.everyone, allowed.roles, missing) == ("", False, False, [])
 
-    # Who may ping everyone gets the usual @everyone reminder.
-    preview, embed = await _preview(handler, interaction())
-    assert preview.event.role_names == ["everyone"] and "will ping @everyone" in embed.description
+
+@pytest.mark.asyncio
+async def test_the_preview_says_when_the_bot_may_not_mention_the_role():
+    handler = EventHandler(EventSchedulerService(), Mock(), {7})
+    may = discord.Permissions(view_channel=True, send_messages=True)
+    closed = role(66, "Council", mentionable=False)
+    guild = SimpleNamespace(id=10, me=object(), roles=[EVERYONE, OFFICERS, closed])
+
+    async def said(*roles):
+        author = in_guild(guild=guild)
+        author.channel = SimpleNamespace(permissions_for=lambda me: may)
+        return (await draft(handler, author, roles=roles))["embed"].description
+
+    assert "nobody is notified" in await said(EVERYONE) and "nobody is notified" in await said(closed)
+    # Anyone may mention this one.
+    assert "nobody is notified" not in await said(OFFICERS)
 
 
 @pytest.mark.asyncio
 async def test_a_manager_cannot_schedule_posts_where_they_cannot_write():
     service = EventSchedulerService()
     handler = EventHandler(service, Mock(), {7})
-    read_only = interaction(permissions=discord.Permissions(view_channel=True, mention_everyone=True))
-    preview, embed = await _preview(handler, read_only)
-    assert preview is None and "can't post in this channel" in embed.description
+    read_only = in_guild(permissions=discord.Permissions(view_channel=True, mention_everyone=True))
+    sent = await draft(handler, read_only)
+    assert sent["embed"].title == "You can't post in this channel"
 
     # Losing the right between the preview and Save stops the save.
-    preview, _ = await _preview(handler, interaction())
-    demoted = interaction(permissions=discord.Permissions(view_channel=True, send_messages=True))
+    preview = (await draft(handler, in_guild(), roles=[EVERYONE]))["view"]
+    demoted = in_guild(permissions=discord.Permissions(view_channel=True, send_messages=True))
     await preview.save.callback(demoted)
-    assert "permissions in this channel changed" in demoted.response.send_message.call_args.kwargs["embed"].description
+    said = demoted.response.send_message.call_args.kwargs["embed"]
+    assert said.title == "The reminder was not saved" and "permissions in this channel changed" in said.description
     assert await service.get_events_for_channel(123) == []
 
 
@@ -651,11 +882,11 @@ async def test_an_editor_who_cannot_ping_turns_the_ping_off_only_after_seeing_it
     await service.schedule_event(123, datetime(2099, 1, 1, 12, 0, tzinfo=UTC), ["everyone"], "Old")
     (event,) = await service.get_events_for_channel(123)
     quiet = discord.Permissions(view_channel=True, send_messages=True)
-    preview, embed = await _preview(handler, interaction(permissions=quiet), event=event)
-    assert preview.event.role_names == [NO_PING]
-    assert "saving turns that ping off" in next(field.value for field in embed.fields if field.name == "No ping")
+    sent = await draft(handler, in_guild(permissions=quiet), event=event)
+    assert sent["view"].event.role_names == [NO_PING]
+    assert "You may not mention @everyone in this channel" in sent["embed"].description
 
-    await preview.save.callback(interaction(permissions=quiet))
+    await sent["view"].save.callback(in_guild(permissions=quiet))
     (edited,) = await service.get_events_for_channel(123)
     assert edited.id == event.id and edited.message == "Bear Trap" and edited.role_names == [NO_PING]
 
@@ -683,23 +914,25 @@ async def test_event_pings_open_from_the_reminders_panel_for_anyone():
     events = await service.get_events_for_channel(123)
 
     manager = EventListView(handler, 7, 123, events, True, pings=True)
-    assert labels(manager) == ["Choose a reminder", "Edit reminder", "Cancel reminder", "Create reminder", "Event pings"]
+    assert labels(manager) == ["Choose a reminder", "Create reminder", "Edit reminder", "Cancel reminder", "Event pings"]
     member = EventListView(handler, 7, 123, events, False, pings=True)
     assert labels(member) == ["Choose a reminder", "Event pings"]
     assert labels(EventListView(handler, 7, 123, [], False, pings=True)) == ["Event pings"]
 
-    # Anyone may press it, on anyone's panel.
-    stranger = interaction(8, custom_id="calendar:pings")
-    assert await member.interaction_check(stranger)
-    await member.pings_button.callback(stranger)
-    handler.open_pings_panel.assert_awaited_once_with(stranger)
+    pressed = interaction(custom_id="calendar:pings")
+    assert await member.interaction_check(pressed)
+    await member.pings_button.callback(pressed)
+    handler.open_pings_panel.assert_awaited_once_with(pressed)
 
     # /reminders offers it in a server when the bot has event pings.
     opened = guild_interaction(7)
     await handler._handle_list_events(opened)
-    posted = opened.followup.send.call_args.kwargs["view"]
-    assert "Event pings" in labels(posted)
+    assert "Event pings" in labels(opened.edit_original_response.call_args.kwargs["view"])
     handler.open_pings_panel = None
     plain = guild_interaction(7)
     await handler._handle_list_events(plain)
-    assert "Event pings" not in labels(plain.followup.send.call_args.kwargs["view"])
+    assert "Event pings" not in labels(plain.edit_original_response.call_args.kwargs["view"])
+    # A press on a panel from before that: said, not ignored.
+    late = interaction(custom_id="calendar:pings")
+    await member.pings_button.callback(late)
+    assert late.response.send_message.call_args.kwargs["embed"].title == "Event pings are not available now"
