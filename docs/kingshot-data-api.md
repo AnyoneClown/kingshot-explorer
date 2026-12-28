@@ -477,7 +477,7 @@ Verification (2026-12-10):
 ## Alliance notices
 
 Added 2026-12-23. A server manager picks one alliance of the server's kingdom and a channel
-under `/settings` → **News & notices** or on the site's settings page; the worker (`handlers/alliance_notices.py`) posts that
+under `/settings` → **Channels** or on the site's settings page; the worker (`handlers/alliance_notices.py`) posts that
 alliance's in-game notice there each time it changes, in the server's chat languages.
 
 `GET /v1/alliances/{aid}/notice?kid=` answers `{aid, kid, name, abbr, notice, notice_uid,

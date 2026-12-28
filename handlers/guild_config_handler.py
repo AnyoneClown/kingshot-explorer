@@ -567,6 +567,8 @@ class GuildConfigView(OwnedLayout):
             await self._setup.open_kingdom_form(
                 interaction, self._after_form, also={"calendar_channel_id": channel_id}
             )
+            # Until the form is sent the channel is not saved: the menu must not show it.
+            await self.redraw()
             return
         await interaction.response.defer()
         await self._guild_config_service.update_for_guild(
@@ -918,6 +920,8 @@ class GuildConfigView(OwnedLayout):
                     "Змінювати роль менеджера бота можуть лише учасники з дозволом **Керувати сервером**.",
                 ),
             )
+            # The menu shows the picked role until it is drawn again.
+            await self.redraw()
             return
         values = self.manager_role_select.values
         role = values[0] if values else None

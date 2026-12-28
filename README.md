@@ -8,8 +8,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   browsers, and a private `/help` whose commands are clickable.
 - A gift-code panel with buttons: members add their Governor ID, manage their accounts,
   copy active codes and send in codes the bot has not found yet, without knowing any
-  command. `/gift` opens it privately; **Post the gift-code panel** in `/settings` posts it
-  permanently in the server's gift-code channel.
+  command. `/gift` opens it privately; picking the gift-code channel in `/settings` posts it
+  there permanently.
 - Multi-server ready: per-server settings in `/settings` (the server's kingdom, the
   gift-code channel, daily event calendar, timezone, bot manager role) and one gift-code list
   redeemed for all servers, of which each server sees and manages the accounts added in it.
@@ -35,11 +35,12 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   (one `[[update]]` per post, new ones at the bottom; the file explains its rules). A
   note can show pictures from `assets/update_news/`, in its kingdom's version for a server
   whose kingdom has one. A
-  server gets them in its general channel (Discord's system channel, else a channel
-  called `general`) until a manager picks another channel or turns them off with the
-  **News & notices** button of `/settings`. A server that is new to the notes, or that just
+  server gets them in its gift-code channel, or without one in its general channel
+  (Discord's system channel, else a channel called `general`), until a manager picks another
+  channel under `/settings` → **Channels** or clears the one shown there, which turns them
+  off. A server that is new to the notes, or that just
   added the bot, never gets the history; one that fell behind gets the newest three.
-- Alliance notices: under `/settings` → **News & notices**, or on the site's settings page, a
+- Alliance notices: under `/settings` → **Channels**, or on the site's settings page, a
   manager picks one of the kingdom's strongest alliances and a channel. The bot posts that
   alliance's notice from the game there, in the server's chat languages and in the original,
   within about ten minutes of each change
@@ -53,8 +54,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   in `/settings` (up to three, for example English + Ukrainian), and every chat message
   gets a reply in each of those languages it is not written in. English is answered in
   Ukrainian, Ukrainian in English, Korean in both. One language (English) translates
-  everything else into it; no languages switches chat translation off. Translations keep
-  mentions, emoji, links, `inline code` (gift codes, command names) and line breaks intact, skip text that needs no translation
+  everything else into it; no languages switches chat translation off, and up to 25 channels
+  can be left out of it. Translations keep mentions, emoji, links, `inline code` (gift codes, command names) and line breaks intact, skip text that needs no translation
   ("ok", "lol", emoji, links) and cache repeated messages. When more translations are
   waiting than the model can answer promptly, new messages are skipped instead of being
   answered late.
@@ -435,10 +436,11 @@ Gift code related commands:
   the menu holds 25, and **On the site** opens all of them.
 - **Active codes** has each code once with its expiry, so it can be copied on a phone, and a
   link to the game's own page for redeeming.
-- The same panel is posted permanently in the server's gift-code channel with **Post the
-  gift-code panel** in `/settings`, the one way to post it; its buttons keep working after
-  restarts. A panel posted before 2026-12-23 keeps its old text and its **Web site** link
-  until it is posted again.
+- The same panel stands permanently in the server's gift-code channel. It is posted and
+  pinned when a manager picks the channel, in the setup form, in `/settings` or on the site;
+  another channel moves it, and clearing the channel removes it. When it is missing (someone
+  deleted it), `/settings` → **Channels** has **Post the gift-code panel**. Its buttons keep
+  working after restarts.
 - `/giftadmin redeem gift_code:<code>` (managers; "Redeem a gift code for every account
   with codes on") hands the bot a code: a new one is
   checked and queued for every enabled account, a finished one is run again for the
@@ -470,19 +472,25 @@ already-claimed code is reported as already claimed, not as a failed redemption.
 
 Additional commands are provided by translation, event, player info, KVK, and database handlers.
 
-- `/settings` is the server managers' settings: one private message in which every setting
-  stands beside its control. They are the kingdom, the gift-code channel, the daily event
-  calendar, **News & notices** (where bot news and the alliance's in-game notices are
-  posted), chat translation, the time zone, AI replies and the manager role (only members
-  with Manage Server can change that one). Until the kingdom, the gift-code channel and the
-  calendar channel are set, the next one to set says so. What a change did, and any problem
-  with a channel or a role, is said under that setting. **Post the gift-code panel** appears
-  once there is a gift-code channel, and a button opens the same settings on the site.
-  Event pings are set under `/reminders` → **Event pings**: their menus would take this
-  message over Discord's limit of 40 components.
-  When the bot joins a server it posts a short welcome with clickable commands (start
-  with `/settings`), in two parts (for server managers, for everyone), and a **Set up on
-  the web** button to the server's settings on the site.
+- When the bot joins a server it posts two sentences and **Set up** (managers only; it works
+  after a restart too) in the server's system channel, or the first one where it may write.
+  The button opens one form: the kingdom, one channel for the codes and the events, and the chat languages. It is saved with
+  the same checks as `/settings`; the gift-code panel and today's calendar appear in the channel
+  at once, and the welcome turns into one line that says what is on. A wrong kingdom keeps the
+  form as it was filled in. In a server that is set up already (the bot was added again) the
+  welcome is that one line from the start (`handlers/server_setup.py`).
+- `/settings` is the server managers' settings: one private message with a summary in
+  sentences and three screens, each with **Back**. **Channels** has the gift codes, the daily
+  event calendar, the KvK news, the alliance notices, the bot news and a button to the event
+  pings; **Chat** the translation languages, the channels without translation and the AI
+  replies; **General** the kingdom, the time zone and the manager role (only members with
+  Manage Server can change that one). A channel in a menu means on, an empty menu means off.
+  Channels closed to the bot are named together at the top, with the permissions that are
+  missing. While there is no kingdom the summary has **Set up**, the form of the welcome. A
+  button opens the same settings on the site.
+- A command that needs a kingdom in a server without one offers a manager **Set the kingdom**
+  and goes on with it once it is saved; everyone else is told to name one, for example
+  `/kvk kingdom:830`.
 - `/player` takes a Governor ID and shows the player's alliance and kingdom, power and kills,
   Town Center and VIP levels, the stages of the Mystic Trial with the place when it is in the
   kingdom's top 100, and the Governor ID, above a picture of their heroes (portraits, stars,
@@ -587,9 +595,9 @@ docker compose up -d translator-bot-local worker
   limit and the kingdom's place in the group by Transfer Score (data: Jeabslist). The bot needs
   **Attach Files** in the calendar channel for the daily pictures (without it the post is text).
   Without a kingdom it uses the server's kingdom. Anyone who presses a control on someone
-  else's panel gets a private copy. In `/settings`, pick an **event calendar channel**
-  and set the server's **kingdom** to have the Today view posted every day at 08:00 UTC; the
-  first one is posted right away, and the buttons under each post keep working after
+  else's panel gets a private copy. Under `/settings` → **Channels**, pick a channel for the
+  **daily event calendar** (it needs the server's kingdom) to have it posted every day at
+  08:00 UTC; the first one is posted right away, and the buttons under each post keep working after
   restarts; a **Calendar on the site** link goes to the server's calendar page. See
   [event calendar](docs/event-calendar.md).
 - `/reminders` is the one reminders command. It shows the selected reminder: its text, next
@@ -604,7 +612,8 @@ docker compose up -d translator-bot-local worker
   control gets a private copy of the panel at the same reminder.
 - The reminder form asks for the date and time the reminder is posted, the message and
   an optional repeat interval. Times are entered in the server's timezone from
-  `/settings` (UTC until one is set); the form and the preview name it. Nothing is saved
+  `/settings` (a city from its menu, or one typed as a city, `Europe/Kyiv` or `UTC+2`; UTC until
+  one is set); the form and the preview name it. Nothing is saved
   until **Save reminder**. The form refuses a channel where the bot or the author cannot
   post, and the preview warns when the bot lacks **Mention @everyone** there (the reminder
   would be posted without a ping). The ping follows the author's own rights: a manager
@@ -669,7 +678,8 @@ the active codes for accounts added just now.
   choose their own gift-code channel in `/settings`.
 - Stored translation text (`translation_logs`) is purged daily after
   `TRANSLATION_LOG_RETENTION_DAYS` (default 30).
-- `/settings` can turn contextual AI replies on or off for a server, including direct mentions/replies and random chat replies.
+- `/settings` can turn contextual AI replies on or off for a server: the bot answers mentions and
+  replies, and joins the chat by itself only when `RANDOM_REPLY_CHANCE` is above 0.
 - Banned Discord users (`BANNED_PLAYERS`) are ignored by slash commands, translation and AI replies.
 
 With `ANTHROPIC_API_KEY` set, translation uses `ANTHROPIC_MODEL` (default

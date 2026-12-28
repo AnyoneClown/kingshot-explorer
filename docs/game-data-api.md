@@ -175,7 +175,7 @@ are kept 10 minutes, or 1 minute when a part failed.
 
 ## KvK news
 
-Added 2026-12-24. A server manager picks a channel under `/settings` → **News & notices** or on
+Added 2026-12-24. A server manager picks a channel under `/settings` → **Channels** or on
 the site's settings page; the worker (`handlers/kvk_posts.py`) posts the news of the KvK of the
 server's kingdom there. There are seven in a KvK:
 

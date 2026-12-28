@@ -415,7 +415,8 @@ ignored until that copy expired. The site therefore writes nothing itself:
 3. `apply_settings_change` asks the event calendar about a new kingdom, saves through
    `GuildConfigurationService.update_for_guild` (which replaces the in-memory copy and
    tells the listeners: a new manager role re-computes `discord_members.is_manager` and
-   `manages_server` at once) and posts today's calendar when the daily post just got its
+   `manages_server` at once), moves the gift-code panel to a new gift-code channel
+   (`handlers/gift_channel.py`) and posts today's calendar when the daily post just got its
    kingdom or channel. These are the steps of `/settings`, from the same functions.
 4. The job's result carries the settings as saved; the page shows them without asking again.
 5. The worker keeps its own copy of the settings for 30 seconds only

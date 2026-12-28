@@ -523,6 +523,8 @@ async def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom
     view = await opened("channels", service, guild=guild, calendar=calendar, gift=FakeGift(service))
     form = (await pick(view, view.calendar_channel_select, EVENTS)).modal
     assert form is not None and form.channel is None and service.updates == []
+    # The form may be closed without an answer: the menu is empty again until it is sent.
+    assert len(view.message.edits) == 1 and picked(view.calendar_channel_select) == []
 
     form.kingdom._value = " 795 "
     submitted = Press(guild)
@@ -531,7 +533,7 @@ async def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom
     assert calendar.verified == [795] and calendar.posted == [GUILD]
     assert service.updates == [{"kingdom_id": 795, "calendar_last_posted_on": None, "calendar_channel_id": EVENTS}]
     assert submitted.kinds() == ["defer", "delete"]
-    shown = view.message.edits[0]["view"]
+    shown = view.message.edits[1]["view"]
     assert shown is view and picked(view.calendar_channel_select) == [EVENTS]
     # The kingdom's alliances can be picked now.
     assert [option.value for option in view.alliance_select.options] == ["83900004", "83900001"]
@@ -868,6 +870,8 @@ async def test_the_manager_role_needs_manage_server_and_says_what_its_members_ca
     view.manager_role_select._values = [role(5)]
     denied = await press(view, view.manager_role_select, manager=False)
     assert denied.last("send")["embed"].title == "Not allowed" and service.updates == []
+    # The menu goes back to the role that is saved.
+    assert len(view.message.edits) == 1 and picked(view.manager_role_select) == []
 
     await pick(view, view.manager_role_select, role(1, default=True))
     assert service.updates == [] and block(view, "Manager role")[-1].startswith("Pick a regular role")
