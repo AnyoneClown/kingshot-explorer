@@ -14,10 +14,12 @@ from services.server_settings import (
     SETTING_NAMES,
     ServerFacts,
     apply_settings_change,
+    is_set_up,
     may_change_manager_role,
     parse_kingdom,
     plan_settings_change,
     role_is_assignable,
+    server_facts,
     settings_values,
 )
 
@@ -26,6 +28,7 @@ FACTS = ServerFacts(text_channel_ids=frozenset({1, 2}), roles={7: True, 8: False
 CURRENT = GuildSettings(
     guild_id=GUILD, kingdom_id=830, gift_code_channel_id=1, calendar_channel_id=2, time_zone="Europe/Kyiv",
     translation_languages="uk,en", manager_role_id=7, update_news_enabled=True, update_news_channel_id=None,
+    translation_skip_channel_ids="1,99",
 )
 
 
@@ -44,6 +47,8 @@ def test_a_whole_form_sent_unchanged_is_no_change_at_all():
         "kingdom": "830", "gift_code_channel_id": 1, "calendar_channel_id": 2, "update_news_channel_id": None,
         "update_news_enabled": True, "translation_languages": ["en", "uk"], "time_zone": "europe/kyiv",
         "manager_role_id": 7, "ai_replies": False,
+        # The second one was deleted since: a form that only sends it back is not wrong.
+        "translation_skip_channel_ids": [99, 1],
     })
 
     # Nothing to save, and today's calendar is not posted again.
@@ -74,6 +79,60 @@ def test_what_changes_is_what_is_saved_and_the_calendar_follows_its_kingdom_and_
     assert plan({"ai_replies": True, "manager_role_id": None}).changes == {"use_random_replies": True, "manager_role_id": None}
 
 
+def test_channels_without_translation_are_text_channels_of_the_server():
+    assert plan({"translation_skip_channel_ids": [2, 1, 2]}).changes == {"translation_skip_channel_ids": "1,2"}
+    assert plan({"translation_skip_channel_ids": []}).changes == {"translation_skip_channel_ids": None}
+    for wrong in ([1, 3], [True], "1", None):
+        assert [problem.code for problem in plan({"translation_skip_channel_ids": wrong}).problems] == ["unknown_channel"]
+    many = ServerFacts(frozenset(range(1, 30)), {}, True)
+    assert plan({"translation_skip_channel_ids": list(range(1, 26))}, facts=many).problems == []
+    assert [problem.code for problem in plan({"translation_skip_channel_ids": list(range(1, 27))}, facts=many).problems] == [
+        "too_many_channels"
+    ]
+
+
+def test_the_facts_of_a_server_are_its_text_channels_and_its_roles():
+    def channel(channel_id, kind):
+        return SimpleNamespace(id=channel_id, type=SimpleNamespace(name=kind))
+
+    def role(role_id, *, default=False, managed=False):
+        return SimpleNamespace(id=role_id, managed=managed, is_default=lambda: default)
+
+    guild = SimpleNamespace(
+        channels=[channel(1, "text"), channel(2, "news"), channel(3, "voice"), channel(4, "category")],
+        roles=[role(GUILD, default=True), role(7), role(8, managed=True)],
+    )
+    assert server_facts(guild, may_change_manager_role=True) == FACTS
+
+
+def test_a_server_is_set_up_once_it_has_a_kingdom_and_a_channel():
+    assert is_set_up(CURRENT) and is_set_up(GuildSettings(GUILD, kingdom_id=1, calendar_channel_id=2))
+    for unfinished in (None, GuildSettings(GUILD), GuildSettings(GUILD, kingdom_id=1), GuildSettings(GUILD, gift_code_channel_id=1)):
+        assert not is_set_up(unfinished)
+
+
+@pytest.mark.asyncio
+async def test_the_gift_code_panel_follows_the_gift_code_channel():
+    service = SimpleNamespace(
+        update_for_guild=AsyncMock(return_value=CURRENT), get_or_create_for_guild=AsyncMock(return_value=CURRENT)
+    )
+
+    async def change(requested, move):
+        return await apply_settings_change(GUILD, plan(requested), service=service, calendar=None, move_panel=move)
+
+    move = AsyncMock(return_value=True)
+    outcome = await change({"gift_code_channel_id": 2}, move)
+    move.assert_awaited_once_with(2)
+    assert (outcome.panel_posted, outcome.warnings) == (True, [])
+    # Not touched by another change, and taken away with the channel.
+    assert (await change({"ai_replies": True}, move)).panel_posted is None and move.await_count == 1
+    assert (await change({"gift_code_channel_id": None}, move)).panel_posted is None
+    assert move.await_args.args == (None,)
+    outcome = await change({"gift_code_channel_id": 2}, AsyncMock(return_value=False))
+    assert outcome.saved and outcome.panel_posted is False
+    assert [code for code, _ in outcome.warnings] == ["panel_not_posted"]
+
+
 def test_update_news_follow_the_channel_unless_the_switch_is_set_outright():
     off = GuildSettings(guild_id=GUILD, update_news_enabled=False)
 
@@ -84,6 +143,17 @@ def test_update_news_follow_the_channel_unless_the_switch_is_set_outright():
         "update_news_channel_id": 1,
     }
     assert plan({"update_news_enabled": True}, current=off).changes == {"update_news_enabled": True}
+
+    # An empty menu is off, whether a channel was chosen or the news went to the default one.
+    chosen = GuildSettings(guild_id=GUILD, update_news_channel_id=1)
+    assert plan({"update_news_channel_id": None}, current=chosen).changes == {
+        "update_news_channel_id": None, "update_news_enabled": False,
+    }
+    assert plan({"update_news_channel_id": None, "update_news_enabled": False}).changes == {"update_news_enabled": False}
+    # Without a channel and on: back to the default one.
+    assert plan({"update_news_channel_id": None, "update_news_enabled": True}, current=chosen).changes == {
+        "update_news_channel_id": None,
+    }
 
 
 def test_values_that_are_not_the_servers_own_are_problems_and_nothing_is_saved():

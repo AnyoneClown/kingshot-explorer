@@ -21,8 +21,10 @@ from openai import AsyncOpenAI
 from config import BotConfig
 from config.logging_config import describe_error, setup_logging
 from db import init_db
+from handlers import kingdom_default
 from handlers.alliance_notices import OriginalNoticeButton
 from handlers.calendar_handler import CalendarHandler
+from handlers.command_mentions import mention
 from handlers.event_handler import EventHandler
 from handlers.gift_code_handler import GiftCodeHandler
 from handlers.guild_config_handler import GuildConfigHandler
@@ -41,7 +43,8 @@ from handlers.gift_runs import RemoteGiftRuns
 from handlers.permissions import AccessPolicy, build_denied_embed
 from handlers.setup_prompts import bot_can_post
 from handlers.site_jobs import SiteJobs
-from handlers.ui import EmbedColors, site_view
+from handlers.server_setup import ServerSetup
+from handlers.ui import failure_embed, problem_embed
 from handlers.worker_status import WorkerStatus
 from services.chatbot_service import ChatbotService
 from services.database_health_service import DatabaseHealthService
@@ -147,11 +150,10 @@ class BotCommandTree(app_commands.CommandTree):
         )
         # CommandOnCooldown subclasses CheckFailure, so it must be tested first.
         if isinstance(error, app_commands.CommandOnCooldown):
-            seconds = f"{error.retry_after:.0f}"
-            message = tr(
-                interaction,
-                f"Slow down — try again in {seconds} s.",
-                f"Не так швидко — спробуйте ще раз за {seconds} с.",
+            seconds = max(1, round(error.retry_after))
+            embed = problem_embed(
+                tr(interaction, "Slow down", "Не так швидко"),
+                tr(interaction, f"Try again in {seconds} s.", f"Спробуйте ще раз за {seconds} с."),
             )
         elif isinstance(error, app_commands.CheckFailure):
             logger.info(
@@ -160,10 +162,13 @@ class BotCommandTree(app_commands.CommandTree):
                 interaction.user.id,
                 error,
             )
-            message = tr(
+            embed = build_denied_embed(
+                tr(
+                    interaction,
+                    "You can't use this command here.",
+                    "Тут цією командою користуватися не можна.",
+                ),
                 interaction,
-                "You can't use this command here.",
-                "Тут цією командою користуватися не можна.",
             )
         else:
             original = getattr(error, "original", error)
@@ -174,16 +179,15 @@ class BotCommandTree(app_commands.CommandTree):
                 interaction.guild_id,
                 exc_info=(type(original), original, original.__traceback__),
             )
-            message = tr(
-                interaction,
-                "Something went wrong while running this command. Try again in a moment.",
-                "Під час виконання команди щось пішло не так. Спробуйте ще раз за хвилину.",
+            embed = failure_embed(
+                tr(interaction, "The command did not work", "Команда не спрацювала"),
+                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
             )
         try:
             if interaction.response.is_done():
-                await interaction.followup.send(message, ephemeral=True)
+                await interaction.followup.send(embed=embed, ephemeral=True)
             else:
-                await interaction.response.send_message(message, ephemeral=True)
+                await interaction.response.send_message(embed=embed, ephemeral=True)
         except discord.HTTPException:
             logger.debug("Could not report command error to the user", exc_info=True)
 
@@ -519,7 +523,16 @@ class TranslatorBot:
             access_policy=self.access_policy,
             calendar_handler=self.calendar_handler,
             gift_handler=self.gift_code_handler,
+            joins_the_chat=config.random_reply_chance > 0,
         )
+        # The welcome of a new server and the form behind it, also for a command that finds no kingdom.
+        self.server_setup = ServerSetup(
+            access_policy=self.access_policy,
+            guild_configuration_service=self.guild_configuration_service,
+            calendar_handler=self.calendar_handler,
+            gift_handler=self.gift_code_handler,
+        )
+        kingdom_default.use_setup(self.server_setup)
 
         # What the web site asks the bot to do (services/site_jobs.py), from Redis.
         self.site_job_queue = SiteJobQueue(self.redis)
@@ -662,10 +675,11 @@ class TranslatorBot:
             # Servers that used the old Translator role keep their translation.
             await self.translation_handler.adopt_translator_roles(self.bot.guilds)
 
-            # Buttons of gift-code panels posted before this start work again.
+            # Buttons of the messages posted before this start work again.
             self.gift_code_handler.register_persistent_views()
             self.calendar_handler.register_persistent_views()
             self.kvk_handler.refresh_pairs()
+            self.server_setup.register_persistent_views(self.bot)
 
             # The reminders, the gift-code polling and runs, the daily calendar and the
             # update news run in the worker (worker.py), never here: one runner each.
@@ -700,16 +714,19 @@ class TranslatorBot:
                     f"Missing argument for command by {ctx.author}: {ctx.command}"
                 )
                 await ctx.send(
-                    f"❌ Missing required argument: `{error.param.name}`. "
-                    f"See {self.help_handler.mention('help')} for how to use it."
+                    embed=problem_embed(
+                        "Something is missing",
+                        f"The command also needs `{error.param.name}`. {mention('help')} shows how to use it.",
+                    )
                 )
             elif isinstance(error, commands.BadArgument):
                 logger.warning(
                     f"Bad argument for command by {ctx.author}: {ctx.command} - {error}"
                 )
                 await ctx.send(
-                    "❌ Invalid argument provided. "
-                    f"See {self.help_handler.mention('help')} for how to use the command."
+                    embed=problem_embed(
+                        "The command was not understood", f"{mention('help')} shows how to use it."
+                    )
                 )
             else:
                 logger.error(
@@ -717,19 +734,19 @@ class TranslatorBot:
                     exc_info=error,
                 )
                 await ctx.send(
-                    "❌ An unexpected error occurred while processing the command."
+                    embed=failure_embed("The command did not work", "Try again in a minute.")
                 )
 
         @self.bot.event
         async def on_guild_join(guild):
-            """Log the join and post a short setup hint for the server's managers."""
+            """Log the join and post the welcome, with the setup for the server's managers."""
             logger.info(
                 f"Bot joined new guild: {guild.name} (ID: {guild.id}) - {guild.member_count} members"
             )
             await self.translation_handler.adopt_translator_role(guild)
             # A new server reads the welcome message, not the news of before it joined.
             await self.update_news_handler.mark_seen(guild.id)
-            await self._send_welcome(guild)
+            await self.server_setup.send_welcome(guild)
             await self._directory(
                 "save server", self.discord_directory_service.sync_guild, guild
             )
@@ -941,61 +958,6 @@ class TranslatorBot:
             )
         except Exception:
             logger.exception("Translation log purge failed")
-
-    async def _send_welcome(self, guild: discord.Guild) -> None:
-        channel = guild.system_channel
-        me = guild.me
-        if (
-            channel is None
-            or me is None
-            or not channel.permissions_for(me).send_messages
-        ):
-            channel = next(
-                (
-                    c
-                    for c in guild.text_channels
-                    if me is not None and c.permissions_for(me).send_messages
-                ),
-                None,
-            )
-        if channel is None:
-            return
-        # Clickable commands: a manager on a phone taps one instead of typing it.
-        await self.help_handler.ensure_command_ids()
-        mention = self.help_handler.mention
-        # Two fields, so members can skip straight past the managers' part.
-        embed = discord.Embed(
-            title=f"Thanks for adding {getattr(self.bot.user, 'display_name', None) or 'the bot'}",
-            color=EmbedColors.NEUTRAL,
-        )
-        embed.add_field(
-            name="For server managers",
-            value=(
-                f"Run {mention('settings')}. Its three-step checklist sets the server's kingdom, the "
-                "gift-code channel with the gift-code panel, and the daily event calendar. Pick the "
-                "server's languages there too, and chat is translated between them automatically. The "
-                "button below opens the same settings on the web site."
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="For everyone",
-            value=(
-                f"Run {mention('gift')} to get new gift codes redeemed for you automatically, and "
-                f"{mention('help')} for everything else: player lookups, rankings, KvK, the event "
-                "calendar, reminders and translation (right-click a message → Apps → Translate)."
-            ),
-            inline=False,
-        )
-        try:
-            await channel.send(
-                embed=embed,
-                view=site_view("Set up on the web", f"/s/{guild.id}/settings"),
-            )
-        except discord.HTTPException:
-            logger.debug(
-                "Could not send welcome message in guild %s", guild.id, exc_info=True
-            )
 
     def _setup_handlers(self):
         """Register all command and event handlers."""

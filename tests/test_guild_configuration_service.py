@@ -90,10 +90,14 @@ def test_typed_timezones_resolve_to_tz_database_names():
         ("Tokyo", "Asia/Tokyo"),
         ("UTC", "UTC"),
         ("Etc/GMT+2", "Etc/GMT+2"),
+        # Two hours ahead of UTC. The database's own Etc/GMT+2 is two hours behind it.
+        ("GMT+2", "Etc/GMT-2"),
+        ("UTC-5", "Etc/GMT+5"),
+        ("Київ", "Europe/Kyiv"),
+        ("Hanoi", "Asia/Bangkok"),
     ]:
         assert canonical_time_zone(typed) == name
-    # "GMT+2" must not become Etc/GMT+2, which is UTC-2.
-    for typed in (None, "", "   ", "GMT+2", "Kyiv time", "Europe/Atlantis", "../etc/passwd"):
+    for typed in (None, "", "   ", "GMT+20", "2", "Kyiv time", "Europe/Atlantis", "../etc/passwd"):
         assert canonical_time_zone(typed) is None
 
 

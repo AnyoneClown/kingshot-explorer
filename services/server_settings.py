@@ -2,8 +2,11 @@
 
 ``/settings`` changes one thing per click and the site sends a form, but what a value may
 be, who may change the manager role and what follows a change (the kingdom is checked
-against the event calendar, today's calendar is posted once the daily post is complete)
-is decided here for both.
+against the event calendar, today's calendar is posted once the daily post is complete, the
+gift-code panel moves to the new gift-code channel) is decided here for both, and for the
+setup form a new server starts with.
+
+A channel setting is on while it names a channel and off while it names none.
 
 ``plan_settings_change`` is pure: it needs only what is known about the server (its text
 channels, its roles), so the site can run it on the rows the bot wrote and the bot can run
@@ -19,7 +22,13 @@ from dataclasses import dataclass, field
 from typing import Any
 from collections.abc import Awaitable, Callable, Iterable
 
-from services.guild_configuration_service import DEFAULT_TIME_ZONE, GuildSettings, canonical_time_zone
+from services.guild_configuration_service import (
+    DEFAULT_TIME_ZONE,
+    GuildSettings,
+    canonical_time_zone,
+    format_channel_ids,
+    parse_channel_ids,
+)
 from services.kingshot_calendar_service import MAX_KINGDOM_NUMBER, CalendarError, KingdomNotTrackedError
 from services.server_roles import is_server_manager
 from services.translation_languages import (
@@ -33,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 # Kinds of channel (``discord.ChannelType`` names) a setting may point at.
 TEXT_CHANNEL_KINDS = frozenset({"text", "news"})
+# One Discord menu picks at most this many.
+MAX_SKIP_CHANNELS = 25
 
 # What a change may name. ``kingdom`` and ``ai_replies`` are stored as ``kingdom_id`` and
 # ``use_random_replies``.
@@ -47,6 +58,7 @@ SETTING_NAMES = frozenset(
         "alliance_notice_channel_id",
         "kvk_post_channel_id",
         "translation_languages",
+        "translation_skip_channel_ids",
         "time_zone",
         "manager_role_id",
         "ai_replies",
@@ -64,6 +76,7 @@ SETTING_FIELDS = {
     "alliance_notice_channel_id": "allianceNoticeChannelId",
     "kvk_post_channel_id": "kvkPostChannelId",
     "translation_languages": "translationLanguages",
+    "translation_skip_channel_ids": "translationSkipChannelIds",
     "time_zone": "timeZone",
     "manager_role_id": "managerRoleId",
     "ai_replies": "aiReplies",
@@ -73,6 +86,7 @@ MANAGER_ROLE_DENIED = "Only members with Manage Server can change the bot manage
 ROLE_NOT_ASSIGNABLE = "Pick a regular role (not @everyone or a bot/integration role)."
 ALLIANCE_UNKNOWN = "Pick an alliance from the list of this server's kingdom."
 ALLIANCES_UNAVAILABLE = "The kingdom's alliances could not be loaded, so the choice was not checked. Try again in a minute."
+PANEL_NOT_POSTED = "The gift-code panel could not be posted in its channel. Post it from /settings in Discord."
 ALLIANCE_NOTICE_OFF = (
     "Alliance notices are off: the alliance was in the old kingdom. Pick one of the new kingdom."
 )
@@ -129,6 +143,9 @@ class SettingsOutcome:
     # the calendar said about it.
     calendar_posted: bool | None = None
     calendar_message: str | None = None
+    # None: the gift-code channel did not change, or was cleared. Otherwise whether the
+    # gift-code panel is in the new one.
+    panel_posted: bool | None = None
     # Names of the settings that changed (as in ``SETTING_NAMES``).
     changed: list[str] = field(default_factory=list)
 
@@ -156,10 +173,39 @@ def settings_values(settings: Any) -> dict[str, Any]:
         "translationLanguages": [
             language.code for language in languages_from_setting(getattr(settings, "translation_languages", None))
         ],
+        "translationSkipChannelIds": [
+            str(channel_id)
+            for channel_id in sorted(parse_channel_ids(getattr(settings, "translation_skip_channel_ids", None)))
+        ],
         "timeZone": canonical_time_zone(getattr(settings, "time_zone", None)) or DEFAULT_TIME_ZONE,
         "managerRoleId": text(getattr(settings, "manager_role_id", None)),
         "aiReplies": bool(getattr(settings, "use_random_replies", False)),
     }
+
+
+def server_facts(guild: Any, *, may_change_manager_role: bool) -> ServerFacts:
+    """A server as Discord shows it now: what a settings change is checked against."""
+    return ServerFacts(
+        text_channel_ids=frozenset(
+            int(channel.id)
+            for channel in getattr(guild, "channels", None) or ()
+            if getattr(getattr(channel, "type", None), "name", None) in TEXT_CHANNEL_KINDS
+        ),
+        roles={
+            int(role.id): role_is_assignable(role)
+            for role in getattr(guild, "roles", None) or ()
+            if not getattr(role, "is_default", lambda: False)()
+        },
+        may_change_manager_role=may_change_manager_role,
+    )
+
+
+def is_set_up(settings: Any) -> bool:
+    """Whether the bot does something here by itself: it knows the kingdom and has a channel."""
+    return bool(
+        getattr(settings, "kingdom_id", None)
+        and (getattr(settings, "gift_code_channel_id", None) or getattr(settings, "calendar_channel_id", None))
+    )
 
 
 def parse_kingdom(raw: Any) -> int | None:
@@ -184,11 +230,12 @@ def role_is_assignable(role: Any) -> bool:
 
 
 def update_news_channel_changes(channel_id: int | None) -> dict[str, Any]:
-    """Picking a channel for the update news is asking for the news."""
-    changes: dict[str, Any] = {"update_news_channel_id": channel_id}
-    if channel_id:
-        changes["update_news_enabled"] = True
-    return changes
+    """Picking a channel for the bot news switches them on, clearing it switches them off.
+
+    A server that never chose has them on without a channel of its own; the menus show the
+    one they go to (``handlers.update_news_handler.news_channel``).
+    """
+    return {"update_news_channel_id": channel_id, "update_news_enabled": bool(channel_id)}
 
 
 def kingdom_changes(kingdom: int, current: Any) -> dict[str, Any]:
@@ -279,7 +326,7 @@ def plan_settings_change(requested: dict[str, Any], *, current: GuildSettings, f
         if accepted and channel_id != current.update_news_channel_id:
             plan.changes.update(update_news_channel_changes(channel_id))
     if "update_news_enabled" in requested:
-        # Said outright, it wins over "picking a channel turns the news on".
+        # Said outright, it wins over what the channel says.
         plan.changes["update_news_enabled"] = requested["update_news_enabled"] is True
     if plan.changes.get("update_news_enabled") == current.update_news_enabled:
         del plan.changes["update_news_enabled"]
@@ -332,6 +379,24 @@ def plan_settings_change(requested: dict[str, Any], *, current: GuildSettings, f
             if setting != setting_from_codes(_codes(current.translation_languages or "")):
                 plan.changes["translation_languages"] = setting
 
+    if "translation_skip_channel_ids" in requested:
+        wanted = requested["translation_skip_channel_ids"]
+        stored = parse_channel_ids(getattr(current, "translation_skip_channel_ids", None))
+        # A stored channel that was deleted since may come back with the page's whole form.
+        known = facts.text_channel_ids | stored
+        if not isinstance(wanted, (list, tuple)) or any(
+            isinstance(channel_id, bool) or channel_id not in known for channel_id in wanted
+        ):
+            plan.problems.append(
+                Problem("translation_skip_channel_ids", "unknown_channel", "Pick text channels of this server.")
+            )
+        elif len(set(wanted)) > MAX_SKIP_CHANNELS:
+            plan.problems.append(
+                Problem("translation_skip_channel_ids", "too_many_channels", f"Pick up to {MAX_SKIP_CHANNELS} channels.")
+            )
+        elif set(wanted) != stored:
+            plan.changes["translation_skip_channel_ids"] = format_channel_ids(wanted)
+
     if "time_zone" in requested:
         time_zone = canonical_time_zone(requested["time_zone"])
         if time_zone is None:
@@ -339,7 +404,7 @@ def plan_settings_change(requested: dict[str, Any], *, current: GuildSettings, f
                 Problem(
                     "time_zone",
                     "unknown_time_zone",
-                    "Use a name from the tz database, such as Europe/Kyiv, America/New_York or UTC.",
+                    "Write a city, such as Kyiv or New York, or an offset, such as UTC+2.",
                 )
             )
         elif time_zone != (canonical_time_zone(current.time_zone) or DEFAULT_TIME_ZONE):
@@ -421,11 +486,14 @@ async def apply_settings_change(
     service: Any,
     calendar: Any,
     find_alliance: Callable[[int, int], Awaitable[str | None]] | None = None,
+    move_panel: Callable[[int | None], Awaitable[bool]] | None = None,
 ) -> SettingsOutcome:
     """Save a checked change and do what follows it. Runs in the bot.
 
     ``find_alliance(kingdom, aid)`` gives an alliance's name as managers see it, None when it
     is not in the kingdom's list; it raises ``LookupError`` when the list could not be read.
+    ``move_panel(channel_id)`` posts the gift-code panel in the new gift-code channel, or takes
+    it away when there is none, and says whether that worked (``handlers.gift_channel``).
     """
     if plan.problems:
         return SettingsOutcome(saved=False, problems=list(plan.problems))
@@ -465,6 +533,13 @@ async def apply_settings_change(
     outcome.changed = sorted({_COLUMN_NAMES.get(name, name) for name in plan.changes} & SETTING_NAMES)
     if plan.alliance_dropped:
         outcome.warnings.append(("alliance_notice_off", ALLIANCE_NOTICE_OFF))
+    if "gift_code_channel_id" in plan.changes and move_panel is not None:
+        channel_id = plan.changes["gift_code_channel_id"]
+        done = await move_panel(channel_id)
+        if channel_id is not None:
+            outcome.panel_posted = done
+            if not done:
+                outcome.warnings.append(("panel_not_posted", PANEL_NOT_POSTED))
     if plan.post_calendar:
         posted = await post_calendar_now(calendar, service, guild_id)
         if posted is not None:

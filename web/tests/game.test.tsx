@@ -332,7 +332,7 @@ test("a server's settings name each language in both tongues and keep the labels
   ];
   const settings = {
     kingdom: 795, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: ["en"], timeZone: "UTC", managerRoleId: null, aiReplies: false,
-    allianceNoticeAid: "5", allianceNoticeName: "[OLD] Small", allianceNoticeChannelId: null, kvkPostChannelId: null,
+    allianceNoticeAid: "5", allianceNoticeName: "[OLD] Small", allianceNoticeChannelId: null, kvkPostChannelId: null, translationSkipChannelIds: [],
   };
   site("/s/1/settings", (path) => {
     if (path === "/me") return me();

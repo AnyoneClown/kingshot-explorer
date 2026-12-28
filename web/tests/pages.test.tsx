@@ -6,7 +6,7 @@ import { asked, channel, later, me, overview, pause, player, players, refuse, si
 const channels = [channel("10", "old-channel"), channel("11", "new-channel")];
 const choice = (slot: string, title: string) => ({ slot, title, category: "WAR", nextStart: null });
 const settings = (kingdom: number) => ({
-  settings: { kingdom, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: [], timeZone: "UTC", managerRoleId: null, aiReplies: false, allianceNoticeAid: null as string | null, allianceNoticeName: null as string | null, allianceNoticeChannelId: null as string | null, kvkPostChannelId: null as string | null },
+  settings: { kingdom, giftCodeChannelId: null, calendarChannelId: null, updateNewsChannelId: null, updateNewsEnabled: true, translationLanguages: [], timeZone: "UTC", managerRoleId: null, aiReplies: false, allianceNoticeAid: null as string | null, allianceNoticeName: null as string | null, allianceNoticeChannelId: null as string | null, kvkPostChannelId: null as string | null, translationSkipChannelIds: [] as string[] },
   canChangeManagerRole: true, channels, roles: [], languages: [], maxLanguages: 3, timeZones: ["UTC"],
 });
 const pings = (more: object) => ({
@@ -89,6 +89,119 @@ test("a channel for the KvK news is sent alone, and says that it needs the kingd
   fireEvent.change(kingdom, { target: { value: "830" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(asked.find((request) => request.method === "PATCH")?.body).toEqual({ kvkPostChannelId: "11" }));
+});
+
+const languages = [{ code: "en", name: "English", native: "English", flag: "E" }, { code: "uk", name: "Ukrainian", native: "Українська", flag: "U" }];
+
+/** The settings page over `saved`; what is sent is answered with a refusal, so the form stays as it is. */
+function settingsPage(saved: ReturnType<typeof settings>, answer: (body: Record<string, unknown>) => unknown = () => refuse(503)) {
+  site("/s/1/settings", (path, method, body) => {
+    if (path === "/me") return me();
+    if (path.endsWith("/overview")) return overview();
+    if (path.endsWith("/settings")) return method === "PATCH" ? answer(body) : saved;
+  });
+}
+const sent = () => asked.filter((request) => request.method === "PATCH").at(-1)?.body;
+
+test("an empty news channel is off, and the news without a chosen one show where they go", async () => {
+  const saved = settings(830);
+  settingsPage(saved);
+  await waitFor(() => expect(select("Bot news").selectedOptions[0]?.textContent).toBe("The server's general channel"));
+  expect(screen.queryByRole("checkbox", { name: /bot news/i })).toBeNull();
+  // With a gift-code channel they go there.
+  fireEvent.change(select("Gift codes"), { target: { value: "11" } });
+  expect(select("Bot news").value).toBe("11");
+  fireEvent.change(select("Gift codes"), { target: { value: "" } });
+
+  fireEvent.change(select("Bot news"), { target: { value: "" } });
+  screen.getByText("bot news channel", { exact: false });
+  screen.getByText("1 change");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent()).toEqual({ updateNewsEnabled: false }));
+
+  // Back to where they went, and on to a channel of their own.
+  fireEvent.change(select("Bot news"), { target: { value: "general" } });
+  screen.getByText("Everything is saved.");
+  fireEvent.change(select("Bot news"), { target: { value: "10" } });
+  screen.getByText("1 change");
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent()).toEqual({ updateNewsChannelId: "10", updateNewsEnabled: true }));
+});
+
+test("news that are off have an empty channel, whatever was chosen before", async () => {
+  const saved = settings(830);
+  Object.assign(saved.settings, { updateNewsEnabled: false, updateNewsChannelId: "10" });
+  settingsPage(saved);
+  await waitFor(() => expect(select("Bot news").selectedOptions[0]?.textContent).toBe("No channel: no bot news"));
+  expect(within(select("Bot news")).queryByRole("option", { name: "The server's general channel" })).toBeNull();
+});
+
+test("channels without translation are chosen only while the chat is translated", async () => {
+  const saved = { ...settings(830), languages };
+  Object.assign(saved.settings, { translationSkipChannelIds: ["10", "99"] });
+  settingsPage(saved);
+  await screen.findByRole("checkbox", { name: "E English" });
+  expect(screen.queryByLabelText("Channels without translation")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "E English" }));
+
+  // The chosen ones are not offered again, and a deleted one can be taken off the list.
+  expect(within(select("Channels without translation")).getAllByRole("option").map((option) => option.textContent)).toEqual(["Add a channel", "#new-channel"]);
+  fireEvent.change(select("Channels without translation"), { target: { value: "11" } });
+  fireEvent.click(screen.getByRole("button", { name: "Translate a deleted channel again" }));
+  screen.getByRole("button", { name: "Translate #old-channel again" });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent()).toEqual({ translationLanguages: ["en"], translationSkipChannelIds: ["10", "11"] }));
+});
+
+test("no more channels than the bot takes can be left without translation", async () => {
+  const many = Array.from({ length: 26 }, (_, number) => channel(String(100 + number), `channel-${number}`));
+  const saved = { ...settings(830), languages, channels: many };
+  Object.assign(saved.settings, { translationLanguages: ["en"], translationSkipChannelIds: many.slice(0, 25).map((entry) => entry.id) });
+  settingsPage(saved);
+  await waitFor(() => expect(select("Channels without translation").disabled).toBe(true));
+  screen.getByText("25 channels at most.");
+});
+
+test("an offset is shown and typed as people write it", async () => {
+  const saved = { ...settings(830), timeZones: ["Etc/GMT-2", "Etc/GMT+5", "Europe/Kyiv", "UTC"] };
+  Object.assign(saved.settings, { timeZone: "Etc/GMT-2" });
+  settingsPage(saved);
+  const zone = await screen.findByLabelText("Time zone") as HTMLInputElement;
+  expect(zone.value).toBe("UTC+2");
+  screen.getByText("Everything is saved.");
+  fireEvent.change(zone, { target: { value: "GMT+2" } });
+  screen.getByText("Everything is saved.");
+  fireEvent.change(zone, { target: { value: "utc-5" } });
+  screen.getByText(/^It is .* there now\.$/);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(sent()).toEqual({ timeZone: "Etc/GMT+5" }));
+  fireEvent.change(zone, { target: { value: "UTC+99" } });
+  screen.getByText(/type an offset, such as UTC\+2\.$/);
+  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("a new gift-code channel says whether the panel is in it", async () => {
+  const saved = settings(830);
+  const answer = (panelPosted: boolean) => ({
+    id: panelPosted ? "7" : "8", kind: "settings.update", status: "done", error: null, message: null, progress: null,
+    result: {
+      saved: true, problems: [], changed: ["giftCodeChannelId"], settings: { ...saved.settings, giftCodeChannelId: "11" }, calendar: null, panelPosted,
+      warnings: panelPosted ? [] : [{ code: "panel_not_posted", message: "The panel could not be posted.", field: null }],
+    },
+  });
+  let posted = true;
+  settingsPage(saved, () => answer(posted));
+  await waitFor(() => expect(select("Gift codes").value).toBe(""));
+  fireEvent.change(select("Gift codes"), { target: { value: "11" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("The gift-code panel is posted");
+  screen.getByText("It is in #new-channel: players add their IDs there.");
+
+  posted = false;
+  fireEvent.change(select("Gift codes"), { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("The gift-code panel is not posted");
+  expect(screen.queryByText("The gift-code panel is posted")).toBeNull();
 });
 
 test("a deleted role or channel is named as such and must be replaced before saving", async () => {

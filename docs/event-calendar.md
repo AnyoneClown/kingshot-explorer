@@ -179,7 +179,8 @@ Only error messages name kingshot.net, so a manager can tell where a problem com
 ## Daily post
 
 A server gets the Today view every day at **08:00 UTC** once a manager picked both an
-**event calendar channel** and set the server's **kingdom** in `/settings`. Picking a channel
+**daily event calendar** channel and set the server's **kingdom** in `/settings`, or filled in
+the setup form of the welcome, which does both at once. Picking a channel
 before a kingdom opens a form for the kingdom and saves both. A manager who runs `/calendar`
 in a server without a calendar channel is offered "Post the daily calendar here" once.
 
@@ -270,8 +271,9 @@ Where:
   server's clock stands to UTC (`Europe/Kyiv = UTC+2`). It saves at once (a trap that gets a
   time is picked, one that loses it is dropped). **Preview** posts privately what the next ping
   of the chosen events will look like, drawn as it will be at the lead time. Anyone else sees
-  what is set and the next pings, read-only. The pings are not set in `/settings`, because their
-  menus would take that message over Discord's limit of 40 components; no new command was added.
+  what is set and the next pings, read-only. `/settings` → **Channels** says in one line where
+  the pings go and has a button to this panel: its menus would take that message over
+  Discord's limit of 40 components.
 - **Site**: the Reminders page of a server (managers), section **Event pings**
   (`web/src/pages/EventPings.tsx`, `GET`/`PUT /api/servers/{id}/calendar-pings`), the only
   place on the site since 2026-12-13: `…/reminders#event-pings` scrolls to it, and the

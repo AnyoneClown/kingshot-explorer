@@ -308,16 +308,17 @@ def test_kvk_uses_the_servers_kingdom_when_none_is_named():
         assert service.compare_kingdoms.await_count == 1
 
         # No kingdom anywhere: a private hint.
-        for handler, guild_id, hinted in (
-            (KVKHandler(service, object(), guild_configuration_service=_settings(None)), 10, True),
-            (KVKHandler(service, object()), None, False),
+        for handler, guild_id in (
+            (KVKHandler(service, object(), guild_configuration_service=_settings(None)), 10),
+            (KVKHandler(service, object()), None),
         ):
             asked = _interaction(guild_id=guild_id)
             await handler._handle_kvk(asked, None, 831)
             asked.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
             embed = asked.edit_original_response.call_args.kwargs["embed"]
             assert embed.title == "Which kingdom?" and "`/kvk kingdom:830`" in embed.description
-            assert ("`/settings`" in embed.description) is hinted
+            # A member cannot set the server's kingdom, so the settings are not mentioned.
+            assert "/settings" not in embed.description
             asked.followup.send.assert_not_awaited()
         assert service.compare_kingdoms.await_count == 1
 

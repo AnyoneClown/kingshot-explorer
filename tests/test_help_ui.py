@@ -1,13 +1,16 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
+import pytest_asyncio
 from discord import app_commands
 from discord.ext import commands
 
+from handlers import kingdom_default
 from handlers.help_handler import COMMANDS, MANAGER_COMMANDS, HelpHandler
 from handlers.ui import OwnedView
+from services.guild_configuration_service import GuildSettings
 from tests.redis_helpers import fake_redis
 
 
@@ -300,37 +303,79 @@ async def test_prefix_help_points_to_the_slash_command():
     assert isinstance(default.help_command, commands.DefaultHelpCommand)
 
 
-@pytest.mark.asyncio
-async def test_the_welcome_has_clickable_commands_and_a_link_to_the_servers_settings(monkeypatch):
+@pytest_asyncio.fixture
+async def app():
     from config.bot_config import BotConfig
     from main import TranslatorBot
 
-    monkeypatch.delenv("WEB_PUBLIC_URL", raising=False)
-    config = BotConfig(
-        discord_token="test-token",
-        database_url="postgresql+asyncpg://user:pass@localhost/test",
-        nvidia_api_key="test-key",
+    app = TranslatorBot(
+        BotConfig(
+            discord_token="test-token",
+            database_url="postgresql+asyncpg://user:pass@localhost/test",
+            nvidia_api_key="test-key",
+        ),
+        redis=fake_redis(),
     )
-    app = TranslatorBot(config, redis=fake_redis())
-    try:
-        app.help_handler.remember_commands(
-            [SimpleNamespace(name=name, id=index) for index, name in enumerate(("settings", "gift", "help"), 1)]
+    yield app
+    await app.bot.close()
+    await app.db_manager.close()
+    if app.nvidia_client:
+        await app.nvidia_client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_adds_the_bot_is_welcomed_with_the_setup(app, monkeypatch):
+    service = app.guild_configuration_service
+    monkeypatch.setattr(service, "get_or_create_for_guild", AsyncMock(return_value=GuildSettings(55)))
+    monkeypatch.setattr(service, "update_for_guild", AsyncMock())
+    monkeypatch.setattr(app.translation_handler, "adopt_translator_role", AsyncMock())
+    monkeypatch.setattr(app.discord_directory_service, "sync_guild", AsyncMock())
+    channel = SimpleNamespace(send=AsyncMock(), permissions_for=lambda member: discord.Permissions.all())
+    guild = SimpleNamespace(
+        id=55, name="Kings", member_count=3, system_channel=channel, me=object(), text_channels=[channel],
+        get_channel=lambda channel_id: None,
+    )
+    await app.bot.on_guild_join(guild)
+    assert channel.send.await_args.args[0].startswith("The bot redeems gift codes for you")
+    assert [item.label for item in channel.send.await_args.kwargs["view"].children] == ["Set up", "Add my ID"]
+    # A command that finds no kingdom offers a manager the same form.
+    assert kingdom_default._setup is app.server_setup
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "locale", "title", "text"),
+    [
+        (app_commands.CommandOnCooldown(app_commands.Cooldown(1, 30), 12.4), "en-US", "Slow down", "Try again in 12 s."),
+        (app_commands.CommandOnCooldown(app_commands.Cooldown(1, 30), 0.2), "uk", "Не так швидко", "Спробуйте ще раз за 1 с."),
+        (app_commands.CheckFailure("no"), "en-US", "Not allowed", "You can't use this command here."),
+        (RuntimeError("down"), "en-US", "The command did not work", "Try again in a minute."),
+        (RuntimeError("down"), "uk", "Команда не спрацювала", "Спробуйте ще раз за хвилину."),
+    ],
+)
+async def test_a_command_that_fails_says_what_happened_and_what_to_do(app, error, locale, title, text):
+    for answered in (False, True):
+        interaction = SimpleNamespace(
+            command=SimpleNamespace(qualified_name="kvk"), user=SimpleNamespace(id=7), guild_id=55, locale=locale,
+            response=SimpleNamespace(is_done=Mock(return_value=answered), send_message=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
         )
-        allowed = SimpleNamespace(send_messages=True)
-        channel = SimpleNamespace(send=AsyncMock(), permissions_for=lambda member: allowed)
-        guild = SimpleNamespace(id=55, system_channel=channel, me=object(), text_channels=[channel])
-        await app._send_welcome(guild)
-        sent = channel.send.call_args.kwargs
-        managers, everyone = sent["embed"].fields
-        assert (managers.name, everyone.name) == ("For server managers", "For everyone")
-        assert "</settings:1>" in managers.value and "</gift:2>" in everyone.value and "</help:3>" in everyone.value
-        text = managers.value + everyone.value
-        assert "`/settings`" not in text
-        (button,) = sent["view"].children
-        assert button.label == "Set up on the web"
-        assert button.url == "https://kingshot.anyoneclown.com/s/55/settings"
-    finally:
-        await app.bot.close()
-        await app.db_manager.close()
-        if app.nvidia_client:
-            await app.nvidia_client.close()
+        await app.bot.tree.on_error(interaction, error)
+        sent = (interaction.followup.send if answered else interaction.response.send_message).await_args
+        assert sent.kwargs["ephemeral"] is True and sent.args == ()
+        assert (sent.kwargs["embed"].title, sent.kwargs["embed"].description) == (title, text)
+
+
+@pytest.mark.asyncio
+async def test_a_text_command_that_fails_points_at_the_help(app):
+    parameter = commands.Parameter("code", commands.Parameter.POSITIONAL_ONLY)
+    for error, title in (
+        (commands.MissingRequiredArgument(parameter), "Something is missing"),
+        (commands.BadArgument("no"), "The command was not understood"),
+        (commands.CommandError("down"), "The command did not work"),
+    ):
+        ctx = SimpleNamespace(command=None, author="user", send=AsyncMock())
+        await app.bot.on_command_error(ctx, error)
+        embed = ctx.send.await_args.kwargs["embed"]
+        assert embed.title == title and "❌" not in embed.description
+        assert ("`/help`" in embed.description) is (title != "The command did not work")

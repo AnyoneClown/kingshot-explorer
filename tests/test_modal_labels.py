@@ -16,7 +16,8 @@ from handlers.calendar_pings import BearTrapModal
 from handlers.event_handler import EventForm
 from handlers.gift_panel import AddPlayerModal, SubmitCodeModal
 from handlers.gift_roster import PlayerSearchModal
-from handlers.guild_config_handler import ServerKingdomModal, ServerTimezoneModal
+from handlers.guild_config_handler import TimeZoneForm
+from handlers.server_setup import Draft, SetupForm
 from tests.test_view_internals import PANELS
 
 EN, UK = discord.Locale.american_english, discord.Locale.ukrainian
@@ -47,17 +48,18 @@ FORMS = {
         ["Player name or ID (empty shows everyone)"],
         ["Ім'я або ID (порожнє поле показує всіх)"],
     ),
-    "guild_config_handler.ServerKingdomModal": (
-        lambda locale: ServerKingdomModal(SimpleNamespace(locale=locale)),
+    # The kingdom alone; with its menus the form is checked in tests/test_server_setup.py.
+    "server_setup.SetupForm": (
+        lambda locale: SetupForm(None, Draft(kingdom_only=True), None, locale=locale),
         lambda form: [form.kingdom],
         ["Kingdom number"],
         ["Номер королівства"],
     ),
-    "guild_config_handler.ServerTimezoneModal": (
-        lambda locale: ServerTimezoneModal(SimpleNamespace(locale=locale)),
+    "guild_config_handler.TimeZoneForm": (
+        lambda locale: TimeZoneForm(None, locale=locale),
         lambda form: [form.time_zone],
-        ["Time zone"],
-        ["Часовий пояс"],
+        ["City or offset"],
+        ["Місто або різниця з UTC"],
     ),
     "calendar_pings.BearTrapModal": (
         lambda locale: BearTrapModal(_bear_trap_view(locale)),

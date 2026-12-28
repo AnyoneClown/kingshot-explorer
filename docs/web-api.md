@@ -448,14 +448,16 @@ SettingsValues {
   kingdom: number | null,
   giftCodeChannelId: string | null,     // where code summaries and the gift-code panel go
   calendarChannelId: string | null,     // the daily event calendar; needs a kingdom
-  updateNewsChannelId: string | null,   // null: the server's general channel
-  updateNewsEnabled: boolean,
+  updateNewsChannelId: string | null,   // null: the gift-code channel, or without one the server's general channel
+  updateNewsEnabled: boolean,           // false: off, whatever channel is stored
   allianceNoticeAid: string | null,     // the alliance whose in-game notice is posted, one of the server's kingdom
   allianceNoticeName: string | null,    // "[TAG] Name" when it was picked; read only, ignored when sent
   allianceNoticeChannelId: string | null, // where; nothing is posted without both an alliance and a channel
   kvkPostChannelId: string | null,      // where the news of the kingdom's KvK is posted; null: nowhere
   translationLanguages: string[],       // language codes, at most maxLanguages; []: translation is off
-  timeZone: string,                     // IANA name; reminder times are entered in it
+  translationSkipChannelIds: string[],  // channels whose chat is not translated, at most 25; kept while translation is off
+  timeZone: string,                     // IANA name; reminder times are entered in it. A fixed offset is "Etc/GMT-2",
+                                        // which is two hours AHEAD of UTC: show it as UTC+2
   managerRoleId: string | null,         // null: only members with Manage Server manage the bot
   aiReplies: boolean
 }
@@ -493,13 +495,14 @@ SettingsChange {
   kingdom?: number | null,              // 1–99999. null is accepted only while the server has none: a kingdom cannot be removed
   giftCodeChannelId?: string | null,    // null clears the channel
   calendarChannelId?: string | null,
-  updateNewsChannelId?: string | null,  // choosing a channel also switches the news on, unless updateNewsEnabled is sent
+  updateNewsChannelId?: string | null,  // a channel also switches the news on and null switches them off, unless updateNewsEnabled is sent
   updateNewsEnabled?: boolean,
   allianceNoticeAid?: string | null,    // an "aid" of POST …/alliances/lookup for the kingdom of this form (or the saved one); null: off
   allianceNoticeChannelId?: string | null,
   kvkPostChannelId?: string | null,
   translationLanguages?: string[],      // [] switches translation off
-  timeZone?: string,                    // matched as /settings does: case is ignored, "Kyiv" finds Europe/Kyiv
+  translationSkipChannelIds?: string[], // the whole list; [] translates every channel
+  timeZone?: string,                    // matched as /settings does: case is ignored, "Kyiv" and "Київ" find Europe/Kyiv, "UTC+2" and "GMT+2" are two hours ahead
   managerRoleId?: string | null,        // null: back to Manage Server only
   aiReplies?: boolean
 }
@@ -522,7 +525,8 @@ SettingsResult {
   changed: string[],                 // names of the fields that changed; [] when the form changed nothing
   settings: SettingsValues,          // the settings as they are now: put them in the form
   warnings: { code: string, message: string, field: string | null }[],
-  calendar: { posted: boolean, message: string | null } | null   // today's calendar, after a new kingdom or calendar channel
+  calendar: { posted: boolean, message: string | null } | null,  // today's calendar, after a new kingdom or calendar channel
+  panelPosted: boolean | null        // whether the gift-code panel is in the new gift-code channel; null when it did not change or was cleared
 }
 ```
 
@@ -532,18 +536,20 @@ A form is saved whole or not at all: one problem and no field is changed.
 |---|---|---|
 | `invalid_kingdom` | `kingdom` | Not a number from 1 to 99999, or an attempt to remove the kingdom |
 | `kingdom_not_tracked` | `kingdom` | The event calendar (kingshot.net) does not know this kingdom. Only the bot can tell: comes in a `done` result |
-| `unknown_channel` | a channel field | Not a text or announcement channel of this server |
+| `unknown_channel` | a channel field, `translationSkipChannelIds` | Not a text or announcement channel of this server. A deleted channel that is still in the saved `translationSkipChannelIds` may be sent back |
+| `too_many_channels` | `translationSkipChannelIds` | More than 25 |
 | `kingdom_required` | `calendarChannelId`, `allianceNoticeAid` | A calendar channel and an alliance need a kingdom: send both |
 | `unknown_alliance` | `allianceNoticeAid` | Not an id, or not among the alliances the bot can list (the kingdom's 100 strongest). The second only the bot can tell: comes in a `done` result |
 | `alliances_unavailable` | `allianceNoticeAid` | The bot could not load the kingdom's alliances to check the choice; comes in a `done` result |
 | `unknown_language`, `too_many_languages` | `translationLanguages` | A code not in `languages`; more than `maxLanguages` |
-| `unknown_time_zone` | `timeZone` | Not a name from `timeZones` (`GMT+2` is refused on purpose) |
+| `unknown_time_zone` | `timeZone` | Neither a name from `timeZones`, nor a city, nor an offset |
 | `manager_role_denied` | `managerRoleId` | The visitor may not change the manager role |
 | `unknown_role`, `role_not_assignable` | `managerRoleId` | Not a role of this server; a bot's or integration's role |
 
 | Warning `code` | Meaning |
 |---|---|
-| `bot_cannot_post` | Saved, but the bot lacks View Channel, Send Messages or Embed Links in the channel named by `field` |
+| `bot_cannot_post` | Saved, but the bot lacks View Channel, Send Messages or Embed Links in the channel named by `field`; the message says which |
+| `panel_not_posted` | Saved, but the gift-code panel could not be posted in the new channel. Not said when `bot_cannot_post` names that channel already |
 | `kingdom_unchecked` | Saved, but the event calendar did not answer, so the kingdom was not checked |
 | `alliance_notice_off` | Saved, and the server's [alliance notices](kingshot-data-api.md#alliance-notices) stopped: the alliance belongs to the kingdom before. Not said when the form itself sent `allianceNoticeAid` |
 
@@ -552,9 +558,9 @@ both; `posted: false` comes with the calendar's own sentence (for example that i
 retry). A job can also fail with `invalid` (a payload that is not a settings form: not
 reachable from this address).
 
-Not on the site: posting the gift-code panel (a button of `/settings` that posts a message,
-not a setting); it stays **Post the gift-code panel** in `/settings` in Discord, the one way
-to post it since `/giftadmin panel` was removed on 2026-12-13.
+**The gift-code panel follows the gift-code channel**: a new channel gets the panel, pinned
+where the bot may, and the old one goes away; `null` removes it. A panel that was deleted by
+hand is posted again under `/settings` → **Channels** in Discord, not on the site.
 
 ### Reminders
 

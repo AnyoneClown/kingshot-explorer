@@ -708,7 +708,8 @@ class SettingsValues(ApiModel):
     kingdom: int | None
     gift_code_channel_id: str | None
     calendar_channel_id: str | None
-    # Where update news goes; null: the server's general channel.
+    # Where the bot news go. Null with ``updateNewsEnabled``: nobody chose, so they go to the
+    # gift-code channel, or the general one when there is none. Null without it: off.
     update_news_channel_id: str | None
     update_news_enabled: bool
     # The alliance whose in-game notice is posted, translated: its id in the game and its
@@ -720,6 +721,8 @@ class SettingsValues(ApiModel):
     kvk_post_channel_id: str | None
     # Codes of the languages chat is translated between; empty: translation is off.
     translation_languages: list[str]
+    # Channels where chat is not translated.
+    translation_skip_channel_ids: list[str]
     time_zone: str
     # The role whose holders manage the bot; null: only members with Manage Server.
     manager_role_id: str | None
@@ -748,7 +751,11 @@ class ServerSettings(ApiModel):
 
 
 class SettingsChange(ApiModel):
-    """The settings to change: only the fields that are sent. Unchanged values may be sent too."""
+    """The settings to change: only the fields that are sent. Unchanged values may be sent too.
+
+    A new ``updateNewsChannelId`` switches the bot news on and clearing it switches them off,
+    unless ``updateNewsEnabled`` is sent and says otherwise.
+    """
 
     kingdom: int | None = None
     gift_code_channel_id: str | None = None
@@ -759,6 +766,9 @@ class SettingsChange(ApiModel):
     alliance_notice_channel_id: str | None = None
     kvk_post_channel_id: str | None = None
     translation_languages: Annotated[list[Annotated[str, Field(max_length=10)]], Field(max_length=30)] | None = None
+    translation_skip_channel_ids: (
+        Annotated[list[Annotated[str, Field(max_length=20)]], Field(max_length=100)] | None
+    ) = None
     time_zone: Annotated[str, Field(max_length=64)] | None = None
     manager_role_id: str | None = None
     ai_replies: bool | None = None
@@ -797,6 +807,8 @@ class SettingsResult(ApiModel):
     warnings: list[SettingsWarning]
     # Today's calendar after a new kingdom or calendar channel; null when none was due.
     calendar: CalendarPost | None
+    # Whether the gift-code panel is in the new gift-code channel; null when it did not change.
+    panel_posted: bool | None
 
 
 # --- a server's reminders, for its managers ----------------------------------------------
