@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 _COMMAND_NAME = re.compile(
     r"(?<![\w/<.`])(`?)/(giftadmin (?:redeem|import|roster)|(?!giftadmin)[a-z]+)\b\1(?![\w/`])"
 )
+_COMMAND_LINK = re.compile(r"</([^:<>]+):\d+>")
 # Discord client languages -> the language the "Translate" message command targets.
 LOCALE_LANGUAGES = {
     "en-US": "English", "en-GB": "English", "uk": "Ukrainian", "de": "German",
@@ -967,9 +968,9 @@ class TranslationHandler:
     def _content_for_ai(message: discord.Message) -> str:
         """Return content with Discord mention tokens resolved to readable names."""
         clean_content = getattr(message, "clean_content", None)
-        if isinstance(clean_content, str) and clean_content.strip():
-            return clean_content.strip()
-        return message_text(message).strip()
+        if not isinstance(clean_content, str) or not clean_content.strip():
+            clean_content = message_text(message)
+        return _COMMAND_LINK.sub(r"/\1", clean_content).strip()
 
     async def _collect_conversation_context(
         self, message: discord.Message, *, until_now: bool = False

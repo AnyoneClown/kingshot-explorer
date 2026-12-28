@@ -92,6 +92,15 @@ PING = (
     .add_field(name="Rules", value="No heroes")
     .add_field(name="\u200b", value="Bring infantry")
 )
+# What a bot sends that builds its messages of components.
+LAYOUT = discord.components.Container({
+    "type": 17,
+    "components": [
+        {"type": 10, "content": "**Rally tonight**"},
+        {"type": 9, "components": [{"type": 10, "content": "Bring infantry"}],
+         "accessory": {"type": 2, "style": 2, "label": "Join", "custom_id": "x"}},
+    ],
+}, None)
 LINK_PREVIEW = discord.Embed.from_dict({"type": "article", "title": "Castle news"})
 
 
@@ -129,6 +138,7 @@ def test_a_private_translation_is_the_name_the_words_and_a_link():
     # The preview of a link is not what the member wrote, unless there is nothing else.
     (written("Read this please https://x.y", embeds=[LINK_PREVIEW]), "Read this please https://x.y"),
     (written("https://x.y", embeds=[LINK_PREVIEW]), "**Castle news**"),
+    (written("", components=[LAYOUT]), "**Rally tonight**\nBring infantry"),
     (written("", message_snapshots=[SimpleNamespace(content="", embeds=[discord.Embed(title="Forwarded news")])]),
      "**Forwarded news**"),
 ])

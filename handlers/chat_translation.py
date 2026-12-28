@@ -125,7 +125,7 @@ class _Run:
         self.answered = asyncio.Event()
 
     def touch(self, message: Any) -> None:
-        self.last_message_id = message.id
+        self.last_message_id = max(self.last_message_id, message.id)
         self.touched_at = time.monotonic()
 
 
@@ -281,6 +281,7 @@ class ChatTranslator:
         latest = self._runs.get(message.channel.id)
         if latest is not None and not latest.closed.is_set():
             if latest.author_id == message.author.id:
+                latest.touch(message)  # ``note`` came before there was a run to touch.
                 return latest
             latest.closed.set()
         run = self._runs[message.channel.id] = _Run(message, previous=latest)

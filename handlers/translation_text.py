@@ -10,6 +10,8 @@ import re
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+import discord
+
 from services.text_utils import split_for_discord, truncate_cleanly
 from services.translation_languages import SERVER_LANGUAGES, Language
 from services.translation_service import has_translatable_text, protect_markup
@@ -84,6 +86,14 @@ def _embed_text(embed: Any) -> str:
     return "\n".join(line for line in lines if line.strip("\u200b "))
 
 
+def _component_text(component: Any) -> Iterator[str]:
+    """The texts of a message that is made of components instead of embeds."""
+    if isinstance(component, discord.TextDisplay):
+        yield component.content
+    for child in getattr(component, "children", None) or ():
+        yield from _component_text(child)
+
+
 def readable_text(message: Any) -> str:
     """Everything a message says, its embeds too: what a person asks to have translated.
 
@@ -91,8 +101,12 @@ def readable_text(message: Any) -> str:
     nothing else.
     """
     typed = message_text(message)
-    embeds = [embed for part in _with_snapshots(message) for embed in getattr(part, "embeds", None) or ()]
+    parts = _with_snapshots(message)
+    embeds = [embed for part in parts for embed in getattr(part, "embeds", None) or ()]
     posted = [_embed_text(embed) for embed in embeds if getattr(embed, "type", None) in (None, "rich")]
+    for part in parts:
+        for component in getattr(part, "components", None) or ():
+            posted += _component_text(component)
     text = "\n".join(part for part in (typed, *posted) if part.strip())
     if has_translatable_text(text):
         return text

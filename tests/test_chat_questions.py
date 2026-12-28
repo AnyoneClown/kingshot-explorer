@@ -9,7 +9,7 @@ import discord
 import pytest
 
 from handlers import command_mentions
-from handlers.translation_handler import clickable_commands
+from handlers.translation_handler import TranslationHandler, clickable_commands
 from handlers.translation_text import own_words, text_locale
 from services.chatbot_service import ChatReply
 from tests.test_chat_edges import on_message
@@ -136,6 +136,8 @@ def test_later_the_bot_sees_only_its_own_words():
         await arrive(room.write(QUESTION, asks=True))
         await arrive(room.write("<@42> а замок?", author=11, asks=True))
         assert chatbot.asked[1][1] == [QUESTION, ANSWER]
+        link = SimpleNamespace(content="", clean_content="Open </giftadmin import:123> or </kvk:4>.")
+        assert TranslationHandler._content_for_ai(link) == "Open /giftadmin import or /kvk."
 
     asyncio.run(check())
 

@@ -338,6 +338,11 @@ def test_chat_noises_are_not_translated_in_any_direction():
         assert message.replies == [], content
     assert translation.calls == []
 
+    # Any other word, and the message is translated.
+    for content in ("hello mes amis", "no puedo", "gm всім", "thanks за допомогу"):
+        asyncio.run(handler._handle_auto_translation(FakeMessage(content)))
+        assert translation.calls[-1] == content
+
 
 def test_servers_that_used_the_translator_role_keep_english_translation():
     def guild(*, members=(), chunked=True, with_role=True):

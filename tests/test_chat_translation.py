@@ -181,6 +181,20 @@ def test_an_emoji_of_the_same_member_neither_ends_the_run_nor_needs_a_reply():
     asyncio.run(check())
 
 
+def test_the_run_ends_at_its_last_message_also_when_the_settings_were_slow_to_load():
+    async def check():
+        translator, _, _ = translator_for()
+        chat = Chat()
+        first, last = chat.write("привіт всім"), chat.write("хто йде на ведмедя?")
+        # Both arrive before the first one has started the run.
+        translator.note(first)
+        translator.note(last)
+        await asyncio.gather(translator.handle(first), translator.handle(last))
+        assert chat.posts == [("> hi everyone\n> who's going to the bear?", None)]
+
+    asyncio.run(check())
+
+
 def test_somebody_who_keeps_writing_does_not_put_the_translation_off_for_ever():
     async def check():
         translator, _, _ = translator_for()
