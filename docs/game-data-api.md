@@ -256,9 +256,10 @@ Reading the groups:
 - `leading` (0 or null is "not known"), `transfers_in` and `transfers_out` are not read.
 
 The groups are kept 12 hours for all kingdoms and the places 24 hours per group. After a failure
-the next try is in 10 minutes and the last good answer stays in use. `/calendar` waits 5 seconds
-and the site's job 20; when only the places are late, the group and the limit are shown without
-them. What `/calendar` says with it: [event-calendar.md](event-calendar.md#the-transfer-group).
+the next try is in 10 minutes and the last good answer stays in use. `/calendar` shows the group and
+the limit only, so it asks for the groups alone and waits 5 seconds. The site's job waits 20; when
+only the places are late, the site shows the group and the limit without them. What `/calendar` says
+with it: [event-calendar.md](event-calendar.md#the-transfer-group).
 
 ## A player over time
 

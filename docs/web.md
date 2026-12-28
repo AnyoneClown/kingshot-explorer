@@ -70,7 +70,7 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 | The server's settings (what `/settings` changes) | Nothing (403) | Read them with the server's channels and roles to choose from; change them. The manager role only with Discord's **Manage Server** or **Administrator** | The same, the manager role included |
 | The server's reminders | Nothing (403) | List and detail of every channel's reminders; create, edit, cancel | The same |
 | The server's game data: event calendar, KvK record and comparison, rankings (what `/calendar`, `/kvk`, `/leaderboard` show) | Read, for the server's kingdom (a comparison with any kingdom) | The same | The same |
-| The server's event pings (`/reminders` or `/calendar` → **Event pings**; on the site, the Reminders page, section `#event-pings`) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
+| The server's event pings (`/reminders` → **Event pings**; on the site, the Reminders page, section `#event-pings`) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
 | Alliance import (`/giftadmin import`) | Nothing (403) | A kingdom's alliances, and the import of one onto the server's list | The same |
 | Running a known code again | Nothing (403) | Once an hour per code and server; for this server's accounts. A server's hour is its own: it neither waits for another server nor sees when another ran the code | Any time; for every server's accounts |
 | Everything across servers: global overview, all accounts, Discord users, servers with their settings, channels and roles, reminders (and cancelling one), the translation log | Nothing (403) | Nothing (403) | Yes |
@@ -351,7 +351,7 @@ Rules:
   | `alliances.import` | Managers | `GiftAlliancesMixin.import_alliance`, the import of `/giftadmin import` | 10 min |
   | `codes.rerun` | Managers | `GiftMembersMixin.request_rerun`: a manager's `/giftadmin redeem` with a code the bot has. The bot checks the manager and asks the worker to run the code (`gift.rerun`) | 1 min |
   | `game.refresh` | Server people, by opening a game page or a player's history whose copy is missing or old ("Game data on the site") | `handlers/game_site_jobs.py`: the calls of `/calendar`, `/kvk` and `/leaderboard` (`KingshotCalendarService`, `TransferService`, `KVKService`, `KvkDetails`, `KvkForecastService`, `LeaderboardService`, `EventBoardsService`) and `PlayerHistoryService`, saved by `services/game_snapshots.py` | 1 min |
-  | `calendar_pings.save` | Managers | `services/calendar_ping_service.py` (`check_ping_settings`, `CalendarPingService.save`), as **Save** and **Turn off** in `/calendar` → Event pings | 1 min |
+  | `calendar_pings.save` | Managers | `services/calendar_ping_service.py` (`check_ping_settings`, `CalendarPingService.save`), as **Save** and **Turn off** in `/reminders` → Event pings | 1 min |
 
   The bot also queues two kinds for the worker that no page sees: `gift.check_code` (a code
   entered in Discord that the bot does not have) and `gift.rerun` ("Background work").

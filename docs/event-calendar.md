@@ -1,7 +1,7 @@
 # Event calendar (kingshot.net)
 
-The bot shows a kingdom's in-game event calendar with `/calendar`, posts a daily summary to
-servers that asked for it, and lets the chat model answer calendar questions. The data comes
+The bot shows a kingdom's in-game event calendar with `/calendar`, posts this week's calendar every
+day to servers that asked for it, and lets the chat model answer calendar questions. The data comes
 from the public kingshot.net API, the same source as <https://kingshot.net/calendar>. Only the
 [transfer group](#the-transfer-group) comes from Jeabslist.
 
@@ -34,7 +34,8 @@ Normalization (`services/kingshot_calendar_service.py`):
 - `type` is one of `WAR`, `ALLIANCE`, `GROWTH`, `DEALS`, `SPECIAL`, `PACK`. The specification
   omits `PACK`, the API returns it. Unknown types are shown as `SPECIAL`.
 - `confidence: "probable"` marks a date that follows the usual rotation but is not confirmed;
-  the bot shows it as *(est.)* in text and as "estimated" on the pictures.
+  the bot says "estimated" in text and marks it on the pictures (**EST.** on Today, a hatched bar on
+  a week).
 - `phase: "battle"` is the fighting window of a longer event (KvK, Tri-Alliance Clash); it is
   shown as "<title> battle". `precision: "day"` means the hour is unknown.
 - `kvk`/`transfer` carry only a remaining time, so the moment the phase changes is computed as
@@ -64,12 +65,34 @@ sent. The views select events by time, so stale weeks never show as current.
 
 ## `/calendar`
 
-`/calendar [kingdom]` posts a public panel. Without `kingdom` it uses the server's kingdom
-from `/settings`; without either it explains how to give one. Works in direct
-messages with an explicit kingdom. Cooldown: 4 uses per 30 s per user.
+`/calendar [kingdom]` posts what is on today: the Today pictures, in English like every command's
+public answer. Without `kingdom` it uses the server's kingdom from `/settings`; without either it
+says privately how to give one. Works in direct messages with an explicit kingdom. Cooldown:
+4 uses per 30 s per user.
 
-Tabs (`handlers/calendar_handler.py`). Each is an embed with the KvK and transfer lines
-(Discord timestamps, so they count down live in each reader's time zone) and picture cards:
+Under it, as under the daily post, stand buttons for the views it does not show (**This week**,
+**Next week**) and, for the server's own kingdom, a link to its calendar on the site. The buttons are
+persistent (see [Daily post](#daily-post)), so a public calendar never has dead controls. Each opens a
+**private copy** with the tabs **Today**, **This week** and **Next week**, in the language of whoever
+pressed (`handlers/i18n.py`), with the words of the site's Calendar page; the pictures and the
+names of the events stay English. A copy's tabs work for 14 minutes after the last press and are
+disabled then, since Discord does not let the bot edit a private message for longer than 15.
+
+A problem (a kingdom kingshot.net does not have, kingshot.net down) is told privately, in the
+reader's language.
+
+The text above the pictures has only what a picture cannot show (`handlers/calendar_handler.py`):
+
+- **Today**, `/calendar` and the daily post: first what starts or ends later today at an hour of its
+  own, on each reader's clock ("**Fishing Tournament** starts at 14:00, **Officer Project** ends at
+  22:00."). What starts or ends at the reset, packs and events whose hour is not announced are left
+  out; with nothing to say the line is not there. Then the KvK and the transfer ahead, with live
+  countdowns.
+- **This week** and **Next week** in a private copy: the title only.
+- A footer only when a picture has an estimated date, to say what its mark means.
+- Every picture has a description for screen readers: the events on it.
+
+The pictures:
 
 - **Today** — a *Running now* card (two-column grid: artwork, time left, when it ends, a
   progress bar in the category color, and **NEW** / **LAST DAY** / **EST.** marks), and a
@@ -82,21 +105,19 @@ Tabs (`handlers/calendar_handler.py`). Each is an embed with the KvK and transfe
 
 ### The transfer group
 
-kingshot.net only counts down to the transfer. Under its line, on every tab, `/calendar` adds what
-Jeabslist knows about the same transfer (`services/transfer_service.py`): the kingdoms of the
-group, the power limit, the kingdom's place in the group by Transfer Score, and the chance that it
-becomes a Leading kingdom, when there is a forecast. For example: "Kingdoms 759 to 927. Power limit
-585M (expected)." and "Kingdom 830 is 84th of 169 by Transfer Score." The newest group is open-ended
-("Kingdoms from 2429 on.") and has no limit. "Expected" marks a number that is worked out, not
-published by the game.
+kingshot.net only counts down to the transfer. After that countdown the Today view adds, in one
+sentence, what Jeabslist knows about the same transfer (`services/transfer_service.py`): the kingdoms
+of the group and the power limit. For example: "Kingdoms 759 to 927, up to 585M power (expected)."
+The newest group is open-ended ("Kingdoms from 2429 on.") and has no limit. "Expected" marks a number
+that is worked out, not published by the game. The kingdom's place in the group by Transfer Score and
+its chance to become a Leading kingdom are on the site's Calendar page; the place is also in
+`/leaderboard`.
 
-- While the transfer is counted down, the lines appear only when the dates of the two sources are at
-  most one day apart, so the group of another transfer is never shown. While it runs, they are
-  those of the transfer that started last, within the last 14 days.
-- `/calendar` waits at most 5 seconds for them and is posted without them otherwise.
-- They are English, like the rest of the panel, in private copies too. The site's Calendar page
-  shows them in the visitor's language.
-- The daily post leaves them out: it would repeat the same two lines for weeks.
+- While the transfer is counted down, the sentence appears only when the dates of the two sources are at
+  most one day apart, so the group of another transfer is never shown. While it runs, it is
+  that of the transfer that started last, within the last 14 days.
+- `/calendar` waits at most 5 seconds for it and is posted without it otherwise.
+- The daily post and the week tabs leave it out: it would be the same for weeks.
 
 What is asked, how often, and what the answers mean:
 [game-data-api.md, "Transfers"](game-data-api.md#transfers).
@@ -146,7 +167,7 @@ dashboard (`reminder_card_renderer.py`). The heroes and gear of `/player` are dr
   symbols; about 17 MB, OFL). Emoji and scripts that need shaping (Arabic, Indic) are left out,
   because the Pillow wheels have no shaping engine (`raqm` is unavailable on macOS and the Pi).
 - Drawing runs in a worker thread behind a lock (FreeType fonts are not thread-safe) and
-  results are cached per calendar, view, category filter and minute, so a daily post for many
+  results are cached per calendar, view and minute, so a daily post for many
   servers of one kingdom draws once.
 - **Fallback to text:** if a card cannot be drawn, or the bot lacks **Attach Files** in the
   calendar channel, the same information is posted as embed fields (`build_today_embed` /
@@ -154,40 +175,46 @@ dashboard (`reminder_card_renderer.py`). The heroes and gear of `/player` are dr
 
 New dependency: `pillow` (wheels exist for the Raspberry Pi's aarch64).
 
-A category menu filters every tab. The panel belongs to whoever opened it; when someone else
-presses a control they get their own private copy instead of a refusal. Controls expire after
-14 minutes.
-
 The posts carry no link or credit to the source: no button, no footer line, no title link.
 Only error messages name kingshot.net, so a manager can tell where a problem comes from.
 
 ## Daily post
 
-A server gets the Today view every day at **08:00 UTC** once a manager picked both an
+A server gets this week's pictures every day at **08:00 UTC** once a manager picked both an
 **event calendar channel** and set the server's **kingdom** in `/settings`. Picking a channel
-before a kingdom opens a form for the kingdom and saves both. A manager who runs `/calendar`
-in a server without a calendar channel is offered "Post the daily calendar here" once.
+before a kingdom opens a form for the kingdom and saves both. The post is titled by its day, since the
+text above the pictures is about today, and it is in the server's language: Ukrainian when its chat
+languages include Ukrainian and not English, English otherwise
+(`services/translation_languages.py`, `post_locale`). The pictures are English.
 
 - Settings live in `guild_configurations`: `kingdom_id` (the kingdom the server plays in, one
   per server; a general setting shown as **Kingdom** in `/settings`, so other features can
-  default to it later), `calendar_channel_id` and `calendar_last_posted_on`
-  (migration `20261112120000`).
+  default to it later), `calendar_channel_id`, `calendar_last_posted_on`
+  (migration `20261112120000`), and where the last post is: `calendar_post_channel_id` and
+  `calendar_post_message_id` (migration `20261228210000`).
+- **One post in the channel.** When the new post is sent and saved, the one before it is deleted, also
+  from another channel when the calendar's channel was changed. A new post that fails leaves the old
+  one. A post that cannot be deleted (the bot does not see the channel any more) is logged and left. If
+  the database cannot save the new post, it is not posted again that day, and the next one replaces
+  both.
 - The loop runs in the worker (`worker.py`; the bot until 2026-12-09), which posts over
   Discord's HTTP API with the bot's token ("Background work: the worker and Redis" in
   [web.md](web.md)). It wakes every ten minutes on the clock (so exactly at 08:00) and
   posts for every server the bot is in whose `calendar_last_posted_on` is not today. This
   is what makes it restart-safe: a worker that was down at 08:00 posts when it is back the
   same UTC day, and a restart never posts a day twice. The first pass also runs right
-  after start-up.
-- Changing the channel or kingdom in `/settings` (or on the site) posts today's calendar
-  immediately, from the bot, as a visible check and counts as that day's post; the panel reports the result or the problem
-  (missing permissions, deleted channel, unknown kingdom).
+  after start-up. Each server's settings are read again just before its turn, because the bot may
+  have posted meanwhile. Every attempt of a day carries the same nonce, so a request repeated within
+  a few minutes, because Discord's answer was lost, gives the first message and not a second one.
+- Changing the channel or kingdom in `/settings` (or on the site) posts the calendar immediately,
+  from the bot, in place of the last post. It is a visible check and counts as that day's post; the
+  panel reports the result or the problem (missing permissions, deleted channel, unknown kingdom).
 - A failed post is retried on the next ten-minute mark. The reason is logged once per change,
   not every ten minutes.
-- Posts are sent without mentions. Old posts are left in the channel.
-- The buttons under a post (**This week**, **Next week**) are persistent `DynamicItem`s with
+- Posts are sent without mentions.
+- The buttons under a post (**Today**, **Next week**) are persistent `DynamicItem`s with
   the kingdom in the `custom_id` (`calendar:<tab>:<kingdom>`), so buttons of old posts keep
-  opening the right kingdom after restarts. They open a private panel for whoever presses them.
+  opening the right kingdom after restarts. They open a private copy for whoever presses them.
   A post made by the worker is the bot's own message, so its buttons reach the bot.
 - `/status` shows the loop as **Calendar Posts**, from the worker's report in Redis.
 
@@ -239,9 +266,8 @@ Alliance category. Times are kept in UTC, so daylight saving never moves them.
 
 Where:
 
-- **Discord**: the **Event pings** button on the `/calendar` panel and, since 2026-12-13,
-  on the `/reminders` panel (in a server; managers look for the pings with the reminders,
-  and `/help` lists them there). A manager
+- **Discord**: the **Event pings** button on the `/reminders` panel (in a server; managers look
+  for the pings with the reminders, and `/help` lists them there). A manager
   gets a private panel: the events (up to 25, Bear Traps and war events first), the channel,
   the lead time, the role to mention, and **Save**, **Bear Trap times**, **Preview** and
   **Turn off** (`handlers/calendar_pings.py`). The panel shows the state
@@ -332,7 +358,9 @@ given in the question.
 
 - The transfer group: `tests/test_transfer_service.py`, `tests/test_calendar_handler.py` and
   `web/tests/calendar.test.tsx`, over answers like the live ones of 2026-12-23. Not seen yet: the
-  lines in a real Discord server, and the API's answer while a transfer runs.
+  sentence in a real Discord server, and the API's answer while a transfer runs.
+- Not tried in a real Discord server: the daily week post taking the place of the one before it, and
+  the persistent buttons under `/calendar`.
 - `tests/test_kingshot_calendar_service.py`, `tests/test_calendar_card_renderer.py`,
   `tests/test_calendar_handler.py`, and the calendar cases in
   `tests/test_guild_config_handler.py` and `tests/test_chat_tools.py`.

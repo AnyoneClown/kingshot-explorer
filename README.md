@@ -23,8 +23,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   attached, the same information is posted as text.
 - Kingdom event calendar from kingshot.net as picture cards with the event artwork:
   `/calendar` shows what is running today, what is next, and a timeline of this week and
-  the next; a server can have the daily card posted every day at 08:00 UTC.
-- Event pings: under `/reminders` or `/calendar` → **Event pings** (or on the site's
+  the next; a server can have this week's timeline posted every day at 08:00 UTC.
+- Event pings: under `/reminders` → **Event pings** (or on the site's
   Reminders page, its one place there) a
   manager picks calendar events, a channel, 5 to 60 minutes and a role, and the bot pings
   before each start in the server's timezone. They go through the reminder scheduler: one
@@ -581,17 +581,15 @@ docker compose up -d translator-bot-local worker
   that opens the site. Manager commands are listed for server managers only, and it is in
   Ukrainian for a Ukrainian Discord client. The old prefix `!help` only points to `/help`. Links to the site use `WEB_PUBLIC_URL` when the bot has
   it, else https://kingshot.anyoneclown.com.
-- `/calendar [kingdom]` posts the kingdom's event calendar (data: kingshot.net) as
-  picture cards, with **Today**, **This week** and **Next week** tabs and a category
-  filter. For the next or running transfer it also names the kingdoms of the group, the power
-  limit and the kingdom's place in the group by Transfer Score (data: Jeabslist). The bot needs
-  **Attach Files** in the calendar channel for the daily pictures (without it the post is text).
-  Without a kingdom it uses the server's kingdom. Anyone who presses a control on someone
-  else's panel gets a private copy. In `/settings`, pick an **event calendar channel**
-  and set the server's **kingdom** to have the Today view posted every day at 08:00 UTC; the
-  first one is posted right away, and the buttons under each post keep working after
-  restarts; a **Calendar on the site** link goes to the server's calendar page. See
-  [event calendar](docs/event-calendar.md).
+- `/calendar [kingdom]` posts what is on today in the kingdom (data: kingshot.net) as picture
+  cards, with today's starts and ends on each reader's clock and the countdowns to the KvK and the
+  transfer, whose group and power limit it names (data: Jeabslist). Without a kingdom it uses the
+  server's kingdom. The buttons **This week** and **Next week** under it open a private copy in the
+  reader's language and never expire, like those under the daily post. In `/settings`, pick an
+  **event calendar channel** and set the server's **kingdom** to have this week's timeline posted
+  every day at 08:00 UTC, in place of the post of the day before; the first one is posted right
+  away. The bot needs **Attach Files** in that channel for the pictures (without it the post is
+  text). See [event calendar](docs/event-calendar.md).
 - `/reminders` is the one reminders command. It shows the selected reminder: its text, next
   time, repeat, pings, last delivery and last problem. From the second reminder on there is
   also a card of all the channel's reminders: a strip of the next seven days with a mark per
@@ -600,7 +598,7 @@ docker compose up -d translator-bot-local worker
   get **Edit reminder**, **Cancel reminder** (with confirmation) and **Create reminder**;
   a channel without reminders still offers **Create reminder**. A ping before a calendar
   event can be cancelled here, not edited: its settings are under Event pings. In a server the
-  panel also has **Event pings**, the same panel as under `/calendar`. Anyone else who presses a
+  panel also has **Event pings**. Anyone else who presses a
   control gets a private copy of the panel at the same reminder.
 - The reminder form asks for the date and time the reminder is posted, the message and
   an optional repeat interval. Times are entered in the server's timezone from
@@ -627,7 +625,7 @@ roles (the roles must be mentionable or the bot needs "Mention all roles"); othe
 ping `@everyone`.
 
 Interactive panels belong to the person who opened them; anyone else who presses a
-control on a public panel (`/calendar`, `/leaderboard`, `/reminders`, a KvK comparison)
+control on a public panel (`/leaderboard`, `/reminders`, a KvK comparison)
 gets their own private copy of it in the same state instead of a refusal. Public browse
 panels stay active for 15 minutes; expired controls are disabled (a link to the site keeps
 working); rerun the command to open a fresh panel. Missing data is labeled unavailable,
