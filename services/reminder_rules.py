@@ -10,7 +10,8 @@ Discord at that moment.
 
 from __future__ import annotations
 
-from datetime import datetime, UTC
+import re
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -35,15 +36,84 @@ BOT_CANNOT_PING = (
     "I don't have **Mention @everyone, @here and All Roles** in this channel, so the reminder "
     "will be posted without notifying anyone. Grant the permission to get a real ping."
 )
+BAD_TIME = "Use YYYY-MM-DD for the date and HH:MM for the time."
+
+_CLOCK = r"(?P<hour>\d{1,2})[:.](?P<minute>\d{2})"
+# "20:00" and "20.30", but not "10.12": that may as well be a day without its time.
+_TIME_ALONE = re.compile(r"(?!\d{1,2}\.(?:0[1-9]|1[0-2])$)" + _CLOCK)
+_DAY_FIRST = re.compile(r"(?P<day>\d{1,2})\.(?P<month>\d{1,2})(?:\.(?P<year>\d{4}|\d{2}))?\.?,?\s+" + _CLOCK)
+_YEAR_FIRST = re.compile(r"(?P<year>\d{4})[-./](?P<month>\d{1,2})[-./](?P<day>\d{1,2}),?[\sT]+" + _CLOCK)
+# Discord's own ids are this long; a shorter number is a role's name.
+_ROLE_ID = re.compile(r"\d{17,20}")
+# A day and month this recent mean the day that just passed, not the same day next year.
+RECENT_DAY = timedelta(days=30)
 
 
 class ReminderProblem(ValueError):
     """Why a reminder cannot be saved: a sentence for the author, and a short ``code``
-    for a page that says it in its own words."""
+    for a page or a form that says it in its own words. ``at`` is the moment it is about,
+    when the time could be read."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, at: datetime | None = None):
         super().__init__(message)
         self.code = code
+        self.at = at
+
+
+def read_typed_time(text: str, now: datetime, *, recent: timedelta = RECENT_DAY) -> datetime | None:
+    """The local time a person typed in a form, or None when it cannot be read.
+
+    ``20:00`` is the next one, ``31.12 20:00`` the 31st of December of the year that fits,
+    ``31.12.2026 20:00`` and ``2026-12-31 20:00`` say it all. ``now`` is the same clock's time
+    without a zone. A day without a year may be ``recent`` in the past; before that it means
+    the next year's.
+    """
+    text = " ".join(str(text or "").split())
+    alone = _TIME_ALONE.fullmatch(text)
+    found = alone or _DAY_FIRST.fullmatch(text) or _YEAR_FIRST.fullmatch(text)
+    if found is None:
+        return None
+    hour, minute = int(found["hour"]), int(found["minute"])
+    if hour > 23 or minute > 59:
+        return None
+    if alone:
+        today = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        return today if today > now else today + timedelta(days=1)
+    day, month, year = int(found["day"]), int(found["month"]), found["year"]
+    if year is not None:
+        years = [int(year) + (2000 if len(year) == 2 else 0)]
+    else:
+        years = [now.year - 1, now.year, now.year + 1]
+    for candidate in years:
+        try:
+            moment = datetime(candidate, month, day, hour, minute)
+        except ValueError:
+            # No such day, at least in this year (29.02).
+            continue
+        if year is not None or moment >= now - recent:
+            return moment
+    return None
+
+
+def typed_when(text: str, time_zone: str, now: datetime | None = None) -> tuple[str, str]:
+    """("YYYY-MM-DD", "HH:MM") of what a person typed in the server's ``time_zone``
+    (``read_typed_time``), or ``ReminderProblem``."""
+    local = (now or datetime.now(UTC)).astimezone(_zone(time_zone)).replace(tzinfo=None)
+    moment = read_typed_time(text, local)
+    if moment is None:
+        raise ReminderProblem("invalid_time", BAD_TIME)
+    return f"{moment:%Y-%m-%d}", f"{moment:%H:%M}"
+
+
+def _zone(time_zone: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(time_zone.strip())
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ReminderProblem(
+            "invalid_time_zone",
+            "The server's timezone is not valid. A server manager can set it in /settings, "
+            "for example Europe/Kyiv or America/New_York.",
+        ) from None
 
 
 def parse_event_time(date: str, time: str, time_zone: str) -> datetime:
@@ -51,15 +121,8 @@ def parse_event_time(date: str, time: str, time_zone: str) -> datetime:
     try:
         local = datetime.strptime(f"{date.strip()} {time.strip()}", "%Y-%m-%d %H:%M")
     except ValueError:
-        raise ReminderProblem("invalid_time", "Use YYYY-MM-DD for the date and HH:MM for the time.") from None
-    try:
-        zone = ZoneInfo(time_zone.strip())
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ReminderProblem(
-            "invalid_time_zone",
-            "The server's timezone is not valid. A server manager can set it in /settings, "
-            "for example Europe/Kyiv or America/New_York.",
-        ) from None
+        raise ReminderProblem("invalid_time", BAD_TIME) from None
+    zone = _zone(time_zone)
     candidates = set()
     try:
         for fold in (0, 1):
@@ -68,7 +131,7 @@ def parse_event_time(date: str, time: str, time_zone: str) -> datetime:
                 candidates.add(candidate)
     except OverflowError:
         # The first or last day a date can have: in UTC it is out of range.
-        raise ReminderProblem("invalid_time", "Use YYYY-MM-DD for the date and HH:MM for the time.") from None
+        raise ReminderProblem("invalid_time", BAD_TIME) from None
     if not candidates:
         raise ReminderProblem(
             "time_does_not_exist",
@@ -119,7 +182,9 @@ def check_reminder(
         )
     reminder_time = keep_time or parse_event_time(date, time, time_zone)
     if reminder_time <= (now or datetime.now(UTC)):
-        raise ReminderProblem("time_in_past", "The reminder must be in the future. Choose a later date or time.")
+        raise ReminderProblem(
+            "time_in_past", "The reminder must be in the future. Choose a later date or time.", at=reminder_time
+        )
     return message, reminder_time
 
 
@@ -181,12 +246,12 @@ def author_targets(
 
 
 def bot_permission_problems(
-    channel: Any, me: Any, role_names: Any, *, in_thread: bool = False
+    channel: Any, me: Any, role_names: Any, *, guild: Any = None, in_thread: bool = False
 ) -> tuple[str | None, str | None]:
     """(blocking problem, warning) about the bot's permissions where the reminder will post.
 
     A reminder must not be saved where it can never be delivered. ``me`` is the bot as a
-    member of the server.
+    member of ``guild``, whose roles tell which of them anyone may mention.
     """
     permissions_for = getattr(channel, "permissions_for", None)
     if me is None or not callable(permissions_for):
@@ -198,20 +263,35 @@ def bot_permission_problems(
         return None, None
     if getattr(permissions, "view_channel", True) is False or getattr(permissions, _send_bit(in_thread), True) is False:
         return BOT_CANNOT_POST, None
-    pings_everyone = any(
-        str(name).strip().casefold() in EVERYONE_NAMES or str(name).strip().casefold() in HERE_NAMES
-        for name in role_names or ("everyone",)
-    )
-    if pings_everyone and getattr(permissions, "mention_everyone", True) is False:
+    if getattr(permissions, "mention_everyone", True) is False and any(
+        _needs_permission(str(name).strip(), guild) for name in role_names or ("everyone",)
+    ):
         return None, BOT_CANNOT_PING
     return None, None
 
 
-def ping_labels(role_names: Any) -> list[str]:
+def _needs_permission(name: str, guild: Any) -> bool:
+    """Whether mentioning this target takes **Mention @everyone, @here and All Roles**."""
+    lowered = name.casefold()
+    if lowered == NO_PING:
+        return False
+    if lowered in EVERYONE_NAMES or lowered in HERE_NAMES:
+        return True
+    role = find_role(guild, name)
+    return role is not None and getattr(role, "mentionable", False) is not True
+
+
+def role_target(role: Any) -> str:
+    """A role picked in a menu, as a reminder stores it: its id, which a rename does not
+    change, and ``everyone`` for the server's @everyone role."""
+    return "everyone" if getattr(role, "is_default", lambda: False)() else str(role.id)
+
+
+def ping_labels(role_names: Any, guild: Any = None) -> list[str]:
     """Whom a stored reminder pings, as plain labels: ``@everyone``, ``@here``, ``@Role``.
 
     Empty for a reminder posted without a ping. A reminder stored with no targets at all
-    has always pinged @everyone.
+    has always pinged @everyone. ``guild`` names the roles stored by their id.
     """
     names = [str(name).strip() for name in role_names or () if str(name).strip()]
     if not names:
@@ -226,5 +306,9 @@ def ping_labels(role_names: Any) -> list[str]:
         elif lowered in HERE_NAMES:
             labels.append("@here")
         else:
-            labels.append(f"@{name.lstrip('@')}")
+            role = find_role(guild, name) if guild is not None and name.isdigit() else None
+            if role is None and guild is not None and _ROLE_ID.fullmatch(name):
+                labels.append("@deleted role")
+            else:
+                labels.append(f"@{getattr(role, 'name', None) or name.lstrip('@')}")
     return list(dict.fromkeys(labels))

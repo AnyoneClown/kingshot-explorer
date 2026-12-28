@@ -534,7 +534,7 @@ async def test_an_alliance_for_its_notices_is_picked_from_the_kingdoms_list(worl
 
 def reminder(channel_id=GIFTS, when=f"{TOMORROW} 12:00", message="Bear trap in 10 minutes", **more):
     return {"reminderId": None, "channelId": channel_id, "when": when, "message": message,
-            "repeatEveryDays": None, "preview": False, **more}
+            "repeatEveryDays": None, "mentions": ["everyone"], "preview": False, **more}
 
 
 @pytest.mark.asyncio
@@ -563,6 +563,26 @@ async def test_a_manager_schedules_a_reminder_in_the_servers_timezone(world):
 
 
 @pytest.mark.asyncio
+async def test_a_reminder_mentions_whom_the_form_picks(world):
+    async def saved(**form):
+        return ReminderResult.model_validate((await world.ask(SAVE_REMINDER, ADMIN, reminder(**form))).result)
+
+    nobody = await saved(mentions=[])
+    assert (nobody.pings, nobody.dropped_pings, nobody.warnings) == ([], [], [])
+    # A role is kept by its id, and @everyone, which Discord counts among the roles, by its name.
+    both = await saved(mentions=[str(FANS_ROLE), str(GUILD)])
+    assert both.pings == ["@Fans", "@everyone"]
+    assert [row.role_names_json for row in world.reminders()] == ['["nobody"]', f'["{FANS_ROLE}", "everyone"]']
+    assert refusal(await world.ask(SAVE_REMINDER, ADMIN, reminder(mentions=["404"]))) == (FAILED, "unknown_role")
+
+    # An edit without a choice keeps the mentions, one with it changes them.
+    fans = world.reminders()[1].id
+    assert (await saved(reminderId=fans, when=None, mentions=None)).pings == ["@Fans", "@everyone"]
+    assert (await saved(reminderId=fans, when=None, mentions=[])).pings == []
+    assert world.reminders()[1].role_names_json == '["nobody"]'
+
+
+@pytest.mark.asyncio
 async def test_the_authors_and_the_bots_permissions_in_the_channel_decide_as_in_discord(world):
     await world.settings.update_for_guild(GUILD, manager_role_id=STEWARD_ROLE)
 
@@ -579,6 +599,11 @@ async def test_the_authors_and_the_bots_permissions_in_the_channel_decide_as_in_
     quiet = ReminderResult.model_validate((await world.ask(SAVE_REMINDER, STEWARD, reminder(QUIET))).result)
     assert (quiet.saved, quiet.pings, quiet.dropped_pings) == (True, [], ["@everyone"])
     assert [warning.code for warning in quiet.warnings] == ["ping_dropped"]
+    # A role that anyone may mention stays.
+    fans = ReminderResult.model_validate(
+        (await world.ask(SAVE_REMINDER, STEWARD, reminder(QUIET, mentions=[str(FANS_ROLE)], preview=True))).result
+    )
+    assert (fans.pings, fans.warnings) == (["@Fans"], [])
     # The author may, the bot may not: saved, and the page is told nobody will be notified.
     unheard = ReminderResult.model_validate((await world.ask(SAVE_REMINDER, ADMIN, reminder(QUIET))).result)
     assert (unheard.saved, unheard.pings) == (True, ["@everyone"])
@@ -627,7 +652,7 @@ async def test_a_reminder_is_edited_in_place_and_keeps_its_time_and_pings_unless
     )
     (stored,) = world.reminders()
 
-    kept = await world.ask(SAVE_REMINDER, ADMIN, reminder(reminderId=stored.id, when=None, message="New text"))
+    kept = await world.ask(SAVE_REMINDER, ADMIN, reminder(reminderId=stored.id, when=None, mentions=None, message="New text"))
 
     result = ReminderResult.model_validate(kept.result)
     assert (result.saved, result.reminder_id, result.message, result.repeat_every_days) == (True, str(stored.id), "New text", None)
@@ -638,7 +663,7 @@ async def test_a_reminder_is_edited_in_place_and_keeps_its_time_and_pings_unless
     assert after.created_by_user_id == MEMBER
 
     moved = ReminderResult.model_validate(
-        (await world.ask(SAVE_REMINDER, ADMIN, reminder(reminderId=stored.id, when="2099-02-02 08:15", preview=True))).result
+        (await world.ask(SAVE_REMINDER, ADMIN, reminder(reminderId=stored.id, when="2099-02-02 08:15", mentions=None, preview=True))).result
     )
     assert (moved.saved, moved.local_time) == (False, "2099-02-02 08:15")
     assert world.reminders()[0].message == "New text"
@@ -648,7 +673,7 @@ async def test_a_reminder_is_edited_in_place_and_keeps_its_time_and_pings_unless
     await world.settings.update_for_guild(GUILD, manager_role_id=STEWARD_ROLE)
     world.guild.get_channel(GIFTS).by_member[STEWARD] = permissions(mention_everyone=False)
     dropped = ReminderResult.model_validate(
-        (await world.ask(SAVE_REMINDER, STEWARD, reminder(reminderId=stored.id, when=None))).result
+        (await world.ask(SAVE_REMINDER, STEWARD, reminder(reminderId=stored.id, when=None, mentions=None))).result
     )
     assert (dropped.pings, dropped.dropped_pings) == ([], ["@Fans"])
     assert world.reminders()[0].role_names_json == '["nobody"]'

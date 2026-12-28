@@ -1,8 +1,8 @@
 """Pings before the kingdom's calendar events: what a server chose, and the reminders it makes.
 
-A server manager picks events of the kingdom calendar (``/calendar`` → **Event pings** in
-Discord, the Reminders page on the web site), a channel, how many minutes before the start
-the ping comes, and optionally a role. That choice is one row of
+A server manager picks events of the kingdom calendar (**Event pings** under ``/reminders``
+in Discord, the Reminders page on the web site), a channel, how many minutes before the start
+the ping comes, and whom it mentions. That choice is one row of
 ``calendar_ping_settings``.
 
 The pings themselves are ordinary rows of ``scheduled_reminders``: ``sync`` is a *feeder*
@@ -34,6 +34,9 @@ artwork, start and end), so the post can carry the events' picture
 Who may ping whom follows the reminder rules (``services/reminder_rules.py``): the person
 who saves the choice must be able to post in the channel, and pings only what they may
 mention there; without a role the ping is ``@everyone`` when they may, and nobody otherwise.
+
+The scheduler removes the post again when its events are over (``post_removal_time``): it
+says "starts in 10 min", which is no news then.
 """
 
 from __future__ import annotations
@@ -64,6 +67,7 @@ from services.reminder_rules import (
     author_targets,
     bot_permission_problems,
     find_role,
+    read_typed_time,
 )
 from services.left_guilds import bot_has_left
 from services.transactions import run_db_operation
@@ -171,8 +175,8 @@ class BearTrapTooFar(ValueError):
 
 def parse_bear_trap_time(text: str, now: datetime) -> datetime | None:
     """A trap's opening as a manager types it, in game time (UTC): ``19:30`` (the next
-    19:30) or ``2026-12-11 19:30``. Empty means the trap is not set. Raises ValueError
-    with a sentence for the manager (BearTrapTooFar for a time too far away)."""
+    19:30), ``11.12 19:30`` or ``2026-12-11 19:30``. Empty means the trap is not set. Raises
+    ValueError with a sentence for the manager (BearTrapTooFar for a time too far away)."""
     text = (text or "").strip()
     if not text:
         return None
@@ -183,10 +187,11 @@ def parse_bear_trap_time(text: str, now: datetime) -> datetime | None:
             raise ValueError("Use HH:MM for the time, for example 19:30.")
         start = now.astimezone(UTC).replace(hour=hour, minute=minute, second=0, microsecond=0)
         return start if start > now else start + timedelta(days=1)
-    try:
-        start = datetime.strptime(text.replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
-    except ValueError:
-        raise ValueError("Use HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).") from None
+    # Any opening will do, the last one too: a day without a year is the nearest such day.
+    typed = read_typed_time(text, now.astimezone(UTC).replace(tzinfo=None), recent=timedelta(days=183))
+    if typed is None:
+        raise ValueError("Use HH:MM (the next one) or YYYY-MM-DD HH:MM, in game time (UTC).")
+    start = typed.replace(tzinfo=UTC)
     if abs(start - now) > timedelta(days=60):
         raise BearTrapTooFar("Give an opening within the next few days.")
     return start
@@ -203,6 +208,7 @@ class PingSettings:
     # The role asked for; None means @everyone (when the author may ping it).
     role_id: int | None
     # Whom the pings mention, as a reminder stores it: a role id, "everyone" or "nobody".
+    # Nobody without a role: it was chosen so, or who saved it may not mention @everyone there.
     targets: tuple[str, ...]
     events: tuple[str, ...]
     created_by_user_id: int | None = None
@@ -216,6 +222,10 @@ class PingSettings:
     @property
     def lead(self) -> timedelta:
         return timedelta(minutes=self.lead_minutes)
+
+    @property
+    def mentions_nobody(self) -> bool:
+        return self.targets == (NO_PING,)
 
     @classmethod
     def from_model(cls, row: CalendarPingSetting) -> PingSettings:
@@ -454,6 +464,26 @@ class PingDetails:
     def start(self) -> datetime:
         return self.items[0].start
 
+    @property
+    def names(self) -> str:
+        """The events of the ping: what it is called in lists."""
+        return ", ".join(item.title for item in self.items)
+
+
+# A posted ping stays at most this long after the start: an event of several days is no news then.
+POST_KEPT_AT_MOST = timedelta(hours=24)
+
+
+def post_removal_time(details: str | None, start: datetime) -> datetime:
+    """When a posted ping is removed: after the last of its events ended, ``POST_KEPT_AT_MOST``
+    after the start at the latest (also for an event without a known end). ``start`` is for a
+    ping whose ``details`` are missing."""
+    stored = parse_details(details)
+    if stored is None:
+        return start + POST_KEPT_AT_MOST
+    latest = stored.start + POST_KEPT_AT_MOST
+    return min(latest, max(item.end or latest for item in stored.items))
+
 
 def _moment(value) -> datetime | None:
     if not value:
@@ -536,11 +566,16 @@ def first_ping(
     now: datetime,
     time_zone: str,
     bear_traps: Iterable[BearTrap] = (),
+    *,
+    lead: timedelta = timedelta(0),
+    settled: Iterable[str] = (),
     within: timedelta = timedelta(days=14),
 ) -> PlannedPing | None:
-    """The next ping these events would get: what **Preview** shows a manager."""
-    found = upcoming_occurrences(calendar, slots, now, timedelta(0), within, bear_traps)
-    planned = plan_pings(found, timedelta(0), now, time_zone)
+    """The next ping these events get, ``lead`` before the start: what the panel says and
+    **Preview** shows a manager. ``settled`` starts (``Occurrence.key``) have had theirs."""
+    settled = set(settled)
+    found = upcoming_occurrences(calendar, slots, now, lead, within, bear_traps)
+    planned = plan_pings([item for item in found if item.key not in settled], lead, now, time_zone)
     return planned[0] if planned else None
 
 
@@ -587,10 +622,12 @@ def check_ping_settings(
     role_id: int | None,
     events: Any,
     lead_minutes: Any,
+    nobody: bool = False,
 ) -> PingCheck:
-    """One rule for ``/calendar`` and the web site, like ``/reminders``: the author must be
-    able to post in ``channel`` (``permissions`` are theirs there), and pings only what
-    they may mention; the bot must be able to post there too."""
+    """One rule for Discord and the web site, like ``/reminders``: the author must be able to
+    post in ``channel`` (``permissions`` are theirs there), and pings only what they may
+    mention; the bot must be able to post there too. Without a role the pings mention
+    @everyone, or ``nobody`` when that was asked for."""
     if isinstance(lead_minutes, bool) or lead_minutes not in LEAD_CHOICES:
         return PingCheck("invalid_lead", "Pick how many minutes before: " + ", ".join(map(str, LEAD_CHOICES)) + ".")
     problem = check_events(events)
@@ -601,11 +638,11 @@ def check_ping_settings(
         role = find_role(guild, str(role_id))
         if role is None or getattr(role, "is_default", lambda: False)():
             return PingCheck("unknown_role", "Pick a role of this server.")
-    wanted = [str(role_id)] if role is not None else ["everyone"]
+    wanted = [str(role_id)] if role is not None else [NO_PING if nobody else "everyone"]
     blocked, targets, dropped = author_targets(permissions, guild, wanted)
     if blocked:
         return PingCheck("cannot_post", "You can't post in this channel, so you can't have pings posted there.")
-    stop, bot_warning = bot_permission_problems(channel, me, targets)
+    stop, bot_warning = bot_permission_problems(channel, me, targets, guild=guild)
     if stop:
         return PingCheck("bot_cannot_post", "The bot can't post in this channel.")
     check = PingCheck(targets=targets, dropped=dropped)
@@ -613,23 +650,11 @@ def check_ping_settings(
         check.warnings.append(
             ("ping_dropped", "You can't mention that in this channel, so the pings are posted without a mention.")
         )
-    if bot_warning or (role is not None and targets != [NO_PING] and not _bot_may_mention(channel, me, role)):
+    if bot_warning:
         check.warnings.append(
             ("bot_cannot_ping", "The bot may not mention that here: pings are posted without notifying anyone.")
         )
     return check
-
-
-def _bot_may_mention(channel: Any, me: Any, role: Any) -> bool:
-    if getattr(role, "mentionable", False) is True:
-        return True
-    permissions_for = getattr(channel, "permissions_for", None)
-    if me is None or not callable(permissions_for):
-        return True
-    try:
-        return getattr(permissions_for(me), "mention_everyone", True) is not False
-    except Exception:
-        return True
 
 
 def target_labels(targets: Iterable[str], role_names: dict[int, str] | None = None) -> list[str]:
@@ -759,22 +784,25 @@ class CalendarPingService:
         except CalendarError:
             return kingdom, None
 
-    async def upcoming(self, guild_id: int, limit: int = 5) -> list[ScheduledReminder]:
-        """The server's next calendar reminders, as the scheduler will post them."""
+    async def next_ping(
+        self, settings: PingSettings, calendar: KingdomCalendar | None, time_zone: str
+    ) -> PlannedPing | None:
+        """The next ping the server will get, up to two weeks ahead (its reminder is written only
+        a day before): not one that went out already or was cancelled in ``/reminders``."""
         now = self.now()
         async with self._db.read_session() as session:
             rows = await session.execute(
-                select(ScheduledReminder)
-                .where(
-                    ScheduledReminder.guild_id == guild_id,
+                select(ScheduledReminder.calendar_events).where(
+                    ScheduledReminder.guild_id == settings.guild_id,
                     ScheduledReminder.calendar_events.is_not(None),
-                    ScheduledReminder.is_active.is_(True),
-                    or_(ScheduledReminder.expires_at.is_(None), ScheduledReminder.expires_at > now),
+                    ScheduledReminder.is_active.is_(False),
+                    ScheduledReminder.expires_at > now,
                 )
-                .order_by(ScheduledReminder.reminder_time)
-                .limit(limit)
             )
-            return list(rows.scalars())
+            settled = [key for row in rows for key in _json_list(row.calendar_events)]
+        return first_ping(
+            calendar, settings.events, now, time_zone, settings.bear_traps, lead=settings.lead, settled=settled
+        )
 
     # --- the feeder ---------------------------------------------------------------------
 

@@ -70,7 +70,7 @@ member of another. The rule for the gift-code list (decided with the owner, 2026
 | The server's settings (what `/settings` changes) | Nothing (403) | Read them with the server's channels and roles to choose from; change them. The manager role only with Discord's **Manage Server** or **Administrator** | The same, the manager role included |
 | The server's reminders | Nothing (403) | List and detail of every channel's reminders; create, edit, cancel | The same |
 | The server's game data: event calendar, KvK record and comparison, rankings (what `/calendar`, `/kvk`, `/leaderboard` show) | Read, for the server's kingdom (a comparison with any kingdom) | The same | The same |
-| The server's event pings (`/reminders` → **Event pings**; on the site, the Reminders page, section `#event-pings`) | Nothing (403) | Read; choose events, channel, lead time and role; turn off | The same |
+| The server's event pings (`/reminders` → **Event pings**; on the site, the Reminders page, section `#event-pings`) | Nothing (403) | Read; choose events, channel, lead time and whom to mention; turn off | The same |
 | Alliance import (`/giftadmin import`) | Nothing (403) | A kingdom's alliances, and the import of one onto the server's list | The same |
 | Running a known code again | Nothing (403) | Once an hour per code and server; for this server's accounts. A server's hour is its own: it neither waits for another server nor sees when another ran the code | Any time; for every server's accounts |
 | Everything across servers: global overview, all accounts, Discord users, servers with their settings, channels and roles, reminders (and cancelling one), the translation log | Nothing (403) | Nothing (403) | Yes |
@@ -643,7 +643,7 @@ section `id="event-pings"`; `…/reminders#event-pings` scrolls to it (decided w
 on 2026-12-13: the Calendar page had a second copy of the form, and managers looked for the
 pings with the reminders). The Calendar page keeps only a small link there, for managers;
 the calendar-channel hint on the Settings page links there too. In Discord they are under
-`/reminders` → **Event pings** and `/calendar` → **Event pings**; see
+`/reminders` → **Event pings**; see
 [event calendar](event-calendar.md#event-pings). The pings are reminders: they are in the
 reminders list with `fromCalendar: true` and can be cancelled one by one there; editing one
 answers `409 calendar_ping`. So the pings to come are only in that list: the form has none of its own.
@@ -825,7 +825,8 @@ What the pages do since that day, briefly:
   will leave out, then **Create** or **Save**. Times are on the server's clock with its
   zone, and the visitor's own time stands beside them only when it differs; a past time is
   refused at once. A refusal stands at its field, or above the buttons when it belongs to
-  none. The channel of a saved reminder can't be changed. A reminder is Scheduled, Error (it
+  none. **Mention** starts on Nobody for a new reminder and keeps whom a saved one mentions until
+  another choice is made. The channel of a saved reminder can't be changed. A reminder is Scheduled, Error (it
   will be tried again), Sent, Not sent or Cancelled. The line above the list has the server's time, with links to change the zone and to
   the event pings.
 - **Event pings.** The form goes from where and when, to the events under their categories
@@ -1491,8 +1492,8 @@ A schema change in `db/models.py` that renames or drops a column the site reads 
 - `canChangeManagerRole` follows `discord_members.manages_server`, which is false for
   everyone until the bot's first pass after migration `20261206190000`. Until then the
   site refuses a manager's change of the manager role (not an owner's).
-- A new reminder from the site pings `@everyone` or nobody, as one made with `/reminders`;
-  neither has a choice of roles. Reminders cannot be created in threads from the site.
+- The site's reminder form picks one role; the one in Discord up to five. A reminder with several
+  keeps them when it is edited on the site. Reminders cannot be created in threads from the site.
 - The site does not post the gift-code panel and does not hand the bot a new gift code;
   both stay in Discord (**Post the gift-code panel** in `/settings`, `/giftadmin redeem`).
 - When a server's next re-run is allowed is read from `gift_code_reruns`, which the bot
@@ -1516,14 +1517,13 @@ A schema change in `db/models.py` that renames or drops a column the site reads 
 - A job's progress is written only by the alliance import.
 - Members do not see reminders on the site (in Discord they see a channel's with
   `/reminders`), nor the event pings' settings (in Discord they see them read-only under
-  `/reminders` or `/calendar` → Event pings).
+  `/reminders` → Event pings).
 - Game pages show copies: up to 10 minutes old for the calendar, 30 for KvK, an hour for a
   ranking (whose numbers may themselves be a day old), 3 for the rankings of events, a day for a player's history, and older
   while the source is down. A first visit waits for the bot (seconds;
   the page gives up after a minute and offers to try again).
-- An event ping edited in Discord's `/reminders` form is rewritten by the next sync (at most
-  5 minutes); on the site the edit is refused. Two roles with the same name are ambiguous
-  for the pings. Events kingshot.net does not publish cannot be
+- An event ping cannot be edited, only cancelled, in Discord and on the site. Two roles with the
+  same name are ambiguous for the pings. Events kingshot.net does not publish cannot be
   pinged.
 - A member's or manager's access follows the bot's picture of Discord. Until the bot has
   run once with migration `20261206180000` and finished its first pass, `discord_members`

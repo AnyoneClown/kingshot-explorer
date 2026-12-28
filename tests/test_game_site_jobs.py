@@ -341,6 +341,16 @@ async def test_a_manager_sets_pings_from_the_site_as_in_discord(world):
     assert row.channel_id == GIFTS and json.loads(row.role_names_json) == ["everyone"]
     assert row.reminder_time.replace(tzinfo=UTC) == START - timedelta(minutes=15)
 
+    # Nobody is a choice, not a warning.
+    silent = await world.ask(
+        SAVE_CALENDAR_PINGS, ADMIN,
+        {"channelId": str(GIFTS), "leadMinutes": 15, "roleId": None, "nobody": True, "events": ["castle-battle"]},
+    )
+    assert (silent.result["roleId"], silent.result["pings"], silent.result["warnings"]) == (None, [], [])
+    with Session(world.db.engine) as session:
+        [row] = session.scalars(select(ScheduledReminder)).all()
+    assert json.loads(row.role_names_json) == ["nobody"]
+
     # The steward may not write in the locked channel, nor ping @everyone in the quiet one.
     locked = await world.ask(SAVE_CALENDAR_PINGS, STEWARD, {"channelId": LOCKED, "leadMinutes": 10, "events": ["castle-battle"]})
     assert (locked.status, locked.error) == (FAILED, "cannot_post")

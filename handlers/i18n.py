@@ -159,8 +159,8 @@ COMMAND_TEXTS_UK: dict[str, str] = {
         "Календар подій королівства: що сьогодні, цього тижня і наступного"
     ),
     # /reminders
-    "This channel's reminders; server managers create, edit and cancel them": (
-        "Нагадування цього каналу; менеджери сервера створюють, змінюють і скасовують їх"
+    "Reminders of this channel and pings before the kingdom's events": (
+        "Нагадування цього каналу та сповіщення перед подіями королівства"
     ),
     # /settings
     "Server settings: kingdom, channels, translation, bot news, time zone, manager role, AI replies": (

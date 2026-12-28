@@ -572,7 +572,7 @@ ServerReminder {
   reminderTime: string,          // the next time it is posted (UTC)
   localTime: string,             // the same on the server's clock: "YYYY-MM-DD HH:MM"
   timeZone: string,
-  roles: string[],               // whom it pings: "everyone", "here" or role names; []: nobody
+  roles: string[],               // whom it mentions: "everyone", "here", role names, or the id of a deleted role; []: nobody
   message: string,
   repeatEveryDays: number | null,
   isActive: boolean,
@@ -583,16 +583,20 @@ ServerReminder {
 ServerReminders {
   timeZone: string,              // the server's; change it in the settings
   reminders: ServerReminder[],   // active first, then by time
-  channels: ChannelRow[]         // where a reminder can be created: the server's text and announcement channels
+  channels: ChannelRow[],        // where a reminder can be created: the server's text and announcement channels
+  roles: RoleRow[]               // whom it can mention, besides @everyone
 }
 
 NewReminder  { channelId: string,
                when: string,                 // "YYYY-MM-DD HH:MM" (or with a T between) on the server's clock
                message: string,              // 1–1900 characters after trimming
                repeatEveryDays?: number | null,   // 1–365; null: once
+               mentions?: string[],          // up to 5: "everyone" or a role's id; [] or left out: nobody
                preview?: boolean }           // true: check everything, save nothing
 ReminderEdit { when?: string | null,         // null or left out: keep the reminder's time
-               message: string, repeatEveryDays?: number | null, preview?: boolean }
+               message: string, repeatEveryDays?: number | null,
+               mentions?: string[] | null,   // null or left out: keep whom it mentions; []: nobody
+               preview?: boolean }
 ```
 
 An edit sends the whole reminder (`message` and `repeatEveryDays` as they should be
@@ -606,6 +610,7 @@ and cancelled.
 | `code` | Meaning |
 |---|---|
 | `unknown_channel` | (`POST`) not a text or announcement channel of this server |
+| `unknown_role` | `mentions` has something else than `everyone` and roles of this server |
 | `invalid_time` | `when` is not `YYYY-MM-DD HH:MM` |
 | `time_does_not_exist`, `time_is_ambiguous` | The local time falls into the hour the clocks skip, or the hour they repeat |
 | `time_in_past` | Not in the future |
@@ -632,10 +637,10 @@ ReminderResult {
 }
 ```
 
-- A new reminder pings `@everyone` when its author may mention everyone in that channel,
-  and nobody otherwise (`droppedPings: ["@everyone"]`, warning `ping_dropped`). An edit
-  keeps the reminder's pings, minus the ones its editor may not use.
-- Warning `bot_cannot_ping`: the bot itself may not mention `@everyone` there; the
+- What the author may not mention in that channel is left out (`droppedPings: ["@everyone"]`,
+  warning `ping_dropped`). An edit without `mentions` keeps the reminder's, minus the ones its
+  editor may not use.
+- Warning `bot_cannot_ping`: the bot itself may not mention that there; the
   reminder is saved and will be posted without notifying anyone.
 - `preview: true` is Discord's preview step: the same checks and the same result with
   `saved: false`. Show it before saving when the page wants a confirmation.
@@ -679,7 +684,8 @@ CalendarPings {
   timeZone: string,
   enabled: boolean,
   events: string[],              // the chosen event slots
-  channelId: string | null, leadMinutes: number, roleId: string | null,   // null role: @everyone
+  channelId: string | null, leadMinutes: number,
+  roleId: string | null, nobody: boolean,   // without a role: @everyone, or nobody
   pings: string[],               // whom the pings mention, as saved ("@everyone", "@Role"); []: nobody
   choices: { slot: string, title: string, category: string, nextStart: string | null }[],
   leadChoices: number[],         // 5, 10, 15, 30, 60
@@ -688,7 +694,8 @@ CalendarPings {
   refreshing: boolean            // the calendar copy is being fetched: ask again for the choices
 }
 CalendarPingsChange {
-  channelId: string, leadMinutes: number, roleId?: string | null,
+  channelId: string, leadMinutes: number,
+  roleId?: string | null, nobody?: boolean,   // without a role: @everyone, or nobody when true
   events: string[]               // up to 25 slots; [] turns the pings off
 }
 CalendarPingsResult {            // the job's result

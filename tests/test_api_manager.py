@@ -297,6 +297,9 @@ async def test_a_servers_reminders_are_its_own_with_times_on_its_clock(site):
     # Where a reminder can be made: the server's text and announcement channels.
     assert [(row["id"], row["botCanPost"]) for row in page["channels"]] == [(str(A_CHANNEL), None), (str(A_NEWS), False)]
 
+    # Whom it can mention, besides @everyone.
+    assert [(row["id"], row["name"]) for row in page["roles"]] == [(str(A_ROLE), "Stewards"), (str(A_BOT_ROLE), "Some Bot")]
+
     everything = await get(site, OWNER, f"/servers/{A}/reminders", state="all")
     assert sorted(row["id"] for row in everything["reminders"]) == [str(OF_A), str(LEGACY_A), str(STOPPED_A)]
     one = ServerReminder.model_validate(await get(site, ALMA, f"/servers/{A}/reminders/{LEGACY_A}"))
@@ -306,6 +309,21 @@ async def test_a_servers_reminders_are_its_own_with_times_on_its_clock(site):
     assert (theirs["timeZone"], sorted(row["id"] for row in theirs["reminders"])) == ("UTC", [str(OF_B), str(LEGACY_B)])
     for secret in ("Beta rally", "Old beta reminder", str(B_CHANNEL), "beta-gifts"):
         assert secret not in json.dumps(page) and secret not in json.dumps(everything)
+
+
+@pytest.mark.asyncio
+async def test_a_role_kept_by_its_id_is_shown_by_its_name(site):
+    gone = "666000000000000099"
+    async with site.session() as session:
+        await session.execute(
+            update(ScheduledReminder).where(ScheduledReminder.id == OF_A)
+            .values(role_names_json=json.dumps(["everyone", str(A_ROLE), gone]))
+        )
+    for path in (f"/servers/{A}/reminders/{OF_A}", f"/servers/{A}/reminders"):
+        page = await get(site, ALMA, path)
+        row = next(row for row in page.get("reminders", [page]) if row["id"] == str(OF_A))
+        # The page says of an id that is left that its role was deleted.
+        assert row["roles"] == ["everyone", "Stewards", gone]
 
 
 @pytest.mark.asyncio
@@ -368,11 +386,15 @@ async def test_a_new_reminder_is_checked_and_handed_to_the_bot(site):
 
     assert (saved.status_code, preview.status_code) == (202, 202)
     payload = {"reminderId": None, "channelId": A_NEWS, "when": "2099-02-02T08:00", "message": "  Rally at the gate  ",
-               "repeatEveryDays": 7, "visitorName": "manager of A"}
+               "repeatEveryDays": 7, "mentions": [], "visitorName": "manager of A"}
     assert await jobs_of(site) == [
         (SAVE_REMINDER, ALMA, A, {**payload, "preview": False}), (SAVE_REMINDER, ALMA, A, {**payload, "preview": True}),
     ]
     assert len(await active(site)) == 5  # nothing is written by the site itself
+
+    picked = ["everyone", str(A_ROLE)]
+    assert (await send(site, ALMA, "POST", f"/servers/{A}/reminders", {**body, "mentions": picked})).status_code == 202
+    assert (await jobs_of(site))[-1][3]["mentions"] == picked
 
 
 @pytest.mark.asyncio
@@ -387,6 +409,8 @@ async def test_a_new_reminder_is_checked_and_handed_to_the_bot(site):
         # Europe/Kyiv: 03:30 does not exist when the clocks go forward and happens twice when they go back.
         ({"when": "2099-03-29 03:30"}, "time_does_not_exist"),
         ({"when": "2099-10-25 03:30"}, "time_is_ambiguous"),
+        ({"mentions": [str(B_ROLE)]}, "unknown_role"),
+        ({"mentions": ["everyone", "Stewards"]}, "unknown_role"),
         ({"message": "   "}, "invalid_message"),
         ({"message": "x" * 1901}, "invalid_message"),
         ({"repeatEveryDays": 0}, "invalid_repeat"),
@@ -407,7 +431,7 @@ async def test_a_wrong_reminder_form_is_answered_at_once(site, changed, code):
 async def test_an_edit_keeps_the_reminders_channel_and_its_time_unless_a_new_one_is_sent(site):
     kept = await send(site, ALMA, "PATCH", f"/servers/{A}/reminders/{OF_A}", {"message": "Bear trap, bring troops"})
     moved = await send(site, OWNER, "PATCH", f"/servers/{A}/reminders/{LEGACY_A}", {
-        "message": "Old alpha reminder", "when": "2099-03-03 09:30", "repeatEveryDays": 1, "preview": True,
+        "message": "Old alpha reminder", "when": "2099-03-03 09:30", "repeatEveryDays": 1, "mentions": [], "preview": True,
         # A form cannot move a reminder to another channel.
         "channelId": str(B_CHANNEL),
     })
@@ -415,10 +439,10 @@ async def test_an_edit_keeps_the_reminders_channel_and_its_time_unless_a_new_one
     assert (kept.status_code, moved.status_code) == (202, 202)
     assert await jobs_of(site) == [
         (SAVE_REMINDER, ALMA, A, {"reminderId": OF_A, "channelId": A_CHANNEL, "when": None,
-                                  "message": "Bear trap, bring troops", "repeatEveryDays": None, "preview": False,
-                                  "visitorName": "manager of A"}),
+                                  "message": "Bear trap, bring troops", "repeatEveryDays": None, "mentions": None,
+                                  "preview": False, "visitorName": "manager of A"}),
         (SAVE_REMINDER, OWNER, A, {"reminderId": LEGACY_A, "channelId": A_NEWS, "when": "2099-03-03 09:30",
-                                   "message": "Old alpha reminder", "repeatEveryDays": 1, "preview": True,
+                                   "message": "Old alpha reminder", "repeatEveryDays": 1, "mentions": [], "preview": True,
                                    "visitorName": "the owner"}),
     ]
 
@@ -427,7 +451,8 @@ async def test_an_edit_keeps_the_reminders_channel_and_its_time_unless_a_new_one
         409, {"error": "This reminder is no longer active.", "code": "reminder_gone"},
     )
     for body, code in (({"message": ""}, None), ({"message": "Ok", "when": "2020-01-01 12:00"}, "time_in_past"),
-                       ({"message": "Ok", "repeatEveryDays": 400}, "invalid_repeat")):
+                       ({"message": "Ok", "repeatEveryDays": 400}, "invalid_repeat"),
+                       ({"message": "Ok", "mentions": [str(B_ROLE)]}, "unknown_role")):
         refused = await send(site, ALMA, "PATCH", f"/servers/{A}/reminders/{OF_A}", body)
         assert (refused.status_code, refused.json().get("code")) == (422, code)
     assert len(await jobs_of(site)) == 2

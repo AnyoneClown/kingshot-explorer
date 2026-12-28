@@ -72,6 +72,17 @@ class DueReminders:
     missed: list[ScheduledEvent] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class PostedPing:
+    """An event ping still in its channel although its events are over (``posts_to_remove``)."""
+
+    reminder_id: int
+    channel_id: int
+    message_id: int
+    # When it should have been removed.
+    due_at: datetime
+
+
 class IEventSchedulerService(ABC):
     """Interface for event scheduling - Interface Segregation Principle."""
 
@@ -109,8 +120,20 @@ class IEventSchedulerService(ABC):
         error: str | None = None,
         retry: bool = False,
         deactivate: bool = False,
+        message_id: int | None = None,
+        remove_at: datetime | None = None,
     ) -> bool:
         """Record one delivery attempt for a claimed occurrence."""
+        pass
+
+    @abstractmethod
+    async def posts_to_remove(self, limit: int) -> list[PostedPing]:
+        """Event pings whose posts should be gone by now, the oldest first."""
+        pass
+
+    @abstractmethod
+    async def forget_post(self, post: PostedPing) -> None:
+        """The post is removed, or cannot be: do not try it again."""
         pass
 
     @abstractmethod
@@ -391,6 +414,8 @@ class EventSchedulerService(IEventSchedulerService):
         error: str | None = None,
         retry: bool = False,
         deactivate: bool = False,
+        message_id: int | None = None,
+        remove_at: datetime | None = None,
     ) -> bool:
         """Record an attempt for the occurrence returned by ``claim_due_events``.
 
@@ -400,6 +425,10 @@ class EventSchedulerService(IEventSchedulerService):
         ``deactivate=True`` stops even a recurring reminder (its channel is gone).
         Returns False when the reminder was cancelled or edited meanwhile, in
         which case the newer state is left untouched.
+
+        ``message_id`` and ``remove_at`` are for an event ping: the message it was posted
+        as, and when that is removed (``posts_to_remove``). A reminder somebody wrote has
+        neither: its post stays.
         """
         if event.id is None:
             return False
@@ -426,6 +455,9 @@ class EventSchedulerService(IEventSchedulerService):
                         select(ScheduledReminder).where(ScheduledReminder.id == event.id).with_for_update()
                     )
                 ).scalar_one_or_none()
+                if reminder is not None and reminder.calendar_events is not None and message_id and remove_at:
+                    # Also for a ping cancelled while it was being posted: it is in the channel.
+                    reminder.post_message_id, reminder.delete_post_at = message_id, remove_at
                 if (
                     reminder is None
                     or not reminder.is_active
@@ -450,6 +482,52 @@ class EventSchedulerService(IEventSchedulerService):
                 self._cleanup_channel(channel_id)
                 return True
         return False
+
+    async def posts_to_remove(self, limit: int) -> list[PostedPing]:
+        if not self._db_manager:
+            return []
+        now = self._now()
+
+        async def load(session) -> list[PostedPing]:
+            rows = await session.execute(
+                select(
+                    ScheduledReminder.id,
+                    ScheduledReminder.channel_id,
+                    ScheduledReminder.post_message_id,
+                    ScheduledReminder.delete_post_at,
+                )
+                .where(
+                    ScheduledReminder.delete_post_at <= now,
+                    ScheduledReminder.post_message_id.is_not(None),
+                    ScheduledReminder.calendar_events.is_not(None),
+                    ~bot_has_left(ScheduledReminder.guild_id),
+                )
+                .order_by(ScheduledReminder.delete_post_at)
+                .limit(limit)
+            )
+            return [
+                PostedPing(row.id, int(row.channel_id), int(row.post_message_id), self._ensure_utc(row.delete_post_at))
+                for row in rows
+            ]
+
+        read_session = getattr(self._db_manager, "read_session", None)
+        if read_session is None:
+            return await self._transaction(load)
+        async with read_session() as session:
+            return await load(session)
+
+    async def forget_post(self, post: PostedPing) -> None:
+        if not self._db_manager:
+            return
+
+        async def forget(session) -> None:
+            await session.execute(
+                update(ScheduledReminder)
+                .where(ScheduledReminder.id == post.reminder_id, ScheduledReminder.post_message_id == post.message_id)
+                .values(post_message_id=None, delete_post_at=None)
+            )
+
+        await self._transaction(forget)
 
     async def cancel_event(self, channel_id: int, event_id: int) -> bool:
         """Cancel by stable ID so reordered or outdated lists cannot target another event."""

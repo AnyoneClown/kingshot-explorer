@@ -336,7 +336,8 @@ async def test_reminders_list_active_first_with_their_roles(api):
     assert (active["createdByName"], active["lastError"], active["guildId"]) == (
         "Anna K", "Missing Access", str(FKA_SERVER),
     )
-    assert (stopped["message"], stopped["roles"], stopped["isActive"]) == ("Old one", [], False)
+    # Saved without targets: the bot has always read that as @everyone.
+    assert (stopped["message"], stopped["roles"], stopped["isActive"]) == ("Old one", ["everyone"], False)
 
 
 @pytest.mark.asyncio
@@ -609,10 +610,11 @@ async def test_unknown_api_addresses_do_not_fall_through_to_the_page(site):
 
 
 def test_a_reminder_posted_without_a_ping_lists_no_mentions():
-    from api.queries import _roles
+    from api.queries import _mentioned
 
-    assert _roles('["nobody"]') == []
-    assert _roles('["R4", "everyone"]') == ["R4", "everyone"]
+    assert _mentioned('["nobody"]') == []
+    assert _mentioned('["R4", "everyone"]') == ["R4", "everyone"]
+    assert _mentioned("[]") == _mentioned(None) == _mentioned("broken") == ["everyone"]
 
 
 @pytest.mark.asyncio

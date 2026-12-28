@@ -4,9 +4,9 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import type { ChannelRow, JobView, ReminderCancelled, ReminderResult, ServerReminder, ServerReminders } from "../types";
+import type { ChannelRow, JobView, ReminderCancelled, ReminderResult, RoleRow, ServerReminder, ServerReminders } from "../types";
 import { ApiError, send, useApi } from "../api";
-import { CopyId, Empty, Failure, Loading, Mention, PlayerName, Tag, When } from "../components/bits";
+import { CopyId, Empty, Failure, Loading, Mention, PlayerName, Tag, When, mentionLabel } from "../components/bits";
 import { ReminderState, ReminderWords, reminderWords } from "../components/domain";
 import { Drawer } from "../components/Drawer";
 import { type Column, type Entry, Table } from "../components/Table";
@@ -17,7 +17,7 @@ import { JobFailed, JobWaiting, failureText, tooManyJobs, useBotJob } from "../j
 import { useScope } from "../me";
 import { useUnsavedChanges } from "../unsaved";
 import { EventArtStack } from "../eventArt";
-import { EventPings } from "./EventPings";
+import { EventPings, RoleOptions } from "./EventPings";
 import { ChannelOptions } from "./ServerSettings";
 
 const LONGEST_MESSAGE = 1900;
@@ -296,6 +296,7 @@ export function ServerRemindersPage() {
           editing={form.editing}
           zone={data.timeZone}
           channels={data.channels}
+          roles={data.roles}
           onOpen={() => setForm((current) => ({ ...current, open: true }))}
           onClose={() => setForm((current) => ({ ...current, open: false }))}
           onDiscard={() => setForm((current) => ({ ...current, open: false, round: current.round + 1, finished: true, touched: false }))}
@@ -542,7 +543,7 @@ function CancelReminder({ open, reminder, onOpen, onClose, onChanged }: CancelPr
 
 // --- the form -------------------------------------------------------------------------------
 
-type FieldName = "channel" | "when" | "message" | "repeat";
+type FieldName = "channel" | "when" | "message" | "mention" | "repeat";
 
 const NO_TIME = t("Enter both the date and the time.", "Введіть і дату, і час.");
 const DAYS_ALLOWED = t(`1 to ${MOST_DAYS}`, `Від 1 до ${MOST_DAYS}`);
@@ -596,6 +597,8 @@ function refusalOf(code: string | undefined, zone: string, editing: boolean): { 
       return { field: "when", text: inThePast(zone) };
     case "invalid_message":
       return { field: "message", text: t(`Write the text: from 1 to ${num(LONGEST_MESSAGE)} characters.`, `Напишіть текст: від 1 до ${num(LONGEST_MESSAGE)} символів.`) };
+    case "unknown_role":
+      return { field: "mention", text: t("This role is not in the server any more. Pick another one.", "Цієї ролі вже немає на сервері. Оберіть іншу.") };
     case "invalid_repeat":
       return { field: "repeat", text: DAYS_ALLOWED };
     case "invalid_time_zone":
@@ -613,6 +616,7 @@ interface FormProps {
   editing: ServerReminder | null;
   zone: string;
   channels: ChannelRow[];
+  roles: RoleRow[];
   onOpen: () => void;
   /** Closed with what is typed kept: Escape, a tap beside the dialog, "Done", "Close" while the bot works. */
   onClose: () => void;
@@ -628,7 +632,22 @@ interface FormProps {
 
 const REPEATS = ["0", "1", "7", "14"];
 
-function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscard, onTouched, onSaved, onChanged }: FormProps) {
+const NOBODY = "";
+const EVERYONE = "everyone";
+/** Whom the edited reminder mentions, when no single choice says it: several roles, or a deleted one. */
+const AS_NOW = "as-now";
+
+/** What the mention menu starts on. */
+function mentionOf(editing: ServerReminder | null, roles: RoleRow[]): string {
+  if (!editing || editing.roles.length === 0) return NOBODY;
+  if (editing.roles.length > 1) return AS_NOW;
+  const name = editing.roles[0].replace(/^@/, "");
+  if (name === "everyone") return EVERYONE;
+  const named = roles.filter((role) => role.name === name);
+  return named.length === 1 ? named[0].id : AS_NOW;
+}
+
+function ReminderForm({ open, editing, zone, channels, roles, onOpen, onClose, onDiscard, onTouched, onSaved, onChanged }: FormProps) {
   const scope = useScope();
   const toast = useToast();
   const start = useMemo(() => {
@@ -644,6 +663,9 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscar
   const [day, setDay] = useState(start.day);
   const [time, setTime] = useState(start.time);
   const [message, setMessage] = useState(editing?.message ?? "");
+  const [startMention] = useState(() => mentionOf(editing, roles));
+  const [mention, setMention] = useState(startMention);
+  const now = (editing?.roles ?? []).map(mentionLabel).join(", ");
   const startRepeat = String(editing?.repeatEveryDays ?? 0);
   const [repeat, setRepeat] = useState(REPEATS.includes(startRepeat) ? startRepeat : "custom");
   const [everyDays, setEveryDays] = useState(REPEATS.includes(startRepeat) ? "3" : startRepeat);
@@ -686,6 +708,7 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscar
       day !== start.day ||
       time !== start.time ||
       message !== (editing?.message ?? "") ||
+      mention !== startMention ||
       repeat !== (REPEATS.includes(startRepeat) ? startRepeat : "custom") ||
       everyDays !== (REPEATS.includes(startRepeat) ? "3" : startRepeat));
   useUnsavedChanges(touched);
@@ -728,9 +751,10 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscar
     if (!localOk) return;
     asked.current = preview ? "preview" : "save";
     const when = `${day} ${time}`;
+    const mentions = mention === NOBODY ? [] : [mention];
     const body = editing
-      ? { ...(when === editing.localTime ? {} : { when }), message: text, repeatEveryDays: days || null, preview }
-      : { channelId: channel, when, message: text, repeatEveryDays: days || null, preview };
+      ? { ...(when === editing.localTime ? {} : { when }), message: text, repeatEveryDays: days || null, ...(mention === startMention ? {} : { mentions }), preview }
+      : { channelId: channel, when, message: text, repeatEveryDays: days || null, mentions, preview };
     run.start(() => (editing ? send("PATCH", `${scope.api}/reminders/${editing.id}`, body) : send("POST", `${scope.api}/reminders`, body)));
   };
 
@@ -846,7 +870,7 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscar
                 {at("channel")}
               </span>
             ) : (
-              <span className="form-hint">{t("The channel can't be changed, and the mentions stay as they are.", "Канал змінити не можна, а згадки лишаться ті самі.")}</span>
+              <span className="form-hint">{t("The channel can't be changed.", "Канал змінити не можна.")}</span>
             )}
           </div>
         ) : (
@@ -860,7 +884,6 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscar
                 ? t("The bot can't write in this channel yet. In Discord give it View Channel and Send Messages there.", "Бот поки не може писати в цьому каналі. Дайте йому там у Discord права «Переглядати канал» і «Надсилати повідомлення».")
                 : undefined
             }
-            hint={t("The bot pings @everyone if you may do so in this channel.", "Бот згадає @everyone, якщо вам це дозволено в каналі.")}
             data-autofocus=""
           >
             <option value="">{t("Choose a channel", "Оберіть канал")}</option>
@@ -890,6 +913,12 @@ function ReminderForm({ open, editing, zone, channels, onOpen, onClose, onDiscar
           hint={text.length > NEARLY_TOO_LONG ? t(`${num(text.length)} of ${num(LONGEST_MESSAGE)} characters`, `${num(text.length)} з ${num(LONGEST_MESSAGE)} символів`) : undefined}
           data-autofocus={editing ? "" : undefined}
         />
+        <SelectField label={t("Mention", "Кого згадати")} value={mention} onChange={(event) => edit(setMention)(event.target.value)} error={at("mention")}>
+          <option value={NOBODY}>{t("Nobody", "Нікого")}</option>
+          <option value={EVERYONE}>@everyone</option>
+          {startMention === AS_NOW && <option value={AS_NOW}>{t(`As now: ${now}`, `Як зараз: ${now}`)}</option>}
+          <RoleOptions roles={roles} />
+        </SelectField>
         <div className="repeat-fields">
           <SelectField label={t("Repeat", "Повтор")} value={repeat} onChange={(event) => edit(setRepeat)(event.target.value)}>
             <option value="0">{t("Once", "Один раз")}</option>
@@ -944,7 +973,7 @@ function Warnings({ result }: { result: ReminderResult }) {
     <ul className="outcome">
       {dropped && (
         <li>
-          <Tag tone="warn">{t(`Without ${result.droppedPings.join(", ") || "@everyone"}`, `Без згадки ${result.droppedPings.join(", ") || "@everyone"}`)}</Tag>
+          <Tag tone="warn">{t(`Without ${result.droppedPings.map(mentionLabel).join(", ") || "@everyone"}`, `Без згадки ${result.droppedPings.map(mentionLabel).join(", ") || "@everyone"}`)}</Tag>
           <p>{t("You may not use this mention in this channel.", "У вас немає права на таку згадку в цьому каналі.")}</p>
         </li>
       )}
@@ -954,8 +983,8 @@ function Warnings({ result }: { result: ReminderResult }) {
           <p>
             {warning.code === "bot_cannot_ping"
               ? t(
-                  "The bot may not mention @everyone in this channel. In Discord give it “Mention @everyone, @here and All Roles” there.",
-                  "Боту не дозволено згадувати @everyone у цьому каналі. Дайте йому там у Discord право «Згадувати @everyone, @here та всі ролі».",
+                  "The bot may not mention that in this channel. In Discord give it “Mention @everyone, @here and All Roles” there, or make the role mentionable.",
+                  "Бот не може згадувати це в цьому каналі. Дайте йому там у Discord право «Згадувати @everyone, @here та всі ролі» або зробіть роль доступною для згадок.",
                 )
               : warning.message}
           </p>

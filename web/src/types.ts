@@ -475,6 +475,7 @@ export interface ServerReminders {
   timeZone: string;
   reminders: ServerReminder[]; // active first, then by time
   channels: ChannelRow[]; // where a reminder can be created
+  roles: RoleRow[]; // whom it can mention, besides @everyone
 }
 
 export interface ReminderResult {
@@ -748,7 +749,8 @@ export interface CalendarPings {
   events: string[];
   channelId: string | null;
   leadMinutes: number;
-  roleId: string | null;
+  roleId: string | null; // null: @everyone, or nobody
+  nobody: boolean;
   pings: string[];
   choices: { slot: string; title: string; category: string; nextStart: string | null }[];
   leadChoices: number[];

@@ -18,6 +18,7 @@ from handlers.permissions import AccessPolicy
 from handlers.status_handler import StatusHandler
 from handlers.translation_handler import TranslationHandler, language_for_locale
 from services.guild_configuration_service import GuildConfigurationService, GuildSettings
+from services.reminder_rules import bot_permission_problems
 from services.translation_service import has_translatable_text, looks_clearly_english
 from services.usage_stats_service import UsageStatsService
 from tests.sqlite_helpers import SqliteDb
@@ -520,21 +521,24 @@ def test_configure_shows_saved_values_in_menus_and_rechecks_manager_rights():
 
 
 def test_reminders_cannot_be_scheduled_where_the_bot_cannot_post():
-    def interaction(**permissions):
-        return SimpleNamespace(
-            guild=SimpleNamespace(me=SimpleNamespace(id=1)),
-            channel=SimpleNamespace(permissions_for=lambda member: discord.Permissions(**permissions)),
-        )
+    guild = SimpleNamespace(roles=[
+        SimpleNamespace(id=5, name="Officers", mentionable=True), SimpleNamespace(id=6, name="Council", mentionable=False),
+    ])
 
-    check = EventHandler._channel_permission_problems
-    blocked, warning = check(interaction(view_channel=True, send_messages=False), ["everyone"])
+    def check(role, **permissions):
+        channel = SimpleNamespace(permissions_for=lambda member: discord.Permissions(**permissions))
+        return bot_permission_problems(channel, object(), [role], guild=guild)
+
+    blocked, warning = check("everyone", view_channel=True, send_messages=False)
     assert "can't post in this channel" in blocked and warning is None
-    blocked, warning = check(interaction(view_channel=True, send_messages=True), ["everyone"])
+    blocked, warning = check("everyone", view_channel=True, send_messages=True)
     assert blocked is None and "without notifying anyone" in warning
-    assert check(interaction(view_channel=True, send_messages=True, mention_everyone=True), ["everyone"]) == (None, None)
-    assert check(interaction(view_channel=True, send_messages=True), ["Officers"]) == (None, None)
+    assert check("everyone", view_channel=True, send_messages=True, mention_everyone=True) == (None, None)
+    # A role anyone may mention needs no permission, another one does.
+    assert check("5", view_channel=True, send_messages=True) == (None, None)
+    assert check("6", view_channel=True, send_messages=True)[1] == warning
     # Test doubles without permission data are not blocked.
-    assert check(SimpleNamespace(guild=None, channel=None), ["everyone"]) == (None, None)
+    assert bot_permission_problems(None, None, ["everyone"]) == (None, None)
 
 
 def test_scheduler_shutdown_waits_for_the_running_pass():
@@ -605,5 +609,9 @@ def test_reminder_permission_check_uses_the_thread_permission_in_threads():
             return discord.Permissions(
                 view_channel=True, send_messages=False, send_messages_in_threads=True, mention_everyone=True)
 
-    interaction = SimpleNamespace(guild=SimpleNamespace(me=object()), channel=object.__new__(FakeThread))
-    assert EventHandler._channel_permission_problems(interaction, ["everyone"]) == (None, None)
+    draft, warnings = EventHandler(SimpleNamespace(), SimpleNamespace(), set()).build_draft(
+        permissions=None, guild=SimpleNamespace(me=object(), roles=[]), channel=object.__new__(FakeThread),
+        date="2099-01-01", time="10:00", message="Bear Trap", repeat_every_days=None, role_names=["Council"],
+        time_zone="UTC",
+    )
+    assert draft.message == "Bear Trap" and "I may not mention" not in " ".join(warnings)

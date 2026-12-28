@@ -357,13 +357,13 @@ test("a manager is told only what the bot can't post yet", async () => {
 test("event pings: a trap's time is explained on the server's clock, and a lost answer is not called a failure", async () => {
   const start = new Date(Date.now() + DAY).toISOString().slice(0, 10);
   const pings = {
-    kingdom: 830, timeZone: "Etc/GMT-2", enabled: true, events: ["ev-a", "bear-trap-1"], channelId: "10", leadMinutes: 10, roleId: null, leadChoices: [5, 10], channels: [channel("10", "general")], roles: [], upcoming: [], refreshing: false,
+    kingdom: 830, timeZone: "Etc/GMT-2", enabled: true, events: ["ev-a", "bear-trap-1"], channelId: "10", leadMinutes: 10, roleId: null, nobody: false, pings: ["@everyone"], leadChoices: [5, 10], channels: [channel("10", "general")], roles: [], upcoming: [], refreshing: false,
     choices: [{ slot: "ev-a", title: "Event A", category: "SPECIAL", nextStart: null }], bearTraps: [{ trap: 1, nextStart: `${start}T23:00:00Z`, value: `${start} 23:00` }],
   };
   site("/s/1/reminders", (path, method) => {
     if (path === "/me") return me();
     if (path.endsWith("/calendar-pings")) return method === "GET" ? pings : { id: "7", kind: "calendar_pings.save", status: "failed", result: null, error: "timeout", message: "x", progress: null };
-    if (path.includes("/reminders")) return { timeZone: "Etc/GMT-2", reminders: [], channels: [] };
+    if (path.includes("/reminders")) return { timeZone: "Etc/GMT-2", reminders: [], channels: [], roles: [] };
     return refuse(404);
   });
   await screen.findByText(/01:00 server time \(GMT\+2\), then every two days\.$/);

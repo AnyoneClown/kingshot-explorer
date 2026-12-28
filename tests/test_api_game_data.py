@@ -213,6 +213,12 @@ async def test_managers_see_the_event_pings_with_the_calendars_events_to_choose_
         )
     page = await get(site, ALMA, f"/servers/{A}/calendar-pings")
     assert (page["enabled"], page["leadMinutes"], page["roleId"], page["pings"]) == (True, 30, str(A_ROLE), ["@Stewards"])
+    assert page["nobody"] is False
+    for targets, nobody, pings in (('["everyone"]', False, ["@everyone"]), ('["nobody"]', True, [])):
+        async with site.session() as session:
+            await session.execute(update(CalendarPingSetting).values(role_id=None, role_names_json=targets))
+        other = await get(site, ALMA, f"/servers/{A}/calendar-pings")
+        assert (other["roleId"], other["nobody"], other["pings"]) == (None, nobody, pings)
     # A Bear Trap with a time comes first; a chosen event the calendar does not show now stays
     # offered, by its id.
     assert [choice["slot"] for choice in page["choices"]] == ["bear-trap-2", "castle-battle", "bear-trap"]
@@ -255,11 +261,14 @@ async def test_a_manager_saves_event_pings_through_the_bot_after_checks_here(sit
     assert off.status_code == 202
     queued = [(kind, payload) for kind, _, _, payload in await jobs_of(site) if kind == SAVE_CALENDAR_PINGS]
     assert queued == [
-        (SAVE_CALENDAR_PINGS, {"channelId": A_CHANNEL, "leadMinutes": 15, "roleId": A_ROLE, "events": ["castle-battle"],
-                               "bearTraps": None, "visitorName": queued[0][1]["visitorName"]}),
+        (SAVE_CALENDAR_PINGS, {"channelId": A_CHANNEL, "leadMinutes": 15, "roleId": A_ROLE, "nobody": False,
+                               "events": ["castle-battle"], "bearTraps": None, "visitorName": queued[0][1]["visitorName"]}),
         (SAVE_CALENDAR_PINGS, {"channelId": A_CHANNEL, "leadMinutes": 15, "roleId": None, "events": [],
                                "bearTraps": None, "visitorName": queued[1][1]["visitorName"]}),
     ]
+    assert (await put(OWNER, {**good, "roleId": None, "nobody": True})).status_code == 202
+    *_, (_, silent) = [(kind, payload) for kind, _, _, payload in await jobs_of(site) if kind == SAVE_CALENDAR_PINGS]
+    assert (silent["roleId"], silent["nobody"]) == (None, True)
     # Turning off posts nothing, so a channel that is gone does not stand in the way.
     assert (await put(ALMA, {**good, "channelId": "999", "events": []})).status_code == 202
     # The job's answer is for managers only, like the other manager jobs.

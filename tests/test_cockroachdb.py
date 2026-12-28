@@ -201,7 +201,9 @@ def test_the_bot_and_the_worker_write_a_calendar_ping_once(run):
                          events=["castle-battle"], user_id=1),
                 worker.sync_guild(7), worker.sync_guild(7),
             )
-            counts.append(len(await bot.upcoming(7)))
+            async with db.session() as session:
+                rows = await session.execute(select(ScheduledReminder.id).where(ScheduledReminder.guild_id == 7))
+                counts.append(len(rows.all()))
         return counts
 
     assert run(work) == [1] * 12

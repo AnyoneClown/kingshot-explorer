@@ -10,9 +10,18 @@ export function Tag({ tone, children }: { tone?: "good" | "warn" | "bad" | "quie
   return <span className={tone ? `tag ${tone}` : "tag"}>{children}</span>;
 }
 
+/** Of a deleted role only the id is left; the bot's answers call it so. */
+const DELETED_ROLE = /^(@deleted role|\d{17,20})$/;
+
+/** "@Officers", from a role's name with or without the "@". */
+export function mentionLabel(name: string): string {
+  if (DELETED_ROLE.test(name)) return t("a deleted role", "видалена роль");
+  return name.startsWith("@") ? name : `@${name}`;
+}
+
 /** A Discord role a message calls, drawn as Discord draws it. */
 export function Mention({ name }: { name: string }) {
-  return <span className="mention">{name.startsWith("@") ? name : `@${name}`}</span>;
+  return <span className={DELETED_ROLE.test(name) ? "dim" : "mention"}>{mentionLabel(name)}</span>;
 }
 
 /**

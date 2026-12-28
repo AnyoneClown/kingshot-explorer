@@ -1,4 +1,4 @@
-"""Every form the bot opens puts each text input under a ``discord.ui.Label``.
+"""Every form the bot opens puts each input under a ``discord.ui.Label``.
 
 discord.py 2.6 deprecates a text input's own label: the text above the field is now a
 component of its own (type 18) that holds the input. These tests pin what each form
@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import discord
 import pytest
+from discord.app_commands import Namespace
 
 from handlers.calendar_pings import BearTrapModal
 from handlers.event_handler import EventForm
@@ -69,9 +70,9 @@ FORMS = {
     ),
     "event_handler.EventForm": (
         lambda locale: EventForm(None, 7, 123, locale=locale),
-        lambda form: [form.when, form.message_input, form.repeat],
-        ["Date and time (UTC)", "Reminder message", "Repeat every N days (blank = once)"],
-        ["Дата й час (UTC)", "Текст нагадування", "Повторювати кожні N днів (порожньо — раз)"],
+        lambda form: [form.when, form.message_input, form.roles, form.repeat],
+        ["Date and time (UTC)", "Reminder message", "Who to mention (empty: nobody)", "Repeat every N days (empty: once)"],
+        ["Дата й час (UTC)", "Текст нагадування", "Кого згадати (порожньо — нікого)", "Повтор кожні N днів (порожньо — один раз)"],
     ),
 }
 
@@ -93,7 +94,8 @@ async def test_each_input_is_sent_under_a_label_in_the_readers_language(name, lo
     assert [component["label"] for component in components] == (ukrainian if locale is UK else english)
     assert all(len(component["label"]) <= 45 for component in components)
     # The input inside carries no label of its own, and it is the one on_submit reads.
-    assert [component["component"]["type"] for component in components] == [4] * len(components)
+    assert [component["component"]["type"] for component in components] == [field.type.value for field in inputs(form)]
+    assert {component["component"]["type"] for component in components} <= {4, 6}  # a text, a role menu
     assert all(component["component"].get("label") is None for component in components)
     assert [item.component for item in form.children] == inputs(form)
 
@@ -104,11 +106,29 @@ async def test_a_submitted_form_fills_the_inputs_the_handler_reads(name):
     open_form, inputs, _, _ = FORMS[name]
     form = open_form(EN)
     # What Discord sends back on submit: each label with the value of the input it holds.
+    texts = [field for field in inputs(form) if isinstance(field, discord.ui.TextInput)]
     submitted = [
         {"type": 18, "id": number, "component": {"type": 4, "custom_id": field.custom_id, "value": f"typed {number}"}}
-        for number, field in enumerate(inputs(form))
+        for number, field in enumerate(texts)
     ]
 
     form._refresh(SimpleNamespace(), submitted, {})
 
-    assert [field.value for field in inputs(form)] == [f"typed {number}" for number in range(len(submitted))]
+    assert [field.value for field in texts] == [f"typed {number}" for number in range(len(submitted))]
+
+
+@pytest.mark.asyncio
+async def test_a_submitted_role_menu_gives_the_roles_picked():
+    form = EventForm(None, 7, 123)
+    everyone = {"id": "10", "name": "@everyone", "permissions": "0", "position": 0, "color": 0,
+                "colors": {"primary_color": 0}, "hoist": False, "managed": False, "mentionable": False, "flags": 0}
+    sender = SimpleNamespace(guild=SimpleNamespace(id=10), guild_id=10, _state=None, _client=None)
+    form._refresh(
+        sender,
+        [{"type": 18, "id": 1, "component": {"type": 6, "id": 2, "custom_id": form.roles.custom_id, "values": ["10"]}}],
+        Namespace._get_resolved_items(sender, {"roles": {"10": everyone}}),
+    )
+
+    # The @everyone role of the menu is stored by the name reminders have always used.
+    assert form._targets() == ["everyone"]
+    assert EventForm(None, 7, 123)._targets() == ["nobody"]

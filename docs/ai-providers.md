@@ -157,7 +157,7 @@ language, and the bot posts the command's card under its reply. The tools are in
 | `show_event_calendar` | `/calendar` | everyone | today's calendar cards with the buttons **This week** and **Next week** |
 
 How it works: a tool builds the same embed, picture and buttons as the command
-(`PlayerInfoHandler.build_player_card`, `EventHandler.build_preview`,
+(`PlayerInfoHandler.build_player_card`, `EventHandler.build_draft`,
 `CalendarHandler.build_message`) and adds them to the request's `ChatOutbox`. The
 chat handler replies with the model's text and the first card in one message; more
 cards follow as further replies. The model is told to keep its text to one line next
@@ -165,10 +165,12 @@ to a card.
 
 Decisions:
 
-- **A reminder is never saved by the model.** The tool only posts the preview the
-  `/reminders` form shows; the reminder is saved when the member presses Save, with
-  the same permission checks as the form (manager, may post here, may ping
-  @everyone). A misread time or a request planted in someone else's message cannot
+- **A reminder is never saved by the model.** The tool only posts a preview: the text, when it
+  comes, whom it mentions (@everyone when the member may), in the language of the request (the
+  tool's `language`). The reminder is saved when the member presses **Save reminder**, with
+  the same permission checks as the form (manager, may post here, may mention
+  @everyone); the preview then turns into one line that says when it comes. Unanswered for 14
+  minutes, it says that nothing was saved. A misread time or a request planted in someone else's message cannot
   schedule a post. Times are in the server's timezone (`/settings`): `time` with an
   optional `date` (without one, the next time that clock time comes), or `in_minutes`.
 - **Nothing is posted twice.** A card is keyed by what it shows, so the NVIDIA
