@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock
 
 import discord
 
-from handlers.calendar_handler import CalendarView
 from handlers.calendar_pings import (
     PINGS_BUTTON_ID,
     BearTrapModal,
@@ -19,7 +18,7 @@ from handlers.calendar_pings import (
 )
 from services.calendar_ping_service import BearTrap, Occurrence, PingSettings, ping_details
 from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
-from tests.test_calendar_handler import make_handler, make_interaction
+from tests.test_calendar_handler import make_interaction
 
 GUILD, CHANNEL, ROLE = 1234, 5678, 91
 NOW = datetime.now(UTC)
@@ -91,21 +90,6 @@ def interaction(channel, user_id=1):
     found.data = {"custom_id": PINGS_BUTTON_ID}
     found.response.edit_message = AsyncMock()
     return found
-
-
-def test_the_calendar_offers_event_pings_in_a_server_to_anyone_who_presses():
-    async def check():
-        handler, _, _ = make_handler()
-        plain = CalendarView(handler, handler.service.calendar, author_id=1)
-        assert PINGS_BUTTON_ID not in [getattr(item, "custom_id", None) for item in plain.children]
-        view = CalendarView(handler, handler.service.calendar, author_id=1, pings=True)
-        assert PINGS_BUTTON_ID in [item.custom_id for item in view.children]
-        # Someone else's calendar: the button opens the pings, not a copy of the calendar.
-        stranger = interaction(Channel(), user_id=2)
-        assert await view.interaction_check(stranger) is True
-        stranger.followup.send.assert_not_awaited()
-
-    asyncio.run(check())
 
 
 def test_a_member_sees_the_pings_without_controls():

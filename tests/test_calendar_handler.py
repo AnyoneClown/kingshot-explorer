@@ -1,10 +1,12 @@
 import asyncio
 from datetime import date, datetime, UTC
+from itertools import count
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import discord.ext.commands
+import pytest
 
 from handlers.calendar_handler import (
     CALENDAR_GOLD,
@@ -19,7 +21,10 @@ from handlers.calendar_handler import (
     build_digest_view,
     build_today_embed,
     build_week_embed,
+    calendar_error_embed,
     calendar_error_message,
+    describe_cards,
+    render_calendar_cards,
 )
 from handlers.permissions import AccessPolicy
 from handlers.ui import EmbedColors
@@ -114,6 +119,10 @@ class FakeGuildConfig:
         self.rows = {row.guild_id: row for row in rows}
         self.updates = []
         self.fail_updates = False
+        self.invalidated = []
+
+    def invalidate(self, guild_id=None):
+        self.invalidated.append(guild_id)
 
     async def get_settings(self, guild_id):
         return self.rows.get(guild_id) or SimpleNamespace(guild_id=guild_id)
@@ -131,13 +140,40 @@ class FakeGuildConfig:
         return row
 
 
-def settings(guild_id=GUILD_ID, channel_id=CHANNEL_ID, kingdom=KINGDOM, posted_on=None):
+def settings(guild_id=GUILD_ID, channel_id=CHANNEL_ID, kingdom=KINGDOM, posted_on=None, post=None, languages=None):
+    """A server's settings; ``post``: the channel and the message of its last calendar post."""
+    post_channel_id, post_message_id = post or (None, None)
     return SimpleNamespace(
         guild_id=guild_id,
         calendar_channel_id=channel_id,
         kingdom_id=kingdom,
         calendar_last_posted_on=posted_on,
+        calendar_post_channel_id=post_channel_id,
+        calendar_post_message_id=post_message_id,
+        translation_languages=languages,
     )
+
+
+class Posts:
+    """The messages of every channel: what is deleted through ``bot.get_partial_messageable``."""
+
+    def __init__(self):
+        self.ids = count(1001)
+        self.deleted = []
+        self.error = None
+
+    async def send(self, **_):
+        return SimpleNamespace(id=next(self.ids))
+
+    def channel(self, channel_id, **_):
+        async def delete(message_id):
+            self.deleted.append((channel_id, message_id))
+            if self.error is not None:
+                raise self.error
+
+        return SimpleNamespace(
+            get_partial_message=lambda message_id: SimpleNamespace(delete=lambda: delete(message_id))
+        )
 
 
 class FakeTransfers:
@@ -147,17 +183,22 @@ class FakeTransfers:
         self.found = found
         self.asked = []
 
-    async def beside(self, kingdom, status, *, wait=None):
+    async def beside(self, kingdom, status, *, places=True, wait=None):
+        assert places is False  # the kingdom's place is on the site
         self.asked.append((kingdom, status))
         return self.found
 
 
 def make_handler(*rows, service=None, now=NOW, guild_ids=(GUILD_ID,), channel_guild_id=GUILD_ID, transfers=None):
-    channel = SimpleNamespace(id=CHANNEL_ID, guild=SimpleNamespace(id=channel_guild_id), send=AsyncMock())
+    posts = Posts()
+    channel = SimpleNamespace(
+        id=CHANNEL_ID, guild=SimpleNamespace(id=channel_guild_id), send=AsyncMock(side_effect=posts.send), posts=posts
+    )
     bot = SimpleNamespace(
         guilds=[SimpleNamespace(id=guild_id) for guild_id in guild_ids],
         get_channel=MagicMock(return_value=channel),
         fetch_channel=AsyncMock(return_value=channel),
+        get_partial_messageable=posts.channel,
     )
     config = FakeGuildConfig(*rows)
     handler = CalendarHandler(
@@ -170,11 +211,12 @@ def make_handler(*rows, service=None, now=NOW, guild_ids=(GUILD_ID,), channel_gu
     return handler, config, channel
 
 
-def make_interaction(user_id=1, guild_id=GUILD_ID):
+def make_interaction(user_id=1, guild_id=GUILD_ID, locale=None):
     message = SimpleNamespace(id=42, edit=AsyncMock())
     return SimpleNamespace(
         user=SimpleNamespace(id=user_id, guild_permissions=SimpleNamespace(administrator=False, manage_guild=False)),
         guild_id=guild_id,
+        locale=locale,
         guild=SimpleNamespace(id=guild_id) if guild_id else None,
         channel=SimpleNamespace(id=CHANNEL_ID),
         response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(), is_done=lambda: True),
@@ -195,12 +237,11 @@ def test_today_embed_shows_what_starts_ends_runs_and_comes_next():
     embed = build_today_embed(make_calendar(), NOW)
     sections = fields(embed)
 
-    assert embed.title == "Kingdom 795 · Wednesday, Nov 11"
+    assert embed.title == "Kingdom 795, Wednesday, Nov 11"
     assert embed.url is None
-    assert embed.description.splitlines() == [
-        f"**KvK #21** starts {stamp(utc(30))}",
-        f"**Transfer #9**: Invitational, ends {stamp(utc(13))}",
-    ]
+    assert embed.description == (
+        f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}."
+    )
     assert sections["Starts today"] == f"Champion's Way, ends {stamp(utc(14))}"
     assert sections["Last day"] == f"Officer Project, ends {stamp(utc(12))}"
     assert sections["Running"].splitlines() == [
@@ -209,36 +250,84 @@ def test_today_embed_shows_what_starts_ends_runs_and_comes_next():
         f"Hero Rally, ends {stamp(utc(23))}",
         f"**Swordland Summit League**, ends {stamp(utc(15, month=12))}",
     ]
-    assert sections["Coming up"] == "**Fri, Nov 13:** Mystic Divination *(est.)*"
+    assert sections["Coming up"] == "**Fri, Nov 13:** Mystic Divination *(estimated)*"
     assert sections["Packs"].splitlines() == [
         "**New today:** Master's Collection",
         "**Last day:** Custom Selection",
         "**Also on sale:** Enhance Gear",
     ]
-    assert embed.footer.text == (
-        "Times are in your time zone · est.: expected from the usual rotation, not confirmed"
-    )
-    assert embed.timestamp == NOW
+    # Every time is a Discord time and every estimate says so itself: nothing to explain.
+    assert embed.footer.text is None and embed.timestamp is None
     assert embed.color == EmbedColors.NEUTRAL
 
 
-def test_daily_post_footer_names_the_post_time():
-    embed = build_today_embed(make_calendar(), NOW, daily=True)
+def test_the_text_of_today_is_ukrainian_for_a_ukrainian_reader():
+    embed = build_today_embed(make_calendar(), NOW, locale="uk")
+    sections = fields(embed)
 
-    assert embed.footer.text.startswith("Posted daily at 08:00 UTC · ")
+    assert embed.title == "Королівство 795, середа, 11 листопада"
+    assert embed.description == (
+        f"KvK #21 почнеться {stamp(utc(30))}. Переселення #9: за запрошенням, закінчиться {stamp(utc(13))}."
+    )
+    assert list(sections) == ["Починаються сьогодні", "Останній день", "Тривають", "Далі", "Набори"]
+    assert sections["Останній день"] == f"Officer Project, закінчиться {stamp(utc(12))}"
+    assert sections["Далі"] == "**Пт, 13 листопада:** Mystic Divination *(орієнтовно)*"
+    assert sections["Набори"].splitlines()[0] == "**Нові сьогодні:** Master's Collection"
 
 
-def test_with_pictures_only_an_event_that_ends_at_its_own_hour_counts_down():
-    calendar = make_calendar([
-        event("Viking Vengeance", CATEGORY_WAR, utc(10), utc(11, 20)),
-        event("Hero Rally", CATEGORY_DEALS, utc(9), utc(12)),
-    ])
+def lead(*events, now=NOW, locale=None, **kwargs):
+    """The text above the pictures."""
+    calendar = make_calendar(list(events), **{"kvk": None, "transfer": None, **kwargs})
+    return build_today_embed(calendar, now, locale=locale, pictures=True).description
 
-    embed = build_today_embed(calendar, NOW, pictures=True)
 
-    # The other one ends at the reset, as the picture says.
-    assert embed.description.splitlines()[-1] == f"Viking Vengeance, ends {stamp(utc(11, 20))}"
-    assert not embed.fields and "Hero Rally" not in embed.description
+def test_above_the_pictures_stands_what_starts_and_ends_today_at_an_hour_of_its_own():
+    fishing = event("Fishing Tournament", CATEGORY_GROWTH, utc(11, 12), utc(13))
+    officer = event("Officer Project", CATEGORY_GROWTH, utc(10), utc(11, 20))
+    roulette = event("Hero Roulette", CATEGORY_DEALS, utc(9), utc(11, 19))
+    castle = event("Castle Battle", CATEGORY_WAR, utc(11, 12), utc(11, 17), is_main=True, estimated=True)
+    at = [stamp(utc(11, hour), "t") for hour in (12, 17, 19, 20)]
+
+    assert lead(officer, fishing) == f"**Fishing Tournament** starts at {at[0]}, **Officer Project** ends at {at[3]}."
+    # The verb is said once, whatever the order of the calendar.
+    assert lead(officer, roulette) == f"**Hero Roulette** ends at {at[2]}, **Officer Project** at {at[3]}."
+    assert lead(officer, castle, roulette) == (
+        f"**Castle Battle** (estimated) runs from {at[0]} to {at[1]}, "
+        f"**Hero Roulette** ends at {at[2]}, **Officer Project** at {at[3]}."
+    )
+    assert lead(officer, fishing, locale="uk") == (
+        f"**Fishing Tournament** почнеться о {at[0]}, **Officer Project** закінчиться о {at[3]}."
+    )
+    assert lead(roulette, castle, officer, locale="uk") == (
+        f"**Castle Battle** (орієнтовно) з {at[0]} до {at[1]}, "
+        f"**Hero Roulette** закінчиться о {at[2]}, **Officer Project** о {at[3]}."
+    )
+
+
+def test_nothing_is_said_of_what_the_picture_shows_as_well():
+    quiet = (
+        event("Hero Rally", CATEGORY_DEALS, utc(9), utc(12)),  # ends at the reset
+        event("Champion's Way", CATEGORY_GROWTH, utc(11), utc(14)),  # has started
+        event("Early Bird", CATEGORY_GROWTH, utc(11, 6), utc(14, 6)),  # has started, ends another day
+        event("Dawn Raid", CATEGORY_WAR, utc(11, 2), utc(11, 7)),  # is over
+        event("Castle Battle", CATEGORY_WAR, utc(12, 12), utc(12, 17)),  # tomorrow
+        event("Trade Fair", CATEGORY_GROWTH, utc(11, 12), utc(11, 18), day_precision=True),  # hour unknown
+        event("Custom Selection", CATEGORY_PACK, utc(9), utc(11, 20)),
+    )
+
+    assert lead(*quiet) is None
+    kvk = CalendarStatus(kind="kvk", phase="countdown", phase_name="Next KvK", number=21, target=utc(30))
+    # Nothing today: the line is left out, not said to be empty.
+    assert lead(*quiet, kvk=kvk) == f"KvK #21 starts {stamp(utc(30))}."
+
+
+def test_a_crowded_day_names_the_first_events_and_counts_the_rest():
+    many = [event(f"Event {hour}", CATEGORY_WAR, utc(10), utc(11, hour)) for hour in range(9, 24)]
+
+    text = lead(*many)
+
+    assert text.count("**") == 12 and text.endswith(" and 9 more.")
+    assert lead(*many, locale="uk").endswith(" і ще 9.")
 
 
 def test_today_embed_highlights_a_main_event_that_starts_later_today():
@@ -248,89 +337,135 @@ def test_today_embed_highlights_a_main_event_that_starts_later_today():
     assert fields(embed)["Starts today"] == (
         f"**Castle Battle** at {stamp(utc(21, 12), 't')} ({stamp(utc(21, 12))})"
     )
+    assert build_calendar_embed(make_calendar(), TAB_WEEK, utc(21, 8), daily=True).color == CALENDAR_GOLD
 
 
-def test_today_embed_applies_the_category_filter():
-    embed = build_today_embed(make_calendar(), NOW, {CATEGORY_WAR})
+def test_the_footer_explains_an_estimated_date_only_where_a_picture_has_one():
+    calendar = make_calendar()  # Mystic Divination, 13 to 15 November, is an estimate
 
-    assert list(fields(embed)) == ["Running"]
-    assert "Alliance Brawl" not in fields(embed)["Running"]
-    # No estimated date is shown, so the footer does not explain the mark.
-    assert "est." not in embed.footer.text
+    def footer(tab, now, locale=None, daily=False):
+        return build_calendar_embed(calendar, tab, now, locale=locale, daily=daily, pictures=True).footer.text
+
+    assert footer(TAB_TODAY, NOW) == "EST. dates are estimated, not confirmed."
+    assert footer(TAB_WEEK, NOW) == "The hatched dates are estimated, not confirmed."
+    assert footer(TAB_WEEK, NOW, daily=True) == "The hatched dates are estimated, not confirmed."
+    assert footer(TAB_TODAY, NOW, "uk") == "Дати з позначкою EST. орієнтовні, їх ще не підтверджено."
+    assert footer(TAB_WEEK, NOW, "uk") == "Заштриховані дати орієнтовні, їх ще не підтверджено."
+    assert footer(TAB_NEXT, NOW) is None
+    # Its bar is not hatched any more once it is over.
+    assert footer(TAB_WEEK, utc(15, 8)) is None
 
 
 def test_today_embed_explains_an_empty_calendar():
     empty = build_today_embed(make_calendar([], kvk=None, transfer=None), NOW)
-    filtered = build_today_embed(make_calendar([]), NOW, {CATEGORY_WAR})
 
-    assert empty.description.strip() == "Nothing is scheduled for this kingdom right now."
+    assert empty.description == "Nothing is scheduled for this kingdom right now."
     assert not empty.fields
-    assert filtered.description.endswith("Nothing in the selected categories right now.")
 
 
-def test_status_lines_follow_the_phase():
-    def describe(**kwargs):
-        calendar = make_calendar([], transfer=None, kvk=CalendarStatus(kind="kvk", number=21, **kwargs))
-        return build_today_embed(calendar, NOW).description.splitlines()[0]
+def test_status_sentences_follow_the_phase():
+    def describe(kind="kvk", locale=None, **kwargs):
+        running = event("Hero Rally", CATEGORY_DEALS, utc(9), utc(23))
+        return lead(running, kvk=CalendarStatus(kind=kind, number=21, **kwargs), locale=locale)
 
-    assert describe(phase="preparation", phase_name="KvK prep", icon="🛡️", target=utc(14, 10)) == (
-        f"**KvK #21**: KvK prep, battle {stamp(utc(14, 10))}"
-    )
+    battle = {"phase": "preparation", "phase_name": "KvK prep", "icon": "🛡️", "target": utc(14, 10)}
+    assert describe(**battle) == f"KvK #21: Preparation, battle {stamp(utc(14, 10))}."
+    assert describe(**battle, locale="uk") == f"KvK #21: підготовка, битва {stamp(utc(14, 10))}."
     assert describe(phase="battle", phase_name="KvK battle", target=utc(14, 22)) == (
-        f"**KvK #21**: KvK battle, ends {stamp(utc(14, 22))}"
+        f"KvK #21: Battle, ends {stamp(utc(14, 22))}."
     )
-    assert describe(phase="battle", phase_name="KvK battle") == "**KvK #21**: KvK battle"
-    assert describe(phase="countdown", phase_name="Next KvK") == "**KvK #21** is next"
+    assert describe(phase="battle", phase_name="KvK battle") == "KvK #21: Battle."
+    assert describe(phase="countdown", phase_name="Next KvK") == "KvK #21 has not started yet."
+    assert describe(phase="countdown", phase_name="Next KvK", locale="uk") == "KvK #21 ще не почалося."
+    assert describe(kind="transfer", phase="open", phase_name="Open", target=utc(14), locale="uk") == (
+        f"Переселення #21: вільне переселення, закінчиться {stamp(utc(14))}."
+    )
+    # A phase the bot has no words for keeps the name it has there.
+    assert describe(phase="truce", phase_name="Long *Truce*") == "KvK #21: Long \\*Truce\\*."
 
 
-def transfer_lines(**facts):
-    """What stands under the KvK and transfer lines for a group of the next transfer."""
+def transfer_line(locale=None, **facts):
+    """The line about the next transfer, with its group."""
     transfer = NextTransfer(**{"first_kingdom": 759, "last_kingdom": 927, **facts})
-    return build_today_embed(make_calendar(), NOW, transfer=transfer).description.splitlines()[2:]
+    kvk, line = build_today_embed(make_calendar(), NOW, transfer=transfer, locale=locale).description.splitlines()
+    assert kvk.startswith("KvK #21")
+    return line
 
 
-def test_the_next_transfer_names_the_kingdoms_the_limit_and_the_kingdoms_place():
-    limit = {"power_limit": 585_000_000, "power_limit_expected": True}
+def test_the_next_transfer_names_its_kingdoms_and_the_limit_in_one_sentence():
+    starts = f"Transfer #9: Invitational, ends {stamp(utc(13))}. "
+    limit = {"power_limit": 585_000_000}
 
-    assert transfer_lines(**limit, place=84, places=169) == [
-        "Kingdoms 759 to 927. Power limit 585M (expected).",
-        "Kingdom 795 is 84th of 169 by Transfer Score.",
-    ]
-    # Only a kingdom with a forecast hears of a Leading kingdom.
-    assert transfer_lines(**limit, place=1, places=169, leading_chance=0.95)[1] == (
-        "Kingdom 795 is 1st of 169 by Transfer Score. It may be a Leading kingdom (95% chance)."
+    # The kingdom's place and its chance to lead are on the site.
+    assert transfer_line(**limit, place=84, places=169, leading_chance=0.95) == (
+        f"{starts}Kingdoms 759 to 927, up to 585M power."
     )
-    assert transfer_lines(**limit, leading_chance=0.21)[1] == "Kingdom 795 may be a Leading kingdom (21% chance)."
-
-
-def test_what_is_not_known_about_the_next_transfer_is_left_out():
-    assert transfer_lines(last_kingdom=None) == ["Kingdoms from 759 on."]
-    assert transfer_lines(kingdoms_expected=True, power_limit=97_500_000) == [
-        "Kingdoms 759 to 927 (expected). Power limit 97.5M."
-    ]
-    places = [transfer_lines(place=place, places=169)[1].split()[3] for place in (2, 3, 11, 12, 13, 21, 102, 111)]
-    assert places == ["2nd", "3rd", "11th", "12th", "13th", "21st", "102nd", "111th"]
+    assert transfer_line("uk", **limit) == (
+        f"Переселення #9: за запрошенням, закінчиться {stamp(utc(13))}. Королівства 759–927, сила до 585M."
+    )
+    # What the source worked out itself is marked: nobody should spend passes on it.
+    assert transfer_line(**limit, power_limit_expected=True) == (
+        f"{starts}Kingdoms 759 to 927, up to 585M power (expected)."
+    )
+    assert transfer_line(kingdoms_expected=True, power_limit=97_500_000) == (
+        f"{starts}Kingdoms 759 to 927 (expected), up to 97.5M power."
+    )
+    assert transfer_line("uk", kingdoms_expected=True).endswith("Королівства 759–927 (орієнтовно).")
+    # The newest group is open-ended and has no limit.
+    assert transfer_line(last_kingdom=None) == f"{starts}Kingdoms from 759 on."
+    assert transfer_line("uk", last_kingdom=None).endswith("Королівства від 759.")
 
 
 def test_week_embed_is_a_day_by_day_agenda():
     embed = build_week_embed(make_calendar(), utc(9), NOW)
     sections = fields(embed)
 
-    assert embed.title == "Kingdom 795 · Nov 9 – Nov 15"
-    assert "**Running from earlier**\n**Swordland Summit League** · → Dec 14" in embed.description
-    assert list(sections) == ["Mon, Nov 9", "Tue, Nov 10", "Wed, Nov 11 · today", "Fri, Nov 13"]
+    assert embed.title == "Kingdom 795, Nov 9–15"
+    # Only the week itself: the KvK and the transfer are under Today.
+    assert embed.description == "**Running from earlier**\n**Swordland Summit League**, until Dec 14"
+    assert list(sections) == ["Mon, Nov 9", "Tue, Nov 10", "Wed, Nov 11 (today)", "Fri, Nov 13"]
     assert sections["Mon, Nov 9"].splitlines() == [
-        "Alliance Brawl · → Sun 15, 12:00 UTC",
-        "Hero Rally · → Nov 22",
+        "Alliance Brawl, until Sun 15, 12:00 UTC",
+        "Hero Rally, until Nov 22",
         "Packs: Custom Selection, Enhance Gear",
     ]
     assert sections["Tue, Nov 10"].splitlines() == [
-        "**Sanctuary Battle** · → Fri 13",
-        "Officer Project · → Wed 11",
+        "**Sanctuary Battle**, until Fri 13",
+        "Officer Project, until Wed 11",
     ]
-    assert sections["Wed, Nov 11 · today"].splitlines() == ["Champion's Way · → Fri 13", "Packs: Master's Collection"]
-    assert sections["Fri, Nov 13"] == "Mystic Divination *(est.)* · → Sat 14"
-    assert embed.footer.text.startswith("Game days (UTC), events start at 00:00 unless a time is shown")
+    assert sections["Wed, Nov 11 (today)"].splitlines() == ["Champion's Way, until Fri 13", "Packs: Master's Collection"]
+    assert sections["Fri, Nov 13"] == "Mystic Divination *(estimated)*, until Sat 14"
+    assert embed.footer.text == "Game days (UTC). Events start at 00:00 unless a time is shown."
+
+
+def test_the_week_agenda_is_ukrainian_for_a_ukrainian_reader():
+    events = [
+        event("Swordland Summit League", CATEGORY_WAR, utc(30, month=10), utc(15, month=12), is_main=True),
+        event("Enhance Gear", CATEGORY_PACK, utc(5), utc(12)),
+        event("Alliance Brawl", CATEGORY_ALLIANCE, utc(11, 6), utc(15, 12)),
+        event("Eternity's Reach", CATEGORY_SPECIAL, utc(12), utc(13)),
+        event("Trade Fair", CATEGORY_GROWTH, utc(13), utc(14), day_precision=True),
+    ]
+    embed = build_week_embed(make_calendar(events), utc(9), NOW, locale="uk")
+
+    assert embed.title == "Королівство 795, 9–15 листопада"
+    assert embed.description == (
+        "**Почалися раніше**\n**Swordland Summit League**, до 14 грудня\nНабори: Enhance Gear"
+    )
+    assert fields(embed) == {
+        "Ср, 11 листопада (сьогодні)": "Alliance Brawl, з 06:00 UTC до нд 15, 12:00 UTC",
+        "Чт, 12 листопада": "Eternity's Reach, 1 день",
+        "Пт, 13 листопада": "Trade Fair, година невідома",
+    }
+    assert embed.footer.text == "Ігрові дні за UTC. Події починаються о 00:00, якщо не вказано іншого часу."
+
+
+def test_a_week_across_two_months_names_both():
+    def title(locale):
+        return build_week_embed(make_calendar(), utc(28, month=12), NOW, locale=locale).title
+
+    assert title(None) == "Kingdom 795, Dec 28 – Jan 3"
+    assert title("uk") == "Королівство 795, 28 грудня – 3 січня"
 
 
 def test_week_embed_strikes_what_is_over_and_shows_short_events_with_times():
@@ -338,11 +473,11 @@ def test_week_embed_strikes_what_is_over_and_shows_short_events_with_times():
     next_week = build_calendar_embed(make_calendar(), TAB_NEXT, NOW)
     sections = fields(next_week)
 
-    assert "~~Officer Project~~ · → Wed 11" in fields(this_week)["Tue, Nov 10"]
-    assert next_week.title == "Kingdom 795 · Nov 16 – Nov 22"
-    assert "Hero Rally · → Sun 22" in next_week.description
-    assert sections["Tue, Nov 17"] == "Eternity's Reach · 1 day"
-    assert sections["Sat, Nov 21"] == "**Castle Battle** · 12:00–17:00 UTC"
+    assert "~~Officer Project~~, until Wed 11" in fields(this_week)["Tue, Nov 10"]
+    assert next_week.title == "Kingdom 795, Nov 16–22"
+    assert "Hero Rally, until Sun 22" in next_week.description
+    assert sections["Tue, Nov 17"] == "Eternity's Reach, 1 day"
+    assert sections["Sat, Nov 21"] == "**Castle Battle**, 12:00–17:00 UTC"
     assert not any("today" in name for name in sections)
 
 
@@ -351,8 +486,7 @@ def test_week_embed_hides_carried_over_events_that_already_ended():
 
     embed = build_week_embed(calendar, utc(9), NOW)
 
-    assert "Cesares Fury" not in (embed.description or "")
-    assert "Nothing is scheduled" not in (embed.description or "")
+    assert embed.description == "Nothing is scheduled for the rest of this week."
 
 
 def test_week_embed_says_why_a_week_is_empty():
@@ -362,9 +496,13 @@ def test_week_embed_says_why_a_week_is_empty():
     failed = build_calendar_embed(make_calendar(events, includes_next_week=False), TAB_NEXT, NOW)
     current = build_calendar_embed(make_calendar([]), TAB_WEEK, NOW)
 
-    assert unknown.description.endswith("There are no dates for this week yet.")
-    assert failed.description.endswith("Next week could not be loaded. Try again in a few minutes.")
-    assert current.description.endswith("Nothing is scheduled for this week.")
+    assert unknown.description == "There are no dates for next week yet."
+    assert failed.description == "Next week did not load. Try again in a minute."
+    assert current.description == "Nothing is scheduled for the rest of this week."
+    # A footer about the days of an agenda that is not there would only puzzle.
+    assert unknown.footer.text is None
+    ukrainian = build_calendar_embed(make_calendar(events, includes_next_week=False), TAB_NEXT, NOW, locale="uk")
+    assert ukrainian.description == "Наступний тиждень не завантажився. Спробуйте ще раз за хвилину."
 
 
 def test_embeds_stay_within_discord_limits():
@@ -374,7 +512,16 @@ def test_embeds_stay_within_discord_limits():
     ]
     calendar = make_calendar(many)
 
-    for embed in (build_today_embed(calendar, NOW), build_week_embed(calendar, utc(9), NOW)):
+    embeds = [
+        build(calendar)
+        for locale in (None, "uk")
+        for build in (
+            lambda found, locale=locale: build_today_embed(found, NOW, locale=locale),
+            lambda found, locale=locale: build_week_embed(found, utc(9), NOW, locale=locale),
+            lambda found, locale=locale: build_week_embed(found, utc(16), utc(16, 8), locale=locale, daily=True),
+        )
+    ]
+    for embed in embeds:
         assert len(embed) <= 6000
         assert all(len(field.value) <= 1024 for field in embed.fields)
         assert len(embed.description or "") <= 4096
@@ -391,98 +538,109 @@ def test_join_lines_never_cuts_a_line_and_counts_what_is_left():
     assert len("\n".join(clipped)) <= 40
 
 
-def test_error_messages_tell_members_what_to_do():
-    assert "is not on the kingshot.net calendar" in calendar_error_message(KingdomNotTrackedError(5), 5)
-    assert "Try again in a few minutes" in calendar_error_message(CalendarUnavailableError("down"), 5)
+def test_errors_say_what_happened_and_what_to_do():
+    unknown, down = KingdomNotTrackedError(5), CalendarUnavailableError("down")
+
+    # In amber what the reader can put right, in red what they cannot.
+    problem, failure = calendar_error_embed(unknown, 5), calendar_error_embed(down, 5)
+    assert (problem.title, problem.color) == ("Kingdom 5 is not on the event calendar", EmbedColors.WARNING)
+    assert problem.description == "Check the number. Very new kingdoms appear on kingshot.net a little later."
+    assert (failure.title, failure.color) == ("The event calendar did not load", EmbedColors.ERROR)
+    assert failure.description == "kingshot.net is not answering. Try again in a minute."
+    assert calendar_error_embed(unknown, 5, "uk").title == "Королівства 5 немає в календарі подій"
+    assert calendar_error_embed(down, 5, "uk").description == "kingshot.net не відповідає. Спробуйте ще раз за хвилину."
+    # The chat model reads the same as plain text.
+    assert calendar_error_message(down, 5) == f"{failure.title}. {failure.description}"
 
 
-# ------------------------------------------------------------------- panel
+# ------------------------------------------------------- buttons and the private copy
 
 
-def test_calendar_view_switches_tabs_and_filters():
+def buttons(view):
+    """Label, style and state of each button, also inside a dynamic item."""
+    found = [getattr(item, "item", item) for item in view.children]
+    return [(button.label, button.style, button.disabled) for button in found]
+
+
+def labels(view):
+    return [label for label, _, _ in buttons(view)]
+
+
+BLUE, GREY = discord.ButtonStyle.primary, discord.ButtonStyle.secondary
+
+
+def test_the_private_copy_has_only_the_three_views():
     async def check():
         handler, _, _ = make_handler()
-        view = CalendarView(handler, handler.service.calendar, author_id=1)
-        interaction = make_interaction()
+        view = CalendarView(handler, KINGDOM, author_id=1)
+        assert buttons(view) == [("Today", BLUE, True), ("This week", GREY, False), ("Next week", GREY, False)]
+        ukrainian = CalendarView(handler, KINGDOM, author_id=1, tab=TAB_WEEK, locale="uk")
+        assert buttons(ukrainian) == [
+            ("Сьогодні", GREY, False), ("Цей тиждень", BLUE, True), ("Наступний тиждень", GREY, False),
+        ]
 
-        assert view.today_button.disabled and not view.week_button.disabled
-        assert [option.default for option in view.category_select.options] == [True] * 6
-        assert view.category_select.max_values == 6
+    asyncio.run(check())
 
-        def edited():
+
+def test_the_private_copy_switches_views_in_the_readers_language():
+    async def check():
+        transfers = FakeTransfers(NextTransfer(759, 927, power_limit=585_000_000))
+        handler, _, _ = make_handler(transfers=transfers)
+        view = CalendarView(handler, KINGDOM, author_id=1, locale="uk")
+        interaction = make_interaction(locale="uk")
+
+        async def open_tab(tab):
+            await view.tab_buttons[tab].callback(interaction)
             sent = interaction.edit_original_response.call_args.kwargs
-            assert sent["view"] is view
+            assert sent["view"] is view and view.tab == tab
+            assert [item.disabled for item in view.children] == [name == tab for name in (TAB_TODAY, TAB_WEEK, TAB_NEXT)]
             return sent["embeds"], sent["attachments"]
 
-        await view.week_button.callback(interaction)
+        embeds, files = await open_tab(TAB_WEEK)
         interaction.response.defer.assert_awaited()
-        embeds, files = edited()
-        assert embeds[0].title == "Kingdom 795 · Nov 9 – Nov 15"
+        assert embeds[0].title == "Королівство 795, 9–15 листопада"
         # Events and packs are two timelines, each in an embed of its own.
         assert image_names(embeds) == ["attachment://calendar-week-1.png", "attachment://calendar-week-2.png"]
         assert [file.filename for file in files] == ["calendar-week-1.png", "calendar-week-2.png"]
-        assert not embeds[0].fields
-        assert view.week_button.disabled and not view.today_button.disabled
-        assert view.week_button.style is discord.ButtonStyle.primary
+        # A week is its title and its picture: the KvK and the transfer are said under Today.
+        assert not embeds[0].fields and embeds[0].description is None
+        assert transfers.asked == []
 
-        view.category_select._values = [CATEGORY_WAR]
-        await view.category_select.callback(interaction)
-        embeds, files = edited()
-        assert image_names(embeds) == ["attachment://calendar-week-1.png"]
-        assert [option.default for option in view.category_select.options] == [True] + [False] * 5
-
-        await view.next_button.callback(interaction)
-        assert edited()[0][0].title.endswith("Nov 16 – Nov 22")
-        await view.today_button.callback(interaction)
-        embeds, files = edited()
-        assert embeds[0].title.startswith("Kingdom 795")
-        assert [file.filename for file in files] == ["calendar-today-1.png"]
+        embeds, _ = await open_tab(TAB_NEXT)
+        assert embeds[0].title == "Королівство 795, 16–22 листопада" and embeds[0].description is None
+        embeds, files = await open_tab(TAB_TODAY)
+        assert embeds[0].title == "Королівство 795, середа, 11 листопада"
+        assert embeds[0].description.endswith("Королівства 759–927, сила до 585M.")
+        assert [file.filename for file in files] == ["calendar-today-1.png", "calendar-today-2.png"]
+        # The newest answer of Discord is the one that can still be edited when the copy expires.
+        assert view.message is interaction.edit_original_response.return_value
 
     asyncio.run(check())
 
 
-def test_calendar_view_reports_an_outage_without_touching_the_panel():
+def test_the_private_copy_reports_an_outage_and_stays_where_it_was():
     async def check():
         handler, _, _ = make_handler()
-        view = CalendarView(handler, handler.service.calendar, author_id=1)
+        view = CalendarView(handler, KINGDOM, author_id=1)
         handler.service.error = CalendarUnavailableError("down")
-        interaction = make_interaction()
+        interaction = make_interaction(locale="uk")
 
-        await view.week_button.callback(interaction)
+        await view.tab_buttons[TAB_WEEK].callback(interaction)
 
         interaction.edit_original_response.assert_not_awaited()
-        assert "not answering" in interaction.followup.send.call_args.args[0]
-        assert interaction.followup.send.call_args.kwargs["ephemeral"] is True
+        assert view.tab == TAB_TODAY
+        said = interaction.followup.send.call_args.kwargs
+        assert said["embed"].title == "Календар подій не завантажився" and said["ephemeral"] is True
 
     asyncio.run(check())
 
 
-def test_another_member_gets_a_private_copy_instead_of_a_refusal():
+def test_an_expired_private_copy_switches_its_buttons_off():
     async def check():
         handler, _, _ = make_handler()
-        view = CalendarView(handler, handler.service.calendar, author_id=1, tab=TAB_WEEK)
-        owner, stranger = make_interaction(user_id=1), make_interaction(user_id=2)
-
-        assert await view.interaction_check(owner) is True
-        assert await view.interaction_check(stranger) is False
-
-        stranger.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
-        sent = stranger.followup.send.call_args.kwargs
-        assert sent["ephemeral"] is True
-        assert sent["view"].author_id == 2 and sent["view"].tab == TAB_WEEK
-        assert sent["embeds"][0].title.startswith("Kingdom 795")
-        assert len(sent["files"]) == len(sent["embeds"]) == 2
-
-    asyncio.run(check())
-
-
-def test_panel_has_no_link_to_the_source_and_expires_like_other_panels():
-    async def check():
-        handler, _, _ = make_handler()
-        view = CalendarView(handler, handler.service.calendar, author_id=1)
+        view = CalendarView(handler, KINGDOM, author_id=1)
         view.message = SimpleNamespace(edit=AsyncMock())
 
-        assert not any(getattr(item, "url", None) for item in view.children)
         await view.on_timeout()
 
         assert all(item.disabled for item in view.children)
@@ -491,19 +649,24 @@ def test_panel_has_no_link_to_the_source_and_expires_like_other_panels():
     asyncio.run(check())
 
 
-def test_daily_post_buttons_survive_restarts():
+def test_buttons_of_a_public_calendar_survive_restarts():
     async def check():
-        view = build_digest_view(KINGDOM)
-        buttons = view.to_components()[0]["components"]
-
-        assert view.is_persistent()
-        assert [button.get("custom_id") for button in buttons] == ["calendar:week:795", "calendar:next:795"]
-        assert not any("url" in button for button in buttons)
+        # What the picture shows has no button; the posts of before keep their This week button working.
+        shown_today, shown_week = build_digest_view(KINGDOM), build_digest_view(KINGDOM, shown=TAB_WEEK, locale="uk")
+        assert buttons(shown_today) == [("This week", GREY, False), ("Next week", GREY, False)]
+        assert buttons(shown_week) == [("Сьогодні", GREY, False), ("Наступний тиждень", GREY, False)]
+        assert [item.item.custom_id for item in shown_today.children] == ["calendar:week:795", "calendar:next:795"]
+        assert [item.item.custom_id for item in shown_week.children] == ["calendar:today:795", "calendar:next:795"]
+        assert shown_today.is_persistent() and shown_week.is_persistent()
 
         match = CalendarTabButton.__discord_ui_compiled_template__.fullmatch("calendar:next:795")
         restored = await CalendarTabButton.from_custom_id(None, None, match)
         assert (restored.tab, restored.kingdom) == (TAB_NEXT, 795)
         assert CalendarTabButton.__discord_ui_compiled_template__.fullmatch("calendar:week:abc") is None
+
+        early = make_interaction(locale="uk")
+        await restored.callback(early)
+        assert early.response.send_message.call_args.kwargs["embed"].title == "Календар ще запускається"
 
         handler, _, _ = make_handler()
         bot = handler._bot
@@ -512,14 +675,32 @@ def test_daily_post_buttons_survive_restarts():
         handler.register_persistent_views()
         bot.add_dynamic_items.assert_called_once_with(CalendarTabButton)
 
-        interaction = make_interaction(user_id=7)
+        interaction = make_interaction(user_id=7, locale=discord.Locale.ukrainian)
         await restored.callback(interaction)
-        assert interaction.followup.send.call_args.kwargs["view"].tab == TAB_NEXT
+        interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+        sent = interaction.followup.send.call_args.kwargs
+        assert sent["ephemeral"] is True
+        assert sent["embeds"][0].title == "Королівство 795, 16–22 листопада"
+        assert (sent["view"].author_id, sent["view"].tab, sent["view"].locale) == (7, TAB_NEXT, "uk")
+        assert sent["view"].message is interaction.followup.send.return_value
 
     try:
         asyncio.run(check())
     finally:
         CalendarTabButton.handler = None
+
+
+def test_a_calendar_that_cannot_be_loaded_is_said_to_whoever_pressed():
+    async def check():
+        handler, _, _ = make_handler(service=FakeCalendarService(error=CalendarUnavailableError("down")))
+        interaction = make_interaction()
+
+        await handler.send_private_panel(interaction, KINGDOM, TAB_WEEK)
+
+        said = interaction.followup.send.call_args.kwargs
+        assert said["embed"].title == "The event calendar did not load" and said["ephemeral"] is True
+
+    asyncio.run(check())
 
 
 def test_banned_members_cannot_open_the_calendar_from_a_button():
@@ -541,10 +722,11 @@ def test_banned_members_cannot_open_the_calendar_from_a_button():
 # ----------------------------------------------------------------- command
 
 
-def test_calendar_command_posts_the_servers_kingdom_publicly():
+def test_calendar_command_posts_today_with_buttons_that_never_expire():
     async def check():
         handler, _, _ = make_handler(settings())
-        interaction = make_interaction()
+        # Public, so in English whoever asked for it.
+        interaction = make_interaction(locale="uk")
 
         await handler._handle_calendar(interaction)
 
@@ -552,68 +734,68 @@ def test_calendar_command_posts_the_servers_kingdom_publicly():
         assert handler.service.calls == [KINGDOM]
         sent = interaction.followup.send.call_args.kwargs
         first, second = sent["embeds"]
-        assert first.title == "Kingdom 795 · Wednesday, Nov 11"
-        assert first.description.splitlines()[0] == f"**KvK #21** starts {stamp(utc(30))}"
+        assert first.title == "Kingdom 795, Wednesday, Nov 11"
+        assert first.description == (
+            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}."
+        )
         assert not first.fields and not first.footer.text
         assert image_names(sent["embeds"]) == ["attachment://calendar-today-1.png", "attachment://calendar-today-2.png"]
         assert [file.filename for file in sent["files"]] == ["calendar-today-1.png", "calendar-today-2.png"]
-        # The pictures say themselves that they are in game time; the footer explains their EST. mark.
-        # Discord writes the time the data was read after the footer: it says what that time is.
-        assert second.footer.text == "Updated · est.: expected from the usual rotation, not confirmed"
-        assert [file.description for file in sent["files"]] == [f"{first.title}, picture 1", f"{first.title}, picture 2"]
-        assert second.timestamp == NOW and second.color == first.color
-        assert isinstance(sent["view"], CalendarView) and sent["view"].message is not None
+        assert second.footer.text == "EST. dates are estimated, not confirmed."
+        assert second.timestamp is None and second.color == first.color
+        assert sent["view"].is_persistent()
+        assert labels(sent["view"]) == ["This week", "Next week", "Open on the site"]
         assert "ephemeral" not in sent
+        assert interaction.edit_original_response.call_args.kwargs["content"] == "Календар готовий."
         interaction.delete_original_response.assert_awaited_once()
 
     asyncio.run(check())
 
 
-def test_every_view_somebody_opens_has_the_kingdoms_group_in_the_next_transfer():
+def test_only_today_names_the_group_of_the_next_transfer():
     async def check():
         transfers = FakeTransfers(NextTransfer(759, 927, power_limit=585_000_000))
-        handler, _, _ = make_handler(settings(), transfers=transfers)
+        handler, _, channel = make_handler(settings(), transfers=transfers)
         interaction = make_interaction()
 
         await handler._handle_calendar(interaction)
 
         embed = interaction.followup.send.call_args.kwargs["embeds"][0]
-        assert embed.description.splitlines()[2] == "Kingdoms 759 to 927. Power limit 585M."
+        assert embed.description.splitlines()[1].endswith("Kingdoms 759 to 927, up to 585M power.")
         assert transfers.asked == [(KINGDOM, handler.service.calendar.transfer)]
         for tab in (TAB_WEEK, TAB_NEXT):
             embeds, _ = await handler.build_message(handler.service.calendar, tab)
-            assert "Kingdoms 759 to 927. Power limit 585M." in embeds[0].description
-
-    asyncio.run(check())
-
-
-def test_the_daily_post_keeps_to_the_countdown_and_asks_nothing_about_the_transfer():
-    async def check():
-        transfers = FakeTransfers(NextTransfer(759, 927))
-        handler, _, channel = make_handler(settings(), transfers=transfers)
-
+            assert embeds[0].description is None
+        # The daily post keeps to the countdown: the group would be the same for weeks.
         assert await handler.post_due_digests(utc(11, 8)) == 1
-
         description = channel.send.call_args.kwargs["embeds"][0].description
-        assert "**Transfer #9**" in description and "Kingdoms" not in description
-        assert transfers.asked == []
+        assert "Transfer #9" in description and "Kingdoms" not in description
+        assert len(transfers.asked) == 1
 
     asyncio.run(check())
 
 
 def test_calendar_command_prefers_the_kingdom_that_was_typed():
     async def check():
-        handler, _, _ = make_handler(settings())
-        interaction = make_interaction(guild_id=None)
+        async def links(guild_id, kingdom):
+            handler, _, _ = make_handler(settings())
+            interaction = make_interaction(guild_id=guild_id)
+            await handler._handle_calendar(interaction, kingdom)
+            assert handler.service.calls == [kingdom]
+            view = interaction.followup.send.call_args.kwargs["view"]
+            assert [item.item.custom_id for item in view.children[:2]] == [f"calendar:week:{kingdom}", f"calendar:next:{kingdom}"]
+            return [item.url for item in view.children[2:]]
 
-        await handler._handle_calendar(interaction, 830)
-
-        assert handler.service.calls == [830]
+        # The site has the calendar of the server's own kingdom, typed or not, and of no other.
+        (link,) = await links(GUILD_ID, KINGDOM)
+        assert link.endswith(f"/s/{GUILD_ID}/calendar")
+        assert await links(GUILD_ID, 830) == []
+        assert await links(None, 830) == []
 
     asyncio.run(check())
 
 
-def test_calendar_command_asks_for_a_kingdom_when_none_is_known():
+def test_calendar_command_asks_for_a_kingdom_when_none_is_known(monkeypatch):
     async def check():
         handler, _, _ = make_handler()
         in_server, in_dm = make_interaction(), make_interaction(guild_id=None)
@@ -624,9 +806,19 @@ def test_calendar_command_asks_for_a_kingdom_when_none_is_known():
         assert handler.service.calls == []
         server_embed = in_server.edit_original_response.call_args.kwargs["embed"]
         assert server_embed.title == "Which kingdom?"
-        assert "/calendar kingdom:795" in server_embed.description and "/settings" in server_embed.description
-        assert "/settings" not in in_dm.edit_original_response.call_args.kwargs["embed"].description
+        assert "/calendar kingdom:" in server_embed.description
+        assert in_dm.edit_original_response.call_args.kwargs["embed"].title == "Which kingdom?"
         in_server.followup.send.assert_not_awaited()
+
+        # Once a kingdom is given in answer, the same command goes on with it.
+        asked = AsyncMock()
+        monkeypatch.setattr("handlers.kingdom_default.answer_no_kingdom", asked)
+        await handler._handle_calendar(in_server)
+        form = make_interaction()
+        assert asked.call_args.kwargs["command"] == "calendar"
+        await asked.call_args.kwargs["rerun"](form, 830)
+        assert handler.service.calls == [830]
+        form.followup.send.assert_awaited_once()
 
     asyncio.run(check())
 
@@ -638,15 +830,27 @@ def test_calendar_command_explains_errors_privately():
 
         await handler._handle_calendar(interaction, 4242)
 
-        assert "Kingdom **4242** is not on the kingshot.net calendar" in (
-            interaction.edit_original_response.call_args.kwargs["content"]
-        )
+        said = interaction.edit_original_response.call_args.kwargs
+        assert said["embed"].title == "Kingdom 4242 is not on the event calendar"
         interaction.followup.send.assert_not_awaited()
+
+        handler.service.error = RuntimeError("bug")
+        await handler._handle_calendar(interaction, 4242)
+        assert interaction.followup.send.call_args.kwargs["ephemeral"] is True
 
     asyncio.run(check())
 
 
 # -------------------------------------------------------------- daily post
+
+
+def recorded(day, message_id, guild_id=GUILD_ID, channel_id=CHANNEL_ID):
+    """What is saved after a post, all at once."""
+    return guild_id, {
+        "calendar_last_posted_on": day,
+        "calendar_post_channel_id": channel_id,
+        "calendar_post_message_id": message_id,
+    }
 
 
 def test_daily_post_goes_out_once_per_day_at_the_post_time():
@@ -658,23 +862,143 @@ def test_daily_post_goes_out_once_per_day_at_the_post_time():
 
         assert await handler.post_due_digests(utc(11, 8)) == 1
         sent = channel.send.call_args.kwargs
-        assert sent["embeds"][0].title == "Kingdom 795 · Wednesday, Nov 11"
-        assert sent["embeds"][-1].footer.text == (
-            "Posted daily at 08:00 UTC · est.: expected from the usual rotation, not confirmed"
+        # The week in pictures, titled by the day its text is about.
+        assert sent["embeds"][0].title == "Kingdom 795, Wednesday, Nov 11"
+        assert sent["embeds"][0].description == (
+            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}."
         )
-        assert [file.filename for file in sent["files"]] == ["calendar-today-1.png", "calendar-today-2.png"]
+        assert sent["embeds"][-1].footer.text == "The hatched dates are estimated, not confirmed."
+        assert all(embed.timestamp is None for embed in sent["embeds"])
+        assert image_names(sent["embeds"]) == ["attachment://calendar-week-1.png", "attachment://calendar-week-2.png"]
+        assert [file.filename for file in sent["files"]] == ["calendar-week-1.png", "calendar-week-2.png"]
+        assert labels(sent["view"]) == ["Today", "Next week", "Open on the site"]
         assert all(file.fp.read(8) == b"\x89PNG\r\n\x1a\n" for file in sent["files"])
         assert sent["view"].is_persistent()
         assert sent["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
-        assert config.updates == [(GUILD_ID, {"calendar_last_posted_on": date(2026, 11, 11)})]
+        assert config.updates == [recorded(date(2026, 11, 11), 1001)]
 
         assert await handler.post_due_digests(utc(11, 8, 10)) == 0
         assert await handler.post_due_digests(utc(11, 23, 50)) == 0
         assert await handler.post_due_digests(utc(12, 7, 50)) == 0
         assert channel.send.await_count == 1
 
+        assert channel.posts.deleted == []
         assert await handler.post_due_digests(utc(12, 8)) == 1
         assert channel.send.await_count == 2
+        # The new post takes the place of the day before's.
+        assert channel.posts.deleted == [(CHANNEL_ID, 1001)]
+        assert config.updates[-1] == recorded(date(2026, 11, 12), 1002)
+
+    asyncio.run(check())
+
+
+def test_the_daily_post_is_in_the_language_of_the_server():
+    async def check():
+        async def sent(languages):
+            events = [event("Officer Project", CATEGORY_GROWTH, utc(10), utc(11, 20), estimated=True)]
+            handler, _, channel = make_handler(
+                settings(languages=languages), service=FakeCalendarService(make_calendar(events))
+            )
+            assert await handler.post_due_digests(utc(11, 8)) == 1
+            return channel.send.call_args.kwargs
+
+        post = await sent("uk,pl")
+        (embed,) = post["embeds"]
+        assert embed.title == "Королівство 795, середа, 11 листопада"
+        assert embed.description.splitlines() == [
+            f"**Officer Project** (орієнтовно) закінчиться о {stamp(utc(11, 20), 't')}.",
+            f"KvK #21 почнеться {stamp(utc(30))}. Переселення #9: за запрошенням, закінчиться {stamp(utc(13))}.",
+        ]
+        assert embed.footer.text == "Заштриховані дати орієнтовні, їх ще не підтверджено."
+        assert labels(post["view"]) == ["Сьогодні", "Наступний тиждень", "Відкрити на сайті"]
+        assert post["files"][0].description == "Цей тиждень: Officer Project."
+        # English where the chat has English too, or no languages.
+        for languages in ("en,uk", None):
+            assert (await sent(languages))["embeds"][0].title == "Kingdom 795, Wednesday, Nov 11"
+
+    asyncio.run(check())
+
+
+def test_the_post_before_is_deleted_also_from_a_channel_that_is_no_longer_the_calendars():
+    async def check():
+        yesterday = settings(post=(777, 42), posted_on=date(2026, 11, 10))
+        handler, config, channel = make_handler(yesterday)
+
+        assert await handler.post_due_digests(utc(11, 8)) == 1
+
+        assert channel.posts.deleted == [(777, 42)]
+        assert (yesterday.calendar_post_channel_id, yesterday.calendar_post_message_id) == (CHANNEL_ID, 1001)
+
+    asyncio.run(check())
+
+
+def test_the_post_before_stays_until_the_new_one_is_there():
+    async def check():
+        handler, config, channel = make_handler(settings(post=(CHANNEL_ID, 42)))
+        channel.send.side_effect = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "no")
+        assert await handler.post_due_digests(utc(11, 8)) == 0
+        assert (await handler.post_now(GUILD_ID))[0] is False
+        assert channel.posts.deleted == [] and config.updates == []
+
+        async def send(**_):
+            assert channel.posts.deleted == []
+            return SimpleNamespace(id=43)
+
+        channel.send.side_effect = send
+        assert await handler.post_due_digests(utc(11, 8, 10)) == 1
+        assert channel.posts.deleted == [(CHANNEL_ID, 42)]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "gone"),
+        discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Access"),
+        OSError("the network is down"),
+    ],
+)
+def test_a_post_that_cannot_be_deleted_is_forgotten(error):
+    async def check():
+        handler, config, channel = make_handler(settings(post=(CHANNEL_ID, 42)))
+        channel.posts.error = error
+
+        assert await handler.post_due_digests(utc(11, 8)) == 1
+        assert await handler.post_due_digests(utc(12, 8)) == 1
+
+        assert channel.posts.deleted == [(CHANNEL_ID, 42), (CHANNEL_ID, 1001)]
+
+    asyncio.run(check())
+
+
+def test_the_same_message_returned_for_a_second_attempt_is_not_deleted():
+    """Discord answers a repeated nonce with the first message: that is the post."""
+
+    async def check():
+        handler, config, channel = make_handler(settings(post=(CHANNEL_ID, 1001)))
+
+        assert await handler.post_due_digests(utc(11, 8)) == 1
+
+        assert config.updates == [recorded(date(2026, 11, 11), 1001)]
+        assert channel.posts.deleted == []
+
+    asyncio.run(check())
+
+
+def test_a_server_the_bot_posted_to_meanwhile_is_not_posted_to_again():
+    """The bot posts after a change in /settings while the worker goes through its list."""
+
+    async def check():
+        handler, config, channel = make_handler(settings())
+        listed = [settings()]
+        config.list_all = AsyncMock(return_value=listed)
+        config.rows[GUILD_ID] = settings(posted_on=date(2026, 11, 11), post=(CHANNEL_ID, 42))
+
+        assert await handler.post_due_digests(utc(11, 8)) == 0
+        channel.send.assert_not_awaited()
+        # Read from the database, not from this process' cache.
+        assert config.invalidated == [GUILD_ID]
 
     asyncio.run(check())
 
@@ -727,12 +1051,20 @@ def test_daily_post_retries_after_an_outage():
 
 def test_daily_post_is_not_repeated_when_the_day_cannot_be_saved():
     async def check():
-        handler, config, channel = make_handler(settings())
+        handler, config, channel = make_handler(settings(post=(CHANNEL_ID, 42)))
         config.fail_updates = True
 
         assert await handler.post_due_digests(utc(11, 8)) == 1
         assert await handler.post_due_digests(utc(11, 8, 10)) == 0
         assert channel.send.await_count == 1
+        assert channel.posts.deleted == []
+
+        # The next post that can be saved takes the place of both.
+        config.fail_updates = False
+        assert await handler.post_due_digests(utc(12, 8)) == 1
+        assert channel.posts.deleted == [(CHANNEL_ID, 42), (CHANNEL_ID, 1001)]
+        assert await handler.post_due_digests(utc(13, 8)) == 1
+        assert channel.posts.deleted[2:] == [(CHANNEL_ID, 1002)]
 
     asyncio.run(check())
 
@@ -764,18 +1096,30 @@ def test_daily_post_reports_channel_problems():
 
 def test_post_now_posts_immediately_and_counts_as_todays_post():
     async def check():
-        handler, config, channel = make_handler(settings(), now=utc(11, 6))
+        handler, config, channel = make_handler(settings(post=(777, 42)), now=utc(11, 6))
 
         assert await handler.post_now(GUILD_ID) == (True, f"Posted today's calendar in <#{CHANNEL_ID}>.")
-        assert config.updates == [(GUILD_ID, {"calendar_last_posted_on": date(2026, 11, 11)})]
+        assert config.updates == [recorded(date(2026, 11, 11), 1001)]
+        assert channel.posts.deleted == [(777, 42)]
         # The scheduled post two hours later does not repeat it.
         assert await handler.post_due_digests(utc(11, 8)) == 0
         assert channel.send.await_count == 1
+
+        # Two changes in a row: each post replaces the one before it.
+        assert await asyncio.gather(handler.post_now(GUILD_ID), handler.post_now(GUILD_ID)) == [
+            (True, f"Posted today's calendar in <#{CHANNEL_ID}>.")
+        ] * 2
+        assert channel.posts.deleted == [(777, 42), (CHANNEL_ID, 1001), (CHANNEL_ID, 1002)]
 
         incomplete, _, incomplete_channel = make_handler(settings(kingdom=None))
         posted, message = await incomplete.post_now(GUILD_ID)
         assert posted is False and "Pick both a calendar channel and a kingdom" in message
         incomplete_channel.send.assert_not_awaited()
+
+        config.get_settings = AsyncMock(side_effect=RuntimeError("database is down"))
+        assert await handler.post_now(GUILD_ID) == (
+            False, "Could not post the calendar right now. I will retry shortly."
+        )
 
     asyncio.run(check())
 
@@ -847,7 +1191,6 @@ def test_pictures_fall_back_to_text_when_they_cannot_be_drawn(monkeypatch):
 
         assert files == [] and len(embeds) == 1
         assert "Starts today" in fields(embeds[0])
-        assert embeds[0].footer.text.startswith("Times are in your time zone")
         assert embeds[0].image.url is None
 
     asyncio.run(check())
@@ -863,8 +1206,17 @@ def test_daily_post_is_text_where_the_bot_cannot_attach_files():
 
         sent = channel.send.call_args.kwargs
         assert sent["files"] == [] and len(sent["embeds"]) == 1
-        assert "Running" in fields(sent["embeds"][0])
-        assert sent["embeds"][0].footer.text.startswith("Posted daily at 08:00 UTC · est.")
+        # The same week as an agenda, under the same title and lines.
+        embed = sent["embeds"][0]
+        assert embed.title == "Kingdom 795, Wednesday, Nov 11"
+        assert embed.description.splitlines() == [
+            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}.",
+            "",
+            "**Running from earlier**",
+            "**Swordland Summit League**, until Dec 14",
+        ]
+        assert list(fields(embed)) == ["Mon, Nov 9", "Tue, Nov 10", "Wed, Nov 11 (today)", "Fri, Nov 13"]
+        assert embed.footer.text == "Game days (UTC). Events start at 00:00 unless a time is shown."
 
     asyncio.run(check())
 
@@ -875,16 +1227,51 @@ def test_an_empty_day_is_a_single_text_embed():
         embeds, files = await handler.build_message(handler.service.calendar)
 
         assert files == [] and len(embeds) == 1
-        assert embeds[0].description.strip() == "Nothing is scheduled for this kingdom right now."
+        assert embeds[0].description == "Nothing is scheduled for this kingdom right now."
 
     asyncio.run(check())
+
+
+def test_a_picture_is_described_by_the_events_on_it():
+    calendar = make_calendar()
+
+    assert describe_cards(calendar, TAB_TODAY, NOW) == [
+        "Running now: Champion's Way, Officer Project, Sanctuary Battle, Alliance Brawl, Hero Rally, "
+        "Swordland Summit League.",
+        "Up next: Mystic Divination. Packs: Master's Collection, Custom Selection, Enhance Gear.",
+    ]
+    assert describe_cards(calendar, TAB_NEXT, NOW, "uk") == [
+        "Наступний тиждень: Hero Rally, Swordland Summit League, Golden Glaives, Eternity's Reach, Castle Battle."
+    ]
+    many = [event(f"Event {day}", CATEGORY_WAR, utc(10), utc(day)) for day in range(12, 24)]
+    many += [event("Event 12", CATEGORY_WAR, utc(13), utc(14))]  # runs twice, is named once
+    (described,) = describe_cards(make_calendar(many), TAB_WEEK, NOW)
+    assert described.startswith("This week: Event 12, Event 13,") and described.endswith("Event 19 and 4 more.")
+
+    async def check():
+        handler, _, _ = make_handler()
+        embeds, files = await handler.build_message(calendar, TAB_WEEK, locale="uk")
+        assert [file.description for file in files] == describe_cards(calendar, TAB_WEEK, NOW, "uk")
+        assert files[1].description == "Набори цього тижня: Custom Selection, Enhance Gear, Master's Collection."
+
+    asyncio.run(check())
+
+
+def test_every_picture_has_a_description_of_its_own():
+    packs = [event("Enhance Gear", CATEGORY_PACK, utc(9), utc(16))]
+    later = [event("Castle Battle", CATEGORY_WAR, utc(12, 12), utc(12, 17))]
+    over = [event("Cesares Fury", CATEGORY_ALLIANCE, utc(7), utc(10))]
+    for events in (None, [], packs, later, over, packs + over, later + packs):
+        calendar = make_calendar(events)
+        for tab in (TAB_TODAY, TAB_WEEK, TAB_NEXT):
+            assert len(describe_cards(calendar, tab, NOW)) == len(render_calendar_cards(calendar, tab, NOW))
 
 
 def test_cards_are_drawn_once_per_calendar_view_and_minute(monkeypatch):
     calls = []
 
-    def fake_render(calendar, tab, now, categories, extra_icons):
-        calls.append((tab, categories, extra_icons))
+    def fake_render(calendar, tab, now, extra_icons):
+        calls.append((tab, extra_icons))
         return [b"png"]
 
     monkeypatch.setattr("handlers.calendar_handler.render_calendar_cards", fake_render)
@@ -898,8 +1285,7 @@ def test_cards_are_drawn_once_per_calendar_view_and_minute(monkeypatch):
         assert len(calls) == 1
         await handler.render_cards(calendar, TAB_TODAY, utc(11, 8, 1))
         await handler.render_cards(calendar, TAB_WEEK, utc(11, 8, 1))
-        await handler.render_cards(calendar, TAB_TODAY, utc(11, 8, 1), {CATEGORY_WAR})
-        assert len(calls) == 4
+        assert len(calls) == 3
 
     asyncio.run(check())
 
@@ -907,7 +1293,7 @@ def test_cards_are_drawn_once_per_calendar_view_and_minute(monkeypatch):
 def test_artwork_for_events_that_are_not_bundled_is_downloaded(monkeypatch):
     seen = {}
 
-    def fake_render(calendar, tab, now, categories, extra_icons):
+    def fake_render(calendar, tab, now, extra_icons):
         seen["extra_icons"] = extra_icons
         return [b"png"]
 

@@ -43,10 +43,10 @@ async def test_a_code_summary_in_a_server_links_to_that_code_on_the_servers_site
 
 
 @pytest.mark.asyncio
-async def test_the_daily_calendar_post_links_to_the_servers_calendar():
+async def test_a_public_calendar_links_to_the_servers_calendar():
     view = build_digest_view(795, GUILD)
 
-    assert links(view) == {"Calendar on the site": f"{SITE}/s/{GUILD}/calendar"}
+    assert links(view) == {"Open on the site": f"{SITE}/s/{GUILD}/calendar"}
     # The day buttons stay what survives a restart; the link needs no custom_id.
     assert view.is_persistent()
     assert links(build_digest_view(795)) == {}

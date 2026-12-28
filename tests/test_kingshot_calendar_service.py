@@ -9,7 +9,6 @@ from services.kingshot_calendar_service import (
     KingshotCalendarService,
     build_digest,
     build_week,
-    filter_categories,
     merge_events,
     parse_event,
     parse_status,
@@ -356,14 +355,6 @@ def test_next_week_carries_over_what_is_still_running():
 def test_start_of_week_is_monday_midnight_utc():
     assert start_of_week(utc(15, 23, 59)) == utc(9)
     assert start_of_week(utc(16)) == utc(16)
-
-
-def test_filter_categories_keeps_only_the_selected_ones():
-    events = parsed(WEEK_ONE)
-
-    assert len(filter_categories(events, None)) == len(events)
-    assert {event.category for event in filter_categories(events, {"WAR", "PACK"})} == {"WAR", "PACK"}
-    assert filter_categories(events, set()) == []
 
 
 # ---------------------------------------------------------------- artwork
