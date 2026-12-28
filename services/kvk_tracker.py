@@ -61,6 +61,9 @@ PREP_EVERY = timedelta(hours=1)
 RETRY_FIRST_DAY = timedelta(hours=1)
 RETRY_LATER = timedelta(hours=24)
 RETRY_UNTIL = timedelta(days=7)
+# The preparation ends as the castle battle starts, and the post about the battle waits for the
+# last day's points: for this long after that end they are asked for at every pass.
+LAST_DAY_RUSH = timedelta(hours=3)
 # Players of each side a page shows from a day's top, and all that is kept of the opponent's.
 # Of the kingdom's own players everybody in it is kept: the KvK news add them up by alliance.
 TOP_PER_SIDE = 10
@@ -491,6 +494,22 @@ class KvkSeasonStore:
             ).scalar_one_or_none()
         return KvkRecord.from_row(row) if row is not None else None
 
+    async def drawn(self, now: datetime) -> list[KvkRecord]:
+        """The pair and the times of every kept KvK that is drawn and not over, nothing more."""
+        columns = (KvkSeason.kingdom, KvkSeason.season, KvkSeason.opponent, KvkSeason.stage_times)
+        async with self._db.read_session() as session:
+            rows = (
+                await session.execute(
+                    select(*columns)
+                    .where(KvkSeason.opponent.is_not(None), KvkSeason.ends_at > now)
+                    .order_by(KvkSeason.season)
+                )
+            ).all()
+        return [
+            KvkRecord(kingdom=kingdom, season=season, opponent=opponent, stage_times=_loads(times, []))
+            for kingdom, season, opponent, times in rows
+        ]
+
     async def _change(self, kingdom: int, season: int, change: Callable[[KvkSeason], None]) -> None:
         async def operation(session) -> None:
             row = (
@@ -782,16 +801,19 @@ class KvkTracker:
 
     async def _finish_days(self, latest: KvkRecord, now: datetime) -> None:
         """Each finished day's top until it is final; with the last day also the final points
-        and who attacks."""
+        and who attacks. The last day's points are news at once: the battle is on by then."""
         for day, end in enumerate(latest.day_ends(), start=1):
             if now < end:
                 return
             board = _dict(latest.boards.get(str(day)))
             kept = board.get("final") and _has_player_ids(board)
+            rush = False
             if day == PREP_DAYS:
-                kept = kept and latest.attack_side is not None and day_is_decided(latest.prep, day)
+                decided = day_is_decided(latest.prep, day)
+                kept = kept and latest.attack_side is not None and decided
+                rush = not decided and now - end < LAST_DAY_RUSH
             key = ("day", latest.kingdom, latest.season, day)
-            if not kept and self._due_until_settled(key, latest, end):
+            if not kept and (rush or self._due_until_settled(key, latest, end)):
                 self._settle(key, latest, await self._read_prep(key, latest, day))
 
     async def _look_for_result(self, latest: KvkRecord, now: datetime) -> None:
@@ -864,6 +886,10 @@ class KvkDetails:
         except Exception:
             logger.warning("Could not read the KvK details of kingdom %s", kingdom, exc_info=True)
             return kept
+
+    async def drawn(self) -> list[KvkRecord]:
+        """The drawn KvK of each followed kingdom until its event ends: the pair and the times."""
+        return await self.store.drawn(self._clock()) if self.store is not None else []
 
     def _may_be_newer(self, newest: KvkRecord) -> bool:
         """Whether the next KvK is drawn by now: nobody may have followed the kingdom since."""

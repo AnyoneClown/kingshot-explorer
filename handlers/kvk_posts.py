@@ -1,9 +1,11 @@
 """Posts the news of the server's KvK in the channel its managers picked in ``/settings``.
 
 A KvK has seven pieces of news: the opponent, each of the five preparation days, and the
-winner of the castle battle. The worker posts each one once, when it is known. All of it is
-read from ``kvk_seasons``, which the tracker (``services/kvk_tracker.py``) keeps current;
-only the comparison under the opponent asks the APIs, once per KvK.
+winner of the castle battle. The fifth day ends as the battle begins, so its post says that the
+battle is on. The worker posts each one once, when it is known, in the server's language
+(``post_locale``). All of it is read from ``kvk_seasons``, which the tracker
+(``services/kvk_tracker.py``) keeps current; only the comparison under the opponent asks the
+APIs, once per KvK.
 
 At any moment one piece of news is fresh and the ones before it are old: a server that picks
 its channel in the middle of a KvK, or a worker that was down for two days, gets the fresh
@@ -23,13 +25,27 @@ import aiohttp
 import discord
 
 from config.logging_config import describe_error
-from handlers.i18n import plural
-from handlers.kvk_text import compact, direct_matchups, escape, fit_embed, ranked_rows, record_lines, shown_name
+from handlers.i18n import plural, plural_uk, tr, tr_count
+from handlers.kvk_text import (
+    compact,
+    direct_matchups,
+    escape,
+    fit_embed,
+    has_both,
+    preparation_line,
+    ranked_rows,
+    record_lines,
+    result_lines,
+    score_line,
+    shown_name,
+    stamp,
+)
 from handlers.setup_prompts import bot_can_attach, bot_can_post
-from handlers.ui import EmbedColors, card_files, render_card, send_nonce, site_view
+from handlers.ui import EmbedColors, card_files, open_on_site, render_card, send_nonce, site_view
 from services.guild_configuration_service import GuildSettings
 from services.kvk_tracker import DRAW, PREP_DAYS, KvkRecord, day_is_decided
 from services.ranking_card_renderer import RankedRow, VersusSection, render_versus_card
+from services.translation_languages import post_locale
 
 logger = logging.getLogger(__name__)
 
@@ -41,12 +57,13 @@ QUIET = timedelta(minutes=30)
 RETRY = timedelta(minutes=10)
 # After this many incomplete comparisons the opponent is posted with what there is.
 DRAW_TRIES = 3
-# A day's top is final within an hour of its end. After this long the day is posted without it.
+# A day's top is final within an hour of its end. After this long the day is posted without it;
+# the last day does not wait: its post says that the battle is on.
 TOP_WAIT = timedelta(hours=3)
 # How long after the battle its winner is still news.
 RESULT_NEWS = timedelta(days=4)
 
-ALLIANCES_SHOWN = 5
+ALLIANCES_SHOWN = 3
 CARD_FILENAME = "kvk-news.png"
 NO_MENTIONS = discord.AllowedMentions.none()
 
@@ -80,7 +97,7 @@ class News:
     card_fields: list[tuple[str, str, bool]] = field(default_factory=list)
 
     def message(self, *, pictures: bool) -> tuple[discord.Embed, list[discord.File]]:
-        embed = discord.Embed(title=self.title, description="\n".join(self.lines), color=self.color)
+        embed = discord.Embed(title=self.title, description="\n".join(self.lines) or None, color=self.color)
         files = card_files(self.card if pictures else None, CARD_FILENAME, self.title)
         for name, text, inline in self.fields if files else [*self.fields, *self.card_fields]:
             embed.add_field(name=name, value=text, inline=inline)
@@ -89,29 +106,13 @@ class News:
         return fit_embed(embed), files
 
 
-def _stamp(moment: datetime, style: str) -> str:
-    return f"<t:{int(moment.timestamp())}:{style}>"
-
-
-def _rows_text(rows: Sequence[RankedRow] | None) -> str:
+def _rows_text(rows: Sequence[RankedRow] | None, locale) -> str:
     if rows is None:
-        return "Did not load."
+        return tr(locale, "Did not load.", "Не завантажилося.")
     lines = [
-        f"{escape(f'[{row.tag}] {row.name}' if row.tag else row.name, 24)} · {row.shown_value}" for row in rows[:5]
+        f"{escape(f'[{row.tag}] {row.name}' if row.tag else row.name, 24)} **{row.shown_value}**" for row in rows[:5]
     ]
-    return "\n".join(lines) or "Nobody yet."
-
-
-def _score_line(record: KvkRecord, score: dict[str, Any]) -> str:
-    """``K830 **559.87M**, K914 **1.43B**``."""
-    return (
-        f"K{record.kingdom} **{compact(score.get('points'))}**, "
-        f"K{record.opponent} **{compact(score.get('opponentPoints'))}**"
-    )
-
-
-def _has_both(score: dict[str, Any]) -> bool:
-    return score.get("points") is not None and score.get("opponentPoints") is not None
+    return "\n".join(lines) or tr(locale, "Nobody yet.", "Поки що нікого.")
 
 
 # ------------------------------------------------------------------ the draw
@@ -131,48 +132,58 @@ def _before_this_kvk(head_to_head: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _kingdom_text(intel: dict[str, Any]) -> str:
+def _kingdom_text(intel: dict[str, Any], locale) -> str:
     history = intel.get("kvk_history") or {}
     if not history.get("ok"):
-        lines = ["Match history did not load."]
-    else:
-        lines = record_lines(history["data"]) if history["data"].get("matchCount") else ["No recorded KvK matches yet"]
-    if intel.get("grade"):
-        lines.insert(0, f"Grade {escape(str(intel['grade']), 4)} on Jeabslist")
-    return "\n".join(lines)
+        return tr(locale, "Match history did not load.", "Історія матчів не завантажилася.")
+    if not history["data"].get("matchCount"):
+        return tr(locale, "No recorded KvK matches yet", "Записаних матчів KvK ще немає")
+    return "\n".join(record_lines(history["data"], locale))
 
 
-async def draw_news(record: KvkRecord, dossier: dict[str, Any], now: datetime) -> News:
+async def draw_news(record: KvkRecord, dossier: dict[str, Any], now: datetime, locale=None) -> News:
     """The opponent, when it starts, and how the two kingdoms compare."""
     kingdom, opponent = record.kingdom, record.opponent
     ours, theirs = dossier.get("kingdom_a") or {}, dossier.get("kingdom_b") or {}
-    start = record.prep_start
+    start, battle = record.prep_start, stamp(record.battle_at, "f")
+    begins = f"{stamp(start, 'f')}, {stamp(start, 'R')}"
+    # The heading on the picture, which is in English, and the one of the same rows as text.
     rankings = [
-        (title, ranked_rows(ours.get(name), value), ranked_rows(theirs.get(name), value))
-        for title, name, value in (
-            ("Top alliances by power", "alliances", "power"),
-            ("Top players by power", "top_power", "score"),
+        (title, heading, ranked_rows(ours.get(name), value), ranked_rows(theirs.get(name), value))
+        for title, heading, name, value in (
+            (
+                "Top alliances by power",
+                tr(locale, "top alliances by power", "найсильніші альянси"),
+                "alliances",
+                "power",
+            ),
+            ("Top players by power", tr(locale, "top players by power", "найсильніші гравці"), "top_power", "score"),
         )
     ]
     return News(
-        title=f"KvK: K{kingdom} against K{opponent}",
+        title=tr(locale, f"KvK: K{kingdom} against K{opponent}", f"KvK: K{kingdom} проти K{opponent}"),
         lines=[
-            f"Preparation {'starts' if now < start else 'started'} {_stamp(start, 'f')}, {_stamp(start, 'R')}",
-            f"Castle battle {_stamp(record.battle_at, 'f')}",
+            tr(locale, f"Preparation starts {begins}", f"Підготовка починається {begins}")
+            if now < start
+            else tr(locale, f"Preparation started {begins}", f"Підготовка почалася {begins}"),
+            tr(locale, f"Castle battle {battle}", f"Битва за замок {battle}"),
             "",
-            direct_matchups(kingdom, opponent, _before_this_kvk(dossier.get("head_to_head") or {})),
+            direct_matchups(kingdom, opponent, _before_this_kvk(dossier.get("head_to_head") or {}), locale),
         ],
         color=EmbedColors.HIGHLIGHT,
-        fields=[(f"Kingdom {kingdom}", _kingdom_text(ours), True), (f"Kingdom {opponent}", _kingdom_text(theirs), True)],
+        fields=[
+            (tr(locale, f"Kingdom {side}", f"Королівство {side}"), _kingdom_text(intel, locale), True)
+            for side, intel in ((kingdom, ours), (opponent, theirs))
+        ],
         card=await render_card(
             render_versus_card,
             f"Kingdom {kingdom}",
             f"Kingdom {opponent}",
-            [VersusSection(title, rows_a=rows_a, rows_b=rows_b) for title, rows_a, rows_b in rankings],
+            [VersusSection(title, rows_a=rows_a, rows_b=rows_b) for title, _, rows_a, rows_b in rankings],
         ),
         card_fields=[
-            (f"K{side}: {title.lower()}", _rows_text(rows), False)
-            for title, rows_a, rows_b in rankings
+            (f"K{side}: {heading}", _rows_text(rows, locale), False)
+            for _, heading, rows_a, rows_b in rankings
             for side, rows in ((kingdom, rows_a), (opponent, rows_b))
         ],
     )
@@ -193,18 +204,25 @@ def alliance_shares(kingdom: int, board: dict[str, Any]) -> list[tuple[str, int,
     return sorted(((tag, *share) for tag, share in shares.items()), key=lambda share: -share[1])
 
 
-def _alliances_text(kingdom: int, board: dict[str, Any]) -> str:
+def _alliances_text(kingdom: int, board: dict[str, Any], locale=None) -> str:
     shares = alliance_shares(kingdom, board)
     # One alliance more is named too: "1 other" would take the same line.
     named = len(shares) if len(shares) == ALLIANCES_SHOWN + 1 else ALLIANCES_SHOWN
-    lines = [
-        f"{escape(f'[{tag}]', 12) if tag else 'Alliance not known'} **{compact(points)}**, {plural(players, 'player')}"
-        for tag, points, players in shares[:named]
-    ]
+
+    def line(name: str, points: int, players: int) -> str:
+        count = tr_count(locale, players, ("player", "players"), ("гравець", "гравці", "гравців"))
+        return f"{name} **{compact(points)}**, {count}"
+
+    unknown = tr(locale, "Alliance not known", "Альянс невідомий")
+    lines = [line(escape(f"[{tag}]", 12) if tag else unknown, *share) for tag, *share in shares[:named]]
     left = shares[named:]
     if left:
-        points, players = sum(share[1] for share in left), sum(share[2] for share in left)
-        lines.append(f"{plural(len(left), 'other alliance')} **{compact(points)}**, {plural(players, 'player')}")
+        others = tr(
+            locale,
+            plural(len(left), "other alliance"),
+            f"Ще {plural_uk(len(left), 'альянс', 'альянси', 'альянсів')}",
+        )
+        lines.append(line(others, sum(share[1] for share in left), sum(share[2] for share in left)))
     return "\n".join(lines)
 
 
@@ -220,78 +238,148 @@ def _board_rows(side: int, board: dict[str, Any]) -> list[RankedRow]:
     ]
 
 
-async def day_news(record: KvkRecord, day: int) -> News:
-    """Who won the day and by how much, how the preparation stands, and who scored."""
-    kingdom, opponent, prep = record.kingdom, record.opponent, record.prep or {}
-    days = {row["day"]: row for row in prep.get("days") or []}
-    leader = days[day].get("leader")
-    lines = [_score_line(record, days[day])]
-    if day == PREP_DAYS:
-        lines += ["", *_preparation_lines(record)]
-        lines.append(f"The castle battle is on until {_stamp(record.battle_end, 'f')}")
+def _day_text(record: KvkRecord, day: int, locale) -> News:
+    """Who won the day and by how much, and who leads the preparation."""
+    kingdom, prep = record.kingdom, record.prep or {}
+    days = {row["day"]: row for row in prep["days"]}
+    leader, points = days[day].get("leader"), _larger_first(days[day])
+    if leader:
+        title = tr(
+            locale,
+            f"KvK day {day}: K{leader} won, {points[0]} to {points[1]}",
+            f"День {day} KvK: виграло K{leader}, {points[0]} проти {points[1]}",
+        )
     else:
-        if day > 1 and _has_both(prep):
-            lines.append(f"All days so far: {_score_line(record, prep)}")
-        won = {side: sum(1 for row in days.values() if row.get("leader") == side) for side in (kingdom, opponent)}
-        if day > 1:
-            lines.append(f"Days won: K{kingdom} {won[kingdom]}, K{opponent} {won[opponent]}")
-    news = News(
-        title=f"KvK day {day}: " + (f"K{leader} won" if leader else "a draw"),
-        lines=lines,
-        color=EmbedColors.SUCCESS if leader == kingdom else EmbedColors.NEUTRAL,
-    )
+        title = tr(locale, f"KvK day {day}: a draw, {points[0]} each", f"День {day} KvK: нічия, по {points[0]}")
+    lines = []
+    # Of the first day there is nothing more to add up.
+    if day > 1 and has_both(prep):
+        ahead, behind = _larger_first(prep)
+        if prep.get("leader"):
+            lines.append(
+                tr(
+                    locale,
+                    f"K{prep['leader']} leads the preparation, **{ahead}** to **{behind}**",
+                    f"У підготовці веде K{prep['leader']}, **{ahead}** проти **{behind}**",
+                )
+            )
+        else:
+            lines.append(tr(locale, f"The preparation is level, **{ahead}** each", f"У підготовці порівну, по **{ahead}**"))
+    if day > 1:
+        won = ", ".join(
+            f"K{side} {sum(1 for row in days.values() if row.get('leader') == side)}" for side in (kingdom, record.opponent)
+        )
+        lines.append(tr(locale, f"Days won: {won}", f"Виграні дні: {won}"))
+    return News(title=title, lines=lines, color=EmbedColors.SUCCESS if leader == kingdom else EmbedColors.NEUTRAL)
+
+
+def _larger_first(score: dict[str, Any]) -> tuple[str, str]:
+    """Both sides' points, the leader's first."""
+    larger, smaller = sorted((score["points"], score["opponentPoints"]), reverse=True)
+    return compact(larger), compact(smaller)
+
+
+def _battle_text(record: KvkRecord, locale) -> News:
+    """The castle battle is on: who attacks, until when, and how the preparation ended."""
+    kingdom, opponent, attacker = record.kingdom, record.opponent, record.attack_side
+    if attacker is None:
+        title = tr(
+            locale,
+            f"The castle battle is on: K{kingdom} against K{opponent}",
+            f"Триває битва за замок: K{kingdom} проти K{opponent}",
+        )
+    else:
+        defender = opponent if attacker == kingdom else kingdom
+        title = tr(
+            locale,
+            f"The castle battle is on: K{attacker} attacks, K{defender} defends",
+            f"Триває битва за замок: K{attacker} атакує, K{defender} захищається",
+        )
+    ends = f"{stamp(record.battle_end, 'f')}, {stamp(record.battle_end, 'R')}"
+    last_day = next(row for row in record.prep["days"] if row["day"] == PREP_DAYS)
+    score = score_line(record, last_day)
+    lines = [
+        tr(locale, f"It ends {ends}", f"Закінчиться {ends}"),
+        preparation_line(record, locale),
+        tr(locale, f"Day {PREP_DAYS}: {score}", f"День {PREP_DAYS}: {score}"),
+    ]
+    return News(title=title, lines=[line for line in lines if line], color=EmbedColors.HIGHLIGHT)
+
+
+async def day_news(record: KvkRecord, day: int, locale=None) -> News:
+    """A finished day of the preparation with its top players; after the last one, the battle."""
+    kingdom, opponent = record.kingdom, record.opponent
+    news = _battle_text(record, locale) if day == PREP_DAYS else _day_text(record, day, locale)
     board = record.boards.get(str(day)) or {}
     if not board.get("entries"):
         return news
-    rows = {side: _board_rows(side, board) for side in (kingdom, opponent)}
-    title, note = f"Top players of day {day}", "" if board.get("final") else "before the day ended"
-    alliances = _alliances_text(kingdom, board)
+    alliances = _alliances_text(kingdom, board, locale) if day != PREP_DAYS else ""
     if alliances:
-        news.fields.append((f"K{kingdom} in the day's top {board.get('ranked') or ''}".rstrip() + ", by alliance", alliances, False))
+        size = board.get("ranked")
+        heading = tr(
+            locale,
+            f"K{kingdom}'s points by alliance, from the day's top" + (f" {size}" if size else ""),
+            f"Очки K{kingdom} за альянсами, з " + (f"топ-{size} дня" if size else "топу дня"),
+        )
+        news.fields.append((heading, alliances, False))
+    rows = {side: _board_rows(side, board) for side in (kingdom, opponent)}
+    final = bool(board.get("final"))
     news.card = await render_card(
         render_versus_card,
         f"Kingdom {kingdom}",
         f"Kingdom {opponent}",
-        [VersusSection(title, note=note, rows_a=rows[kingdom], rows_b=rows[opponent])],
+        [
+            VersusSection(
+                f"Top players of day {day}",
+                note="" if final else "before the day ended",
+                rows_a=rows[kingdom],
+                rows_b=rows[opponent],
+            )
+        ],
     )
-    news.card_fields = [
-        (f"K{side}: {title.lower()}" + (f", {note}" if note else ""), _rows_text(rows[side]), False) for side in rows
-    ]
+    heading = tr(locale, f"top players of day {day}", f"найкращі гравці дня {day}")
+    if not final:
+        heading += tr(locale, ", before the day ended", ", ще до його кінця")
+    news.card_fields = [(f"K{side}: {heading}", _rows_text(rows[side], locale), False) for side in rows]
     return news
-
-
-def _preparation_lines(record: KvkRecord) -> list[str]:
-    """How the whole preparation ended."""
-    prep = record.prep or {}
-    lines = []
-    if _has_both(prep):
-        winner = prep.get("leader")
-        lines.append(f"Preparation: {_score_line(record, prep)}")
-        if winner:
-            days = sum(1 for row in prep.get("days") or [] if row.get("leader") == winner)
-            lines.append(f"K{winner} won it" + (f", {days} of {PREP_DAYS} days" if days else ""))
-    return lines
 
 
 # ------------------------------------------------------------------ the battle
 
 
-def result_news(record: KvkRecord) -> News:
+def result_news(record: KvkRecord, locale=None) -> News:
     """Who won the castle battle."""
     winner = record.winner
     loser = record.opponent if winner == record.kingdom else record.kingdom
-    lines = []
-    if record.attack_side is not None:
-        attacked = winner == record.attack_side
-        lines.append(f"K{winner} attacked and took the castle" if attacked else f"K{winner} defended its castle")
-    lines += _preparation_lines(record)
+    lines = result_lines(record, locale)
     if record.next_draw is not None:
-        lines += ["", f"The next opponent is drawn around {_stamp(record.next_draw, 'D')}"]
+        day = stamp(record.next_draw, "D")
+        lines += [
+            "",
+            tr(locale, f"The next opponent is drawn around {day}", f"Жеребкування наступного суперника: приблизно {day}"),
+        ]
     return News(
-        title=f"KvK: K{winner} won the castle battle against K{loser}",
+        title=tr(
+            locale,
+            f"KvK: K{winner} won the castle battle against K{loser}",
+            f"KvK: K{winner} виграло битву за замок проти K{loser}",
+        ),
         lines=lines,
         color=EmbedColors.SUCCESS if winner == record.kingdom else EmbedColors.NEUTRAL,
     )
+
+
+async def write_news(record: KvkRecord, news: str, dossier: dict[str, Any], now: datetime, locale) -> News:
+    """The post about one piece of news in one language."""
+    if news == THE_RESULT:
+        return result_news(record, locale)
+    if news == THE_DRAW:
+        return await draw_news(record, dossier, now, locale)
+    return await day_news(record, _day_of(news), locale)
+
+
+def _day_of(news: str) -> int:
+    return int(news.removeprefix("day"))
 
 
 # ------------------------------------------------------------------ the worker's loop
@@ -377,14 +465,18 @@ class KvkPostHandler:
             and now >= self._retry_at.get(settings.guild_id, now)
             and (channel := self._open_channel(guild, settings)) is not None
         ]
-        built = await self._build(record, news, marker, now) if due else None
-        if built is None:
+        dossier = await self._material(record, news, marker, now) if due else None
+        if dossier is None:
             return 0
+        built: dict[str, News] = {}
         posted = 0
         for channel, settings in due:
+            locale = post_locale(settings)
+            if locale not in built:
+                built[locale] = await write_news(record, news, dossier, now, locale)
             # Whatever stops the post now, it is tried again later, not at every pass.
             self._retry_at[settings.guild_id] = now + RETRY
-            if await self._post(channel, settings, built, marker):
+            if await self._post(channel, settings, built[locale], marker):
                 posted += 1
                 self._retry_at.pop(settings.guild_id, None)
         return posted
@@ -397,21 +489,25 @@ class KvkPostHandler:
             return None
         return channel
 
-    async def _build(self, record: KvkRecord, news: str, marker: str, now: datetime) -> News | None:
-        """The post, or None while what it tells is not known yet."""
+    async def _material(
+        self, record: KvkRecord, news: str, marker: str, now: datetime
+    ) -> dict[str, Any] | None:
+        """What the post needs besides the record: the comparison under the opponent, else
+        nothing. None while what the post tells is not known yet."""
         if news == THE_RESULT:
-            return result_news(record) if record.winner is not None else None
+            return {} if record.winner is not None else None
         if news == THE_DRAW:
-            return await self._build_draw(record, marker, now)
-        day = int(news.removeprefix("day"))
+            return await self._comparison(record, marker, now)
+        day = _day_of(news)
         if not day_is_decided(record.prep, day):
             return None
-        board = record.boards.get(str(day)) or {}
-        if not board.get("final") and now < record.day_ends()[day - 1] + TOP_WAIT:
+        final = (record.boards.get(str(day)) or {}).get("final")
+        # The fifth day ends as the battle begins: that is not held back for the day's top.
+        if day != PREP_DAYS and not final and now < record.day_ends()[day - 1] + TOP_WAIT:
             return None
-        return await day_news(record, day)
+        return {}
 
-    async def _build_draw(self, record: KvkRecord, marker: str, now: datetime) -> News | None:
+    async def _comparison(self, record: KvkRecord, marker: str, now: datetime) -> dict[str, Any] | None:
         tries, again_at = self._incomplete.get(marker, (0, now))
         if now < again_at:
             return None
@@ -422,7 +518,7 @@ class KvkPostHandler:
             self._incomplete[marker] = (tries + 1, now + RETRY)
             return None
         self._incomplete.pop(marker, None)
-        return await draw_news(record, dossier, now)
+        return dossier
 
     async def _post(self, channel, settings: GuildSettings, news: News, marker: str) -> bool:
         guild_id, seen = settings.guild_id, settings.kvk_post_last
@@ -434,7 +530,7 @@ class KvkPostHandler:
             await channel.send(
                 embed=embed,
                 files=files,
-                view=site_view("KvK on the site", f"/s/{guild_id}/kvk"),
+                view=site_view(open_on_site(post_locale(settings)), f"/s/{guild_id}/kvk"),
                 allowed_mentions=NO_MENTIONS,
                 nonce=send_nonce("kvk", guild_id, channel.id, marker),
             )

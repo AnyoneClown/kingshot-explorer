@@ -971,6 +971,58 @@ async def test_the_last_days_points_are_read_again_when_only_the_totals_became_f
 
 
 @pytest.mark.asyncio
+async def test_the_last_days_points_are_asked_for_at_every_pass_while_the_battle_begins():
+    """The post that the battle is on waits for them; the API may close the day some time later."""
+    db = make_db()
+    await set_kingdom(db, 1, KINGDOM)
+    clock = Clock(at("2026-12-05T10:05"))
+    closed = at("2026-12-05T10:50")
+
+    def prep(kid, *, season, day):
+        observed = stamp("2026-12-05T09:45") if clock.now < closed else int(closed.timestamp())
+        return prep_answer(observed=observed, season=season, board=top(day, captured=DAY_ENDS[day - 1] + 60))
+
+    api = FakeApi(pairs=lambda **asked: pairs(pair(points=None)), prep=prep, record=record_answer())
+    tracker = KvkTracker(db, api, clock=clock)
+    await run_until(tracker, clock, at("2026-12-05T10:50"))
+    [kept] = await tracker.store.seasons(KINGDOM)
+    assert api.days().count(5) == 3 and not day_is_decided(kept.prep, 5)  # 10:05, 10:20, 10:35
+
+    await tracker.run_once()
+    [kept] = await tracker.store.seasons(KINGDOM)
+    assert day_is_decided(kept.prep, 5) and kept.attack_side == OPPONENT
+    # Known now: it is not asked for again.
+    asked = len(api.days())
+    clock.now += timedelta(minutes=15)
+    await run_until(tracker, clock, at("2026-12-05T13:00"))
+    assert len(api.days()) == asked
+
+    # An API that never closes the day is asked hourly again after three hours.
+    closed = at("2027-01-01")
+    db = make_db()
+    await set_kingdom(db, 1, KINGDOM)
+    clock.now = at("2026-12-05T13:05")
+    api.calls.clear()
+    await run_until(KvkTracker(db, api, clock=clock), clock, at("2026-12-05T15:05"))
+    assert api.days().count(5) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_drawn_pairs_are_read_without_points_until_the_event_ends():
+    db = make_db()
+    clock = Clock(at("2026-12-01"))
+    details = KvkDetails(db, FakeApi(), clock=clock)
+    store = details.store
+    await store.save_matchup(parse_matchup(KINGDOM, pairs(pair())))
+    await store.save_matchup(Matchup(555, SEASON, stage_times=STAGES))  # sits this one out
+    [record] = await details.drawn()
+    assert (record.kingdom, record.opponent, record.phase(clock.now)) == (KINGDOM, OPPONENT, "preparation")
+    assert record.prep is None and record.boards == {}
+    clock.now = at("2026-12-08")
+    assert await details.drawn() == [] == await KvkDetails(None, FakeApi()).drawn()
+
+
+@pytest.mark.asyncio
 async def test_points_of_one_side_alone_do_not_replace_those_of_both():
     store = KvkSeasonStore(make_db())
     await store.save_matchup(parse_prep(KINGDOM, prep_answer(observed=stamp("2026-12-02T05:00"))))

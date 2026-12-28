@@ -117,7 +117,7 @@ preparation day, and the winner as soon as it is decided. The worker keeps them 
 | `/kvk/matchups?kid=` | Only for a followed kingdom that is missing from the full list, once in 24 hours |
 | `/kvk/matchups?season=` | An older season a followed kingdom lacks, once per start of the worker |
 | `/kingdoms/{kid}/kvk/prep?season=&board=` with today's day | Hourly during the preparation: the points, the days and the running day's top in one answer |
-| The same for a finished day | Until its top is final: hourly on the first day, then daily. The last day also until the final points and the attacker are known |
+| The same for a finished day | Until its top is final: hourly on the first day, then daily. The last day also until the final points and the attacker are known, and in the first 3 hours at every pass until its points are decided: the post that the battle is on waits for them |
 | `/kingdoms/{kid}/kvk` | From the end of the battle until it is decided: hourly on the first day, then daily |
 
 What is still missing 7 days after the event is asked for once more and then left until the
@@ -169,9 +169,10 @@ too when a newer draw may be out. The answer is kept 10 minutes, a failure 1 min
 seconds for it, the site's job 30, and both do without it after that. Such a kingdom has the
 days and the attacker, but no daily tops.
 
-The **Prep dossier** of `/kvk` makes three requests per kingdom: the kingdom (its `grade`, which is
-absent when there is none, and its alliances and players by power), ranking 4 and the record. They
-are kept 10 minutes, or 1 minute when a part failed.
+The button **Top alliances and players** under a `/kvk` comparison makes three requests per kingdom
+(`services/kvk_dossier_service.py`): the kingdom (its alliances and players by power), ranking 4 and
+the record. They are kept 10 minutes, or 1 minute when a part failed. The kingdom's `grade` is not
+shown: nobody in the game knows that scale.
 
 ## KvK news
 
@@ -181,13 +182,14 @@ server's kingdom there. There are seven in a KvK:
 
 | News | Posted when | What it says |
 |---|---|---|
-| `draw` | The opponent is known | When the preparation and the battle are, earlier meetings, each kingdom's grade and record, a card with the top alliances and players by power |
-| `day1` to `day5` | The day's points are decided and its top is final, usually within an hour of the day's end | The day's score, the score so far, days won, our alliances' shares of the day's top, a card with the top five of each side. The fifth also says who won the preparation |
+| `draw` | The opponent is known | When the preparation and the battle are, earlier meetings, each kingdom's record, a card with the top alliances and players by power |
+| `day1` to `day4` | The day's points are decided and its top is final, usually within an hour of the day's end | Who won the day and by how much (the title), who leads the preparation, days won, our three first alliances in the day's top, a card with the top five of each side |
+| `day5` | The day's points are decided, usually within half an hour of the battle's start | The castle battle is on: who attacks and who defends, until when, who won the preparation, the day's score, a card with the top five of each side |
 | `result` | The winner of the battle is known | Who took or held the castle, how the preparation ended, when the next draw is |
 
-All of it is read from `kvk_seasons`, so it costs no requests. Only `draw` asks for the prep
-dossier: six requests, once per KvK and kingdom. The worker looks every 5 minutes, and every 30
-between two KvKs.
+All of it is read from `kvk_seasons`, so it costs no requests. Only `draw` asks for the
+kingdoms' tops and records: six requests, once per KvK and kingdom. The worker looks every 5
+minutes, and every 30 between two KvKs.
 
 Decisions:
 
@@ -200,7 +202,12 @@ Decisions:
   news appears there at once and shows that the channel works. A new kingdom needs no clearing:
   its marker differs.
 - A day whose top is not final 3 hours after its end is posted with the top as it is, or without
-  one. A day whose points are not decided is not posted.
+  one. The fifth day does not wait for its top at all, because the battle is on by then; the card
+  says when the top was read before the day ended. A day whose points are not decided is not posted.
+- The attacker is named only when the game has named the host. Until then the title is "The castle
+  battle is on: K830 against K914", and it is not corrected afterwards.
+- The text is in the server's language (`post_locale`: English or Ukrainian). The pictures and
+  the names of kingdoms, alliances and players stay as they are.
 - A comparison that did not load is asked for again twice, 10 minutes apart, then the opponent is
   posted with what there is.
 - The shares by alliance cover only our players in the API's list for the day (200 rows with both
@@ -223,9 +230,9 @@ new channel; `tests/test_guild_config_handler.py`, `tests/test_api_manager.py` a
 
 `/kingdoms/{kid}/kvk/forecast` (`get_kvk_forecast`, `services/kvk_forecast_service.py`) is `ready`
 only between two KvKs. It gives the expected draw and battle and two ranges of kingdoms the opponent
-comes from: `bracket` is right about 97% of the time, `group` is certain. We show `bracket`, and
-`group` when it is missing. The start of the preparation is not in the answer: it is 468,000 s
-before the battle.
+comes from: `bracket` is right about 97% of the time, `group` is certain. The site shows
+`bracket`, and `group` when it is missing; `/kvk` names only the five kingdoms closest in
+strength. The start of the preparation is not in the answer: it is 468,000 s before the battle.
 
 It is shown until the expected time of the draw, and not while a KvK is drawn or running. An answer,
 also "not ready", is kept 6 hours and a failure 5 minutes. `/kvk` waits 5 seconds for it, the site's
@@ -346,7 +353,7 @@ they still load, and each photo is downloaded once more when its new address com
 | Rankings of events | 1 per kingdom, for all its events | an hour in the bot, 3 hours on the site; a failure 5 minutes |
 | KvK details | see [the table above](#kvk-details); none on opening `/kvk` for a followed kingdom | in the database |
 | KvK details of another kingdom | 1 or 2 | 10 minutes |
-| Prep dossier | 3 per kingdom | 10 minutes |
+| Top alliances and players, under a `/kvk` comparison | 3 per kingdom | 10 minutes |
 | The next KvK | 1 per kingdom | 6 hours |
 | Transfers | about 4 a day for all kingdoms and 1 a day per group | 12 and 24 hours |
 | A player over time | 2 per player | an hour in the bot, a day on the site |
