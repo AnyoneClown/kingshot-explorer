@@ -1,51 +1,50 @@
-"""Kingdom event calendar: ``/calendar`` and the daily summary post.
+"""Kingdom event calendar: ``/calendar`` and the daily post.
 
-The data comes from kingshot.net (``KingshotCalendarService``). Three views share one
-panel: **Today** (what starts, ends and runs on this game day), **This week** and
-**Next week** (a timeline of the game week).
+The data comes from kingshot.net (``KingshotCalendarService``). There are three views:
+**Today** (what starts, ends and runs on this game day), **This week** and **Next week** (a
+timeline of the game week). Each is shown as pictures (``calendar_card_renderer``) attached
+to embeds. Above them stands what a picture cannot show: today's hours on the reader's own
+clock and the countdowns to the KvK and the transfer. The agendas below are the fallback for
+when a picture cannot be made or attached: the same information as embed fields.
 
-Each view is shown as pictures (``calendar_card_renderer``) attached to embeds. The
-text builders below are the fallback for when a picture cannot be made or attached:
-the same information as embed fields.
-
-Servers that picked a calendar channel and a kingdom in ``/settings`` get the Today
-view posted every day at ``DAILY_POST_TIME``. The buttons under that post are
-persistent: they keep working after restarts and open a private copy of the panel for
-whoever presses them.
-
-Under the countdown to the next transfer an answer also says which kingdoms are in the
-group, the power limit and the kingdom's place (``services/transfer_service.py``). The
-daily post leaves that out: it would say the same for weeks.
+``/calendar`` posts the Today view. Servers that picked a calendar channel and a kingdom in
+``/settings`` get this week's picture every day at ``DAILY_POST_TIME``, in place of the post of
+the day before. The buttons under both are persistent: they keep working after restarts and
+open a private copy (``CalendarView``) in the language of whoever presses them.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, datetime, time, timedelta, UTC
 from collections.abc import Iterable
+from datetime import date, datetime, time, timedelta, UTC
+from functools import partial
 
 import aiohttp
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from handlers.calendar_pings import PINGS_BUTTON_ID, open_ping_panel
-from handlers.i18n import tr
-from handlers.kingdom_default import which_kingdom_embed
+from handlers.calendar_pings import open_ping_panel
+from handlers.i18n import locale_of, tr
+from handlers.kingdom_default import defer_for_kingdom, server_kingdom
 from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
 from handlers.setup_prompts import bot_can_attach
-from handlers.ui import EmbedColors, OwnedView, card_file, send_nonce, send_ui_error, site_button
+from handlers.ui import (
+    EmbedColors,
+    OwnedView,
+    card_file,
+    failure_embed,
+    open_on_site,
+    problem_embed,
+    send_nonce,
+    send_ui_error,
+    site_button,
+)
 from services import calendar_card_renderer as card_renderer
 from services.card_drawing import compact_number
 from services.kingshot_calendar_service import (
-    CATEGORIES,
-    CATEGORY_ALLIANCE,
-    CATEGORY_DEALS,
-    CATEGORY_GROWTH,
-    CATEGORY_PACK,
-    CATEGORY_SPECIAL,
-    CATEGORY_WAR,
     MAX_KINGDOM_NUMBER,
     CalendarError,
     CalendarEvent,
@@ -54,15 +53,15 @@ from services.kingshot_calendar_service import (
     KingdomNotTrackedError,
     build_digest,
     build_week,
-    filter_categories,
     start_of_day,
     start_of_week,
 )
 from services.transfer_service import NextTransfer
+from services.translation_languages import post_locale
 
 logger = logging.getLogger(__name__)
 
-# When the daily summary is posted (game time is UTC; the game day starts at 00:00).
+# When the daily calendar is posted (game time is UTC; the game day starts at 00:00).
 DAILY_POST_TIME = time(hour=8, minute=0, tzinfo=UTC)
 # The loop wakes up on these marks: exactly at the post time, and every ten minutes to
 # catch up after a restart, an outage of kingshot.net or a channel that was fixed.
@@ -78,19 +77,31 @@ CALENDAR_GOLD = EmbedColors.HIGHLIGHT
 TAB_TODAY = "today"
 TAB_WEEK = "week"
 TAB_NEXT = "next"
-TAB_LABELS = {TAB_TODAY: "Today", TAB_WEEK: "This week", TAB_NEXT: "Next week"}
-
-# The same names as on the site's calendar.
-CATEGORY_LABELS = {
-    CATEGORY_WAR: "War",
-    CATEGORY_ALLIANCE: "Alliance",
-    CATEGORY_GROWTH: "Growth",
-    CATEGORY_DEALS: "Deals",
-    CATEGORY_SPECIAL: "Other",
-    CATEGORY_PACK: "Packs",
+TAB_LABELS = {
+    TAB_TODAY: ("Today", "Сьогодні"),
+    TAB_WEEK: ("This week", "Цей тиждень"),
+    TAB_NEXT: ("Next week", "Наступний тиждень"),
 }
-# What the "est." of a text calendar and the EST. of a picture mean.
-ESTIMATED_NOTE = "est.: expected from the usual rotation, not confirmed"
+
+# The phases of a KvK or a transfer, in Ukrainian as on the site (web/src/pages/calendarTime.ts).
+_PHASES = {
+    "preparation": ("Preparation", "підготовка"),
+    "battle": ("Battle", "битва"),
+    "pre-transfer": ("Pre-transfer", "перед переселенням"),
+    "invitational": ("Invitational", "за запрошенням"),
+    "open": ("Open transfer", "вільне переселення"),
+}
+_WEEKDAYS_UK = ("понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота", "неділя")
+_SHORT_WEEKDAYS_UK = ("пн", "вт", "ср", "чт", "пт", "сб", "нд")
+_MONTHS_UK = (
+    "січня", "лютого", "березня", "квітня", "травня", "червня",
+    "липня", "серпня", "вересня", "жовтня", "листопада", "грудня",
+)  # fmt: skip
+
+# Events named in the sentence above the pictures and in a picture's description: the
+# pictures have them all.
+MAX_TODAY_EVENTS = 6
+MAX_DESCRIBED_EVENTS = 8
 # Rendered cards kept for the same calendar, view and minute: a daily post for many
 # servers of one kingdom draws its pictures once.
 CARD_CACHE_SIZE = 24
@@ -104,342 +115,480 @@ def _stamp(moment: datetime, style: str) -> str:
     return f"<t:{int(moment.timestamp())}:{style}>"
 
 
-def _title(event: CalendarEvent, *, plain: bool = False) -> str:
+def _date(day: date, locale=None) -> str:
+    """``Nov 11`` or ``11 листопада``."""
+    return tr(locale, f"{day:%b} {day.day}", f"{day.day} {_MONTHS_UK[day.month - 1]}")
+
+
+def _short_weekday(day: date, locale=None) -> str:
+    return tr(locale, f"{day:%a}", _SHORT_WEEKDAYS_UK[day.weekday()])
+
+
+def _day_name(day: date, locale=None) -> str:
+    """The start of a line or a heading: ``Wed, Nov 11`` or ``Ср, 11 листопада``."""
+    return f"{_short_weekday(day, locale).capitalize()}, {_date(day, locale)}"
+
+
+def _day_title(kingdom: int, day: date, locale=None) -> str:
+    return tr(
+        locale,
+        f"Kingdom {kingdom}, {day:%A}, {_date(day)}",
+        f"Королівство {kingdom}, {_WEEKDAYS_UK[day.weekday()]}, {_date(day, 'uk')}",
+    )
+
+
+def _week_title(kingdom: int, first: date, last: date, locale=None) -> str:
+    """``Kingdom 795, Dec 28 – Jan 3``; the month is said once when it is the same."""
+    if first.month == last.month:
+        days = tr(locale, f"{first:%b} {first.day}–{last.day}", f"{first.day}–{_date(last, 'uk')}")
+    else:
+        days = f"{_date(first, locale)} – {_date(last, locale)}"
+    return tr(locale, f"Kingdom {kingdom}, {days}", f"Королівство {kingdom}, {days}")
+
+
+def _title(event: CalendarEvent, locale=None, *, plain: bool = False) -> str:
     """Event name: main events bold, unconfirmed dates marked."""
     name = discord.utils.escape_markdown(event.display_title)
     if event.is_main and not plain:
         name = f"**{name}**"
-    return f"{name} *(est.)*" if event.estimated else name
+    return f"{name} {tr(locale, '*(estimated)*', '*(орієнтовно)*')}" if event.estimated else name
 
 
-def _join_lines(lines: Iterable[str], limit: int = EMBED_FIELD_LIMIT) -> str:
+def _join_lines(lines: Iterable[str], limit: int = EMBED_FIELD_LIMIT, locale=None) -> str:
     """Join lines without cutting one in half; say how many did not fit."""
+
+    def more(count: int) -> str:
+        return tr(locale, f"… and {count} more", f"… і ще {count}")
+
     lines = list(lines)
     kept: list[str] = []
     used = 0
     for index, line in enumerate(lines):
         remaining = len(lines) - index
         # Room for this line plus, unless it is the last one, the "more" note.
-        reserve = 0 if remaining == 1 else len(f"\n… and {remaining - 1} more")
+        reserve = 0 if remaining == 1 else len(f"\n{more(remaining - 1)}")
         if used + len(line) + (1 if kept else 0) + reserve > limit:
-            kept.append(f"… and {remaining} more")
+            kept.append(more(remaining))
             break
         kept.append(line)
         used += len(line) + (1 if len(kept) > 1 else 0)
     return "\n".join(kept)[:limit]
 
 
-def _fit_embed(embed: discord.Embed) -> discord.Embed:
+def _fit_embed(embed: discord.Embed, locale=None) -> discord.Embed:
     """Keep the embed under Discord's total size by dropping the last sections."""
     dropped = 0
     while len(embed) > EMBED_TOTAL_LIMIT - 80 and embed.fields:
         embed.remove_field(len(embed.fields) - 1)
         dropped += 1
     if dropped:
-        embed.add_field(name="More", value="The rest did not fit here.", inline=False)
+        embed.add_field(
+            name=tr(locale, "More", "Решта"),
+            value=tr(locale, "The rest did not fit here.", "Інші події сюди не вмістилися."),
+            inline=False,
+        )
     return embed
 
 
-def _status_line(status: CalendarStatus | None) -> str | None:
-    """One line for the running or next KvK or transfer."""
+# ------------------------------------------------------- the lines above the pictures
+
+
+def _today_sentence(events: Iterable[CalendarEvent], now: datetime, locale=None) -> str | None:
+    """What starts or ends later today at an hour of its own, on the reader's clock.
+
+    A picture can only say it in game time. What ends at the reset is left out, as most
+    events do, and packs, which most readers only skim.
+    """
+    day_end = start_of_day(now) + timedelta(days=1)
+    moments = []
+    for event in events:
+        if event.is_pack or event.day_precision or event.start >= day_end:
+            continue
+        starts, ends = event.start > now, now < event.end < day_end
+        if starts or ends:
+            moments.append((event.start if starts else event.end, event, starts, ends))
+    if not moments:
+        return None
+    moments.sort(key=lambda moment: (moment[0], moment[1].title))
+
+    parts = []
+    said = None
+    for moment, event, starts, ends in moments[:MAX_TODAY_EVENTS]:
+        at = _stamp(moment, "t")
+        if starts and ends:
+            verb = None
+            until = _stamp(event.end, "t")
+            when = tr(locale, f"runs from {at} to {until}", f"з {at} до {until}")
+        else:
+            verb = tr(locale, "starts at", "почнеться о") if starts else tr(locale, "ends at", "закінчиться о")
+            # "A ends at 20:00, B at 22:00": the same verb is said once.
+            when = f"{tr(locale, 'at', 'о') if verb == said else verb} {at}"
+        said = verb
+        mark = tr(locale, " (estimated)", " (орієнтовно)") if event.estimated else ""
+        parts.append(f"**{discord.utils.escape_markdown(event.display_title)}**{mark} {when}")
+    left = len(moments) - len(parts)
+    more = tr(locale, f" and {left} more", f" і ще {left}") if left else ""
+    return f"{', '.join(parts)}{more}."
+
+
+def _status_sentence(status: CalendarStatus | None, locale=None) -> str | None:
+    """The running or next KvK or transfer, with a live countdown."""
     if status is None:
         return None
-    is_kvk = status.kind == "kvk"
-    name = "KvK" if is_kvk else "Transfer"
+    name = "KvK" if status.kind == "kvk" else tr(locale, "Transfer", "Переселення")
     if status.number is not None:
         name = f"{name} #{status.number}"
     when = _stamp(status.target, "R") if status.target is not None else None
     if status.phase == "countdown":
-        return f"**{name}** starts {when}" if when else f"**{name}** is next"
-    phase_name = discord.utils.escape_markdown(status.phase_name or status.phase.replace("-", " ").title())
-    if not when:
-        return f"**{name}**: {phase_name}"
-    if is_kvk and status.phase == "preparation":
-        return f"**{name}**: {phase_name}, battle {when}"
-    return f"**{name}**: {phase_name}, ends {when}"
+        if when is None:
+            return tr(locale, f"{name} has not started yet.", f"{name} ще не почалося.")
+        return tr(locale, f"{name} starts {when}.", f"{name} почнеться {when}.")
+    if status.phase in _PHASES:
+        phase = tr(locale, *_PHASES[status.phase])
+    else:
+        # A phase added later is shown as it is named there.
+        phase = discord.utils.escape_markdown(status.phase_name or status.phase.replace("-", " ").title())
+    if when is None:
+        return f"{name}: {phase}."
+    if status.kind == "kvk" and status.phase == "preparation":
+        return tr(locale, f"{name}: {phase}, battle {when}.", f"{name}: {phase}, битва {when}.")
+    return tr(locale, f"{name}: {phase}, ends {when}.", f"{name}: {phase}, закінчиться {when}.")
 
 
-def _ordinal(number: int) -> str:
-    """1st, 2nd, 3rd, 11th, 84th."""
-    suffix = "th" if number % 100 in (11, 12, 13) else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
-    return f"{number}{suffix}"
+def _group_sentence(transfer: NextTransfer, locale=None) -> str:
+    """Who is in the kingdom's group of the next transfer, and the power limit.
 
-
-def _transfer_lines(kingdom: int, transfer: NextTransfer | None) -> list[str]:
-    """The kingdom's group in the next transfer: who is in it, then where the kingdom stands."""
-    if transfer is None:
-        return []
-    kingdoms = (
-        f"Kingdoms {transfer.first_kingdom} to {transfer.last_kingdom}"
-        if transfer.last_kingdom is not None
-        else f"Kingdoms from {transfer.first_kingdom} on"
-    )
-    group = f"{kingdoms}{' (expected)' if transfer.kingdoms_expected else ''}."
+    The kingdom's place in the group and its chance to lead it are on the site and in
+    ``/leaderboard``.
+    """
+    # Worked out by the source and not published by the game: nobody should spend passes on it.
+    expected = tr(locale, " (expected)", " (орієнтовно)")
+    first, last = transfer.first_kingdom, transfer.last_kingdom
+    if last is not None:
+        text = tr(locale, f"Kingdoms {first} to {last}", f"Королівства {first}–{last}")
+    else:
+        text = tr(locale, f"Kingdoms from {first} on", f"Королівства від {first}")
+    if transfer.kingdoms_expected:
+        text += expected
     if transfer.power_limit is not None:
-        expected = " (expected)" if transfer.power_limit_expected else ""
-        group += f" Power limit {compact_number(transfer.power_limit)}{expected}."
-    leading = f"may be a Leading kingdom ({transfer.leading_chance:.0%} chance)." if transfer.leading_chance else ""
-    if transfer.place is not None and transfer.places is not None:
-        standing = f"Kingdom {kingdom} is {_ordinal(transfer.place)} of {transfer.places} by Transfer Score."
-        return [group, f"{standing} It {leading}" if leading else standing]
-    return [group, f"Kingdom {kingdom} {leading}"] if leading else [group]
+        limit = compact_number(transfer.power_limit)
+        text += tr(locale, f", up to {limit} power", f", сила до {limit}")
+        if transfer.power_limit_expected:
+            text += expected
+    return f"{text}."
 
 
-def _status_lines(calendar: KingdomCalendar, transfer: NextTransfer | None = None) -> list[str]:
-    lines = [line for line in (_status_line(calendar.kvk), _status_line(calendar.transfer)) if line]
-    return lines + _transfer_lines(calendar.kingdom, transfer)
+def _status_lines(calendar: KingdomCalendar, locale=None, transfer: NextTransfer | None = None) -> list[str]:
+    """The KvK and the transfer ahead: one line, or two when the transfer's group is named."""
+    kvk, coming = _status_sentence(calendar.kvk, locale), _status_sentence(calendar.transfer, locale)
+    if coming and transfer is not None:
+        return [line for line in (kvk, f"{coming} {_group_sentence(transfer, locale)}") if line]
+    line = " ".join(sentence for sentence in (kvk, coming) if sentence)
+    return [line] if line else []
 
 
-def _today_line(event: CalendarEvent, now: datetime) -> str:
+# ---------------------------------------------------------------------- embeds
+
+
+def _today_line(event: CalendarEvent, now: datetime, locale=None) -> str:
+    title = _title(event, locale)
     if event.start > now:
         if event.day_precision:
-            return f"{_title(event)}, the hour is not announced"
-        return f"{_title(event)} at {_stamp(event.start, 't')} ({_stamp(event.start, 'R')})"
-    return f"{_title(event)}, ends {_stamp(event.end, 'R')}"
+            return f"{title}, {_hour_unknown(locale)}"
+        return f"{title} {tr(locale, 'at', 'о')} {_stamp(event.start, 't')} ({_stamp(event.start, 'R')})"
+    return f"{title}, {tr(locale, 'ends', 'закінчиться')} {_stamp(event.end, 'R')}"
 
 
-def _day_name(day: date) -> str:
-    return f"{day:%a}, {day:%b} {day.day}"
+def _hour_unknown(locale=None) -> str:
+    return tr(locale, "hour not announced", "година невідома")
 
 
-def _names(events: Iterable[CalendarEvent]) -> str:
-    return ", ".join(_title(event, plain=True) for event in events)
+def _names(events: Iterable[CalendarEvent], locale=None) -> str:
+    return ", ".join(_title(event, locale, plain=True) for event in events)
 
 
-def _range_label(event: CalendarEvent, week_end: datetime) -> str:
+def _range_label(event: CalendarEvent, week_end: datetime, locale=None) -> str:
     """How long an event runs, in game time (UTC), for the week agenda."""
     if event.day_precision:
-        return "hour not announced"
+        return _hour_unknown(locale)
     midnight = time(0, 0)
     starts_at_reset = event.start.time() == midnight
     ends_at_reset = event.end.time() == midnight
     last_day = (event.end - timedelta(seconds=1)).date()
     if last_day == event.start.date():
         if starts_at_reset and ends_at_reset:
-            return "1 day"
+            return tr(locale, "1 day", "1 день")
         return f"{event.start:%H:%M}–{event.end:%H:%M} UTC"
     # Through the last full day, like the game shows it. A weekday is enough when the
     # end is near; a date is clearer for long events.
     is_near = event.end <= week_end or last_day - event.start.date() < timedelta(days=7)
-    label = f"{last_day:%a} {last_day.day}" if is_near else f"{last_day:%b} {last_day.day}"
+    end = f"{_short_weekday(last_day, locale)} {last_day.day}" if is_near else _date(last_day, locale)
     if not ends_at_reset:
-        label = f"{label}, {event.end:%H:%M} UTC"
-    prefix = "" if starts_at_reset else f"{event.start:%H:%M} UTC "
-    return f"{prefix}→ {label}"
+        end = f"{end}, {event.end:%H:%M} UTC"
+    start = "" if starts_at_reset else tr(locale, f"from {event.start:%H:%M} UTC ", f"з {event.start:%H:%M} UTC ")
+    return f"{start}{tr(locale, 'until', 'до')} {end}"
 
 
-def _week_line(event: CalendarEvent, now: datetime, week_end: datetime) -> str:
-    name = _title(event)
-    if event.has_ended(now):
-        name = f"~~{_title(event, plain=True)}~~"
-    return f"{name} · {_range_label(event, week_end)}"
+def _week_line(event: CalendarEvent, now: datetime, week_end: datetime, locale=None) -> str:
+    name = f"~~{_title(event, locale, plain=True)}~~" if event.has_ended(now) else _title(event, locale)
+    return f"{name}, {_range_label(event, week_end, locale)}"
 
 
-def _footer(*parts: str) -> str:
-    return " · ".join(part for part in parts if part)
+def _agenda_lines(events: Iterable[CalendarEvent], now: datetime, week_end: datetime, locale=None) -> list[str]:
+    """A line for each event, then one for the packs."""
+    events = list(events)
+    lines = [_week_line(event, now, week_end, locale) for event in events if not event.is_pack]
+    packs = [event for event in events if event.is_pack]
+    if packs:
+        lines.append(f"{tr(locale, 'Packs', 'Набори')}: {_names(packs, locale)}")
+    return lines
 
 
-def _has_estimates(events: Iterable[CalendarEvent]) -> bool:
-    return any(event.estimated for event in events)
+def _empty_week(calendar: KingdomCalendar, week_start: datetime, now: datetime, locale=None) -> str:
+    if week_start <= now:
+        return tr(
+            locale,
+            "Nothing is scheduled for the rest of this week.",
+            "До кінця цього тижня нічого не заплановано.",
+        )
+    if not calendar.includes_next_week:
+        return tr(
+            locale,
+            "Next week did not load. Try again in a minute.",
+            "Наступний тиждень не завантажився. Спробуйте ще раз за хвилину.",
+        )
+    return tr(locale, "There are no dates for next week yet.", "Дат на наступний тиждень ще немає.")
+
+
+def _day_color(events: Iterable[CalendarEvent], now: datetime) -> discord.Color:
+    """Gold on the day a main event starts."""
+    today = start_of_day(now)
+    main_start = any(event.is_main and start_of_day(event.start) == today and not event.has_ended(now) for event in events)
+    return CALENDAR_GOLD if main_start else EmbedColors.NEUTRAL
 
 
 def build_today_embed(
     calendar: KingdomCalendar,
     now: datetime,
-    categories: Iterable[str] | None = None,
     *,
-    daily: bool = False,
+    locale=None,
     pictures: bool = False,
     transfer: NextTransfer | None = None,
 ) -> discord.Embed:
     """What is on in the kingdom on the game day of ``now``.
 
-    With ``pictures`` the sections are left out: they are shown as attached cards. A
-    picture cannot count down, so what ends today at an hour of its own is said here.
+    With ``pictures`` the sections are left out: they are shown as attached cards.
     """
-    events = filter_categories(calendar.events, categories)
-    digest = build_digest(events, now)
-    today = start_of_day(now)
-    has_main_start = any(event.is_main for event in digest.starting_today)
+    digest = build_digest(calendar.events, now)
     embed = discord.Embed(
-        title=f"Kingdom {calendar.kingdom} · {today:%A}, {today:%b} {today.day}",
-        color=CALENDAR_GOLD if has_main_start else EmbedColors.NEUTRAL,
+        title=_day_title(calendar.kingdom, digest.day, locale), color=_day_color(calendar.events, now)
     )
-    lines = _status_lines(calendar, transfer)
+    # The sections of the text say the same hours.
+    today = _today_sentence(calendar.events, now, locale) if pictures else None
+    lines = [*([today] if today else []), *_status_lines(calendar, locale, transfer)]
     if digest.is_empty:
         lines.append(
-            "\nNothing is scheduled for this kingdom right now."
-            if categories is None
-            else "\nNothing in the selected categories right now."
+            tr(
+                locale,
+                "Nothing is scheduled for this kingdom right now.",
+                "Для цього королівства зараз нічого не заплановано.",
+            )
         )
-    if pictures:
-        lines += [
-            _today_line(event, now)
-            for event in digest.ending_today
-            if event.start <= now and event.end.time() != time(0, 0)
-        ]
     embed.description = "\n".join(lines)[:EMBED_DESCRIPTION_LIMIT] or None
-    shown = [
-        *digest.starting_today,
-        *digest.ending_today,
-        *digest.running,
-        *(event for _, day_events in digest.upcoming for event in day_events),
-        *digest.packs_starting,
-        *digest.packs_ending,
-        *digest.packs_running,
-    ]
-    embed.set_footer(
-        text=_footer(
-            # Discord puts the time of the data after it; alone it would read as an event's hour.
-            f"Posted daily at {DAILY_POST_TIME:%H:%M} UTC" if daily else "Updated" if pictures else "",
-            "" if pictures or daily else "Times are in your time zone",
-            ESTIMATED_NOTE if _has_estimates(shown) else "",
-        )
-    )
-    embed.timestamp = calendar.fetched_at
     if pictures:
+        shown = (
+            *digest.starting_today,
+            *digest.ending_today,
+            *digest.running,
+            *(event for _, day_events in digest.upcoming for event in day_events),
+            *digest.packs_starting,
+            *digest.packs_ending,
+            *digest.packs_running,
+        )
+        if any(event.estimated for event in shown):
+            embed.set_footer(
+                text=tr(
+                    locale,
+                    "EST. dates are estimated, not confirmed.",
+                    "Дати з позначкою EST. орієнтовні, їх ще не підтверджено.",
+                )
+            )
         return embed
 
-    if digest.starting_today:
-        embed.add_field(
-            name="Starts today",
-            value=_join_lines(_today_line(event, now) for event in digest.starting_today),
-            inline=False,
-        )
-    if digest.ending_today:
-        embed.add_field(
-            name="Last day",
-            value=_join_lines(_today_line(event, now) for event in digest.ending_today),
-            inline=False,
-        )
-    if digest.running:
-        embed.add_field(
-            name="Running",
-            value=_join_lines(_today_line(event, now) for event in digest.running),
-            inline=False,
-        )
+    for name, events in (
+        (tr(locale, "Starts today", "Починаються сьогодні"), digest.starting_today),
+        (tr(locale, "Last day", "Останній день"), digest.ending_today),
+        (tr(locale, "Running", "Тривають"), digest.running),
+    ):
+        if events:
+            value = _join_lines((_today_line(event, now, locale) for event in events), locale=locale)
+            embed.add_field(name=name, value=value, inline=False)
     if digest.upcoming:
         embed.add_field(
-            name="Coming up",
+            name=tr(locale, "Coming up", "Далі"),
             value=_join_lines(
-                f"**{_day_name(day)}:** " + ", ".join(_title(event) for event in day_events)
-                for day, day_events in digest.upcoming
+                (
+                    f"**{_day_name(day, locale)}:** " + ", ".join(_title(event, locale) for event in day_events)
+                    for day, day_events in digest.upcoming
+                ),
+                locale=locale,
             ),
             inline=False,
         )
     pack_lines = [
-        f"**{label}:** {_names(packs)}"
+        f"**{label}:** {_names(packs, locale)}"
         for label, packs in (
-            ("New today", digest.packs_starting),
-            ("Last day", digest.packs_ending),
-            ("Also on sale", digest.packs_running),
+            (tr(locale, "New today", "Нові сьогодні"), digest.packs_starting),
+            (tr(locale, "Last day", "Останній день"), digest.packs_ending),
+            (tr(locale, "Also on sale", "Також у продажу"), digest.packs_running),
         )
         if packs
     ]
     if pack_lines:
-        embed.add_field(name="Packs", value=_join_lines(pack_lines), inline=False)
-    return _fit_embed(embed)
+        embed.add_field(name=tr(locale, "Packs", "Набори"), value=_join_lines(pack_lines, locale=locale), inline=False)
+    return _fit_embed(embed, locale)
 
 
 def build_week_embed(
     calendar: KingdomCalendar,
     week_start: datetime,
     now: datetime,
-    categories: Iterable[str] | None = None,
     *,
+    locale=None,
+    daily: bool = False,
     pictures: bool = False,
-    transfer: NextTransfer | None = None,
 ) -> discord.Embed:
     """A day-by-day agenda of the game week that starts on ``week_start``.
 
-    With ``pictures`` the agenda is left out: it is shown as attached timelines.
+    With ``pictures`` the agenda is left out: it is shown as attached timelines. ``daily`` is
+    the post of the calendar channel: it is titled by its day and opens with what happens
+    today and what is ahead.
     """
-    week = build_week(filter_categories(calendar.events, categories), week_start)
-    last_day = (week.end - timedelta(days=1)).date()
+    week = build_week(calendar.events, week_start)
     today = start_of_day(now).date()
-    embed = discord.Embed(
-        title=(
-            f"Kingdom {calendar.kingdom} · {week.start:%b} {week.start.day} – "
-            f"{last_day:%b} {last_day.day}"
-        ),
-        color=EmbedColors.NEUTRAL,
-    )
-    lines = _status_lines(calendar, transfer)
+    lines: list[str] = []
+    if daily:
+        embed = discord.Embed(
+            title=_day_title(calendar.kingdom, today, locale), color=_day_color(calendar.events, now)
+        )
+        sentence = _today_sentence(calendar.events, now, locale)
+        lines = [*([sentence] if sentence else []), *_status_lines(calendar, locale)]
+    else:
+        last_day = (week.end - timedelta(days=1)).date()
+        embed = discord.Embed(
+            title=_week_title(calendar.kingdom, week.start.date(), last_day, locale), color=EmbedColors.NEUTRAL
+        )
     # Events from earlier weeks that are already over would only add noise.
-    carried = [event for event in week.carried_over if not event.is_pack and not event.has_ended(now)]
-    if carried and not pictures:
-        lines.append("")
-        lines.append("**Running from earlier**")
-        lines.extend(_week_line(event, now, week.end) for event in carried)
-    if week.is_empty:
-        is_future = week.start > now
-        lines.append("")
-        if is_future and not calendar.includes_next_week:
-            lines.append("Next week could not be loaded. Try again in a few minutes.")
-        elif is_future:
-            lines.append("There are no dates for this week yet.")
-        else:
-            lines.append("Nothing is scheduled for this week.")
-    embed.description = _join_lines(lines, EMBED_DESCRIPTION_LIMIT) or None
+    carried = [event for event in week.carried_over if not event.has_ended(now)]
+    starting = [event for _, day_events in week.days for event in day_events]
+    if not carried and not starting:
+        lines.append(_empty_week(calendar, week.start, now, locale))
+    if pictures:
+        embed.description = _join_lines(lines, EMBED_DESCRIPTION_LIMIT, locale) or None
+        if any(event.estimated and not event.has_ended(now) for event in (*carried, *starting)):
+            embed.set_footer(
+                text=tr(
+                    locale,
+                    "The hatched dates are estimated, not confirmed.",
+                    "Заштриховані дати орієнтовні, їх ще не підтверджено.",
+                )
+            )
+        return embed
 
-    shown: list[CalendarEvent] = list(carried)
+    earlier = _agenda_lines(carried, now, week.end, locale)
+    if earlier:
+        if lines:
+            lines.append("")
+        lines += [f"**{tr(locale, 'Running from earlier', 'Почалися раніше')}**", *earlier]
+    embed.description = _join_lines(lines, EMBED_DESCRIPTION_LIMIT, locale) or None
     for day, day_events in week.days:
-        regular = [event for event in day_events if not event.is_pack]
-        packs = [event for event in day_events if event.is_pack]
-        if not regular and not packs:
-            continue
-        shown.extend(day_events)
-        if pictures:
-            continue
-        day_lines = [_week_line(event, now, week.end) for event in regular]
-        if packs:
-            day_lines.append(f"Packs: {_names(packs)}")
-        embed.add_field(
-            name=f"{_day_name(day)}{' · today' if day == today else ''}",
-            value=_join_lines(day_lines),
-            inline=False,
+        day_lines = _agenda_lines(day_events, now, week.end, locale)
+        if day_lines:
+            embed.add_field(
+                name=f"{_day_name(day, locale)}{tr(locale, ' (today)', ' (сьогодні)') if day == today else ''}",
+                value=_join_lines(day_lines, locale=locale),
+                inline=False,
+            )
+    if carried or starting:
+        embed.set_footer(
+            text=tr(
+                locale,
+                "Game days (UTC). Events start at 00:00 unless a time is shown.",
+                "Ігрові дні за UTC. Події починаються о 00:00, якщо не вказано іншого часу.",
+            )
         )
-    embed.set_footer(
-        text=_footer(
-            "Updated" if pictures else "Game days (UTC), events start at 00:00 unless a time is shown",
-            ESTIMATED_NOTE if _has_estimates(shown) else "",
-        )
-    )
-    embed.timestamp = calendar.fetched_at
-    return _fit_embed(embed)
+    return _fit_embed(embed, locale)
 
 
 def build_calendar_embed(
     calendar: KingdomCalendar,
     tab: str,
     now: datetime,
-    categories: Iterable[str] | None = None,
     *,
+    locale=None,
     daily: bool = False,
     pictures: bool = False,
     transfer: NextTransfer | None = None,
 ) -> discord.Embed:
-    if tab in (TAB_WEEK, TAB_NEXT):
-        week_start = start_of_week(now) + timedelta(days=7 if tab == TAB_NEXT else 0)
-        return build_week_embed(calendar, week_start, now, categories, pictures=pictures, transfer=transfer)
-    return build_today_embed(calendar, now, categories, daily=daily, pictures=pictures, transfer=transfer)
+    if tab == TAB_TODAY:
+        return build_today_embed(calendar, now, locale=locale, pictures=pictures, transfer=transfer)
+    week_start = start_of_week(now) + timedelta(days=7 if tab == TAB_NEXT else 0)
+    return build_week_embed(calendar, week_start, now, locale=locale, daily=daily, pictures=pictures)
 
 
-def render_calendar_cards(
-    calendar: KingdomCalendar,
-    tab: str,
-    now: datetime,
-    categories: Iterable[str] | None = None,
-    extra_icons=None,
-) -> list[bytes]:
+# -------------------------------------------------------------------- pictures
+
+
+def render_calendar_cards(calendar: KingdomCalendar, tab: str, now: datetime, extra_icons=None) -> list[bytes]:
     """PNG cards for a view. Synchronous and CPU-bound: run it in a thread."""
-    events = filter_categories(calendar.events, categories)
     if tab == TAB_WEEK:
-        return card_renderer.render_week_cards(build_week(events, start_of_week(now)), now, extra_icons)
+        return card_renderer.render_week_cards(build_week(calendar.events, start_of_week(now)), now, extra_icons)
     if tab == TAB_NEXT:
-        week = build_week(events, start_of_week(now) + timedelta(days=7))
+        week = build_week(calendar.events, start_of_week(now) + timedelta(days=7))
         return card_renderer.render_week_cards(week, now, extra_icons, title="Next week")
-    return card_renderer.render_today_cards(build_digest(events, now), now, extra_icons)
+    return card_renderer.render_today_cards(build_digest(calendar.events, now), now, extra_icons)
+
+
+def describe_cards(calendar: KingdomCalendar, tab: str, now: datetime, locale=None) -> list[str]:
+    """What a screen reader says for each picture of a view: the events on it.
+
+    The same cards in the same order as ``render_calendar_cards`` draws them.
+    """
+
+    def described(label: str, events: Iterable[CalendarEvent]) -> str:
+        names = list(dict.fromkeys(event.display_title for event in events))
+        if not names:
+            return ""
+        left = len(names) - MAX_DESCRIBED_EVENTS
+        more = tr(locale, f" and {left} more", f" і ще {left}") if left > 0 else ""
+        return f"{label}: {', '.join(names[:MAX_DESCRIBED_EVENTS])}{more}."
+
+    if tab == TAB_TODAY:
+        digest = build_digest(calendar.events, now)
+        today = (*digest.starting_today, *digest.ending_today, *digest.running)
+        later = [event for event in digest.starting_today if event.start > now]
+        later += [event for _, day_events in digest.upcoming for event in day_events]
+        packs = (*digest.packs_starting, *digest.packs_ending, *digest.packs_running)
+        running = described(tr(locale, "Running now", "Зараз тривають"), (event for event in today if event.is_active(now)))
+        ahead = [
+            described(tr(locale, "Up next", "Далі"), later),
+            described(tr(locale, "Packs", "Набори"), packs),
+        ]
+        return [text for text in (running, " ".join(part for part in ahead if part)) if text]
+
+    week = build_week(calendar.events, start_of_week(now) + timedelta(days=7 if tab == TAB_NEXT else 0))
+    events = [event for event in week.carried_over if not event.has_ended(now)]
+    events += [event for _, day_events in week.days for event in day_events]
+    label, packs_label = (
+        (tr(locale, "Next week", "Наступний тиждень"), tr(locale, "Packs next week", "Набори наступного тижня"))
+        if tab == TAB_NEXT
+        else (tr(locale, "This week", "Цей тиждень"), tr(locale, "Packs this week", "Набори цього тижня"))
+    )
+    described_cards = (
+        described(label, (event for event in events if not event.is_pack)),
+        described(packs_label, (event for event in events if event.is_pack)),
+    )
+    return [text for text in described_cards if text]
 
 
 def card_filenames(tab: str, count: int) -> list[str]:
@@ -464,25 +613,43 @@ def attach_cards(embed: discord.Embed, filenames: list[str]) -> list[discord.Emb
         if embed.footer.text:
             last.set_footer(text=embed.footer.text)
             embed.remove_footer()
-        last.timestamp, embed.timestamp = embed.timestamp, None
     return embeds
 
 
-def calendar_error_message(error: Exception, kingdom: int, locale=None) -> str:
-    """A sentence a member can act on, in ``locale`` when it is said privately."""
+def _error_words(error: Exception, kingdom: int, locale=None) -> tuple[str, str]:
+    """What happened and what to do about it."""
     if isinstance(error, KingdomNotTrackedError):
-        return tr(
-            locale,
-            f"Kingdom **{kingdom}** is not on the kingshot.net calendar. "
-            "Check the number; very new kingdoms appear there a little later.",
-            f"Королівства **{kingdom}** немає в календарі kingshot.net. "
-            "Перевірте номер; зовсім нові королівства з'являються там трохи пізніше.",
+        return (
+            tr(
+                locale,
+                f"Kingdom {kingdom} is not on the event calendar",
+                f"Королівства {kingdom} немає в календарі подій",
+            ),
+            tr(
+                locale,
+                "Check the number. Very new kingdoms appear on kingshot.net a little later.",
+                "Перевірте номер. Зовсім нові королівства з'являються на kingshot.net трохи пізніше.",
+            ),
         )
-    return tr(
-        locale,
-        "The event calendar (kingshot.net) is not answering right now. Try again in a few minutes.",
-        "Календар подій (kingshot.net) зараз не відповідає. Спробуйте за кілька хвилин.",
+    return (
+        tr(locale, "The event calendar did not load", "Календар подій не завантажився"),
+        tr(
+            locale,
+            "kingshot.net is not answering. Try again in a minute.",
+            "kingshot.net не відповідає. Спробуйте ще раз за хвилину.",
+        ),
     )
+
+
+def calendar_error_message(error: Exception, kingdom: int, locale=None) -> str:
+    """The problem in plain text, for the chat model."""
+    return "{}. {}".format(*_error_words(error, kingdom, locale))
+
+
+def calendar_error_embed(error: Exception, kingdom: int, locale=None) -> discord.Embed:
+    """The problem as one person sees it."""
+    build = problem_embed if isinstance(error, KingdomNotTrackedError) else failure_embed
+    return build(*_error_words(error, kingdom, locale))
 
 
 def _banned(interaction) -> str:
@@ -496,15 +663,15 @@ class CalendarTabButton(
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"calendar:(?P<tab>today|week|next):(?P<kingdom>[0-9]{1,5})",
 ):
-    """Button under a daily post. The kingdom travels in the ``custom_id``, so the
+    """Button under a public calendar. The kingdom travels in the ``custom_id``, so the
     button of a post from weeks ago still opens the right calendar after a restart."""
 
     handler: CalendarHandler | None = None
 
-    def __init__(self, tab: str, kingdom: int):
+    def __init__(self, tab: str, kingdom: int, locale=None):
         super().__init__(
             discord.ui.Button(
-                label=TAB_LABELS[tab],
+                label=tr(locale, *TAB_LABELS[tab]),
                 style=discord.ButtonStyle.secondary,
                 custom_id=f"calendar:{tab}:{kingdom}",
             )
@@ -521,7 +688,10 @@ class CalendarTabButton(
         handler = type(self).handler
         if handler is None:
             await interaction.response.send_message(
-                tr(interaction, "The calendar is starting up. Try again in a moment.", "Календар запускається. Спробуйте за мить."),
+                embed=failure_embed(
+                    tr(interaction, "The calendar is still starting", "Календар ще запускається"),
+                    tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+                ),
                 ephemeral=True,
             )
             return
@@ -531,116 +701,58 @@ class CalendarTabButton(
             await send_ui_error(interaction, error)
 
 
-def build_digest_view(kingdom: int, guild_id: int | None = None) -> discord.ui.View:
-    """Buttons under the daily post; anyone may press them. In a server whose kingdom this
-    is, a link to its calendar on the site follows (a link needs no custom_id to survive a
-    restart)."""
+def build_digest_view(
+    kingdom: int, guild_id: int | None = None, *, shown: str = TAB_TODAY, locale=None
+) -> discord.ui.View:
+    """Buttons under a public calendar for the views it does not show; anyone may press them.
+
+    In a server whose kingdom this is (``guild_id``), a link to its calendar on the site
+    follows (a link needs no custom_id to survive a restart)."""
     view = discord.ui.View(timeout=None)
-    view.add_item(CalendarTabButton(TAB_WEEK, kingdom))
-    view.add_item(CalendarTabButton(TAB_NEXT, kingdom))
+    for tab in TAB_LABELS:
+        if tab != shown:
+            view.add_item(CalendarTabButton(tab, kingdom, locale))
     if guild_id is not None:
-        view.add_item(site_button("Calendar on the site", f"/s/{guild_id}/calendar"))
+        view.add_item(site_button(open_on_site(locale), f"/s/{guild_id}/calendar"))
     return view
 
 
 class CalendarView(OwnedView):
-    """Today / This week / Next week tabs with a category filter."""
+    """Somebody's private copy: Today, This week and Next week, in their language."""
 
-    def __init__(
-        self,
-        handler: CalendarHandler,
-        calendar: KingdomCalendar,
-        author_id: int,
-        tab: str = TAB_TODAY,
-        *,
-        pings: bool = False,
-    ):
+    def __init__(self, handler: CalendarHandler, kingdom: int, author_id: int, tab: str = TAB_TODAY, *, locale=None):
         super().__init__(author_id, timeout=PANEL_TIMEOUT_SECONDS)
         self.handler = handler
-        self.kingdom = calendar.kingdom
-        self.tab = tab if tab in TAB_LABELS else TAB_TODAY
-        self.categories: set[str] = set(CATEGORIES)
-        self._tab_buttons = {
-            TAB_TODAY: self.today_button,
-            TAB_WEEK: self.week_button,
-            TAB_NEXT: self.next_button,
-        }
-        self.category_select.options = [
-            discord.SelectOption(label=CATEGORY_LABELS[name], value=name) for name in CATEGORIES
-        ]
-        self.category_select.max_values = len(CATEGORIES)
-        if pings:
-            # In a server: the server's pings before calendar events (handlers/calendar_pings.py).
-            button = discord.ui.Button(
-                label="Event pings", style=discord.ButtonStyle.secondary, custom_id=PINGS_BUTTON_ID, row=0
-            )
-            button.callback = self._open_pings
+        self.kingdom = kingdom
+        self.tab = tab
+        self.locale = locale
+        self.tab_buttons: dict[str, discord.ui.Button] = {}
+        for name, labels in TAB_LABELS.items():
+            button = discord.ui.Button(label=tr(locale, *labels))
+            button.callback = partial(self._open_tab, name)
+            self.tab_buttons[name] = button
             self.add_item(button)
-        self._sync_controls()
+        self._mark_open_tab()
 
-    async def _open_pings(self, interaction: discord.Interaction) -> None:
-        await self.handler.open_pings(interaction)
+    def _mark_open_tab(self) -> None:
+        for name, button in self.tab_buttons.items():
+            button.disabled = name == self.tab
+            button.style = discord.ButtonStyle.primary if button.disabled else discord.ButtonStyle.secondary
 
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        # Anyone may look at the server's pings; only a manager gets the controls.
-        if (getattr(interaction, "data", None) or {}).get("custom_id") == PINGS_BUTTON_ID:
-            return True
-        return await super().interaction_check(interaction)
-
-    async def send_private_copy(self, interaction: discord.Interaction) -> bool:
-        """Someone else's panel: give them their own private copy instead of a refusal."""
-        await self.handler.send_private_panel(interaction, self.kingdom, self.tab)
-        return True
-
-    def _sync_controls(self) -> None:
-        for tab, button in self._tab_buttons.items():
-            active = tab == self.tab
-            button.style = discord.ButtonStyle.primary if active else discord.ButtonStyle.secondary
-            button.disabled = active
-        for option in self.category_select.options:
-            option.default = option.value in self.categories
-
-    def _selected_categories(self) -> set[str] | None:
-        return None if len(self.categories) == len(CATEGORIES) else set(self.categories)
-
-    async def build_message(self, calendar: KingdomCalendar) -> tuple[list[discord.Embed], list[discord.File]]:
-        return await self.handler.build_message(calendar, self.tab, self._selected_categories())
-
-    async def _show(self, interaction: discord.Interaction) -> None:
-        self._sync_controls()
+    async def _open_tab(self, tab: str, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
         try:
             calendar = await self.handler.service.get_calendar(self.kingdom)
         except CalendarError as error:
-            await interaction.followup.send(calendar_error_message(error, self.kingdom, interaction), ephemeral=True)
+            await interaction.followup.send(
+                embed=calendar_error_embed(error, self.kingdom, interaction), ephemeral=True
+            )
             return
-        embeds, files = await self.build_message(calendar)
-        # Each press gives a private panel 15 more minutes of edits: ``on_timeout`` needs the newest.
-        self.message = await interaction.edit_original_response(embeds=embeds, attachments=files, view=self)
-
-    async def _open_tab(self, interaction: discord.Interaction, tab: str) -> None:
+        embeds, files = await self.handler.build_message(calendar, tab, locale=self.locale)
         self.tab = tab
-        await self._show(interaction)
-
-    @discord.ui.button(label=TAB_LABELS[TAB_TODAY], row=0)
-    async def today_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        del button
-        await self._open_tab(interaction, TAB_TODAY)
-
-    @discord.ui.button(label=TAB_LABELS[TAB_WEEK], row=0)
-    async def week_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        del button
-        await self._open_tab(interaction, TAB_WEEK)
-
-    @discord.ui.button(label=TAB_LABELS[TAB_NEXT], row=0)
-    async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        del button
-        await self._open_tab(interaction, TAB_NEXT)
-
-    @discord.ui.select(placeholder="Show categories", min_values=1, max_values=1, row=1)
-    async def category_select(self, interaction: discord.Interaction, select: discord.ui.Select):
-        self.categories = set(select.values) & set(CATEGORIES) or set(CATEGORIES)
-        await self._show(interaction)
+        self._mark_open_tab()
+        # Each press gives a private message 15 more minutes of edits: ``on_timeout`` needs the newest.
+        self.message = await interaction.edit_original_response(embeds=embeds, attachments=files, view=self)
 
 
 # --------------------------------------------------------------------- handler
@@ -663,7 +775,8 @@ class CalendarHandler:
         self.service = calendar_service
         # The groups of the next transfer (services/transfer_service.py); None: only the countdown.
         self._transfers = transfer_service
-        # Pings before calendar events (services/calendar_ping_service.py); None: no button.
+        # Pings before calendar events (services/calendar_ping_service.py), set in ``open_pings``;
+        # None in the worker, which gets no interactions.
         self.ping_service = ping_service
         self._bot = bot
         self._guild_configuration_service = guild_configuration_service
@@ -672,9 +785,10 @@ class CalendarHandler:
         self._persistent_views_registered = False
         self._post_lock = asyncio.Lock()
         self._stopping = False
-        # Day of the last post per server, kept in memory too: if saving it fails the
-        # next pass must not post the same summary again.
-        self._posted_on: dict[int, date] = {}
+        # Posts of a server that could not be saved in the database: the day of the last one, so
+        # that the next pass does not post it again, and where they are, so that the next post
+        # still takes their place.
+        self._unsaved: dict[int, tuple[date, list[tuple[int, int]]]] = {}
         # Last reason a server's post failed, so a broken channel is logged once.
         self._post_failures: dict[int, str] = {}
         self._background_tasks: set[asyncio.Task] = set()
@@ -686,30 +800,17 @@ class CalendarHandler:
 
     # ------------------------------------------------------------- pictures
 
-    async def render_cards(
-        self,
-        calendar: KingdomCalendar,
-        tab: str,
-        now: datetime,
-        categories: Iterable[str] | None = None,
-    ) -> list[bytes]:
+    async def render_cards(self, calendar: KingdomCalendar, tab: str, now: datetime) -> list[bytes]:
         """The view as PNG cards, or an empty list when they cannot be drawn."""
-        key = (
-            calendar.kingdom,
-            calendar.fetched_at,
-            tab,
-            frozenset(categories) if categories is not None else None,
-            now.replace(second=0, microsecond=0),
-        )
+        key = (calendar.kingdom, calendar.fetched_at, tab, now.replace(second=0, microsecond=0))
         cached = self._card_cache.get(key)
         if cached is not None:
             return cached
         try:
-            events = filter_categories(calendar.events, categories)
-            missing = await asyncio.to_thread(card_renderer.missing_icon_keys, events)
+            missing = await asyncio.to_thread(card_renderer.missing_icon_keys, calendar.events)
             loader = getattr(self.service, "get_event_icons", None)
             extra_icons = await loader(missing) if missing and loader is not None else None
-            cards = await asyncio.to_thread(render_calendar_cards, calendar, tab, now, categories, extra_icons)
+            cards = await asyncio.to_thread(render_calendar_cards, calendar, tab, now, extra_icons)
         except Exception:
             logger.warning("Could not draw the %s calendar of kingdom %s", tab, calendar.kingdom, exc_info=True)
             return []
@@ -722,26 +823,29 @@ class CalendarHandler:
         self,
         calendar: KingdomCalendar,
         tab: str = TAB_TODAY,
-        categories: Iterable[str] | None = None,
         *,
         now: datetime | None = None,
+        locale=None,
         daily: bool = False,
         pictures: bool = True,
     ) -> tuple[list[discord.Embed], list[discord.File]]:
-        """Embeds and attachments for a view: picture cards, or text when there are none."""
+        """Embeds and attachments for a view: picture cards, or text when there are none.
+
+        The words are in ``locale``; the pictures and the names of the events are in English.
+        """
         now = now or self.now()
-        cards = await self.render_cards(calendar, tab, now, categories) if pictures else []
+        cards = await self.render_cards(calendar, tab, now) if pictures else []
         transfer = None
-        if self._transfers is not None and not daily:
-            transfer = await self._transfers.beside(calendar.kingdom, calendar.transfer)
+        if self._transfers is not None and tab == TAB_TODAY:
+            transfer = await self._transfers.beside(calendar.kingdom, calendar.transfer, places=False)
         embed = build_calendar_embed(
-            calendar, tab, now, categories, daily=daily, pictures=bool(cards), transfer=transfer
+            calendar, tab, now, locale=locale, daily=daily, pictures=bool(cards), transfer=transfer
         )
         filenames = card_filenames(tab, len(cards))
-        files = [
-            card_file(png, name, f"{embed.title}, picture {number}")
-            for number, (png, name) in enumerate(zip(cards, filenames), 1)
-        ]
+        described = describe_cards(calendar, tab, now, locale)
+        if len(described) != len(cards):
+            described = [embed.title] * len(cards)
+        files = [card_file(*card) for card in zip(cards, filenames, described)]
         return attach_cards(embed, filenames), files
 
     # ------------------------------------------------------------ commands
@@ -760,7 +864,7 @@ class CalendarHandler:
             await self._handle_calendar(interaction, kingdom)
 
     def register_persistent_views(self) -> None:
-        """Make the buttons of daily posts sent earlier work again (call once, on ready)."""
+        """Make the buttons of calendars posted earlier work again (call once, on ready)."""
         add_dynamic_items = getattr(self._bot, "add_dynamic_items", None)
         if self._persistent_views_registered or not callable(add_dynamic_items):
             return
@@ -768,48 +872,34 @@ class CalendarHandler:
         add_dynamic_items(CalendarTabButton)
         self._persistent_views_registered = True
 
-    async def _settings(self, guild_id: int | None):
-        if guild_id is None or self._guild_configuration_service is None:
-            return None
-        try:
-            return await self._guild_configuration_service.get_settings(guild_id)
-        except Exception:
-            logger.warning("Could not load calendar settings for guild %s", guild_id, exc_info=True)
-            return None
-
     async def _handle_calendar(self, interaction: discord.Interaction, kingdom: int | None = None) -> None:
-        guild_id = interaction_guild_id(interaction)
-        # Acknowledge first: the settings lookup below may wait on the database.
-        await interaction.response.defer(thinking=True, ephemeral=True)
-        if kingdom is None:
-            kingdom = getattr(await self._settings(guild_id), "kingdom_id", None)
-        if kingdom is None:
-            await interaction.edit_original_response(
-                embed=which_kingdom_embed(interaction, "`/calendar kingdom:795`", "calendar", guild_id is not None),
-            )
+        """Post today's calendar; it is public, so in English like every command's public answer."""
+        kingdom, reply = await defer_for_kingdom(
+            interaction,
+            kingdom,
+            self._guild_configuration_service,
+            command="calendar",
+            receipt=tr(interaction, "Calendar ready.", "Календар готовий."),
+            rerun=self._handle_calendar,
+        )
+        if reply is None:
             return
-
+        guild_id = interaction_guild_id(interaction)
         try:
-            calendar = await self.service.get_calendar(int(kingdom))
+            calendar = await self.service.get_calendar(kingdom)
+            embeds, files = await self.build_message(calendar)
         except CalendarError as error:
-            await interaction.edit_original_response(content=calendar_error_message(error, kingdom, interaction))
+            await reply.fail(calendar_error_embed(error, kingdom, interaction))
             return
         except Exception as error:
             await send_ui_error(interaction, error)
             return
-
-        view = CalendarView(self, calendar, interaction.user.id, pings=self._offers_pings(guild_id))
-        embeds, files = await view.build_message(calendar)
-        # Complete the private defer before sending the public calendar.
-        await interaction.edit_original_response(content=tr(interaction, "Calendar ready.", "Календар готовий."))
-        view.message = await interaction.followup.send(embeds=embeds, files=files, view=view, wait=True)
-        try:
-            await interaction.delete_original_response()
-        except discord.HTTPException:
-            logger.debug("Could not remove the private calendar receipt", exc_info=True)
+        # The site shows the calendar of the server's own kingdom only.
+        own = reply.from_settings or await server_kingdom(self._guild_configuration_service, guild_id) == kingdom
+        await reply.send(embeds=embeds, files=files, view=build_digest_view(kingdom, guild_id if own else None))
 
     async def send_private_panel(self, interaction: discord.Interaction, kingdom: int, tab: str = TAB_TODAY) -> None:
-        """Open a private copy of the calendar panel for whoever pressed a button."""
+        """Open a private copy of the calendar for whoever pressed a button."""
         if self._access.is_banned(interaction.user.id):
             await send_denied(interaction, _banned(interaction))
             return
@@ -817,18 +907,14 @@ class CalendarHandler:
         try:
             calendar = await self.service.get_calendar(kingdom)
         except CalendarError as error:
-            await interaction.followup.send(calendar_error_message(error, kingdom, interaction), ephemeral=True)
+            await interaction.followup.send(embed=calendar_error_embed(error, kingdom, interaction), ephemeral=True)
             return
-        view = CalendarView(
-            self, calendar, interaction.user.id, tab, pings=self._offers_pings(interaction_guild_id(interaction))
-        )
-        embeds, files = await view.build_message(calendar)
+        locale = locale_of(interaction)
+        view = CalendarView(self, kingdom, interaction.user.id, tab, locale=locale)
+        embeds, files = await self.build_message(calendar, tab, locale=locale)
         view.message = await interaction.followup.send(
             embeds=embeds, files=files, view=view, ephemeral=True, wait=True
         )
-
-    def _offers_pings(self, guild_id: int | None) -> bool:
-        return self.ping_service is not None and guild_id is not None
 
     async def open_pings(self, interaction: discord.Interaction) -> None:
         """**Event pings**: the server's pings before calendar events."""
@@ -856,25 +942,45 @@ class CalendarHandler:
         today = datetime.combine(now.date(), DAILY_POST_TIME)
         return today if now < today else today + timedelta(days=1)
 
+    async def _current_settings(self, guild_id: int):
+        """The server's settings as they are in the database now.
+
+        The bot (after a change in ``/settings``) and the worker (every day) both post and
+        remember the post there, each with a cache of its own.
+        """
+        self._guild_configuration_service.invalidate(guild_id)
+        return await self._guild_configuration_service.get_settings(guild_id)
+
     async def post_now(self, guild_id: int) -> tuple[bool, str]:
-        """Post today's summary for one server right away (after its settings changed).
+        """Post the calendar of one server right away (after its settings changed).
 
         Returns whether it was posted and a sentence for the manager. The day counts as
         posted, so the scheduled post does not repeat it a few hours later.
         """
-        settings = await self._settings(guild_id)
-        channel_id = getattr(settings, "calendar_channel_id", None)
-        kingdom = getattr(settings, "kingdom_id", None)
-        if not channel_id or not kingdom:
-            return False, "Pick both a calendar channel and a kingdom to start the daily post."
         async with self._post_lock:
-            problem = await self._post_digest(guild_id, channel_id, kingdom, self.now())
+            try:
+                settings = await self._current_settings(guild_id)
+            except Exception:
+                logger.warning("Could not load calendar settings for guild %s", guild_id, exc_info=True)
+                return False, "Could not post the calendar right now. I will retry shortly."
+            channel_id = getattr(settings, "calendar_channel_id", None)
+            if not channel_id or not getattr(settings, "kingdom_id", None):
+                return False, "Pick both a calendar channel and a kingdom to start the daily post."
+            problem = await self._replace_post(settings, self.now())
         if problem:
             return False, f"Could not post the calendar: {problem}"
         return True, f"Posted today's calendar in <#{channel_id}>."
 
+    def _is_due(self, settings, today: date) -> bool:
+        """Whether the server has a calendar channel and a kingdom, and no post of ``today`` yet."""
+        if not getattr(settings, "calendar_channel_id", None) or not getattr(settings, "kingdom_id", None):
+            return False
+        if getattr(settings, "calendar_last_posted_on", None) == today:
+            return False
+        return self._unsaved.get(settings.guild_id, (None,))[0] != today
+
     async def post_due_digests(self, now: datetime | None = None) -> int:
-        """Post today's summary to every server that is due. Returns how many were posted."""
+        """Post the calendar to every server that is due. Returns how many were posted."""
         if self._guild_configuration_service is None:
             return 0
         now = (now or self.now()).astimezone(UTC)
@@ -884,78 +990,108 @@ class CalendarHandler:
         connected = {guild.id for guild in getattr(self._bot, "guilds", None) or ()}
         posted = 0
         async with self._post_lock:
-            for settings in await self._guild_configuration_service.list_all():
-                guild_id = settings.guild_id
-                channel_id = getattr(settings, "calendar_channel_id", None)
-                kingdom = getattr(settings, "kingdom_id", None)
-                if not channel_id or not kingdom or guild_id not in connected:
-                    continue
-                if getattr(settings, "calendar_last_posted_on", None) == today or self._posted_on.get(guild_id) == today:
+            for listed in await self._guild_configuration_service.list_all():
+                guild_id = listed.guild_id
+                if guild_id not in connected or not self._is_due(listed, today):
                     continue
                 if self._stopping:
                     break
                 try:
+                    # Again, just before its turn: the bot may have posted since the list was read.
+                    settings = await self._current_settings(guild_id)
+                    if not self._is_due(settings, today):
+                        continue
                     # The same number for every attempt of the day: when Discord posted it but
                     # the answer was lost, the next attempt does not post it again.
-                    nonce = send_nonce("calendar", guild_id, today, channel_id, kingdom)
-                    if await self._post_digest(guild_id, channel_id, kingdom, now, nonce) is None:
+                    nonce = send_nonce("calendar", guild_id, today, settings.calendar_channel_id, settings.kingdom_id)
+                    if await self._replace_post(settings, now, nonce) is None:
                         posted += 1
                 except Exception:
                     logger.exception("The daily calendar for guild %s failed; the others go on", guild_id)
         return posted
 
-    async def _post_digest(
-        self, guild_id: int, channel_id: int, kingdom: int, now: datetime, nonce: int | None = None
-    ) -> str | None:
-        """Send the summary and record the day. Returns the problem, or None on success."""
-        problem = await self._send_digest(guild_id, channel_id, kingdom, now, nonce)
+    async def _replace_post(self, settings, now: datetime, nonce: int | None = None) -> str | None:
+        """Post the calendar, record it, then delete the post before it.
+
+        Returns the problem, or None when it was posted. A post that could not be made or
+        recorded leaves the one before it where it is.
+        """
+        guild_id, channel_id = settings.guild_id, settings.calendar_channel_id
+        message_id, problem = await self._send_post(settings, now, nonce)
         if problem is not None:
             if self._post_failures.get(guild_id) != problem:
                 logger.warning("Daily calendar for guild %s was not posted: %s", guild_id, problem)
             self._post_failures[guild_id] = problem
             return problem
         self._post_failures.pop(guild_id, None)
-        self._posted_on[guild_id] = now.date()
+        _, unsaved = self._unsaved.get(guild_id, (None, []))
+        recorded = (
+            getattr(settings, "calendar_post_channel_id", None),
+            getattr(settings, "calendar_post_message_id", None),
+        )
+        earlier = [post for post in dict.fromkeys((recorded, *unsaved)) if all(post)]
         try:
-            await self._guild_configuration_service.update_for_guild(guild_id, calendar_last_posted_on=now.date())
+            await self._guild_configuration_service.update_for_guild(
+                guild_id,
+                calendar_last_posted_on=now.date(),
+                calendar_post_channel_id=channel_id,
+                calendar_post_message_id=message_id,
+            )
         except Exception:
             logger.warning("Could not record the calendar post for guild %s", guild_id, exc_info=True)
+            self._unsaved[guild_id] = (now.date(), [*earlier, (channel_id, message_id)])
+            return None
+        self._unsaved.pop(guild_id, None)
+        for old_channel_id, old_message_id in earlier:
+            # The same message when Discord answered a second attempt with the first one's post.
+            if old_message_id != message_id:
+                await self._delete_post(guild_id, old_channel_id, old_message_id)
         return None
 
-    async def _send_digest(
-        self, guild_id: int, channel_id: int, kingdom: int, now: datetime, nonce: int | None = None
-    ) -> str | None:
+    async def _send_post(self, settings, now: datetime, nonce: int | None) -> tuple[int | None, str | None]:
+        """Send the calendar to the server's channel: the message's id, or what went wrong."""
+        guild_id, channel_id, kingdom = settings.guild_id, settings.calendar_channel_id, settings.kingdom_id
         try:
             calendar = await self.service.get_calendar(kingdom)
         except KingdomNotTrackedError:
-            return f"kingdom {kingdom} is not on the kingshot.net calendar."
+            return None, f"kingdom {kingdom} is not on the kingshot.net calendar."
         except CalendarError:
-            return "kingshot.net is not answering right now; I will retry shortly."
+            return None, "kingshot.net is not answering right now; I will retry shortly."
+        locale = post_locale(settings)
         try:
             channel = self._bot.get_channel(channel_id) or await self._bot.fetch_channel(channel_id)
             channel_guild_id = getattr(getattr(channel, "guild", None), "id", None)
             if channel_guild_id is not None and channel_guild_id != guild_id:
-                return "the calendar channel belongs to another server."
+                return None, "the calendar channel belongs to another server."
             # Without Attach Files the pictures would make Discord reject the whole post.
             embeds, files = await self.build_message(
-                calendar, TAB_TODAY, now=now, daily=True, pictures=bot_can_attach(channel)
+                calendar, TAB_WEEK, now=now, locale=locale, daily=True, pictures=bot_can_attach(channel)
             )
-            await channel.send(
+            message = await channel.send(
                 embeds=embeds,
                 files=files,
-                view=build_digest_view(kingdom, guild_id),
+                view=build_digest_view(kingdom, guild_id, shown=TAB_WEEK, locale=locale),
                 allowed_mentions=discord.AllowedMentions.none(),
                 nonce=nonce,
             )
         except discord.NotFound:
-            return "the calendar channel no longer exists."
+            return None, "the calendar channel no longer exists."
         except discord.Forbidden:
-            return f"I need View Channel, Send Messages and Embed Links in <#{channel_id}>."
+            return None, f"I need View Channel, Send Messages and Embed Links in <#{channel_id}>."
         except discord.HTTPException as error:
-            return f"Discord rejected the message ({error.status})."
+            return None, f"Discord rejected the message ({error.status})."
         except (TimeoutError, aiohttp.ClientError, OSError):
-            return "Discord could not be reached; I will retry shortly."
-        return None
+            return None, "Discord could not be reached; I will retry shortly."
+        return getattr(message, "id", None), None
+
+    async def _delete_post(self, guild_id: int, channel_id: int, message_id: int) -> None:
+        """Delete an earlier post. One that cannot be deleted stays and is not tried again."""
+        try:
+            await self._bot.get_partial_messageable(channel_id).get_partial_message(message_id).delete()
+        except discord.NotFound:
+            pass  # somebody deleted it, or its channel
+        except (discord.HTTPException, TimeoutError, aiohttp.ClientError, OSError) as error:
+            logger.warning("Could not delete the previous calendar post of guild %s: %s", guild_id, error)
 
     def _run_in_background(self, coroutine) -> None:
         task = asyncio.create_task(coroutine)

@@ -477,13 +477,6 @@ def start_of_week(moment: datetime) -> datetime:
     return day - timedelta(days=day.weekday())
 
 
-def filter_categories(events: Iterable[CalendarEvent], categories: Iterable[str] | None) -> list[CalendarEvent]:
-    if categories is None:
-        return list(events)
-    allowed = set(categories)
-    return [event for event in events if event.category in allowed]
-
-
 @dataclass(frozen=True)
 class CalendarDigest:
     """What matters on one game day: new, ending, running and upcoming events."""

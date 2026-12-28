@@ -671,7 +671,7 @@ An event ping (`fromCalendar: true`) is cancelled like any reminder and stays ca
 
 ### Event pings
 
-What `/calendar` → **Event pings** sets ([event-calendar.md](event-calendar.md), "Event pings").
+What `/reminders` → **Event pings** sets ([event-calendar.md](event-calendar.md), "Event pings").
 
 ```ts
 CalendarPings {

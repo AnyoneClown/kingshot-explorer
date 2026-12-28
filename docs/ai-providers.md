@@ -154,7 +154,7 @@ language, and the bot posts the command's card under its reply. The tools are in
 | --- | --- | --- | --- |
 | `show_player_profile` | `/player` | everyone | the player card; the lookup is recorded like `/player` (site listing, photo) |
 | `create_reminder` | `/reminders` → Create | server managers | a preview with **Save reminder** and **Discard**; only the member who asked can press them |
-| `show_event_calendar` | `/calendar` | everyone | today's calendar card with the week buttons of the daily post |
+| `show_event_calendar` | `/calendar` | everyone | today's calendar cards with the buttons **This week** and **Next week** |
 
 How it works: a tool builds the same embed, picture and buttons as the command
 (`PlayerInfoHandler.build_player_card`, `EventHandler.build_preview`,
