@@ -20,6 +20,7 @@ from typing import Any
 
 import discord
 
+from handlers.command_mentions import mention
 from handlers.ui import EmbedColors, build_status_embed
 from handlers.worker_status import CALENDAR, GIFT_CODES, REMINDERS, WorkerStatus
 
@@ -116,7 +117,7 @@ class OwnerAlerts:
             del self._open[key]
             if entry["told"]:
                 since = f"<t:{int(entry['since'])}:R>"
-                await self._tell(f"✅ {entry['recovered']}", f"The problem began {since}.", EmbedColors.SUCCESS)
+                await self._tell(entry["recovered"], f"The problem began {since}.", EmbedColors.SUCCESS)
 
     async def _tell(self, title: str, text: str, color: discord.Color) -> bool:
         embed = build_status_embed(title=title, description=text, color=color)
@@ -163,7 +164,7 @@ class OwnerChecks:
         return [
             Problem(
                 "worker",
-                "⚠️ The worker is not running",
+                "The worker is not running",
                 "Reminders, gift codes and the daily calendar are not being sent. "
                 "On the server: `docker compose ps` and `docker compose logs --tail 50 worker`.",
                 "The worker runs again",
@@ -181,7 +182,7 @@ class OwnerChecks:
         return [
             Problem(
                 "loops",
-                "⚠️ Part of the worker stopped",
+                "Part of the worker stopped",
                 f"The worker runs, but not its part for {' and '.join(stopped)}. "
                 "To restart it: `docker compose restart worker`.",
                 "Every part of the worker runs again",
@@ -199,9 +200,9 @@ class OwnerChecks:
         return [
             Problem(
                 "code-list",
-                "⚠️ New gift codes are not being found",
+                "New gift codes are not being found",
                 "kingshot.net has not given the list of gift codes since {since}. "
-                "A code entered by hand with `/gift` is still redeemed for everyone.",
+                f"A code entered by hand with {mention('gift')} is still redeemed for everyone.",
                 "The list of gift codes can be read again",
                 timedelta(hours=2),
             )
@@ -214,21 +215,21 @@ class OwnerChecks:
         code = result.get("error_code")
         if code == "RATE_LIMITED":
             return None  # Too many questions within one minute: this says nothing about the API.
-        commands = "`/player`, `/scout`, `/leaderboard` and adding accounts"
+        commands = f"{mention('player')}, {mention('scout')}, {mention('leaderboard')} and adding accounts"
         reason = str(result.get("error_message") or code or "no answer")[:300]
         if code == "DAILY_LIMIT":
-            title = "⚠️ Today's requests for game data are used up"
+            title = "Today's requests for game data are used up"
             text = f"{commands} do not work until the limit of the Jeabslist plan starts again."
             solved = "Game data can be read again"
         elif code in {"MISSING_API_KEY", "AUTH_ERROR", "PREMIUM_REQUIRED", "FORBIDDEN"}:
-            title = "⚠️ Jeabslist refuses the bot's token"
+            title = "Jeabslist refuses the bot's token"
             text = (
                 f"{commands} do not work. It answers: `{reason}`. "
                 "Check the subscription on jeabslist.com and `JEABSLIST_API_TOKEN` on the server."
             )
             solved = "Jeabslist accepts the bot's token again"
         else:
-            title = "⚠️ The game data API is down"
+            title = "The game data API is down"
             text = f"{commands} may not work. Jeabslist answers: `{reason}`. Only its owner can fix it."
             solved = "The game data API answers again"
         return [Problem("data-api", title, text, solved, timedelta(hours=1))]
@@ -244,7 +245,7 @@ class OwnerChecks:
             problems.append(
                 Problem(
                     f"code:{row.code}",
-                    f"⚠️ Gift code {code} is still not redeemed for everyone",
+                    f"Gift code {code} is still not redeemed for everyone",
                     f"It was found <t:{int(found.timestamp())}:R>. Normally a code takes minutes. "
                     "The accounts still without it are retried until the code expires.",
                     f"Gift code {code} is done",

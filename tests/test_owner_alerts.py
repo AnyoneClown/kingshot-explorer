@@ -32,7 +32,7 @@ def alerts(redis, checks, *, sent, delivered=True):
 
 @pytest.mark.asyncio
 async def test_a_problem_is_told_once_after_it_lasted_and_once_when_it_is_over(clock):
-    problems = [Problem("api", "⚠️ API is down", "text", "API answers again", timedelta(hours=1))]
+    problems = [Problem("api", "API is down", "text", "API answers again", timedelta(hours=1))]
 
     async def check():
         return problems
@@ -47,7 +47,7 @@ async def test_a_problem_is_told_once_after_it_lasted_and_once_when_it_is_over(c
     clock.value += 1800
     await first.run_once()
     await first.run_once()
-    assert sent == [(OWNER, "⚠️ API is down")]
+    assert sent == [(OWNER, "API is down")]
 
     # A bot started again in the middle of the outage does not repeat it, and tells the end.
     second = alerts(redis, [check], sent=sent)
@@ -55,13 +55,13 @@ async def test_a_problem_is_told_once_after_it_lasted_and_once_when_it_is_over(c
     problems.clear()
     await second.run_once()
     await second.run_once()
-    assert sent == [(OWNER, "⚠️ API is down"), (OWNER, "✅ API answers again")]
+    assert sent == [(OWNER, "API is down"), (OWNER, "API answers again")]
     assert await redis.get(module.STATE_KEY) is None
 
 
 @pytest.mark.asyncio
 async def test_a_short_problem_and_a_check_that_cannot_tell_say_nothing(clock):
-    answers = [[Problem("x", "⚠️ X", "text", "ok", timedelta(minutes=10))], None, RuntimeError("no"), []]
+    answers = [[Problem("x", "X", "text", "ok", timedelta(minutes=10))], None, RuntimeError("no"), []]
 
     async def check():
         answer = answers.pop(0)
@@ -83,7 +83,7 @@ async def test_a_short_problem_and_a_check_that_cannot_tell_say_nothing(clock):
 @pytest.mark.asyncio
 async def test_a_message_that_did_not_arrive_is_tried_again(clock):
     async def check():
-        return [Problem("x", "⚠️ X", "text", "ok")]
+        return [Problem("x", "X", "text", "ok")]
 
     redis, sent = fake_redis(), []
     owner_alerts = alerts(redis, [check], sent=sent, delivered=False)
@@ -150,7 +150,7 @@ async def test_a_worker_started_again_does_not_end_a_problem_it_has_not_looked_a
     clock.value += 2 * 3600
     await worker.beat()
     await owner_alerts.run_once()
-    warning = (OWNER, "⚠️ New gift codes are not being found")
+    warning = (OWNER, "New gift codes are not being found")
     assert sent == [warning]
 
     await worker.clear()  # A deploy: no report, then one from a worker that has not asked yet.
@@ -166,7 +166,7 @@ async def test_a_worker_started_again_does_not_end_a_problem_it_has_not_looked_a
     readable.value = True
     await worker.beat()
     await owner_alerts.run_once()
-    assert sent == [warning, (OWNER, "✅ The list of gift codes can be read again")]
+    assert sent == [warning, (OWNER, "The list of gift codes can be read again")]
 
 
 @pytest.mark.asyncio
