@@ -915,8 +915,8 @@ class CalendarHandler:
             embeds=embeds, files=files, view=view, ephemeral=True, wait=True
         )
 
-    async def open_pings(self, interaction: discord.Interaction) -> None:
-        """**Event pings**: the server's pings before calendar events."""
+    async def open_pings(self, interaction: discord.Interaction, on_saved=None) -> None:
+        """**Event pings**: the server's pings before calendar events; ``on_saved`` is awaited after a change."""
         if self._access.is_banned(interaction.user.id):
             await send_denied(interaction, _banned(interaction))
             return
@@ -926,6 +926,7 @@ class CalendarHandler:
                 service=self.ping_service,
                 access=self._access,
                 guild_configuration_service=self._guild_configuration_service,
+                on_saved=on_saved,
             )
         except Exception as error:
             await send_ui_error(interaction, error)

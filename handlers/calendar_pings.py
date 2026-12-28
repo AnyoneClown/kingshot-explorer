@@ -311,8 +311,11 @@ class CalendarPingView(OwnedLayout):
         time_zone: str,
         posts_in: str = "en",
         locale=None,
+        on_saved=None,
     ):
         super().__init__(author_id, timeout=PANEL_TIMEOUT_SECONDS, locale=locale)
+        # Awaited after a change is saved: the panel of ``/settings`` says what the pings are now.
+        self._on_saved = on_saved
         self.service = service
         self.access = access
         self.guild = guild
@@ -700,7 +703,12 @@ class CalendarPingView(OwnedLayout):
             self._said = [saved, *(ping_warning(interaction, code) for code, _ in check.warnings)]
         else:
             self._said = [self._off_line(interaction)]
+        await self._show_saved(interaction)
+
+    async def _show_saved(self, interaction: discord.Interaction) -> None:
         await self.show(interaction)
+        if self._on_saved is not None:
+            await self._on_saved()
 
     @staticmethod
     def _off_line(source) -> str:
@@ -717,7 +725,7 @@ class CalendarPingView(OwnedLayout):
             return
         self.events = []
         self._said = [self._off_line(interaction)]
-        await self.show(interaction)
+        await self._show_saved(interaction)
 
 
 async def open_ping_panel(
@@ -726,6 +734,7 @@ async def open_ping_panel(
     service: CalendarPingService,
     access: AccessPolicy,
     guild_configuration_service=None,
+    on_saved=None,
 ) -> None:
     """The **Event pings** button: a manager gets the controls, anyone else what is set."""
     guild_id = interaction_guild_id(interaction)
@@ -789,6 +798,7 @@ async def open_ping_panel(
         time_zone=time_zone,
         posts_in=post_locale(stored),
         locale=locale_of(interaction),
+        on_saved=on_saved,
     )
     await view.build()
     view.message = await interaction.followup.send(view=view, ephemeral=True, wait=True)

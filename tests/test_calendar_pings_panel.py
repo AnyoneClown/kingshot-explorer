@@ -343,6 +343,25 @@ def test_turning_off_keeps_the_rest_of_the_choice():
     asyncio.run(check())
 
 
+def test_the_panel_that_opened_it_hears_of_every_saved_change_and_of_no_other():
+    async def check():
+        service, saved = Service(), AsyncMock()
+        pressed = interaction()
+        await open_ping_panel(pressed, service=service, access=access(), on_saved=saved)
+        view = pressed.followup.send.call_args.kwargs["view"]
+        await choose(view, view.event_select, "castle-battle")
+        works, service.save = service.save, AsyncMock(side_effect=RuntimeError("db"))
+        await view.save_button.callback(interaction())
+        saved.assert_not_awaited()
+        service.save = works
+        await view.save_button.callback(interaction())
+        assert saved.await_count == 1 and service.settings.enabled
+        await view.off_button.callback(interaction())
+        assert saved.await_count == 2 and not service.settings.enabled
+
+    asyncio.run(check())
+
+
 async def send_traps(view, one="", two="", *, form=None, **sender):
     form = form or BearTrapModal(view)
     form.inputs[1]._value, form.inputs[2]._value = one, two

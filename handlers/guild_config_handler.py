@@ -150,7 +150,8 @@ class GuildConfigView(OwnedLayout):
             gift_handler=gift,
         )
         self._screen = SUMMARY
-        # What to say under a setting the next time the panel is drawn, by the setting's key.
+        # What there is to say about the last change, by the setting's key. It stays until the
+        # next press: the panel is also redrawn when nobody touched it (the alliances arrive).
         self._said: dict[str, list[str]] = {}
         # As last shown: lets the kingdom form open without a database read.
         self._kingdom: int | None = None
@@ -172,7 +173,7 @@ class GuildConfigView(OwnedLayout):
 
         self.gift_channel_select = self._channel_menu(self._pick_gift_channel)
         self.post_panel_button = self._button(
-            self._post_panel, label=tr(locale, "Post the gift-code panel", "Опублікувати панель кодів")
+            self._post_panel, label=tr(locale, "Post the gift-code panel", "Опублікувати панель подарункових кодів")
         )
         self.calendar_channel_select = self._channel_menu(self._pick_calendar_channel)
         self.kvk_channel_select = self._channel_menu(self._pick_kvk_channel)
@@ -208,16 +209,23 @@ class GuildConfigView(OwnedLayout):
 
     # -------------------------------------------------------------- the controls' making
 
-    @staticmethod
-    def _button(pressed, **kwargs) -> discord.ui.Button:
+    def _button(self, pressed, **kwargs) -> discord.ui.Button:
         button = discord.ui.Button(**kwargs)
-        button.callback = pressed
+        button.callback = self._afresh(pressed)
         return button
 
-    @staticmethod
-    def _menu(select, picked):
-        select.callback = picked
+    def _menu(self, select, picked):
+        select.callback = self._afresh(picked)
         return select
+
+    def _afresh(self, answer: Callable[[discord.Interaction], Awaitable[None]]):
+        """A press says only what came of it, not of the one before."""
+
+        async def pressed(interaction: discord.Interaction) -> None:
+            self._said = {}
+            await answer(interaction)
+
+        return pressed
 
     def _channel_menu(self, picked, *, placeholder: str | None = None, max_values: int = 1) -> discord.ui.ChannelSelect:
         """A menu of channels. A setting with a channel is on, and an empty menu says that it is off."""
@@ -271,7 +279,8 @@ class GuildConfigView(OwnedLayout):
 
     async def redraw(self) -> bool:
         """Show the settings again after something changed outside this panel's own controls."""
-        if self.message is None:
+        # An expired panel says so and has its controls off: it stays that way.
+        if self.message is None or self.is_finished():
             return False
         await self.build()
         try:
@@ -291,7 +300,7 @@ class GuildConfigView(OwnedLayout):
     def _text(self, key: str, name: str, *lines: str | None) -> discord.ui.TextDisplay:
         """A setting's name, what it does now, and what there is to say about the last change."""
         return discord.ui.TextDisplay(
-            "\n".join([f"**{name}**", *(line for line in lines if line), *self._said.pop(key, [])])
+            "\n".join([f"**{name}**", *(line for line in lines if line), *self._said.get(key, [])])
         )
 
     async def _settings(self):
@@ -335,8 +344,6 @@ class GuildConfigView(OwnedLayout):
         if warnings:
             self.add_item(discord.ui.Container(discord.ui.TextDisplay("\n".join(warnings)), accent_colour=EmbedColors.WARNING))
         self.add_item(discord.ui.Container(*items))
-        # Said once; a message about a setting that is not on this screen is not kept for later.
-        self._said = {}
 
     def _heading(self, text: str) -> discord.ui.TextDisplay:
         return discord.ui.TextDisplay(f"## {text}")
@@ -345,7 +352,7 @@ class GuildConfigView(OwnedLayout):
         locale = self.locale
         return [
             self._heading(tr(locale, "Server settings", "Налаштування сервера")),
-            discord.ui.TextDisplay("\n".join([*summary_lines(settings, found, locale), *self._said.pop("kingdom", [])])),
+            discord.ui.TextDisplay("\n".join([*summary_lines(settings, found, locale), *self._said.get("kingdom", [])])),
             discord.ui.ActionRow(
                 *([] if self._kingdom else [self.setup_button]),
                 self.channels_button,
@@ -602,7 +609,7 @@ class GuildConfigView(OwnedLayout):
         await self._update(interaction, "news", **update_news_channel_changes(values[0].id if values else None))
 
     async def _open_pings(self, interaction: discord.Interaction) -> None:
-        await self._calendar.open_pings(interaction)
+        await self._calendar.open_pings(interaction, on_saved=self.redraw)
 
     # ----------------------------------------------------------------- alliance notices
 
@@ -627,7 +634,7 @@ class GuildConfigView(OwnedLayout):
             # Changed while the list was on its way.
             await self.load_alliances()
             return
-        if self._screen == CHANNELS and not self.is_finished():
+        if self._screen == CHANNELS:
             await self.redraw()
 
     def _sync_alliance_menu(self, settings) -> None:
@@ -786,8 +793,6 @@ class GuildConfigView(OwnedLayout):
         self.manager_role_select.default_values = (
             [discord.SelectDefaultValue(id=int(role_id), type=discord.SelectDefaultValueType.role)] if role_exists else []
         )
-        if role_id and not role_exists:
-            self._warn("role", tr(locale, "The role was deleted. Pick another one.", "Роль видалено. Оберіть іншу."))
         return [
             self._heading(tr(locale, "General", "Загальне")),
             discord.ui.Section(
@@ -823,7 +828,7 @@ class GuildConfigView(OwnedLayout):
                     "цю роль у Налаштуваннях сервера → Інтеграції.",
                 )
                 if role_exists
-                else None
+                else tr(locale, "The role was deleted. Pick another one.", "Роль видалено. Оберіть іншу.")
                 if role_id
                 else tr(locale, "Lets your R4s manage the bot.", "Щоб ботом могли керувати ваші R4."),
             ),

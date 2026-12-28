@@ -23,6 +23,7 @@ from services.guild_configuration_service import (
     parse_channel_ids,
 )
 from services.translation_languages import post_locale
+from tests.settings_fakes import synced
 
 PATH = Path(__file__).parents[1] / "alembic/versions/20261228210000_add_ux_state.py"
 SETTINGS = {
@@ -79,8 +80,10 @@ def test_the_bots_own_posts_are_ukrainian_only_where_english_was_not_chosen(lang
 
 def test_commands_are_named_as_links_once_their_ids_are_known():
     assert command_mentions.mention("giftadmin import") == "`/giftadmin import`"
-    command_mentions.remember([SimpleNamespace(name="giftadmin", id=7)])
+    command_mentions.remember([synced("giftadmin", 7, "import", "roster"), synced("gift", 8)])
     assert command_mentions.mention("giftadmin import") == "</giftadmin import:7>"
+    # Discord opens a subcommand, not the group.
+    assert command_mentions.mention("giftadmin") == "`/giftadmin`" and command_mentions.mention("gift") == "</gift:8>"
 
 
 def test_the_panels_buttons_under_another_post_are_answered_by_the_panel():

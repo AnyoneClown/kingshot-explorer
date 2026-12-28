@@ -11,7 +11,7 @@ from handlers import command_mentions
 from handlers.guild_config_handler import GuildConfigHandler, GuildConfigView
 from handlers.permissions import AccessPolicy
 from handlers.settings_texts import service_message
-from handlers.ui import site_url
+from handlers.ui import EmbedColors, site_url
 from services.kingshot_calendar_service import CalendarUnavailableError, KingdomNotTrackedError
 from services.time_zones import MENU_ZONES, clock_in
 from tests.settings_fakes import (
@@ -30,6 +30,7 @@ from tests.settings_fakes import (
     Press,
     fake_guild,
     http_error,
+    synced,
 )
 
 ENGLISH, UKRAINIAN = discord.Locale.american_english, discord.Locale.ukrainian
@@ -259,6 +260,22 @@ async def test_the_setup_form_redraws_the_panel_it_was_opened_from():
 
 
 @pytest.mark.asyncio
+async def test_a_panel_that_expired_under_an_open_form_stays_expired():
+    service = FakeSettings(kingdom_id=795)
+    view = await opened("general", service, guild=fake_guild(), calendar=FakeCalendar())
+    form = (await press(view, view.kingdom_button)).modal
+    view.stop()
+    await view.on_timeout()
+    form.kingdom._value = "830"
+    submitted = Press(view._guild)
+    await form.on_submit(submitted)
+    # The answer to the form says what was saved instead.
+    assert service.now.kingdom_id == 830 and submitted.last("edit")["content"] == "Saved. Kingdom 830."
+    assert text_of(view).endswith("This panel has expired. Open `/settings` again.") and len(view.message.edits) == 1
+    assert view.kingdom_button.disabled
+
+
+@pytest.mark.asyncio
 async def test_every_screen_replaces_the_message_and_leads_back():
     view = await opened(None, FakeSettings(kingdom_id=795))
     for button, heading in (
@@ -320,19 +337,36 @@ async def test_an_expired_panel_disables_every_control_but_the_link_and_says_so(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_press_is_answered_and_the_panel_stays_usable():
-    view, interaction = panel(), Press()
+@pytest.mark.parametrize(
+    ("locale", "title", "text"),
+    [
+        (ENGLISH, "That did not work", "Try again in a minute."),
+        (UKRAINIAN, "Не вдалося це зробити", "Спробуйте ще раз за хвилину."),
+    ],
+    ids=str,
+)
+async def test_a_failed_press_is_answered_and_the_panel_stays_usable(locale, title, text):
+    view, interaction = panel(), Press(locale=locale)
     await view.on_error(interaction, RuntimeError("down"), view.kingdom_button)
-    assert interaction.last("send")["ephemeral"] is True
+    answer = interaction.last("send")
+    assert answer["ephemeral"] is True and "content" not in answer
+    assert (answer["embed"].title, answer["embed"].description) == (title, text)
+    assert answer["embed"].color == EmbedColors.ERROR
 
 
 @pytest.mark.asyncio
-async def test_what_was_said_about_a_change_is_gone_on_the_next_one():
+async def test_what_was_said_about_a_change_is_gone_on_the_next_press():
     view = await opened("chat", FakeSettings())
     await press(view, view.toggle_random_replies_button)
-    assert block(view, "AI replies")[-1] == "-# Saved."
-    await view.redraw()
+    # Redrawn while nobody pressed anything: there is no reason to take it back.
+    for _ in range(2):
+        assert block(view, "AI replies") == ["On. The bot answers when mentioned.", "-# Saved."]
+        await view.redraw()
+    await pick(view, view.translation_languages_select)
     assert block(view, "AI replies") == ["On. The bot answers when mentioned."]
+    await press(view, view.back_button)
+    await press(view, view.chat_button)
+    assert "Saved" not in text_of(view)
 
 
 # --------------------------------------------------------- channels that do not work
@@ -377,7 +411,9 @@ async def test_a_deleted_channel_or_role_is_not_preselected_and_a_thread_is_name
     assert picked(view.kvk_channel_select) == [] and f"Now in <#{KVK}>." in block(view, "KvK news")
     await press(view, view.general_button)
     assert picked(view.manager_role_select) == []
-    assert block(view, "Manager role") == ["The role was deleted. Pick another one."]
+    for _ in range(2):  # once, however often the panel is drawn
+        assert block(view, "Manager role") == ["The role was deleted. Pick another one."]
+        await view.redraw()
 
 
 # ------------------------------------------------------------------------- channels
@@ -464,7 +500,7 @@ async def test_the_button_that_posts_the_panel_is_there_only_when_it_is_gone():
 
     view = await opened("channels", FakeSettings(gift_code_channel_id=GAME_CODES), guild=guild, locale=UKRAINIAN)
     assert block(view, "Подарункові коди") == ["Кнопок для учасників там зараз немає."]
-    assert "Опублікувати панель кодів" in buttons(view)
+    assert "Опублікувати панель подарункових кодів" in buttons(view)
 
 
 @pytest.mark.asyncio
@@ -514,6 +550,37 @@ async def test_picking_a_calendar_channel_with_a_kingdom_saves_and_posts():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("posted", "said"),
+    [
+        (True, [f"-# Saved. Posted today's calendar in <#{EVENTS}>."]),
+        (False, ["-# Saved.", "Could not post the calendar: kingshot.net is not answering."]),
+    ],
+)
+async def test_the_alliances_that_arrive_later_leave_what_was_said_about_a_change(posted, said):
+    service, arrive = FakeSettings(kingdom_id=795), asyncio.Event()
+    calendar, gift = FakeCalendar(), FakeGift(service)
+    if not posted:
+        calendar.post_result = (False, said[-1])
+    listed = gift.look_up_alliances
+
+    async def slow(kingdom):
+        await arrive.wait()
+        return await listed(kingdom)
+
+    gift.look_up_alliances = slow
+    view = await opened(None, service, guild=fake_guild(EVENTS), calendar=calendar, gift=gift)
+    opening = asyncio.create_task(press(view, view.channels_button))
+    while not view._loading:
+        await asyncio.sleep(0)
+    await pick(view, view.calendar_channel_select, EVENTS)
+    assert block(view, "Daily event calendar")[1:] == said and view.alliance_select.disabled
+    arrive.set()
+    await opening
+    assert block(view, "Daily event calendar")[1:] == said and not view.alliance_select.disabled
+
+
+@pytest.mark.asyncio
 async def test_clearing_the_calendar_channel_stops_the_daily_post():
     service, calendar = FakeSettings(calendar_channel_id=EVENTS, kingdom_id=795), FakeCalendar()
     view = await opened("channels", service, calendar=calendar)
@@ -541,6 +608,7 @@ async def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom
     assert submitted.kinds() == ["defer", "delete"]
     shown = view.message.edits[1]["view"]
     assert shown is view and picked(view.calendar_channel_select) == [EVENTS]
+    assert block(view, "Daily event calendar")[-1] == f"-# Saved. Posted today's calendar in <#{EVENTS}>."
     # The kingdom's alliances can be picked now.
     assert [option.value for option in view.alliance_select.options] == ["83900004", "83900001"]
 
@@ -575,10 +643,16 @@ async def test_event_pings_say_where_they_go_and_open_their_own_panel():
         assert await line(off) == (["Off."], "Set up")
     assert await line(None, UKRAINIAN) == (["Вимкнено."], "Налаштувати")
 
-    calendar = FakeCalendar(pings=PINGS)
+    calendar = FakeCalendar()
     view = await opened("channels", FakeSettings(), calendar=calendar)
     interaction = await press(view, view.pings_button)
-    calendar.open_pings.assert_awaited_once_with(interaction)
+    calendar.open_pings.assert_awaited_once()
+    assert calendar.open_pings.await_args.args == (interaction,)
+    # Saved in that panel: this one says so without another press.
+    calendar.ping_service.get.return_value = PINGS
+    await calendar.open_pings.await_args.kwargs["on_saved"]()
+    assert block(view, "Event pings") == [f"In <#{EVENTS}>, 10 min before, pings <@&5> and @everyone."]
+    assert view.pings_button.label == "Change" and len(view.message.edits) == 1
 
 
 # ---------------------------------------------------------------- alliance notices
@@ -868,7 +942,7 @@ def role(role_id, *, default=False, managed=False):
 
 @pytest.mark.asyncio
 async def test_the_manager_role_needs_manage_server_and_says_what_its_members_can_do():
-    command_mentions.remember([SimpleNamespace(name="settings", id=5), SimpleNamespace(name="giftadmin", id=6)])
+    command_mentions.remember([synced("settings", 5), synced("giftadmin", 6, "import", "roster")])
     service = FakeSettings()
     view = await opened("general", service, guild=fake_guild(), access_policy=AccessPolicy(guild_configuration_service=service))
     assert block(view, "Manager role") == ["Lets your R4s manage the bot."]
@@ -885,16 +959,16 @@ async def test_the_manager_role_needs_manage_server_and_says_what_its_members_ca
     await pick(view, view.manager_role_select, role(5))
     assert service.updates == [{"manager_role_id": 5}] and picked(view.manager_role_select) == [5]
     lines = [
-        "They can use the site now. For </settings:5> and </giftadmin:6>, allow this role in Server Settings → Integrations."
+        "They can use the site now. For </settings:5> and `/giftadmin`, allow this role in Server Settings → Integrations."
     ]
     assert block(view, "Manager role") == [*lines, "-# Saved."]
     # Said for as long as the role is set, not only after the change.
-    await view.build()
+    await press(view, view.general_button)
     assert block(view, "Manager role") == lines
     view.locale = UKRAINIAN
     await view.build()
     assert block(view, "Роль менеджера") == [
-        "Сайт їм уже доступний. Щоб працювали </settings:5> і </giftadmin:6>, дозвольте цю роль у Налаштуваннях "
+        "Сайт їм уже доступний. Щоб працювали </settings:5> і `/giftadmin`, дозвольте цю роль у Налаштуваннях "
         "сервера → Інтеграції."
     ]
     await pick(view, view.manager_role_select)
