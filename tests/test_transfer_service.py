@@ -252,6 +252,18 @@ async def test_a_transfer_that_opens_before_the_apis_day_is_shown_and_an_unknown
 
 
 @pytest.mark.asyncio
+async def test_the_group_alone_is_read_without_waiting_for_the_places():
+    api = Api()
+    api.gate = asyncio.Event()  # the places would not come in time
+    transfers, _ = service(api)
+
+    assert await transfers.beside(830, countdown(), places=False, wait=0.5) == NextTransfer(
+        759, 927, power_limit=585_000_000, power_limit_expected=True
+    )
+    assert api.asked == [("groups", None), ("groups", 10)]
+
+
+@pytest.mark.asyncio
 async def test_one_read_serves_every_kingdom_for_hours():
     api = Api()
     transfers, clock = service(api)

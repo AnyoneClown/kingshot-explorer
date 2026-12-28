@@ -1,9 +1,9 @@
 """Who may move where in the next or running kingdom transfer, and the power limit.
 
 ``/calendar`` and the site's Calendar page count down to the transfer by kingshot.net. This
-adds what Jeabslist knows about the same transfer: the kingdoms of the group, the power
-limit, the kingdom's place in the group by Transfer Score, and the chance that it will be a
-Leading kingdom, when there is a forecast for it.
+adds what Jeabslist knows about the same transfer: the kingdoms of the group and the power
+limit, and for the site also the kingdom's place in the group by Transfer Score and the chance
+that it will be a Leading kingdom, when there is a forecast for it.
 
 What to know about the source (docs/jeabslist/api-v1.md, live answers of 2026-12-23):
 
@@ -103,13 +103,14 @@ class TransferService:
         self._reading: dict[tuple[int, ...], asyncio.Task[Any]] = {}
 
     async def beside(
-        self, kingdom: int, status: CalendarStatus | None, *, wait: float | None = None
+        self, kingdom: int, status: CalendarStatus | None, *, places: bool = True, wait: float | None = None
     ) -> NextTransfer | None:
         """What to show beside kingshot.net's line about the transfer (``status``).
 
         None when there is no such line, when the API means another transfer than the
-        countdown does, and when it could not be read. ``wait``: how many seconds to wait
-        for the API (``WAIT_SECONDS``).
+        countdown does, and when it could not be read. Without ``places`` the kingdom's place and
+        its chance to lead are neither read nor waited for. ``wait``: how many seconds to wait for
+        the API (``WAIT_SECONDS``).
         """
         if status is None or (status.phase == "countdown" and status.target is None):
             return None
@@ -141,15 +142,17 @@ class TransferService:
                     power_limit=group.power_limit,
                     power_limit_expected=group.power_limit_expected,
                 )
-                places = await self._keep(
+                if not places:
+                    return found
+                ranking = await self._keep(
                     (transfer.event, group.number),
                     self.PLACES_SECONDS,
                     lambda: self._read_places(transfer.event, group.number),
                 )
-                if places is not None and kingdom in places.kingdoms:
-                    place, chance = places.kingdoms[kingdom]
+                if ranking is not None and kingdom in ranking.kingdoms:
+                    place, chance = ranking.kingdoms[kingdom]
                     found = replace(
-                        found, place=place, places=places.ranked if place else None, leading_chance=chance
+                        found, place=place, places=ranking.ranked if place else None, leading_chance=chance
                     )
         except TimeoutError:
             logger.info("The next transfer of kingdom %s is slow: shown without what is missing", kingdom)
