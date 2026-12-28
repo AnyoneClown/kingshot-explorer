@@ -4,6 +4,7 @@ import base64
 import time
 from urllib.parse import parse_qs, urlsplit
 
+import discord
 import httpx
 import jwt
 import pytest
@@ -568,5 +569,8 @@ async def test_the_invite_address_adds_the_bot_of_the_sites_own_application():
     assert f"{address.scheme}://{address.netloc}{address.path}" == "https://discord.com/oauth2/authorize"
     assert query["client_id"] == [auth_with().settings.client_id]
     assert query["scope"] == ["bot applications.commands"]
-    assert int(query["permissions"][0]) & 2048
+    asked = discord.Permissions(int(query["permissions"][0]))
+    # What a post with a picture needs, and what the gift-code panel is pinned with.
+    assert asked.view_channel and asked.send_messages and asked.embed_links and asked.attach_files
+    assert asked.pin_messages and not asked.administrator
     assert unset.headers["location"] == "/?signin=unavailable"

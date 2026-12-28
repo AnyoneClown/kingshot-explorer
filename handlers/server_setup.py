@@ -394,10 +394,7 @@ class ServerSetup:
         guild = interaction.guild
         channel = guild.get_channel(draft.channel_id) if draft.channel_id else None
         if missing := missing_permissions(channel, locale=interaction):
-            await self._refuse(
-                interaction,
-                draft,
-                done,
+            embed = problem_embed(
                 tr(interaction, "I can't post in that channel", "Не можу писати в цьому каналі"),
                 tr(
                     interaction,
@@ -405,21 +402,36 @@ class ServerSetup:
                     f"Дозвольте мені {allowed(missing, interaction)} у {channel.mention} або оберіть інший канал.",
                 ),
             )
+            await self._refuse(interaction, draft, done, embed)
             return
-        current = await self._service.get_or_create_for_guild(guild.id)
-        plan = plan_settings_change(
-            self._requested(draft, current), current=current, facts=server_facts(guild, may_change_manager_role=False)
-        )
 
-        async def follow(channel_id: int | None) -> bool:
-            return await move_panel(guild, self._service, self._gift, channel_id) is not Panel.FAILED
+        async def follow(channel_id: int | None) -> tuple[bool, bool]:
+            placed = await move_panel(guild, self._service, self._gift, channel_id)
+            return placed is not Panel.FAILED, placed is not Panel.UNPINNED
 
-        outcome = await apply_settings_change(
-            guild.id, plan, service=self._service, calendar=self._calendar, move_panel=follow
-        )
+        try:
+            current = await self._service.get_or_create_for_guild(guild.id)
+            plan = plan_settings_change(
+                self._requested(draft, current),
+                current=current,
+                facts=server_facts(guild, may_change_manager_role=False),
+            )
+            outcome = await apply_settings_change(
+                guild.id, plan, service=self._service, calendar=self._calendar, move_panel=follow
+            )
+        except Exception:
+            logger.exception("Could not save the setup of guild %s", guild.id)
+            embed = failure_embed(
+                tr(interaction, "The settings could not be saved", "Не вдалося зберегти налаштування"),
+                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+            )
+            await self._refuse(interaction, draft, done, embed)
+            return
         if not outcome.saved:
-            title, text = problem_text(outcome.problems[0], interaction, kingdom=parse_kingdom(draft.kingdom))
-            await self._refuse(interaction, draft, done, title, text)
+            embed = problem_embed(
+                *problem_text(outcome.problems[0], interaction, kingdom=parse_kingdom(draft.kingdom))
+            )
+            await self._refuse(interaction, draft, done, embed)
             return
         logger.info("User %s set up guild %s: %s", interaction.user.id, guild.id, ", ".join(outcome.changed))
         result = await done(interaction, outcome)
@@ -458,7 +470,7 @@ class ServerSetup:
         return requested
 
     async def _refuse(
-        self, interaction: discord.Interaction, draft: Draft, done: Done, title: str, text: str
+        self, interaction: discord.Interaction, draft: Draft, done: Done, embed: discord.Embed
     ) -> None:
         """Say what was wrong, with a button that opens the form again as it was filled in."""
         view = ReopenView(
@@ -466,7 +478,7 @@ class ServerSetup:
             lambda: self._form(interaction, draft, done, receipt=interaction),
             locale_of(interaction),
         )
-        view.message = await interaction.edit_original_response(embed=problem_embed(title, text), view=view)
+        view.message = await interaction.edit_original_response(embed=embed, view=view)
 
 
 def _setup_channel(settings: Any) -> int | None:

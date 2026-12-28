@@ -550,6 +550,7 @@ A form is saved whole or not at all: one problem and no field is changed.
 |---|---|
 | `bot_cannot_post` | Saved, but the bot lacks View Channel, Send Messages or Embed Links in the channel named by `field`; the message says which |
 | `panel_not_posted` | Saved, but the gift-code panel could not be posted in the new channel. Not said when `bot_cannot_post` names that channel already |
+| `panel_not_pinned` | Saved, and the panel is in the new channel, but the bot lacks Pin Messages there: a manager should pin it |
 | `kingdom_unchecked` | Saved, but the event calendar did not answer, so the kingdom was not checked |
 | `alliance_notice_off` | Saved, and the server's [alliance notices](kingshot-data-api.md#alliance-notices) stopped: the alliance belongs to the kingdom before. Not said when the form itself sent `allianceNoticeAid` |
 

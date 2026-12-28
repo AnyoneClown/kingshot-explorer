@@ -120,7 +120,8 @@ async def test_the_gift_code_panel_follows_the_gift_code_channel():
     async def change(requested, move):
         return await apply_settings_change(GUILD, plan(requested), service=service, calendar=None, move_panel=move)
 
-    move = AsyncMock(return_value=True)
+    # (the panel is there, it is pinned)
+    move = AsyncMock(return_value=(True, True))
     outcome = await change({"gift_code_channel_id": 2}, move)
     move.assert_awaited_once_with(2)
     assert (outcome.panel_posted, outcome.warnings) == (True, [])
@@ -128,9 +129,15 @@ async def test_the_gift_code_panel_follows_the_gift_code_channel():
     assert (await change({"ai_replies": True}, move)).panel_posted is None and move.await_count == 1
     assert (await change({"gift_code_channel_id": None}, move)).panel_posted is None
     assert move.await_args.args == (None,)
-    outcome = await change({"gift_code_channel_id": 2}, AsyncMock(return_value=False))
-    assert outcome.saved and outcome.panel_posted is False
-    assert [code for code, _ in outcome.warnings] == ["panel_not_posted"]
+    outcome = await change({"gift_code_channel_id": 2}, AsyncMock(return_value=(True, False)))
+    assert outcome.panel_posted is True and [code for code, _ in outcome.warnings] == ["panel_not_pinned"]
+    # The channel is saved in any case, whatever becomes of the panel.
+    for failed in (AsyncMock(return_value=(False, True)), AsyncMock(side_effect=RuntimeError("db"))):
+        outcome = await change({"gift_code_channel_id": 2}, failed)
+        assert outcome.saved and outcome.panel_posted is False
+        assert [code for code, _ in outcome.warnings] == ["panel_not_posted"]
+    outcome = await change({"gift_code_channel_id": None}, AsyncMock(side_effect=RuntimeError("db")))
+    assert outcome.saved and (outcome.panel_posted, outcome.warnings) == (None, [])
 
 
 def test_update_news_follow_the_channel_unless_the_switch_is_set_outright():

@@ -336,8 +336,9 @@ class SiteJobs:
         except ValueError:
             raise JobFailed("invalid", "The request is not valid.") from None
 
-        async def follow(channel_id: int | None) -> bool:
-            return await move_panel(guild, self._settings, self._gift, channel_id) is not Panel.FAILED
+        async def follow(channel_id: int | None) -> tuple[bool, bool]:
+            placed = await move_panel(guild, self._settings, self._gift, channel_id)
+            return placed is not Panel.FAILED, placed is not Panel.UNPINNED
 
         outcome = await apply_settings_change(
             job.guild_id,
