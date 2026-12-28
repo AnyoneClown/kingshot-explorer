@@ -86,6 +86,45 @@ const openRankings = (address: string, ranking: object, accounts: object[] = [])
 const ranked = (names: string[], more: (at: number) => object = (at) => ({ playerId: String(1000 + at) })) =>
   names.map((name, at) => ({ rank: at + 1, name, tag: "", value: (10 - at) * 1e8, text: `${10 - at}00M`, ...more(at) }));
 
+/** The comparison of #795 with #812 opened by its address. */
+const compared = async (own: object, other: object, headToHead: object = { available: true, matches: [], winsA: 0, winsB: 0 }) => {
+  const comparison = { kingdomA: record(null, own), kingdomB: record(null, { kingdom: 812, ...other }), advantages: { wins: 795 }, score: { "795": 8, "812": 0 }, headToHead };
+  site("/s/1/kvk?vs=812", (path) =>
+    path === "/me" ? me("member") : path.endsWith("/kvk/812") ? game(comparison) : path.endsWith("/kvk") ? game(record(null)) : undefined,
+  );
+  const table = (await screen.findByText("The dot marks the larger share won.")).nextElementSibling as HTMLElement;
+  return within(table).getAllByRole("row").map((row) => [...row.children].map((one) => one.textContent));
+};
+
+test("two kingdoms are compared in the four rows of the bot's card, by the share won", async () => {
+  const rows = await compared(
+    { matchCount: 8, wins: 5, losses: 3, prepWins: 6, prepLosses: 2, castleCaptures: 3, attacks: 4, defensesHeld: 2, defenses: 4 },
+    { matchCount: 6, wins: 2, losses: 4, prepWins: 3, prepLosses: 1, castleCaptures: 2, attacks: 2, defensesHeld: 0, defenses: 4 },
+  );
+  expect(rows).toEqual([
+    ["Category", "#7958 KvKs", "#8126 KvKs"],
+    ["Castle battles", "better: 5–3", "2–4"],
+    // The same share, and more of them won: nobody leads.
+    ["Preparation", "6–2", "3–1"],
+    // Fewer castles, but every one it attacked.
+    ["Castles captured", "3 of 4", "better: 2 of 2"],
+    ["Castles defended", "better: 2 of 4", "0 of 4"],
+  ]);
+  // No count of categories led.
+  expect(screen.queryByText("8 : 0")).toBeNull();
+  screen.getByText("They have not met in KvK yet.");
+});
+
+test("what is not known of a kingdom does not count as lost", async () => {
+  const rows = await compared(
+    { matchCount: 1, wins: 1, losses: 0, prepWins: null, prepLosses: null, castleCaptures: 0, attacks: 0 },
+    { matchCount: 0, wins: 0, losses: 0, castleCaptures: 1, attacks: 2 },
+    { available: false, matches: [], winsA: 0, winsB: 0 },
+  );
+  expect(rows.slice(0, 4)).toEqual([["Category", "#7951 KvK", "#8120 KvKs"], ["Castle battles", "1–0", "0–0"], ["Preparation", "–", "1–0"], ["Castles captured", "0", "1 of 2"]]);
+  screen.getByText("Their meetings could not be loaded.");
+});
+
 test("between two KvKs the page gives the dates of the next one and says that the draw decides", async () => {
   const next = { drawAt: "2099-12-27T00:00:00Z", prepStart: "2099-12-28T00:00:00Z", battleAt: "2100-01-02T10:00:00Z", lowest: 588, highest: 927, closest: [621, 699, 835, 673, 751] };
   const { container } = openKvk(kvk(15, { winner: 812 }), { forecast: next }, { timeZone: "Etc/GMT-2" });
