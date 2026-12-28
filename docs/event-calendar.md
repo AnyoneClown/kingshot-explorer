@@ -71,14 +71,14 @@ messages with an explicit kingdom. Cooldown: 4 uses per 30 s per user.
 Tabs (`handlers/calendar_handler.py`). Each is an embed with the KvK and transfer lines
 (Discord timestamps, so they count down live in each reader's time zone) and picture cards:
 
-- **Today** — a *Running now* card (two-column grid: artwork, time left, when it ends, a
+- **Today** — a *Running now* card (two-column grid: artwork, the last day of the event, a
   progress bar in the category color, and **NEW** / **LAST DAY** / **EST.** marks), and a
   second card with *Up next* (the next three days and anything that starts later today) and
   *Packs*.
 - **This week** / **Next week** — a timeline, Monday to Sunday in game time (UTC): one row
-  per event, one bar per run, today's column and the current moment marked. Hatched bars are
-  estimated dates, dim bars are over, hours are written only when an event does not run reset
-  to reset. Packs get a timeline of their own.
+  per event, one bar per run, today's column and the current moment marked, and a legend of
+  the colors under it. Hatched bars are estimated dates, dim bars are over, hours are written
+  only when an event does not run reset to reset. Packs get a timeline of their own.
 
 ### The transfer group
 
@@ -105,34 +105,49 @@ What is asked, how often, and what the answers mean:
 
 **The look of the pictures is the owner's decision.** Nothing that changes a picture (layout, font,
 colors, size, what is on it, whether it is posted) is done without a before/after shown to the
-owner and their yes. The redesign of 2026-12-23 was done without it and was undone on 2026-12-28:
-the renderers, the font and the theme are those of before it.
+owner and their yes. The redesign of 2026-12-23 was done without it and was undone on 2026-12-28.
+The cards of today are the ones the owner approved that day, picture by picture.
 
 `services/calendar_card_renderer.py` draws the cards with Pillow, styled after the calendar on
 kingshot.net (its dark theme colors and its heading font, Space Grotesk). The canvas, fonts and
 colors live in `services/card_drawing.py`, shared with the other cards the bot draws: gift-code
 results (`gift_card_renderer.py`), KvK history and comparison (`kvk_card_renderer.py`), the
 `/leaderboard` and prep-dossier rankings (`ranking_card_renderer.py`), the scout report
-(`scout_card_renderer.py`), the event pings (`ping_card_renderer.py`), and the reminders
-dashboard (`reminder_card_renderer.py`). The heroes and gear of `/player` are drawn by
-`player_card_renderer.py` on its own.
+(`scout_card_renderer.py`), the heroes and gear of `/player` (`player_card_renderer.py`), the
+event pings (`ping_card_renderer.py`), and the reminders dashboard
+(`reminder_card_renderer.py`). `services/card_heroes.py` has what `/scout` and `/player` share:
+how a hero is read from a profile, and how its picture, stars and gear are drawn.
 
 - **One card per embed.** Discord fits an embed image into a small box (about 400 × 300
   points, not confirmed against a current client). One tall picture with everything on it is
   scaled down until the text is unreadable, so each card is its own image in its own embed,
   wider than tall where the content allows. The footer sits under the last card.
 - Cards are laid out 440 points wide and drawn at 2.5× (1100 px), so they stay sharp on
-  high-density screens and when opened full size. A card takes roughly 80 ms to draw and is
-  100–160 KB.
+  high-density screens and when opened full size. A card takes 10 to 50 ms to draw on a Mac,
+  most of it for packing the PNG.
 - Lists are capped (14 running, 6 upcoming, 6 packs, 20 timeline rows) with an "and N more" note, so a card cannot grow without bound.
-- **No text under 9 pt** (`MIN_TEXT_SIZE` in `services/card_drawing.py`, since 2026-12-13,
-  for every card the bot draws). Discord on a phone shows an embed image about 340 dp wide,
-  so a 440-point card comes out at about 0.77 and 9 pt at about 7 dp, the least that reads
-  without zooming in. A line that does not fit at that size is left out rather than drawn
-  smaller; badges are drawn at the same size. `tests/test_card_text_sizes.py` draws every
-  card and fails on smaller text.
-- Times on the pictures are a snapshot in game time: the *Running now* header carries the
-  moment it was drawn. The KvK and transfer lines in the embed text stay live.
+- **No text under 10 pt** (`MIN_TEXT_SIZE` in `services/card_drawing.py`), with two exceptions:
+  9.5 pt for the words around a value (the note of a header, "power" after a number, the level
+  under a piece of gear) and 9 pt for the badges and the place numbers of the prep dossier.
+  Discord on a phone shows an embed image about 340 dp wide, so a 440-point card comes out at
+  about 0.77 and 10 pt at about 8 dp. A line that does not fit is cut or left out rather than
+  drawn smaller. `tests/test_card_text_sizes.py` draws every card with awkward data and fails
+  on smaller text, on text over other text and on text that leaves the card.
+- **No picture counts down.** A post is drawn once and read for hours, so a card names the last
+  day of an event, as the game does: one that ends at the reset (00:00 UTC) ends on the day
+  before. An hour is given only for an event that ends at another time. The KvK and transfer
+  lines in the embed text stay live.
+- **Diagonal stripes mean an estimated date** and nothing else. A win and a loss, and a running
+  and an ended event, differ in shape or brightness too, not in color alone.
+- **Hero gear** has a frame in the color of its quality, the fifth digit of its item id (1 grey,
+  2 green, 3 blue, 4 purple, 5 gold; any other id is grey). Gold gear past level 100 is in its red
+  stage: it is drawn in red and counted from zero again, so a stored 159 is a red 59. Mastery is on
+  `/player` only, in blue.
+- **Two looks** (`services/card_theme.py`): Christmas from 1 December to 7 January, both
+  included, in UTC, and the classic one for the rest of the year. The date is looked at when a card
+  or an embed is made, so nothing has to be restarted; `BOT_THEME` (`christmas` or `classic`) fixes
+  one instead. Snow stays in the header band, and only the first picture of a message has the
+  lights.
 - **Artwork** is bundled in `images/events/<event id>.png` (57 events and the Bear Trap paw; the events copied from
   `https://kingshot.net/images/events/<event id>.png`; the API's `event` id is the file
   name). For an event that is not bundled, the bot downloads the picture from that address
@@ -208,9 +223,10 @@ What a ping posts (`handlers/calendar_ping_post.py`, `services/ping_card_rendere
 - **Embed** in the category color: the countdown (`<t:…:R>`) and the start on each reader's own
   clock (`<t:…:t>`). For one event also its end and the game time (UTC). It says when the hour is
   not announced or the date is estimated.
-- **Picture**: one card like the calendar's, a row per event with its artwork on a tile in
-  its category color, its run (`War · 12:00 – 18:00 UTC`) and its length; a single event
-  gets a larger row. Up to 8 rows, then "and N more".
+- **Picture**: one card like the calendar's, the day and hour of the start in its header and a
+  row per event with its artwork on a tile in its category color, when it ends and how long it
+  runs (`until 22:00 UTC, 12 hours`); a single event gets a larger row. Up to 8 rows, then
+  "and N more".
 - Without **Attach Files** in the channel the post fails with `403`, nothing is posted, and
   the bot posts once more without the picture (the embed then lists the events) and records
   "Posted without the picture" as the reminder's warning. If the picture cannot be drawn
@@ -351,7 +367,7 @@ given in the question.
   as text) and the `calendar_pings.save` cases in
   `tests/test_game_site_jobs.py` and `tests/test_api_game_data.py`. The ping cards were
   rendered and checked by eye. Pings have not been tried in a real Discord server.
-- `tests/test_card_text_sizes.py` (no card text under 9 pt) and
+- `tests/test_card_text_sizes.py` (the text of every card, above) and
   `tests/test_api_redemption_outcomes.py` (`invalid_bear_trap` names its trap); the card
   renderer tests and `tests/test_card_theme.py` pass with both themes (`BOT_THEME=classic`
   too). The Event pings button of `/reminders` and the site's single Event pings section were

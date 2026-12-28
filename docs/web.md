@@ -631,12 +631,11 @@ server. The copy (`player-history:<Governor ID>`) is one for all servers. A KvK 
 battle day and opponent, as on the KvK page, not by a number. What the numbers are and are not:
 [A player over time](game-data-api.md#a-player-over-time).
 
-**The comparison's score matches its rows** (decided with the owner on 2026-12-13: the score
-of `services/kvk_service.py` was not changed, the page was). `kvk_service` scores eight
-categories; the page used to show six of them, so the marks did not add up to the score.
-It now lists all eight, *Preparations won* and *Wins against each other* included, and a
-tie counts for neither side. The kingdom's current or last KvK opponent is offered as a
-one-tap comparison.
+**The comparison has the four rows of the bot's card**: castle battles, preparation, castles
+captured and castles defended. The kingdom with the larger share won is marked; a tie or an unknown
+number marks neither. There is no count of categories led: most of the eight that
+`services/kvk_service.py` scores are the same castle battles counted again. The kingdom's current
+or last KvK opponent is offered as a one-tap comparison.
 
 **Event pings** have one place on the site: the Reminders page of a server (managers),
 section `id="event-pings"`; `…/reminders#event-pings` scrolls to it (decided with the owner
