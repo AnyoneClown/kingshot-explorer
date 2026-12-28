@@ -10,6 +10,7 @@ the private receipt is removed.
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
 import discord
 
@@ -102,6 +103,24 @@ def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool)
     )
 
 
+# Runs the command again for the kingdom that was just set: ``await rerun(interaction, kingdom)``
+# with the interaction of the submitted form, not answered yet.
+Rerun = Callable[[discord.Interaction, int], Awaitable[None]]
+
+
+async def answer_no_kingdom(interaction: discord.Interaction, *, command: str, rerun: Rerun | None = None) -> None:
+    """Say privately that ``/command`` needs a kingdom, in place of the private receipt.
+
+    ``interaction`` is already deferred, privately.
+    """
+    del rerun
+    await interaction.edit_original_response(
+        embed=which_kingdom_embed(
+            interaction, f"`/{command} kingdom:830`", command, interaction_guild_id(interaction) is not None
+        ),
+    )
+
+
 async def defer_for_kingdom(
     interaction: discord.Interaction,
     kingdom: int | None,
@@ -109,6 +128,7 @@ async def defer_for_kingdom(
     *,
     command: str,
     receipt: str,
+    rerun: Rerun | None = None,
 ) -> tuple[int | None, PublicReply | None]:
     """Acknowledge the command privately and settle its kingdom.
 
@@ -124,8 +144,6 @@ async def defer_for_kingdom(
     guild_id = interaction_guild_id(interaction)
     kingdom = await server_kingdom(guild_configuration_service, guild_id)
     if kingdom is None:
-        await interaction.edit_original_response(
-            embed=which_kingdom_embed(interaction, f"`/{command} kingdom:830`", command, guild_id is not None),
-        )
+        await answer_no_kingdom(interaction, command=command, rerun=rerun)
         return None, None
     return int(kingdom), PublicReply(interaction, private=True, receipt=receipt, from_settings=True)

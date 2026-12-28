@@ -4,6 +4,57 @@ from __future__ import annotations
 
 import discord
 
+from handlers.i18n import tr
+
+# What the bot needs to post in a channel, by the names Discord shows for the permissions.
+_NEEDED = (
+    ("view_channel", "View Channel", "Переглядати канал"),
+    ("send_messages", "Send Messages", "Надсилати повідомлення"),
+    ("embed_links", "Embed Links", "Вбудовувати посилання"),
+)
+_FOR_PICTURES = ("attach_files", "Attach Files", "Прикріплювати файли")
+
+
+def missing_permissions(channel, *, pictures: bool = False, locale=None) -> list[str]:
+    """Names of the permissions the bot lacks to post in ``channel``; empty when it may.
+
+    ``pictures`` counts Attach Files too. Empty as well when it cannot be checked.
+    """
+    me = getattr(getattr(channel, "guild", None), "me", None)
+    if me is None or not hasattr(channel, "permissions_for"):
+        return []
+    permissions = channel.permissions_for(me)
+    needed = (*_NEEDED, _FOR_PICTURES) if pictures else _NEEDED
+    return [tr(locale, english, ukrainian) for name, english, ukrainian in needed if not getattr(permissions, name)]
+
+
+def channel_problem(guild, channel_id: int | None, *, pictures: bool = False, locale=None) -> str | None:
+    """Why the bot cannot post in a channel chosen in ``/settings``, in one sentence, or None.
+
+    It names only what is missing. ``pictures``: the post has pictures; without Attach Files
+    it still goes out, as text.
+    """
+    if not channel_id or guild is None:
+        return None
+    channel = guild.get_channel(channel_id)
+    if channel is None:
+        return tr(locale, "The channel was deleted.", "Канал видалено.")
+    missing = missing_permissions(channel, locale=locale)
+    if missing:
+        names = ", ".join(missing)
+        return tr(
+            locale,
+            f"I can't post in <#{channel_id}>. Missing: {names}.",
+            f"Не можу писати в <#{channel_id}>. Бракує дозволів: {names}.",
+        )
+    if pictures and missing_permissions(channel, pictures=True):
+        return tr(
+            locale,
+            f"In <#{channel_id}> it is posted without pictures. Missing: Attach Files.",
+            f"У <#{channel_id}> пост виходить без картинок. Бракує дозволу: Прикріплювати файли.",
+        )
+    return None
+
 
 def bot_send_permission(channel, permissions) -> bool:
     """The "may send here" bit: threads use Send Messages in Threads of their parent."""

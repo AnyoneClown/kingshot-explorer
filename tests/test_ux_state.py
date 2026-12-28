@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, inspect, text
 from db.models import AccountViewer, AllianceNoticeOriginal, GuildConfiguration, ScheduledReminder
 from handlers import command_mentions
 from handlers.gift_panel import PANEL_ADD_ID, PANEL_MINE_ID, GiftPanelView, panel_buttons, pin_panel, remove_panel
+from handlers.setup_prompts import channel_problem
 from handlers.ui import OwnedView, site_button
 from services.guild_configuration_service import (
     EDITABLE_GUILD_SETTINGS,
@@ -119,3 +120,18 @@ async def test_a_panel_is_pinned_where_the_bot_may_and_the_old_one_is_removed():
     await remove_panel(guild, GuildSettings(1))  # nothing posted yet
     await remove_panel(guild, GuildSettings(1, gift_panel_channel_id=6, gift_panel_message_id=9))  # channel deleted
     old.delete.assert_awaited_once_with()
+
+
+def test_a_closed_channel_is_described_by_what_is_missing():
+    def guild(**permissions):
+        channel = MagicMock()
+        channel.permissions_for.return_value = discord.Permissions(**permissions)
+        return SimpleNamespace(get_channel=lambda channel_id: channel if channel_id == 5 else None)
+
+    assert channel_problem(guild(), None) is None
+    assert channel_problem(guild(), 6) == "The channel was deleted."
+    assert channel_problem(guild(view_channel=True, send_messages=True), 5) == "I can't post in <#5>. Missing: Embed Links."
+    may = {"view_channel": True, "send_messages": True, "embed_links": True}
+    assert channel_problem(guild(**may), 5) is None
+    assert "Прикріплювати файли" in channel_problem(guild(**may), 5, pictures=True, locale="uk")
+    assert channel_problem(guild(**may, attach_files=True), 5, pictures=True) is None
