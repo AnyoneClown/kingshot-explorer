@@ -1607,7 +1607,7 @@ From the UI/UX overhaul (2026-12-13):
 - **What stays English in the bot's private replies:** free-text reasons that come from
   `services/` (some `services/reminder_rules.py` checks, `services/server_settings.py`
   messages that `/settings` does not map), the private copy of a shared panel someone else
-  opens by pressing it (calendar, leaderboard, KvK comparison: the copy keeps the shared
+  opens by pressing it (calendar, leaderboard: the copy keeps the shared
   panel's English labels), and the operator-only values of `/status`. The rule in
   `assets/update_news.toml` that "the bot's buttons are in English" holds now only for what
   a channel sees.
