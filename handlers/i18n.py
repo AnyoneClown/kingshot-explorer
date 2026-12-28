@@ -32,6 +32,7 @@ stay English: they are what people type and what the help and the site name.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import discord
@@ -61,6 +62,17 @@ def is_ukrainian(source: Any) -> bool:
 def tr(source: Any, en: str, uk: str) -> str:
     """``uk`` for a Ukrainian reader (an interaction or a locale), ``en`` for everyone else."""
     return uk if is_ukrainian(source) else en
+
+
+_MONTHS_UK = (
+    "січня", "лютого", "березня", "квітня", "травня", "червня",
+    "липня", "серпня", "вересня", "жовтня", "листопада", "грудня",
+)  # fmt: skip
+
+
+def date_words(day: date, locale: Any = None) -> str:
+    """``Nov 11`` or ``11 листопада``."""
+    return tr(locale, f"{day:%b} {day.day}", f"{day.day} {_MONTHS_UK[day.month - 1]}")
 
 
 def plural(count: int, one: str, many: str | None = None) -> str:

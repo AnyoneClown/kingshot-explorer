@@ -511,7 +511,7 @@ def test_scheduler_shutdown_waits_for_the_running_pass():
         release = asyncio.Event()
 
         class Service:
-            async def claim_due_events(self, grace):
+            async def claim_due_events(self, grace, delivered=()):
                 await release.wait()
                 return SimpleNamespace(missed=[], due=[])
 

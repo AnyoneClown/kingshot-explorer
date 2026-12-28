@@ -18,7 +18,7 @@ import os
 import subprocess
 import sys
 import uuid
-from datetime import datetime, timedelta, UTC
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 
 import pytest
@@ -30,7 +30,7 @@ from db.models import Base, ScheduledReminder
 from db.session import DatabaseManager
 from services.calendar_ping_service import CalendarPingService
 from services.gift_code_service import GiftCodeService
-from services.guild_configuration_service import GuildConfigurationService
+from services.guild_configuration_service import ChannelPost, GuildConfigurationService
 from services.kingshot_calendar_service import CalendarEvent, KingdomCalendar
 
 SERVER = os.environ.get("TEST_COCKROACHDB_URL")
@@ -207,6 +207,39 @@ def test_the_bot_and_the_worker_write_a_calendar_ping_once(run):
         return counts
 
     assert run(work) == [1] * 12
+
+
+def test_two_calendar_posts_saved_at_once_leave_one_remembered(run):
+    """The bot posts after a change of the settings while the worker posts the daily one."""
+    day = date(2026, 11, 11)
+
+    async def work(db):
+        bot, worker = GuildConfigurationService(db_manager=db), GuildConfigurationService(db_manager=db)
+        await bot.update_for_guild(9, calendar_channel_id=5, kingdom_id=830)
+        left = []
+        for number in range(12):
+            await bot.update_for_guild(9, calendar_last_posted_on=None)
+            settings = await bot.get_settings(9)
+            seen = ChannelPost(5, settings.calendar_post_message_id) if settings.calendar_post_message_id else None
+            posts = [ChannelPost(5, 1000 + 2 * number), ChannelPost(5, 1001 + 2 * number)]
+            saved = await asyncio.gather(
+                *(
+                    service.record_calendar_post(9, post=post, seen=seen, day=day, kingdom=830)
+                    for service, post in zip((bot, worker), posts, strict=True)
+                )
+            )
+            # Each process deletes its post and the one before, whichever is not kept.
+            gone = {
+                message
+                for post, (before, kept) in zip(posts, saved, strict=True)
+                for message in (before, post)
+                if message != kept
+            }
+            settings = await bot.get_settings(9)
+            left.append({*posts} - gone == {ChannelPost(5, settings.calendar_post_message_id)} and seen in {None, *gone})
+        return left
+
+    assert run(work) == [True] * 12
 
 
 def test_a_code_goes_from_pending_to_done(run):

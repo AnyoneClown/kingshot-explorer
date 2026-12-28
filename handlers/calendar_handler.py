@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, UTC
 from functools import partial
 
@@ -27,7 +28,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from handlers.calendar_pings import open_ping_panel
-from handlers.i18n import locale_of, tr
+from handlers.i18n import date_words, locale_of, tr
 from handlers.kingdom_default import defer_for_kingdom, server_kingdom
 from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
 from handlers.setup_prompts import bot_can_attach
@@ -44,6 +45,7 @@ from handlers.ui import (
 )
 from services import calendar_card_renderer as card_renderer
 from services.card_drawing import compact_number
+from services.guild_configuration_service import ChannelPost
 from services.kingshot_calendar_service import (
     MAX_KINGDOM_NUMBER,
     CalendarError,
@@ -67,6 +69,11 @@ DAILY_POST_TIME = time(hour=8, minute=0, tzinfo=UTC)
 # catch up after a restart, an outage of kingshot.net or a channel that was fixed.
 _TICK_TIMES = [time(hour=hour, minute=minute, tzinfo=UTC) for hour in range(24) for minute in range(0, 60, 10)]
 
+# Saving a post and deleting the ones before it are tried again this soon when they failed, then
+# at growing intervals up to the longest.
+SETTLE_AGAIN_SECONDS = 30.0
+SETTLE_AGAIN_AT_MOST_SECONDS = 600.0
+
 # Under Discord's 15-minute interaction token, so expired controls can still be disabled.
 PANEL_TIMEOUT_SECONDS = 840.0
 EMBED_TOTAL_LIMIT = 6000
@@ -87,15 +94,11 @@ _PHASES = {
     "preparation": ("Preparation", "підготовка"),
     "battle": ("Battle", "битва"),
     "pre-transfer": ("Pre-transfer", "перед переселенням"),
-    "invitational": ("Invitational", "за запрошенням"),
+    "invitational": ("By invitation", "за запрошенням"),
     "open": ("Open transfer", "вільне переселення"),
 }
 _WEEKDAYS_UK = ("понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота", "неділя")
 _SHORT_WEEKDAYS_UK = ("пн", "вт", "ср", "чт", "пт", "сб", "нд")
-_MONTHS_UK = (
-    "січня", "лютого", "березня", "квітня", "травня", "червня",
-    "липня", "серпня", "вересня", "жовтня", "листопада", "грудня",
-)  # fmt: skip
 
 # Events named in the sentence above the pictures and in a picture's description: the
 # pictures have them all.
@@ -114,34 +117,29 @@ def _stamp(moment: datetime, style: str) -> str:
     return f"<t:{int(moment.timestamp())}:{style}>"
 
 
-def _date(day: date, locale=None) -> str:
-    """``Nov 11`` or ``11 листопада``."""
-    return tr(locale, f"{day:%b} {day.day}", f"{day.day} {_MONTHS_UK[day.month - 1]}")
-
-
 def _short_weekday(day: date, locale=None) -> str:
     return tr(locale, f"{day:%a}", _SHORT_WEEKDAYS_UK[day.weekday()])
 
 
 def _day_name(day: date, locale=None) -> str:
     """The start of a line or a heading: ``Wed, Nov 11`` or ``Ср, 11 листопада``."""
-    return f"{_short_weekday(day, locale).capitalize()}, {_date(day, locale)}"
+    return f"{_short_weekday(day, locale).capitalize()}, {date_words(day, locale)}"
 
 
 def _day_title(kingdom: int, day: date, locale=None) -> str:
     return tr(
         locale,
-        f"Kingdom {kingdom}, {day:%A}, {_date(day)}",
-        f"Королівство {kingdom}, {_WEEKDAYS_UK[day.weekday()]}, {_date(day, 'uk')}",
+        f"Kingdom {kingdom}, {day:%A}, {date_words(day)}",
+        f"Королівство {kingdom}, {_WEEKDAYS_UK[day.weekday()]}, {date_words(day, 'uk')}",
     )
 
 
 def _week_title(kingdom: int, first: date, last: date, locale=None) -> str:
     """``Kingdom 795, Dec 28 – Jan 3``; the month is said once when it is the same."""
     if first.month == last.month:
-        days = tr(locale, f"{first:%b} {first.day}–{last.day}", f"{first.day}–{_date(last, 'uk')}")
+        days = tr(locale, f"{first:%b} {first.day}–{last.day}", f"{first.day}–{date_words(last, 'uk')}")
     else:
-        days = f"{_date(first, locale)} – {_date(last, locale)}"
+        days = f"{date_words(first, locale)} – {date_words(last, locale)}"
     return tr(locale, f"Kingdom {kingdom}, {days}", f"Королівство {kingdom}, {days}")
 
 
@@ -240,7 +238,7 @@ def _status_sentence(status: CalendarStatus | None, locale=None) -> str | None:
     when = _stamp(status.target, "R") if status.target is not None else None
     if status.phase == "countdown":
         if when is None:
-            return tr(locale, f"{name} has not started yet.", f"{name} ще не почалося.")
+            return tr(locale, f"{name} has not started yet.", f"{name} ще попереду.")
         return tr(locale, f"{name} starts {when}.", f"{name} почнеться {when}.")
     if status.phase in _PHASES:
         phase = tr(locale, *_PHASES[status.phase])
@@ -321,7 +319,7 @@ def _range_label(event: CalendarEvent, week_end: datetime, locale=None) -> str:
     # Through the last full day, like the game shows it. A weekday is enough when the
     # end is near; a date is clearer for long events.
     is_near = event.end <= week_end or last_day - event.start.date() < timedelta(days=7)
-    end = f"{_short_weekday(last_day, locale)} {last_day.day}" if is_near else _date(last_day, locale)
+    end = f"{_short_weekday(last_day, locale)} {last_day.day}" if is_near else date_words(last_day, locale)
     if not ends_at_reset:
         end = f"{end}, {event.end:%H:%M} UTC"
     start = "" if starts_at_reset else tr(locale, f"from {event.start:%H:%M} UTC ", f"з {event.start:%H:%M} UTC ")
@@ -757,6 +755,24 @@ class CalendarView(OwnedView):
 # --------------------------------------------------------------------- handler
 
 
+@dataclass(frozen=True)
+class UnsavedPost:
+    """A calendar that is in its channel, while the database does not know it yet."""
+
+    post: ChannelPost
+    # The post that was remembered when the settings were read (``record_calendar_post``).
+    seen: ChannelPost | None
+    day: date
+    kingdom: int
+
+
+def _last_post(settings) -> ChannelPost | None:
+    """Where the server's last calendar post is, as its settings remember it."""
+    channel_id = getattr(settings, "calendar_post_channel_id", None)
+    message_id = getattr(settings, "calendar_post_message_id", None)
+    return ChannelPost(channel_id, message_id) if channel_id and message_id else None
+
+
 class CalendarHandler:
     """``/calendar`` and the daily calendar post."""
 
@@ -784,10 +800,13 @@ class CalendarHandler:
         self._persistent_views_registered = False
         self._post_lock = asyncio.Lock()
         self._stopping = False
-        # Posts of a server that could not be saved in the database: the day of the last one, so
-        # that the next pass does not post it again, and where they are, so that the next post
-        # still takes their place.
-        self._unsaved: dict[int, tuple[date, list[tuple[int, int]]]] = {}
+        # The last post of a server while it is not saved in the database: it is not posted again
+        # that day, and saving it is tried again.
+        self._unsaved: dict[int, UnsavedPost] = {}
+        # Posts whose place another one took: deleted once that one is saved, and tried again
+        # when Discord does not answer.
+        self._replaced: dict[int, list[ChannelPost]] = {}
+        self._settling: asyncio.Task | None = None
         # Last reason a server's post failed, so a broken channel is logged once.
         self._post_failures: dict[int, str] = {}
         self._background_tasks: set[asyncio.Task] = set()
@@ -965,10 +984,10 @@ class CalendarHandler:
             channel_id = getattr(settings, "calendar_channel_id", None)
             if not channel_id or not getattr(settings, "kingdom_id", None):
                 return False, "Pick both a calendar channel and a kingdom to start the daily post."
-            problem = await self._replace_post(settings, self.now())
+            problem = await self._replace_post(settings, self.now().astimezone(UTC))
         if problem:
             return False, f"Could not post the calendar: {problem}"
-        return True, f"Posted today's calendar in <#{channel_id}>."
+        return True, f"Posted the calendar in <#{channel_id}>."
 
     def _is_due(self, settings, today: date) -> bool:
         """Whether the server has a calendar channel and a kingdom, and no post of ``today`` yet."""
@@ -976,12 +995,15 @@ class CalendarHandler:
             return False
         if getattr(settings, "calendar_last_posted_on", None) == today:
             return False
-        return self._unsaved.get(settings.guild_id, (None,))[0] != today
+        unsaved = self._unsaved.get(settings.guild_id)
+        return unsaved is None or unsaved.day != today
 
     async def post_due_digests(self, now: datetime | None = None) -> int:
         """Post the calendar to every server that is due. Returns how many were posted."""
         if self._guild_configuration_service is None:
             return 0
+        # First what the last pass could not save: until then a restart would post it again.
+        await self._settle_all()
         now = (now or self.now()).astimezone(UTC)
         if now.timetz() < DAILY_POST_TIME:
             return 0
@@ -1000,22 +1022,25 @@ class CalendarHandler:
                     settings = await self._current_settings(guild_id)
                     if not self._is_due(settings, today):
                         continue
-                    # The same number for every attempt of the day: when Discord posted it but
-                    # the answer was lost, the next attempt does not post it again.
-                    nonce = send_nonce("calendar", guild_id, today, settings.calendar_channel_id, settings.kingdom_id)
-                    if await self._replace_post(settings, now, nonce) is None:
+                    if await self._replace_post(settings, now) is None:
                         posted += 1
                 except Exception:
                     logger.exception("The daily calendar for guild %s failed; the others go on", guild_id)
         return posted
 
-    async def _replace_post(self, settings, now: datetime, nonce: int | None = None) -> str | None:
-        """Post the calendar, record it, then delete the post before it.
+    async def _replace_post(self, settings, now: datetime) -> str | None:
+        """Post the calendar, save where it is, then delete the post before it.
 
         Returns the problem, or None when it was posted. A post that could not be made or
-        recorded leaves the one before it where it is.
+        saved leaves the one before it where it is.
         """
-        guild_id, channel_id = settings.guild_id, settings.calendar_channel_id
+        guild_id, channel_id, kingdom = settings.guild_id, settings.calendar_channel_id, settings.kingdom_id
+        seen = _last_post(settings)
+        # The same number for every attempt to put this calendar in the place of that post, here
+        # and in the other process: when Discord posted it but the answer was lost, or both
+        # post at once, there is one message. After a post it is another number, because Discord
+        # would answer with a message that may be deleted by then.
+        nonce = send_nonce("calendar", guild_id, now.date(), channel_id, kingdom, seen and seen.message_id)
         message_id, problem = await self._send_post(settings, now, nonce)
         if problem is not None:
             if self._post_failures.get(guild_id) != problem:
@@ -1023,29 +1048,56 @@ class CalendarHandler:
             self._post_failures[guild_id] = problem
             return problem
         self._post_failures.pop(guild_id, None)
-        _, unsaved = self._unsaved.get(guild_id, (None, []))
-        recorded = (
-            getattr(settings, "calendar_post_channel_id", None),
-            getattr(settings, "calendar_post_message_id", None),
+        earlier = self._unsaved.get(guild_id)
+        self._replaced.setdefault(guild_id, []).extend(
+            post for post in (seen, earlier and earlier.post) if post is not None
         )
-        earlier = [post for post in dict.fromkeys((recorded, *unsaved)) if all(post)]
-        try:
-            await self._guild_configuration_service.update_for_guild(
-                guild_id,
-                calendar_last_posted_on=now.date(),
-                calendar_post_channel_id=channel_id,
-                calendar_post_message_id=message_id,
-            )
-        except Exception:
-            logger.warning("Could not record the calendar post for guild %s", guild_id, exc_info=True)
-            self._unsaved[guild_id] = (now.date(), [*earlier, (channel_id, message_id)])
-            return None
-        self._unsaved.pop(guild_id, None)
-        for old_channel_id, old_message_id in earlier:
-            # The same message when Discord answered a second attempt with the first one's post.
-            if old_message_id != message_id:
-                await self._delete_post(guild_id, old_channel_id, old_message_id)
+        self._unsaved[guild_id] = UnsavedPost(ChannelPost(channel_id, message_id), seen, now.date(), kingdom)
+        await self._settle(guild_id)
+        self._settle_later()
         return None
+
+    async def _settle(self, guild_id: int) -> None:
+        """Save the server's last post, then delete the ones it took the place of. What fails
+        stays for the next call."""
+        unsaved, replaced = self._unsaved.get(guild_id), self._replaced.get(guild_id, [])
+        if unsaved is not None:
+            try:
+                before, kept = await self._guild_configuration_service.record_calendar_post(
+                    guild_id, post=unsaved.post, seen=unsaved.seen, day=unsaved.day, kingdom=unsaved.kingdom
+                )
+            except Exception:
+                logger.warning("Could not record the calendar post for guild %s", guild_id, exc_info=True)
+                return
+            del self._unsaved[guild_id]
+            # The other process may have posted meanwhile: one of the two posts goes. It may also
+            # be one message, or have been saved by an attempt whose answer was lost.
+            replaced = [post for post in (*replaced, before, unsaved.post) if post is not None and post != kept]
+            self._replaced[guild_id] = replaced
+        left = [post for post in dict.fromkeys(replaced) if not await self._delete_post(guild_id, post)]
+        if left:
+            self._replaced[guild_id] = left
+        else:
+            self._replaced.pop(guild_id, None)
+
+    async def _settle_all(self) -> None:
+        async with self._post_lock:
+            for guild_id in {*self._unsaved, *self._replaced}:
+                await self._settle(guild_id)
+
+    def _settle_later(self) -> None:
+        """Try again in the background while something is left: the bot has no daily pass."""
+        if self._stopping or not (self._unsaved or self._replaced):
+            return
+        if self._settling is None or self._settling.done():
+            self._settling = asyncio.create_task(self._settle_until_done())
+
+    async def _settle_until_done(self) -> None:
+        delay = SETTLE_AGAIN_SECONDS
+        while self._unsaved or self._replaced:
+            await asyncio.sleep(delay)
+            await self._settle_all()
+            delay = min(delay * 2, SETTLE_AGAIN_AT_MOST_SECONDS)
 
     async def _send_post(self, settings, now: datetime, nonce: int | None) -> tuple[int | None, str | None]:
         """Send the calendar to the server's channel: the message's id, or what went wrong."""
@@ -1083,14 +1135,20 @@ class CalendarHandler:
             return None, "Discord could not be reached; I will retry shortly."
         return getattr(message, "id", None), None
 
-    async def _delete_post(self, guild_id: int, channel_id: int, message_id: int) -> None:
-        """Delete an earlier post. One that cannot be deleted stays and is not tried again."""
+    async def _delete_post(self, guild_id: int, post: ChannelPost) -> bool:
+        """Delete an earlier post. False when Discord failed and it is worth another try; one the
+        bot may not delete (it does not see the channel any more) stays."""
         try:
-            await self._bot.get_partial_messageable(channel_id).get_partial_message(message_id).delete()
+            await self._bot.get_partial_messageable(post.channel_id).get_partial_message(post.message_id).delete()
         except discord.NotFound:
             pass  # somebody deleted it, or its channel
-        except (discord.HTTPException, TimeoutError, aiohttp.ClientError, OSError) as error:
+        except discord.HTTPException as error:
             logger.warning("Could not delete the previous calendar post of guild %s: %s", guild_id, error)
+            return error.status < 500 and error.status != 429
+        except (TimeoutError, aiohttp.ClientError, OSError) as error:
+            logger.warning("Could not delete the previous calendar post of guild %s: %s", guild_id, error)
+            return False
+        return True
 
     def _run_in_background(self, coroutine) -> None:
         task = asyncio.create_task(coroutine)
@@ -1119,11 +1177,14 @@ class CalendarHandler:
 
     async def shutdown(self, timeout: float = 10.0) -> None:
         """Stop the daily posts, letting the one being sent be recorded: cut off between the
-        two, it would be posted again after the restart."""
+        two, it would be posted again after the restart. A post that could not be recorded
+        before gets one more try, because only this process knows it."""
         self._stopping = True
+        if self._settling is not None:
+            self._settling.cancel()
         try:
-            async with asyncio.timeout(timeout), self._post_lock:
-                pass
+            async with asyncio.timeout(timeout):
+                await self._settle_all()
         except TimeoutError:
             logger.warning("A daily calendar was still being posted at shutdown")
         self.stop_daily_task()

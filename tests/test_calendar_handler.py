@@ -27,6 +27,7 @@ from handlers.calendar_handler import (
 )
 from handlers.permissions import AccessPolicy
 from handlers.ui import EmbedColors
+from services.guild_configuration_service import ChannelPost
 from services.kingshot_calendar_service import (
     CATEGORY_ALLIANCE,
     CATEGORY_DEALS,
@@ -138,6 +139,18 @@ class FakeGuildConfig:
             setattr(row, name, value)
         return row
 
+    async def record_calendar_post(self, guild_id, *, post, seen, day, kingdom):
+        """As with one process alone (the orders of two: tests/test_calendar_post_orders.py)."""
+        row = self.rows[guild_id]
+        before = ChannelPost(row.calendar_post_channel_id, row.calendar_post_message_id)
+        await self.update_for_guild(
+            guild_id,
+            calendar_last_posted_on=day,
+            calendar_post_channel_id=post.channel_id,
+            calendar_post_message_id=post.message_id,
+        )
+        return before if all(before) else None, post
+
 
 def settings(guild_id=GUILD_ID, channel_id=CHANNEL_ID, kingdom=KINGDOM, posted_on=None, post=None, languages=None):
     """A server's settings; ``post``: the channel and the message of its last calendar post."""
@@ -239,7 +252,7 @@ def test_today_embed_shows_what_starts_ends_runs_and_comes_next():
     assert embed.title == "Kingdom 795, Wednesday, Nov 11"
     assert embed.url is None
     assert embed.description == (
-        f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}."
+        f"KvK #21 starts {stamp(utc(30))}. Transfer #9: By invitation, ends {stamp(utc(13))}."
     )
     assert sections["Starts today"] == f"Champion's Way, ends {stamp(utc(14))}"
     assert sections["Last day"] == f"Officer Project, ends {stamp(utc(12))}"
@@ -375,7 +388,7 @@ def test_status_sentences_follow_the_phase():
     )
     assert describe(phase="battle", phase_name="KvK battle") == "KvK #21: Battle."
     assert describe(phase="countdown", phase_name="Next KvK") == "KvK #21 has not started yet."
-    assert describe(phase="countdown", phase_name="Next KvK", locale="uk") == "KvK #21 ще не почалося."
+    assert describe(phase="countdown", phase_name="Next KvK", locale="uk") == "KvK #21 ще попереду."
     assert describe(kind="transfer", phase="open", phase_name="Open", target=utc(14), locale="uk") == (
         f"Переселення #21: вільне переселення, закінчиться {stamp(utc(14))}."
     )
@@ -392,7 +405,7 @@ def transfer_line(locale=None, **facts):
 
 
 def test_the_next_transfer_names_its_kingdoms_and_the_limit_in_one_sentence():
-    starts = f"Transfer #9: Invitational, ends {stamp(utc(13))}. "
+    starts = f"Transfer #9: By invitation, ends {stamp(utc(13))}. "
     limit = {"power_limit": 585_000_000}
 
     # The kingdom's place and its chance to lead are on the site.
@@ -735,7 +748,7 @@ def test_calendar_command_posts_today_with_buttons_that_never_expire():
         first, second = sent["embeds"]
         assert first.title == "Kingdom 795, Wednesday, Nov 11"
         assert first.description == (
-            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}."
+            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: By invitation, ends {stamp(utc(13))}."
         )
         assert not first.fields and not first.footer.text
         assert image_names(sent["embeds"]) == ["attachment://calendar-today-1.png", "attachment://calendar-today-2.png"]
@@ -864,7 +877,7 @@ def test_daily_post_goes_out_once_per_day_at_the_post_time():
         # The week in pictures, titled by the day its text is about.
         assert sent["embeds"][0].title == "Kingdom 795, Wednesday, Nov 11"
         assert sent["embeds"][0].description == (
-            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}."
+            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: By invitation, ends {stamp(utc(13))}."
         )
         assert sent["embeds"][-1].footer.text == "The hatched dates are estimated, not confirmed."
         assert all(embed.timestamp is None for embed in sent["embeds"])
@@ -955,7 +968,6 @@ def test_the_post_before_stays_until_the_new_one_is_there():
     [
         discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "gone"),
         discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Access"),
-        OSError("the network is down"),
     ],
 )
 def test_a_post_that_cannot_be_deleted_is_forgotten(error):
@@ -967,6 +979,30 @@ def test_a_post_that_cannot_be_deleted_is_forgotten(error):
         assert await handler.post_due_digests(utc(12, 8)) == 1
 
         assert channel.posts.deleted == [(CHANNEL_ID, 42), (CHANNEL_ID, 1001)]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.HTTPException(SimpleNamespace(status=503, reason="Service Unavailable"), "try later"),
+        discord.HTTPException(SimpleNamespace(status=429, reason="Too Many Requests"), "slow down"),
+        OSError("the network is down"),
+    ],
+)
+def test_a_post_that_discord_could_not_delete_now_is_deleted_later(error):
+    async def check():
+        handler, config, channel = make_handler(settings(post=(CHANNEL_ID, 42)))
+        channel.posts.error = error
+        assert await handler.post_due_digests(utc(11, 8)) == 1
+        assert await handler.post_due_digests(utc(11, 8, 10)) == 0
+
+        channel.posts.error = None
+        assert await handler.post_due_digests(utc(11, 8, 20)) == 0
+        assert await handler.post_due_digests(utc(11, 8, 30)) == 0
+        assert channel.posts.deleted == [(CHANNEL_ID, 42)] * 3
+        assert channel.send.await_count == 1
 
     asyncio.run(check())
 
@@ -1058,12 +1094,15 @@ def test_daily_post_is_not_repeated_when_the_day_cannot_be_saved():
         assert channel.send.await_count == 1
         assert channel.posts.deleted == []
 
-        # The next post that can be saved takes the place of both.
-        config.fail_updates = False
+        # The next day it still cannot; the first post that can be saved takes the place of all.
         assert await handler.post_due_digests(utc(12, 8)) == 1
-        assert channel.posts.deleted == [(CHANNEL_ID, 42), (CHANNEL_ID, 1001)]
+        assert channel.posts.deleted == []
+        config.fail_updates = False
+        assert await handler.post_now(GUILD_ID) == (True, f"Posted the calendar in <#{CHANNEL_ID}>.")
+        assert channel.posts.deleted == [(CHANNEL_ID, 42), (CHANNEL_ID, 1001), (CHANNEL_ID, 1002)]
+        assert config.updates == [recorded(date(2026, 11, 11), 1003)]
         assert await handler.post_due_digests(utc(13, 8)) == 1
-        assert channel.posts.deleted[2:] == [(CHANNEL_ID, 1002)]
+        assert channel.posts.deleted[3:] == [(CHANNEL_ID, 1003)]
 
     asyncio.run(check())
 
@@ -1097,7 +1136,7 @@ def test_post_now_posts_immediately_and_counts_as_todays_post():
     async def check():
         handler, config, channel = make_handler(settings(post=(777, 42)), now=utc(11, 6))
 
-        assert await handler.post_now(GUILD_ID) == (True, f"Posted today's calendar in <#{CHANNEL_ID}>.")
+        assert await handler.post_now(GUILD_ID) == (True, f"Posted the calendar in <#{CHANNEL_ID}>.")
         assert config.updates == [recorded(date(2026, 11, 11), 1001)]
         assert channel.posts.deleted == [(777, 42)]
         # The scheduled post two hours later does not repeat it.
@@ -1106,7 +1145,7 @@ def test_post_now_posts_immediately_and_counts_as_todays_post():
 
         # Two changes in a row: each post replaces the one before it.
         assert await asyncio.gather(handler.post_now(GUILD_ID), handler.post_now(GUILD_ID)) == [
-            (True, f"Posted today's calendar in <#{CHANNEL_ID}>.")
+            (True, f"Posted the calendar in <#{CHANNEL_ID}>.")
         ] * 2
         assert channel.posts.deleted == [(777, 42), (CHANNEL_ID, 1001), (CHANNEL_ID, 1002)]
 
@@ -1209,7 +1248,7 @@ def test_daily_post_is_text_where_the_bot_cannot_attach_files():
         embed = sent["embeds"][0]
         assert embed.title == "Kingdom 795, Wednesday, Nov 11"
         assert embed.description.splitlines() == [
-            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: Invitational, ends {stamp(utc(13))}.",
+            f"KvK #21 starts {stamp(utc(30))}. Transfer #9: By invitation, ends {stamp(utc(13))}.",
             "",
             "**Running from earlier**",
             "**Swordland Summit League**, until Dec 14",

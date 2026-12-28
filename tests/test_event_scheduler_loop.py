@@ -126,6 +126,34 @@ async def test_database_failures_are_survived_and_recording_retries_without_repo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("repeat", [None, 1])
+async def test_a_posted_reminder_that_was_not_recorded_for_long_is_not_missed(repeat):
+    """Longer than the grace period, after which what is still due counts as missed."""
+    channel = FakeChannel(1)
+    handler, service, clock = _setup([channel])
+    due = clock.value + timedelta(minutes=1)
+    await service.schedule_event(1, due, ["everyone"], "Shield up", repeat)
+    clock.value = due
+    real_record = service.record_delivery
+    service.record_delivery = AsyncMock(side_effect=RuntimeError("connection lost"))
+    await handler.run_scheduler_iteration()
+    clock.value += timedelta(hours=2)
+    await handler.run_scheduler_iteration()
+    assert handler.scheduler_health().missed_count == 0 and len(channel.sent) == 1
+
+    if repeat:
+        # The next day's is due and posted while the first one still waits to be recorded.
+        clock.value = due + timedelta(days=1)
+        await handler.run_scheduler_iteration()
+        assert len(channel.sent) == 2
+    service.record_delivery = real_record
+    await handler.run_scheduler_iteration()
+    left = await service.get_events_for_channel(1)
+    assert [(event.event_time, event.last_error) for event in left] == ([(due + timedelta(days=2), None)] if repeat else [])
+    assert len(channel.sent) == 1 + bool(repeat) and handler._delivered_pending == {}
+
+
+@pytest.mark.asyncio
 async def test_reminders_overdue_after_downtime_are_not_posted_late():
     channel = FakeChannel(1)
     handler, service, clock = _setup([channel])

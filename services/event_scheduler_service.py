@@ -6,7 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, UTC
 from itertools import count
 from typing import TypeVar
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 
 from sqlalchemy import and_, select, update
 
@@ -107,8 +107,13 @@ class IEventSchedulerService(ABC):
         pass
 
     @abstractmethod
-    async def claim_due_events(self, grace: timedelta = DEFAULT_GRACE_PERIOD) -> DueReminders:
-        """Return reminders that should be sent now; overdue ones are marked missed."""
+    async def claim_due_events(
+        self,
+        grace: timedelta = DEFAULT_GRACE_PERIOD,
+        delivered: Collection[tuple[int, datetime]] = (),
+    ) -> DueReminders:
+        """Return reminders that should be sent now; overdue ones are marked missed. The
+        ``delivered`` occurrences (id, time) are neither."""
         pass
 
     @abstractmethod
@@ -326,7 +331,11 @@ class EventSchedulerService(IEventSchedulerService):
 
         return self._scheduled_events.get(channel_id, []).copy()
 
-    async def claim_due_events(self, grace: timedelta = DEFAULT_GRACE_PERIOD) -> DueReminders:
+    async def claim_due_events(
+        self,
+        grace: timedelta = DEFAULT_GRACE_PERIOD,
+        delivered: Collection[tuple[int, datetime]] = (),
+    ) -> DueReminders:
         """Select due reminders without consuming them.
 
         Occurrences overdue by more than ``grace`` are not returned for delivery:
@@ -334,6 +343,9 @@ class EventSchedulerService(IEventSchedulerService):
         next future occurrence, both with a ``last_error`` explaining the miss. A
         recurring reminder whose latest occurrence is still within ``grace`` is
         returned once for that occurrence; older missed occurrences are skipped.
+
+        ``delivered``: occurrences that were posted while ``record_delivery`` failed. They are
+        left as they are until it works: they are not due again, and were not missed.
         """
         now = self._now()
         if self._db_manager:
@@ -361,6 +373,8 @@ class EventSchedulerService(IEventSchedulerService):
                 for reminder in result.scalars().all():
                     event = self._event_from_model(reminder)
                     occurrence = self._latest_occurrence(event, now)
+                    if (event.id, occurrence) in delivered:
+                        continue
                     if event.expires_at is not None and now >= event.expires_at:
                         # Its event started already (the bot was away): a late ping helps nobody.
                         changes = {"is_active": False, "last_error": EXPIRED_REASON}
@@ -391,6 +405,9 @@ class EventSchedulerService(IEventSchedulerService):
                     remaining.append(event)
                     continue
                 occurrence = self._latest_occurrence(event, now)
+                if (event.id, occurrence) in delivered:
+                    remaining.append(event)
+                    continue
                 if now - occurrence > grace:
                     changes = self._missed_changes(event, occurrence, now, grace)
                     updated = self._apply_changes(event, changes)

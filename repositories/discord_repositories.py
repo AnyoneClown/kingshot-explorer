@@ -175,8 +175,10 @@ class GuildConfigurationRepository:
     def __init__(self, session: AsyncSession):
         self._session = session
 
-    async def get(self, guild_id: int) -> GuildConfiguration | None:
-        result = await self._session.execute(select(GuildConfiguration).where(GuildConfiguration.guild_id == guild_id))
+    async def get(self, guild_id: int, *, for_update: bool = False) -> GuildConfiguration | None:
+        """The guild's row; ``for_update`` keeps other writers out until the transaction ends."""
+        query = select(GuildConfiguration).where(GuildConfiguration.guild_id == guild_id)
+        result = await self._session.execute(query.with_for_update() if for_update else query)
         return result.scalar_one_or_none()
 
     async def get_or_create(self, guild_id: int, default_use_random_replies: bool = False) -> GuildConfiguration:
