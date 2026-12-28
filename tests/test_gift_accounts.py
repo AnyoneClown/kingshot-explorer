@@ -195,7 +195,7 @@ async def test_an_account_the_person_added_is_theirs_in_every_server(db):  # noq
 
     reply = await add_id(handler, "601")
     assert reply["embed"].title == "Gov 601 already gets gift codes"
-    assert reply["embed"].description.startswith("You have already added this account")
+    assert reply["embed"].description == "You have already added this account, so the codes come automatically."
     assert await handler._player_registry_service.list_viewed_entries(MEMBER) == []
 
 

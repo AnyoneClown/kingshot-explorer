@@ -34,6 +34,7 @@ LIMIT = {
 }
 GOT, HAD = {"status_category": "success"}, {"status_category": "already_redeemed"}
 REFUSED = {"status_category": "api_rejected", "error_code": "CASTLE_LEVEL_TOO_LOW"}
+WRONG_ID = {"status_category": "invalid_id", "error_code": "INVALID_PLAYER_ID"}
 UNANSWERED = {"status_category": "unanswered", "error_code": "API_ERROR"}
 
 
@@ -225,6 +226,7 @@ def test_the_counts_come_with_the_final_sentence_and_never_call_silence_a_refusa
     assert (field.name, field.value) == ("Results", "Received: 2\nAlready had it: 1\nRejected: 1")
     (field,) = handler._build_auto_redemption_embed("CODE", 6, results, locale=UK).fields
     assert (field.name, field.value) == ("Результати", "Отримали: 2\nУже мали: 1\nГра відмовила: 1")
+    assert result_counts([WRONG_ID]) == "Invalid ID: 1" and result_counts([WRONG_ID], UK) == "Неправильний ID: 1"
     assert result_counts([]) == ""
     # Nothing to count: no empty field, which Discord refuses.
     assert handler._build_auto_redemption_embed("CODE", 1, [UNANSWERED]).fields == []
