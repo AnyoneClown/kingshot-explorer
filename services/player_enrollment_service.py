@@ -62,7 +62,7 @@ class Enrollment:
     # How many accounts the person owns now, and may own (None: no personal limit).
     owned_after: int | None = None
     max_owned: int | None = None
-    # Members may not add accounts on this bot at all.
+    # Members may not add accounts on this bot at all: what is new is over their limit of none.
     self_registration_off: bool = False
     # No ID was given.
     empty: bool = False
@@ -70,6 +70,13 @@ class Enrollment:
     @property
     def already(self) -> list[str]:
         return self.already_here + self.already_elsewhere
+
+    def is_only(self, player_id: str) -> bool:
+        """Whether ``player_id``, already on the list, is all that was asked for."""
+        return self.already == [player_id] and not (
+            self.added or self.over_limit or self.over_server_limit or self.not_found or self.castle_too_low
+            or self.unchecked or self.invalid or self.ignored
+        )
 
 
 def split_governor_ids(raw: str | Iterable[Any]) -> list[str]:
@@ -128,16 +135,10 @@ async def add_players_by_id(
         max_self_registered = public.max_accounts
     max_owned = None if is_manager else max_self_registered
     result.max_owned = max_owned
-    if max_owned == 0:
-        result.self_registration_off = True
-        return result
 
     # Skip lookups for accounts already listed and for accounts over the person's or the
     # server's limit; the registration transaction below checks all three again.
     existing = await registry.get_entries(candidates)
-    owned = await registry.count_owned(user_id) if max_owned is not None else 0
-    capacity = len(candidates) if max_owned is None else max(0, max_owned - owned)
-    server_room = await registry.server_room(user_id, guild_id)
     if public is not None:
         here = {
             player_id for player_id, entry in existing.items() if getattr(entry, "added_by_user_id", None) == user_id
@@ -147,6 +148,18 @@ async def add_players_by_id(
             player_id for player_id, entry in existing.items() if getattr(entry, "added_in_guild_id", None) == guild_id
         }
     new_ids = [player_id for player_id in candidates if player_id not in existing]
+    if max_owned == 0:
+        # They may still ask about an account somebody else added.
+        result.self_registration_off = True
+        result.already_here = [player_id for player_id in candidates if player_id in here]
+        result.already_elsewhere = [
+            player_id for player_id in candidates if player_id in existing and player_id not in here
+        ]
+        result.over_limit = new_ids
+        return result
+    owned = await registry.count_owned(user_id) if max_owned is not None else 0
+    capacity = len(candidates) if max_owned is None else max(0, max_owned - owned)
+    server_room = await registry.server_room(user_id, guild_id)
     # The public sign-up refuses some accounts only after their lookup (a low Town Center),
     # so it looks a few more IDs up until the person's room is filled.
     fill_room = public is not None and max_owned is not None

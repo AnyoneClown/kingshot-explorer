@@ -21,7 +21,7 @@ from typing import Any
 from collections.abc import Iterable
 
 from db.session import DatabaseManager, get_db
-from repositories.discord_repositories import RegisteredPlayerRepository
+from repositories.discord_repositories import AccountViewerRepository, RegisteredPlayerRepository
 from services.public_signup import is_public_account
 from services.public_signup import read_state as read_public_signup
 from services.transactions import run_db_operation
@@ -310,6 +310,33 @@ class PlayerRegistryService:
         async with self._session(session) as db_session:
             players = await RegisteredPlayerRepository(db_session).list_owned(owner_id)
         return [RosterEntry.from_profile(player) for player in players]
+
+    async def list_viewed_entries(self, user_id: int, session: Any | None = None) -> list[RosterEntry]:
+        """The accounts somebody else added that this member asked about (``remember_viewer``).
+
+        Whether the member is still in an account's server is the caller's to check.
+        """
+        async with self._session(session) as db_session:
+            players = await AccountViewerRepository(db_session).list_players(user_id)
+        return [RosterEntry.from_profile(player) for player in players]
+
+    async def remember_viewer(
+        self, user_id: int, player_ids: list[str], *, keep: int, session: Any | None = None
+    ) -> None:
+        """Show these accounts to a member from now on; the oldest over ``keep`` go."""
+
+        async def operation(db_session) -> None:
+            await AccountViewerRepository(db_session).remember(user_id, player_ids, keep=keep)
+
+        await self._run(operation, session=session, retry_on_integrity_error=True)
+
+    async def forget_viewer(self, user_id: int, player_id: str, session: Any | None = None) -> None:
+        """Stop showing an account somebody else added to this member."""
+
+        async def operation(db_session) -> None:
+            await AccountViewerRepository(db_session).forget(user_id, player_id)
+
+        await self._run(operation, session=session)
 
     async def count_owned(self, owner_id: int, session: Any | None = None) -> int:
         async with self._session(session) as db_session:
