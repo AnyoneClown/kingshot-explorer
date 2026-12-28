@@ -150,16 +150,15 @@ async def test_accounts_failing_on_three_codes_are_paused_and_reported(db):  # n
         assert flags == {"951": index < 3, "953": index < 3, "952": True}
 
     report = channel.sent[-1]["embed"]
-    assert report.title == "Codes switched off for 1 account"
-    assert "(`951`): kingdom does not match on 3 codes" in report.description
-    assert "The game refused this account of this server" in report.description
+    assert report.title == "1 account stopped getting gift codes"
+    assert "(`951`): other kingdom" in report.description
     assert "953" not in report.description  # an account that is not this server's
     # 953 belongs to no server: no server is told, the operators are.
-    assert not any("switched off" in (message["embed"].title or "") for message in whole_list.sent + elsewhere.sent)
+    assert not any("stopped" in (message["embed"].title or "") for message in whole_list.sent + elsewhere.sent)
     operator_report = operator_dm.send.await_args.kwargs["embed"]
-    assert operator_report.title == "Codes switched off for 2 accounts"
+    assert operator_report.title == "2 accounts stopped getting gift codes"
     assert "`951`" in operator_report.description and "`953`" in operator_report.description
-    assert "(from every server)" in operator_report.description
+    assert "accounts of every server" in operator_report.description
     # Paused accounts are no longer redeemed for.
     targets = await handler._player_registry_service.get_auto_redeem_targets()
     assert [player.player_id for player in targets] == ["952"]
@@ -197,7 +196,7 @@ async def test_paused_account_notices_go_to_the_server_each_account_belongs_to(d
     # account without a server reaches no server at all.
     assert channels[999].sent == []
     operator_report = operator_dm.send.await_args.kwargs["embed"]
-    assert operator_report.title == "Codes switched off for 4 accounts"
+    assert operator_report.title == "4 accounts stopped getting gift codes"
 
 
 # --------------------------------------------------- outages and retry rules
@@ -355,7 +354,9 @@ async def test_a_restart_edits_the_stored_announcement_instead_of_posting_again(
     # the summary still counts it for its server, and only there.
     edited = partial.edit.await_args.kwargs["embed"]
     assert edited.description == "`AGAIN`\n**1 account** has the reward. Look in your in-game mail."
-    assert other_kingdom.sent == []
+    # The other server has no accounts: it gets the code, not the results.
+    (invitation,) = other_kingdom.sent
+    assert "Nobody in this server gets codes" in invitation["embed"].description
     assert handler._auto_announcements == {} and handler._announcements_loaded == set()
 
 
@@ -445,6 +446,9 @@ async def test_rejected_unverifiable_and_rate_limited_submissions_are_not_queued
     unknown = interaction(MEMBER)
     await handler._handle_enter_code(unknown, "NOPE")
     assert unknown.followup.sent[0]["embed"].title == "The code does not work"
+    assert unknown.followup.sent[0]["embed"].description == (
+        "The game does not know `NOPE`. Check the spelling and send it again."
+    )
 
     # One submission per minute per member.
     hurried = interaction(MEMBER)
@@ -461,7 +465,8 @@ async def test_rejected_unverifiable_and_rate_limited_submissions_are_not_queued
     handler._submit_cooldowns.clear()
     broken = interaction(MEMBER)
     await handler._handle_enter_code(broken, "MAYBE")
-    assert broken.followup.sent[0]["embed"].title == "The code is not confirmed"
+    assert broken.followup.sent[0]["embed"].title == "Not clear whether the code works"
+    assert "on one account and the game refused it." in broken.followup.sent[0]["embed"].description
 
     # A requirement the test account does not meet still proves the code exists.
     responses[711] = {
@@ -630,7 +635,13 @@ async def test_an_entered_code_is_checked_with_up_to_three_accounts(db):  # noqa
     unsure = interaction(OTHER_MEMBER)
     await handler._handle_enter_code(unsure, "UNSURE")
     embed = unsure.followup.sent[0]["embed"]
-    assert embed.title == "The code is not confirmed" and "Check the spelling" in embed.description
+    assert embed.title == "Not clear whether the code works"
+    assert embed.description == (
+        "The bot tried `UNSURE` on a few accounts and the game refused each of them. "
+        "You can try it on your own account."
+    )
+    (link,) = unsure.followup.sent[0]["view"].children
+    assert link.label == "Redeem it yourself" and link.url == "https://kingshot-giftcode.centurygame.com"
     assert len(handler._gift_code_service.calls) == 3
     assert pending_codes(db) == ["TRIPLE"]
 
@@ -730,11 +741,13 @@ def test_an_interrupted_pass_never_reads_as_finished():
 
     handler = GiftCodeHandler(SimpleNamespace(), SimpleNamespace(), SimpleNamespace(), SimpleNamespace(admin_user_ids=set()))
     untouched = handler._build_auto_redemption_embed("CODE", 3, [], final=False)
-    assert untouched.description == "`CODE`\nThe game is not answering. The bot tries again by itself."
+    assert untouched.description == "`CODE`\nThe game has not answered yet, the bot keeps trying."
     partly = handler._build_auto_redemption_embed("CODE", 3, [{"status_category": "success"}], final=False)
     assert partly.description == (
-        "`CODE`\n**1 of 3** accounts has the reward. The game did not answer for 2; the bot tries them again by itself."
+        "`CODE`\n**1 of 3** accounts has the reward. The game has not answered for 2 yet, the bot keeps trying."
     )
+    # The sentence says all there is until the run is over.
+    assert partly.fields == []
     done = handler._build_auto_redemption_embed("CODE", 3, [{"status_category": "success"}], final=True)
     assert "again" not in done.description and "The game never answered for 2." in done.description
 
@@ -745,8 +758,8 @@ def test_a_note_about_the_others_is_only_where_somebody_is_left():
     handler = GiftCodeHandler(SimpleNamespace(), SimpleNamespace(), SimpleNamespace(), SimpleNamespace(admin_user_ids=set()))
     note = "The code expired before the bot could try the others again."
     got = [{"status_category": "success"}]
-    assert handler._build_auto_redemption_embed("CODE", 2, got, note=note).description.endswith(note)
-    everyone = handler._build_auto_redemption_embed("CODE", 1, got, note=note).description
+    assert handler._build_auto_redemption_embed("CODE", 2, got, expired=True).description.endswith(note)
+    everyone = handler._build_auto_redemption_embed("CODE", 1, got, expired=True).description
     assert "expired" not in everyone and everyone.endswith("Look in your in-game mail.")
     # An operator's run of the whole list, asked for from a server with no accounts.
     assert handler._build_auto_redemption_embed("CODE", 0, []).description == (

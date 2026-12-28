@@ -5,6 +5,7 @@ Part of ``GiftCodeHandler`` (see ``handlers.gift_code_handler``).
 """
 
 import logging
+import math
 import time
 from dataclasses import dataclass
 from datetime import datetime, UTC
@@ -13,10 +14,11 @@ from collections.abc import Sequence
 
 import discord
 
+from handlers.command_mentions import mention
 from handlers.gift_panel import AddPlayerModal, GiftPanelView, build_panel_embed, pin_panel, remove_panel
 from handlers.i18n import locale_of, is_ukrainian, plural_uk, tr, tr_count
 from handlers.permissions import interaction_guild_id, send_denied
-from handlers.ui import EmbedColors, OwnedLayout, site_button
+from handlers.ui import EmbedColors, OwnedLayout, failure_embed, problem_embed, site_button
 from services.gift_redemption_service import (
     ALREADY_REDEEMED_ERROR_CODES,
     JOB_AUTO,
@@ -545,26 +547,33 @@ class GiftMembersMixin:
                 f"Ви щойно надіслали код. Спробуйте ще раз за {seconds} с.",
             )
         self._submit_times = [entry for entry in self._submit_times if now - entry[0] < 3600]
-        if sum(1 for _, user, _ in self._submit_times if user == user_id) >= self.SUBMIT_USER_MAX_PER_HOUR:
+        own = [stamp for stamp, user, _ in self._submit_times if user == user_id]
+        servers = [stamp for stamp, _, guild in self._submit_times if guild_id is not None and guild == guild_id]
+        everyones = [stamp for stamp, _, _ in self._submit_times]
+
+        def again(used: Sequence[float]) -> str:
+            # A place is free when the earliest of them is an hour old.
+            minutes = max(1, math.ceil((3600 - (now - min(used))) / 60))
+            wait = tr_count(locale, minutes, ("minute", "minutes"), ("хвилину", "хвилини", "хвилин"))
+            return tr(locale, f"Try again in {wait}.", f"Спробуйте ще раз за {wait}.")
+
+        if len(own) >= self.SUBMIT_USER_MAX_PER_HOUR:
             return tr(
                 locale,
-                "You have submitted several codes in the last hour. Try again later.",
-                "За останню годину ви надіслали кілька кодів. Спробуйте пізніше.",
+                f"You have submitted several codes in the last hour. {again(own)}",
+                f"За останню годину ви надіслали кілька кодів. {again(own)}",
             )
-        if (
-            guild_id is not None
-            and sum(1 for _, _, guild in self._submit_times if guild == guild_id) >= self.SUBMIT_GUILD_MAX_PER_HOUR
-        ):
+        if len(servers) >= self.SUBMIT_GUILD_MAX_PER_HOUR:
             return tr(
                 locale,
-                "This server submitted many codes in the last hour. Try again later.",
-                "Цей сервер надіслав багато кодів за останню годину. Спробуйте пізніше.",
+                f"This server submitted many codes in the last hour. {again(servers)}",
+                f"Цей сервер надіслав багато кодів за останню годину. {again(servers)}",
             )
-        if len(self._submit_times) >= self.SUBMIT_MAX_PER_HOUR:
+        if len(everyones) >= self.SUBMIT_MAX_PER_HOUR:
             return tr(
                 locale,
-                "Too many codes were submitted in the last hour. Try again later.",
-                "За останню годину надіслано забагато кодів. Спробуйте пізніше.",
+                f"Too many codes were submitted in the last hour. {again(everyones)}",
+                f"За останню годину надіслано забагато кодів. {again(everyones)}",
             )
         self._submit_cooldowns[user_id] = now
         self._submit_times.append((now, user_id, guild_id))
@@ -590,14 +599,10 @@ class GiftMembersMixin:
         else:
             description = tr(
                 locale,
-                f"Somebody else is checking `{gift_code}` right now. Try again in a moment.",
-                f"Хтось інший саме перевіряє `{gift_code}`. Спробуйте ще раз за мить.",
+                f"Somebody else is checking `{gift_code}` right now. Try again in a minute.",
+                f"Хтось інший саме перевіряє `{gift_code}`. Спробуйте ще раз за хвилину.",
             )
-        return self._build_status_embed(
-            title=tr(locale, "Already in progress", "Уже виконується"),
-            description=description,
-            color=EmbedColors.WARNING,
-        )
+        return problem_embed(tr(locale, "Already in progress", "Уже виконується"), description)
 
     async def _gift_channel_id(self, guild_id: int) -> int | None:
         """The server's gift-code channel, or None when none is set (or it cannot be read)."""
@@ -620,9 +625,9 @@ class GiftMembersMixin:
         return tr(
             locale,
             "Your own result will be under **My accounts**. This server has no gift-code channel; "
-            "a manager can pick one in `/settings`.",
+            f"a manager can pick one in {mention('settings')}.",
             "Ваш результат буде в розділі **Мої акаунти**. На цьому сервері немає каналу подарункових кодів; "
-            "менеджер може вибрати його в `/settings`.",
+            f"менеджер може вибрати його в {mention('settings')}.",
         )
 
     async def _handle_enter_code(self, interaction: discord.Interaction, raw_code: str) -> None:
@@ -638,22 +643,20 @@ class GiftMembersMixin:
             return
         await interaction.response.defer(thinking=True, ephemeral=True)
 
-        async def reply(title: str, description: str, color: discord.Color) -> None:
-            # Titles and descriptions come in the member's language (``tr(interaction, ...)``).
-            await interaction.followup.send(
-                embed=self._build_status_embed(title=title, description=description, color=color), ephemeral=True
-            )
+        async def reply(embed: discord.Embed, **more: Any) -> None:
+            await interaction.followup.send(embed=embed, ephemeral=True, **more)
 
         gift_code = (raw_code or "").strip()
         if not GIFT_CODE_PATTERN.fullmatch(gift_code):
             await reply(
-                tr(interaction, "That does not look like a gift code", "Це не схоже на подарунковий код"),
-                tr(
-                    interaction,
-                    "Enter the code exactly as published, without spaces.",
-                    "Введіть код точно так, як його опублікували, без пробілів.",
-                ),
-                EmbedColors.ERROR,
+                problem_embed(
+                    tr(interaction, "That does not look like a gift code", "Це не схоже на подарунковий код"),
+                    tr(
+                        interaction,
+                        "Enter the code exactly as published, without spaces.",
+                        "Введіть код точно так, як його опублікували, без пробілів.",
+                    ),
+                )
             )
             return
         if self._closing:
@@ -665,7 +668,7 @@ class GiftMembersMixin:
             # the worker, it answers that itself (``check_new_code``, ``request_rerun``).
             running = self._jobs.get(gift_code) if self._remote_runs is None else None
             if running is not None:
-                await interaction.followup.send(embed=self._job_busy_embed(running, interaction), ephemeral=True)
+                await reply(self._job_busy_embed(running, interaction))
                 return
             known = await self._gift_code_service.get_gift_code(gift_code)
             if known is not None:
@@ -674,7 +677,9 @@ class GiftMembersMixin:
             if not is_manager:
                 refusal = self._claim_submit_slot(interaction.user.id, guild_id, interaction)
                 if refusal is not None:
-                    await reply(tr(interaction, "Too many codes in a row", "Забагато кодів поспіль"), refusal, EmbedColors.WARNING)
+                    await reply(
+                        problem_embed(tr(interaction, "Too many codes in a row", "Забагато кодів поспіль"), refusal)
+                    )
                     return
 
             await self._tracking_service.track_user(
@@ -696,18 +701,64 @@ class GiftMembersMixin:
             await self._reply_to_check(interaction, reply, check, gift_code, guild_id)
         except Exception:
             logger.exception("Could not process the entered gift code '%s'", gift_code)
-            await reply(
-                tr(interaction, "Could not check the code", "Не вдалося перевірити код"),
-                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
-                EmbedColors.ERROR,
-            )
+            await reply(self._not_checked_embed(interaction))
 
     @staticmethod
     async def _reply_restarting(interaction: discord.Interaction, reply) -> None:
         await reply(
-            tr(interaction, "The bot is restarting", "Бот перезапускається"),
-            tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
-            EmbedColors.WARNING,
+            failure_embed(
+                tr(interaction, "The bot is restarting", "Бот перезапускається"),
+                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+            )
+        )
+
+    @staticmethod
+    def _not_checked_embed(locale=None) -> discord.Embed:
+        return failure_embed(
+            tr(locale, "Could not check the code", "Не вдалося перевірити код"),
+            tr(locale, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+        )
+
+    @staticmethod
+    def _rejected_embed(safe_code: str, error_code: Any, locale=None) -> discord.Embed:
+        """Why the game takes a code from nobody (``GLOBAL_CODE_ERROR_CODES``), in the reader's language."""
+        reasons = {
+            "GIFT_CODE_NOT_FOUND": tr(
+                locale,
+                f"The game does not know `{safe_code}`. Check the spelling and send it again.",
+                f"Гра не знає коду `{safe_code}`. Перевірте написання й надішліть ще раз.",
+            ),
+            "GIFT_CODE_EXPIRED": tr(
+                locale, f"`{safe_code}` has expired.", f"Термін дії `{safe_code}` минув."
+            ),
+            "GIFT_CODE_CLAIM_LIMIT_REACHED": tr(
+                locale,
+                f"`{safe_code}` is used up: its claim limit is reached.",
+                f"`{safe_code}` вичерпано: досягнуто ліміту активацій.",
+            ),
+        }
+        reason = reasons.get(str(error_code or "")) or tr(
+            locale, f"The game does not accept `{safe_code}`.", f"Гра не приймає `{safe_code}`."
+        )
+        return problem_embed(tr(locale, "The code does not work", "Код не діє"), reason)
+
+    @staticmethod
+    def _unconfirmed_embed(safe_code: str, tried: int, locale=None) -> discord.Embed:
+        """The game refused the test accounts, which says nothing certain about the code."""
+        return problem_embed(
+            tr(locale, "Not clear whether the code works", "Незрозуміло, чи діє код"),
+            tr(
+                locale,
+                f"The bot tried `{safe_code}` on one account and the game refused it. "
+                "You can try it on your own account."
+                if tried == 1
+                else f"The bot tried `{safe_code}` on a few accounts and the game refused each of them. "
+                "You can try it on your own account.",
+                f"Бот спробував `{safe_code}` на одному акаунті, і гра відмовила. Спробуйте його на своєму акаунті."
+                if tried == 1
+                else f"Бот спробував `{safe_code}` на кількох акаунтах, і гра відмовила кожному. "
+                "Спробуйте його на своєму акаунті.",
+            ),
         )
 
     async def _reply_to_check(
@@ -716,52 +767,45 @@ class GiftMembersMixin:
         """Tell the member what the check of their code found (``check_new_code``)."""
         safe_code = gift_code.replace("`", "")
         status = check.get("status")
-        # The gift-code server's own reason, as it gave it (English).
-        message = discord.utils.escape_markdown(str(check.get("message") or "The code was rejected."))[:300]
-        not_checked = tr(interaction, "Could not check the code", "Не вдалося перевірити код")
         accounts = ("account", "accounts"), ("акаунт", "акаунти", "акаунтів")
         if status == CHECK_BUSY:
-            await interaction.followup.send(
-                embed=self._busy_embed(gift_code, auto=bool(check.get("auto")), locale=interaction), ephemeral=True
-            )
+            await reply(self._busy_embed(gift_code, auto=bool(check.get("auto")), locale=interaction))
         elif status == CHECK_RESTARTING:
             await self._reply_restarting(interaction, reply)
         elif status == CHECK_NOBODY:
             await reply(
-                tr(interaction, "Nobody to redeem for yet", "Поки немає для кого активувати"),
-                tr(
-                    interaction,
-                    "Press **Add my ID** in `/gift` first, then submit the code again.",
-                    "Спершу натисніть **Додати свій ID** у `/gift`, а тоді надішліть код ще раз.",
-                ),
-                EmbedColors.INFO,
+                problem_embed(
+                    tr(interaction, "Nobody to redeem for yet", "Поки немає для кого активувати"),
+                    tr(
+                        interaction,
+                        f"Press **Add my ID** in {mention('gift')} first, then submit the code again.",
+                        f"Спершу натисніть **Додати свій ID** у {mention('gift')}, а тоді надішліть код ще раз.",
+                    ),
+                )
             )
         elif status == CHECK_REJECTED:
-            await reply(
-                tr(interaction, "The code does not work", "Код не діє"), f"`{safe_code}`: {message}", EmbedColors.ERROR
-            )
+            await reply(self._rejected_embed(safe_code, check.get("errorCode"), interaction))
         elif status == CHECK_UNREACHABLE:
             await reply(
-                not_checked,
-                tr(
-                    interaction,
-                    "The game's gift-code server is not answering. Try again in a few minutes.",
-                    "Ігровий сервер кодів не відповідає. Спробуйте ще раз за кілька хвилин.",
-                ),
-                EmbedColors.WARNING,
+                failure_embed(
+                    tr(interaction, "Could not check the code", "Не вдалося перевірити код"),
+                    tr(
+                        interaction,
+                        "The game's gift-code server is not answering. Try again in a minute.",
+                        "Ігровий сервер кодів не відповідає. Спробуйте ще раз за хвилину.",
+                    ),
+                )
             )
         elif status == CHECK_UNCONFIRMED:
-            await reply(
-                tr(interaction, "The code is not confirmed", "Код не підтверджено"),
-                tr(
-                    interaction,
-                    f"None of the accounts the bot tried could use `{safe_code}` ({message}). "
-                    "Check the spelling and submit it again.",
-                    f"Бот спробував `{safe_code}` на кількох акаунтах, і жоден не зміг його використати ({message}). "
-                    "Перевірте написання й надішліть код ще раз.",
-                ),
-                EmbedColors.WARNING,
+            view = discord.ui.View(timeout=None)
+            view.add_item(
+                discord.ui.Button(
+                    style=discord.ButtonStyle.link,
+                    label=tr(interaction, "Redeem it yourself", "Активувати самостійно"),
+                    url=GIFT_CODE_SITE,
+                )
             )
+            await reply(self._unconfirmed_embed(safe_code, int(check.get("tried") or 0), interaction), view=view)
         elif status == CHECK_ACCEPTED:
             own_note = (
                 tr(interaction, " Your account already received it.", " Ваш акаунт уже його отримав.")
@@ -783,26 +827,20 @@ class GiftMembersMixin:
                     f"для всіх у списку подарункових кодів, зокрема {here} цього сервера",
                 )
             await reply(
-                tr(interaction, "Code accepted, thank you", "Код прийнято, дякуємо"),
-                tr(
-                    interaction,
-                    f"`{safe_code}` works.{own_note} The bot is redeeming it {reach}. ",
-                    f"`{safe_code}` діє.{own_note} Бот активує його {reach}. ",
+                self._build_status_embed(
+                    title=tr(interaction, "Code accepted, thank you", "Код прийнято, дякуємо"),
+                    description=tr(
+                        interaction,
+                        f"`{safe_code}` works.{own_note} The bot is redeeming it {reach}. ",
+                        f"`{safe_code}` діє.{own_note} Бот активує його {reach}. ",
+                    )
+                    + (await self._summary_place(guild_id, interaction) if check.get("waitingHere", True) else ""),
+                    color=EmbedColors.SUCCESS,
                 )
-                + (await self._summary_place(guild_id, interaction) if check.get("waitingHere", True) else ""),
-                EmbedColors.SUCCESS,
             )
         else:
             # The worker did not answer in time: the check may still run, so say nothing of the code.
-            await reply(
-                not_checked,
-                tr(
-                    interaction,
-                    "Try again in a few minutes.",
-                    "Спробуйте ще раз за кілька хвилин.",
-                ),
-                EmbedColors.WARNING,
-            )
+            await reply(self._not_checked_embed(interaction))
 
     async def check_new_code(
         self, gift_code: str, *, guild_id: int | None, requester_id: int, channel_id: int | None = None
@@ -844,8 +882,9 @@ class GiftMembersMixin:
         if existing is not None:
             return {"status": CHECK_BUSY, "auto": existing.kind == JOB_AUTO}
         try:
-            confirmed, probe_player, result = False, probe_players[0], {}
+            confirmed, probe_player, result, tried = False, probe_players[0], {}, 0
             for probe_player in probe_players:
+                tried += 1
                 result = await self._redemption.probe_code(
                     gift_code=gift_code,
                     player=probe_player,
@@ -865,13 +904,13 @@ class GiftMembersMixin:
         finally:
             self._jobs.release(job)
 
-        message = str(result.get("message") or "The code was rejected.")
         if is_global_code_rejection(result):
-            return {"status": CHECK_REJECTED, "message": message}
+            # The reason as a code: the bot words it in the member's language.
+            return {"status": CHECK_REJECTED, "errorCode": result.get("error_code")}
         if is_retryable_result(result):
             return {"status": CHECK_UNREACHABLE}
         if not confirmed:
-            return {"status": CHECK_UNCONFIRMED, "message": message}
+            return {"status": CHECK_UNCONFIRMED, "tried": tried}
 
         is_new, _ = await self._gift_code_service.add_submitted_gift_code(gift_code)
         logger.info(
@@ -899,47 +938,47 @@ class GiftMembersMixin:
         """A code the bot already has: members are told so, a manager runs it again."""
         gift_code = str(code_row.code)
         safe_code = gift_code.replace("`", "")
-        known_title = tr(interaction, "The bot already has this code", "Бот уже має цей код")
+        status = getattr(code_row, "auto_redeem_status", None)
         own_result = tr(
             interaction,
-            "Your own result is under **My accounts** in `/gift`.",
-            "Ваш результат можна побачити в розділі **Мої акаунти** в `/gift`.",
+            f"Your own result is under **My accounts** in {mention('gift')}.",
+            f"Ваш результат можна побачити в розділі **Мої акаунти** в {mention('gift')}.",
         )
-        if getattr(code_row, "auto_redeem_status", None) == AUTO_REDEEM_PENDING:
-            await reply(
-                known_title,
-                tr(
-                    interaction,
-                    f"`{safe_code}` is being redeemed for everyone on the list right now. ",
-                    f"`{safe_code}` саме зараз активується для всіх зі списку. ",
-                )
-                + own_result,
-                EmbedColors.INFO,
-            )
-            return
-        if not is_manager and getattr(code_row, "auto_redeem_status", None) == AUTO_REDEEM_REJECTED:
+        if not is_manager and status == AUTO_REDEEM_REJECTED:
             # The game refused it for everyone: "already redeemed" would suggest it worked.
             await reply(
-                tr(interaction, "This code is no longer valid", "Цей код більше не діє"),
-                tr(
-                    interaction,
-                    f"The game refuses `{safe_code}` for every account: it has expired or its claim limit is reached. ",
-                    f"Гра не приймає `{safe_code}` для жодного акаунта: його термін минув або ліміт вичерпано. ",
+                problem_embed(
+                    tr(interaction, "This code is no longer valid", "Цей код більше не діє"),
+                    tr(
+                        interaction,
+                        f"The game refuses `{safe_code}` for every account: it has expired or its claim limit "
+                        f"is reached. {own_result}",
+                        f"Гра не приймає `{safe_code}` для жодного акаунта: його термін минув або ліміт вичерпано. "
+                        f"{own_result}",
+                    ),
                 )
-                + own_result,
-                EmbedColors.WARNING,
             )
             return
-        if not is_manager:
-            await reply(
-                known_title,
+        if status == AUTO_REDEEM_PENDING or not is_manager:
+            state = (
                 tr(
                     interaction,
-                    f"`{safe_code}` has been redeemed for everyone on the list. ",
-                    f"`{safe_code}` уже активовано для всіх зі списку. ",
+                    f"`{safe_code}` is being redeemed for everyone on the list right now.",
+                    f"`{safe_code}` саме зараз активується для всіх зі списку.",
                 )
-                + own_result,
-                EmbedColors.INFO,
+                if status == AUTO_REDEEM_PENDING
+                else tr(
+                    interaction,
+                    f"`{safe_code}` has been redeemed for everyone on the list.",
+                    f"`{safe_code}` уже активовано для всіх зі списку.",
+                )
+            )
+            await reply(
+                self._build_status_embed(
+                    title=tr(interaction, "The bot already has this code", "Бот уже має цей код"),
+                    description=f"{state} {own_result}",
+                    color=EmbedColors.INFO,
+                )
             )
             return
 
@@ -949,78 +988,93 @@ class GiftMembersMixin:
             rerun = await self._remote_runs.rerun(gift_code, guild_id, is_operator=is_operator)
         else:
             rerun = await self.rerun_known_code(code_row, guild_id, is_operator=is_operator)
-        whose = (
-            tr(interaction, "on the gift-code list", "у списку подарункових кодів") if is_operator
-            else tr(interaction, "of this server", "цього сервера")
-        )
-        minutes_words = ("minute", "minutes"), ("хвилину", "хвилини", "хвилин")
+        if rerun.status == RERUN_QUEUED:
+            logger.info("User %s reopened gift code '%s' from guild %s", interaction.user.id, gift_code, guild_id)
         if rerun.status in (RERUN_BUSY, RERUN_RUNNING):
-            await interaction.followup.send(embed=self._busy_embed(gift_code, auto=True, locale=interaction), ephemeral=True)
-        elif rerun.status == RERUN_NOT_NEEDED and not rerun.total:
-            await reply(
-                tr(interaction, "No accounts to redeem for", "Немає для кого активувати"),
+            await reply(self._busy_embed(gift_code, auto=True, locale=interaction))
+        else:
+            await reply(await self._rerun_embed(rerun, safe_code, guild_id, everyone=is_operator, locale=interaction))
+
+    async def _rerun_embed(
+        self, rerun: "CodeRerun", safe_code: str, guild_id: int, *, everyone: bool, locale=None
+    ) -> discord.Embed:
+        """The answer to a manager who runs a code again, about their server's accounts.
+
+        ``everyone``: a bot owner's re-run is for the whole list.
+        """
+        missing, total = rerun.missing, rerun.total
+        whose = (
+            tr(locale, "on the gift-code list", "у списку подарункових кодів") if everyone
+            else tr(locale, "of this server", "цього сервера")
+        )
+        # "8 of 63 accounts": the server's own ones need no word about whose they are.
+        some = tr(
+            locale,
+            f"{missing} of {total} {'account' if total == 1 else 'accounts'}",
+            f"{missing} з {plural_uk(total, 'акаунта', 'акаунтів', 'акаунтів')}",
+        ) + (f" {whose}" if everyone else "")
+        one_uk = missing % 10 == 1 and missing % 100 != 11
+        if rerun.status == RERUN_NOT_NEEDED and not total:
+            return problem_embed(
+                tr(locale, "No accounts to redeem for", "Немає для кого активувати"),
                 tr(
-                    interaction,
-                    f"No account {whose} has codes on. Add Governor IDs with **Add my ID** in `/gift`.",
+                    locale,
+                    f"No account {whose} has codes on. Add Governor IDs with **Add my ID** in {mention('gift')}.",
                     f"Жоден акаунт {whose} не має увімкнених кодів. Додайте ID правителя кнопкою "
-                    "**Додати свій ID** у `/gift`.",
+                    f"**Додати свій ID** у {mention('gift')}.",
                 ),
-                EmbedColors.INFO,
             )
-        elif rerun.status == RERUN_NOT_NEEDED:
-            await reply(
-                tr(interaction, "Everyone already has this code", "Цей код уже мають усі"),
-                tr(
-                    interaction,
-                    f"All {rerun.total} accounts {whose} with codes on have `{safe_code}`."
-                    if rerun.total != 1 else f"The one account {whose} with codes on has `{safe_code}`.",
-                    f"Усі акаунти {whose} з увімкненими кодами ({rerun.total}) мають `{safe_code}`.",
+        if rerun.status == RERUN_NOT_NEEDED:
+            return self._build_status_embed(
+                title=tr(locale, "Everyone already has this code", "Цей код уже мають усі"),
+                description=tr(
+                    locale,
+                    f"All {total} accounts {whose} with codes on have `{safe_code}`."
+                    if total != 1 else f"The one account {whose} with codes on has `{safe_code}`.",
+                    f"Усі акаунти {whose} з увімкненими кодами ({total}) мають `{safe_code}`.",
                 ),
-                EmbedColors.SUCCESS,
+                color=EmbedColors.SUCCESS,
             )
-        elif rerun.status == RERUN_TOO_SOON:
-            wait = tr_count(interaction, max(1, round(rerun.wait_seconds / 60)), *minutes_words)
-            await reply(
-                tr(interaction, "This code ran less than an hour ago", "Цей код запускали менше години тому"),
+        if rerun.status == RERUN_TOO_SOON:
+            wait = tr_count(
+                locale, max(1, round(rerun.wait_seconds / 60)),
+                ("minute", "minutes"), ("хвилину", "хвилини", "хвилин"),
+            )
+            return problem_embed(
+                tr(locale, "This code ran less than an hour ago", "Цей код запускали менше години тому"),
                 tr(
-                    interaction,
+                    locale,
                     f"You can run `{safe_code}` again in about {wait}.",
                     f"Знову запустити `{safe_code}` можна приблизно за {wait}.",
                 ),
-                EmbedColors.WARNING,
             )
-        elif rerun.status == RERUN_EXPIRED:
-            await reply(
-                tr(interaction, "The code has expired", "Термін дії коду минув"),
+        if rerun.status == RERUN_EXPIRED:
+            return problem_embed(
+                tr(locale, "The code has expired", "Термін дії коду минув"),
                 tr(
-                    interaction,
-                    f"Accounts {whose} with codes on that did not get `{safe_code}`: {rerun.missing} of {rerun.total}.",
-                    f"Акаунтів {whose} з увімкненими кодами, які не отримали `{safe_code}`: "
-                    f"{rerun.missing} з {rerun.total}.",
+                    locale,
+                    f"{some} did not get `{safe_code}`.",
+                    f"{some} не {'отримав' if one_uk else 'отримали'} `{safe_code}`.",
                 ),
-                EmbedColors.WARNING,
             )
-        elif rerun.status in (RERUN_UNAVAILABLE, RERUN_UNKNOWN):
-            await reply(
-                tr(interaction, "Could not run the code again", "Не вдалося запустити код ще раз"),
-                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
-                EmbedColors.WARNING,
+        if rerun.status != RERUN_QUEUED:
+            return failure_embed(
+                tr(locale, "Could not run the code again", "Не вдалося запустити код ще раз"),
+                tr(locale, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
             )
-        else:
-            logger.info("User %s reopened gift code '%s' from guild %s", interaction.user.id, gift_code, guild_id)
-            minutes = tr_count(interaction, rerun.minutes, *minutes_words)
-            await reply(
-                tr(interaction, "Running the code again", "Код запущено ще раз"),
-                tr(
-                    interaction,
-                    f"Accounts {whose} with codes on that do not have `{safe_code}` yet: "
-                    f"{rerun.missing} of {rerun.total}. The bot is redeeming it now, which takes about {minutes}. ",
-                    f"Акаунтів {whose} з увімкненими кодами, які ще не мають `{safe_code}`: "
-                    f"{rerun.missing} з {rerun.total}. Бот уже активує його, це займе приблизно {minutes}. ",
-                )
-                + await self._summary_place(guild_id, interaction),
-                EmbedColors.SUCCESS,
+        minutes = tr_count(locale, rerun.minutes, ("minute", "minutes"), ("хвилина", "хвилини", "хвилин"))
+        return self._build_status_embed(
+            title=tr(locale, "Running the code again", "Код запущено ще раз"),
+            description=tr(
+                locale,
+                f"{some} {'does' if missing == 1 else 'do'} not have `{safe_code}` yet. "
+                f"The bot is redeeming it for {'that account' if missing == 1 else 'them'}, about {minutes}. ",
+                f"{some} ще не {'має' if one_uk else 'мають'} `{safe_code}`. "
+                f"Бот активує його для {'цього акаунта' if missing == 1 else 'них'}, це приблизно {minutes}. ",
             )
+            + await self._summary_place(guild_id, locale),
+            color=EmbedColors.SUCCESS,
+        )
 
     async def rerun_known_code(self, code_row: Any, guild_id: int, *, is_operator: bool) -> "CodeRerun":
         """Run a finished code again for a server's accounts that do not have it (managers).

@@ -100,8 +100,8 @@ COMMAND_TEXTS_UK: dict[str, str] = {
     "Gift codes: add your Governor ID, see your accounts and the active codes": (
         "Подарункові коди: додайте ID правителя, перегляньте свої акаунти й активні коди"
     ),
-    "Managers: redeem a code, import an alliance, manage the roster": (
-        "Для менеджерів: активувати код, імпортувати альянс, керувати списком акаунтів"
+    "Managers: redeem a code, import an alliance, manage this server's accounts": (
+        "Для менеджерів: активувати код, імпортувати альянс, керувати акаунтами сервера"
     ),
     "Redeem a gift code for every account with codes on": "Активувати подарунковий код для всіх акаунтів з увімкненими кодами",
     "The gift code, exactly as published (e.g., KINGSHOTXMAS)": (

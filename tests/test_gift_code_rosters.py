@@ -167,9 +167,15 @@ def make_handler(
         admin_user_ids={OPERATOR}, max_self_registered_players=2,
         auto_redeem_channels=set(auto_channels),
     )
+    async def update_for_guild(guild_id, **changes):
+        for settings in guild_settings:
+            if settings.guild_id == guild_id:
+                vars(settings).update(changes)
+
     guild_config = SimpleNamespace(
         list_all=AsyncMock(return_value=list(guild_settings)),
         get_settings=AsyncMock(side_effect=get_settings),
+        update_for_guild=AsyncMock(side_effect=update_for_guild),
     )
     return GiftCodeHandler(
         gift_code_service=FakeGiftCodeService(db, responses),
@@ -776,8 +782,10 @@ async def test_a_manager_runs_a_known_code_again_for_the_accounts_without_it(db,
     reply = manager.followup.sent[0]
     assert reply["ephemeral"] is True and reply["embed"].title == "Running the code again"
     # The manager is told about the server's own accounts, not the list's.
-    assert "Accounts of this server with codes on that do not have `CODE` yet: 2 of 3." in reply["embed"].description
-    assert "<#789>" in reply["embed"].description
+    assert reply["embed"].description == (
+        "2 of 3 accounts do not have `CODE` yet. The bot is redeeming it for them, about 1 minute. "
+        "The result will be in <#789>."
+    )
     assert pending_codes(db) == ["CODE"]
 
     await handler._process_pending_codes()
@@ -800,7 +808,9 @@ async def test_a_manager_runs_a_known_code_again_for_the_accounts_without_it(db,
     # An operator's re-run is for the whole list, the other server's final failure too.
     operator = interaction(OPERATOR)
     await handler._handle_enter_code(operator, "CODE")
-    assert "Accounts on the gift-code list with codes on that do not have `CODE` yet: 1 of 4." in operator.followup.sent[0]["embed"].description
+    assert operator.followup.sent[0]["embed"].description.startswith(
+        "1 of 4 accounts on the gift-code list does not have `CODE` yet. The bot is redeeming it for that account, "
+    )
     await handler._process_pending_codes()
     assert handler._gift_code_service.calls[2:] == [(802, "CODE")]
 
@@ -961,8 +971,9 @@ async def test_auto_summaries_cover_each_servers_own_accounts_and_nobody_elses(d
         "951", "952", "953", "954", "955",
     ]
     summaries = {channel_id: channel.sent for channel_id, channel in channels.items()}
-    # The third server has no account of its own: it is told nothing.
-    assert [len(sent) for sent in summaries.values()] == [1, 1, 0]
+    # The third server has no account of its own: it gets the code, and nobody's results.
+    assert [len(sent) for sent in summaries.values()] == [1, 1, 1]
+    assert "Nobody in this server gets codes from the bot yet." in summaries[999][0]["embed"].description
     assert "**2 of 3** accounts have the reward." in summaries[777][0]["embed"].description
     assert "**1 account** has the reward." in summaries[888][0]["embed"].description
     # No legacy channel is configured, so the cards are the two servers' in settings order.
@@ -986,9 +997,10 @@ async def test_live_announcement_counts_each_servers_own_accounts(db):
         return message["embed"]
 
     assert live(777).description == "`LIVE`\n**1 of 2** accounts done."
-    assert live(888).description == "`LIVE`\n**1 account** waiting for its turn."
-    # Servers with no account of their own on the list hear nothing.
-    assert channels[999].sent == [] and channels[666].sent == []
+    assert live(888).description == "`LIVE`\nThe bot is redeeming it for **1 account**."
+    # Servers with no account of their own on the list are told of the code only.
+    for channel_id in (999, 666):
+        assert "Nobody in this server gets codes" in live(channel_id).description
 
 
 @pytest.mark.asyncio
@@ -1011,11 +1023,11 @@ async def test_paused_accounts_are_reported_to_the_server_they_belong_to(db):
         (message,) = channels[channel_id].sent
         return message["embed"].description
 
-    assert "of this server" in notice(777) and "`971`" in notice(777) and "`972`" not in notice(777)
-    assert "of this server" in notice(888) and "`972`" in notice(888) and "`971`" not in notice(888)
+    assert "`971`" in notice(777) and "`972`" not in notice(777)
+    assert "`972`" in notice(888) and "`971`" not in notice(888)
     assert channels[999].sent == []  # none of them is this server's
     report = operator_dm.send.await_args.kwargs["embed"].description
-    assert "(from every server)" in report and "`971`" in report and "`972`" in report
+    assert "accounts of every server" in report and "`971`" in report and "`972`" in report
 
 
 @pytest.mark.asyncio
@@ -1041,18 +1053,28 @@ async def test_whoever_added_a_paused_account_is_told(db):
     (notice,) = channels[777].sent
     assert notice["content"] == f"<@{MEMBER}>"
     assert notice["allowed_mentions"].users is True and notice["allowed_mentions"].everyone is False
-    assert f"(`981`): Governor ID not found on 3 codes, added by <@{MEMBER}>" in notice["embed"].description
-    assert "managers do the same" not in notice["embed"].fields[0].value
+    assert notice["embed"].title == "1 account stopped getting gift codes"
+    assert notice["embed"].description == (
+        "The game refused it on the latest codes: the Governor ID is wrong or the player changed kingdom.\n\n"
+        f"Gov 981 (`981`): ID not found, <@{MEMBER}>\n\n"
+        "In **My accounts**, remove a wrong ID and add the right one, or switch the codes on again. "
+        "A manager can do it in `/giftadmin roster`."
+    )
+    # The panel's own button, which the bot answers whichever process posted it.
+    (mine,) = notice["view"].children
+    assert (mine.label, mine.custom_id, mine.style) == (
+        "My accounts", "giftpanel:mine", discord.ButtonStyle.secondary,
+    )
     dms[MEMBER].send.assert_not_awaited()  # told in the channel already
     # The account with no server: its owner gets a DM with a link to their accounts.
     sent = dms[OTHER_MEMBER].send.await_args.kwargs
     assert "`982`" in sent["embed"].description and "`981`" not in sent["embed"].description
-    assert "of yours" in sent["embed"].description
+    assert "giftadmin" not in sent["embed"].description
     (button,) = sent["view"].children
     assert button.url.endswith("/me/players")
     # An operator who added one hears once, in the report about every account.
     (operator_dm,) = dms[OPERATOR].send.await_args_list
-    assert "(from every server)" in operator_dm.kwargs["embed"].description
+    assert "accounts of every server" in operator_dm.kwargs["embed"].description
 
 
 @pytest.mark.asyncio
@@ -1190,7 +1212,7 @@ async def test_retry_pass_edits_the_first_announcement_instead_of_posting_again(
     # The first pass posts at once and says what is still to come.
     assert len(channel.sent) == 1
     first = channel.sent[0]["embed"]
-    assert "The game did not answer for 1; the bot tries it again by itself." in first.description
+    assert first.description.endswith("The game has not answered for 1 yet, the bot keeps trying.")
     assert gift_cards[0].stats.counts["success"] == 1 and gift_cards[0].title == "Redeeming · retrying 1"
 
     responses.pop(942)
@@ -1238,7 +1260,8 @@ async def test_a_new_account_gets_the_active_codes_and_no_new_announcement(db, g
     add_code(db, 10, "GONE", status="completed")  # finished and no longer offered
     await handler._process_pending_codes()
     assert handler._gift_code_service.calls == [(951, "LIVE")]
-    assert len(channel.sent) == 1 and other_channel.sent == []
+    # The other server has no accounts: it is told of the code once.
+    assert len(channel.sent) == 1 and len(other_channel.sent) == 1
 
     # Somebody signs up while LIVE still works.
     handler._gift_code_service.active = ["LIVE", "UNSEEN"]
@@ -1254,8 +1277,9 @@ async def test_a_new_account_gets_the_active_codes_and_no_new_announcement(db, g
     assert handler._gift_code_service.calls == [(951, "LIVE"), (952, "LIVE")]
     assert pending_codes(db) == []
     # The summary that exists is brought up to date; nothing new is posted anywhere.
-    assert len(channel.sent) == 1 and other_channel.sent == []
+    assert len(channel.sent) == 1 and len(other_channel.sent) == 1
     channel.posted.edit.assert_awaited_once()
+    other_channel.posted.edit.assert_not_awaited()
     assert gift_cards[-1].stats.counts["success"] == 2
 
 

@@ -33,13 +33,10 @@ async def test_a_code_summary_in_a_server_links_to_that_code_on_the_servers_site
     channel = SimpleNamespace(id=1, guild=SimpleNamespace(id=GUILD))
 
     assert links(announcement_view("XMAS 25", channel)) == {
-        "Add an account": f"{SITE}/me/players",
         "All results": f"{SITE}/s/{GUILD}/codes/XMAS%2025",
     }
-    # A channel with no server (the legacy summary channels may be anything) keeps the sign-up only.
-    assert links(announcement_view("XMAS", SimpleNamespace(id=1))) == {
-        "Add an account": f"{SITE}/me/players"
-    }
+    # A channel with no server (the legacy summary channels may be anything) has no such page.
+    assert links(announcement_view("XMAS", SimpleNamespace(id=1))) == {}
 
 
 @pytest.mark.asyncio

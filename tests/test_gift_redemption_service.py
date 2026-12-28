@@ -1,4 +1,4 @@
-"""Resumable bulk redemption, the per-code guard, the single retry layer and labels."""
+"""Resumable bulk redemption, the per-code guard, the single retry layer and the result categories."""
 
 import asyncio
 from types import SimpleNamespace
@@ -9,15 +9,14 @@ from services.gift_redemption_service import (
     STATUS_ALREADY_REDEEMED,
     STATUS_API_REJECTED,
     STATUS_INVALID_ID,
-    STATUS_LABELS,
-    STATUS_SKIPPED,
     STATUS_SUCCESS,
+    STATUS_UNANSWERED,
     STOP_SHUTDOWN,
     CodeJobGuard,
     GiftRedemptionService,
     RedemptionJob,
     categorize_result,
-    format_status_counts,
+    count_statuses,
     summarize_roster_health,
 )
 
@@ -64,20 +63,19 @@ def row(player_id, *, success=False, error_code=None, user_id=99):
                            response_message="earlier", user_id=user_id)
 
 
-def test_one_label_map_covers_every_category():
-    assert STATUS_LABELS == {
-        STATUS_SUCCESS: "Received",
-        STATUS_ALREADY_REDEEMED: "Already had it",
-        STATUS_API_REJECTED: "Rejected",
-        STATUS_INVALID_ID: "Invalid ID",
-        STATUS_SKIPPED: "Skipped",
-    }
-    # Kingdom mismatches and lookup failures are the same "Invalid ID" category everywhere.
+def test_kingdom_mismatches_and_failed_lookups_are_invalid_ids():
     assert categorize_result({"error_code": "KINGDOM_MISMATCH"}) == STATUS_INVALID_ID
     assert categorize_result({"error_code": "PLAYER_LOOKUP_FAILED"}) == STATUS_INVALID_ID
-    counts = format_status_counts([{"status_category": STATUS_INVALID_ID}, {"status_category": "unknown"}])
-    assert sorted(counts.splitlines()) == ["Invalid ID: 1", "Rejected: 1"]
-    assert format_status_counts([]) == ""
+
+
+@pytest.mark.parametrize("code", ["API_ERROR", "RATE_LIMITED", "503", "PLAYER_LOOKUP_UNAVAILABLE", "TIMEOUT_RETRY"])
+def test_an_account_without_an_answer_is_not_a_refused_one(code):
+    assert categorize_result({"error_code": code}) == STATUS_UNANSWERED
+    assert categorize_result({"error_code": "CASTLE_LEVEL_TOO_LOW"}) == STATUS_API_REJECTED
+    lookup = GiftRedemptionService.player_lookup_failure_result(player(1), "down", unavailable=True)
+    assert lookup["status_category"] == STATUS_UNANSWERED
+    counts = count_statuses([lookup, {"status_category": STATUS_API_REJECTED}, {"status_category": "unknown"}])
+    assert (counts[STATUS_UNANSWERED], counts[STATUS_API_REJECTED]) == (1, 2)
 
 
 @pytest.mark.asyncio
