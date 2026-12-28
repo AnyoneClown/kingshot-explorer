@@ -1,13 +1,13 @@
 // Event pings, on the Reminders page: before each start of the calendar events a manager picks,
-// the bot posts a ping in a channel, some minutes early, mentioning a role or @everyone. The
-// same setting as /calendar → Event pings in Discord. Saving is work for the bot: it checks
+// the bot posts a ping in a channel, some minutes early, mentioning a role, @everyone or nobody.
+// The same setting as Event pings in Discord. Saving is work for the bot: it checks
 // with Discord what the manager may post and mention in that channel, as for a reminder.
 // The alliance's two Bear Traps are not on the calendar: the manager gives each one's next
 // opening (game time, UTC) and the bot repeats it every two days.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 
-import type { CalendarPings, CalendarPingsResult, JobView } from "../types";
+import type { CalendarPings, CalendarPingsResult, JobView, RoleRow } from "../types";
 import { ApiError, send, useApi } from "../api";
 import { Failure, Loading, Tag } from "../components/bits";
 import { Button, Checkbox, ConfirmDialog, SelectField, Spinner, TextField, useBottomBarSpace, useToast } from "../components/ui";
@@ -67,12 +67,31 @@ function warningText(warning: { code: string; message: string }): string {
   return warning.message;
 }
 
-/** The form as it is typed: no role is "", a trap's time is the text in its field. */
+const EVERYONE = "everyone";
+const NOBODY = "nobody";
+
+/** The server's roles as choices of a menu: not @everyone, which stands above them, nor the bots' own. */
+export function RoleOptions({ roles }: { roles: RoleRow[] }) {
+  const scope = useScope();
+  return (
+    <>
+      {roles
+        .filter((role) => !role.managed && role.id !== scope.server?.id && role.name !== "@everyone")
+        .map((role) => (
+          <option key={role.id} value={role.id}>
+            @{role.name}
+          </option>
+        ))}
+    </>
+  );
+}
+
+/** The form as it is typed: `mention` is a role's id, EVERYONE or NOBODY, a trap's time is the text in its field. */
 interface Form {
   events: string[];
   channelId: string;
   lead: number;
-  roleId: string;
+  mention: string;
   traps: Record<number, string>;
 }
 
@@ -84,7 +103,7 @@ const toForm = (data: CalendarPings): Form => ({
   events: data.events,
   channelId: data.channelId ?? "",
   lead: data.leadMinutes,
-  roleId: data.roleId ?? "",
+  mention: data.roleId ?? (data.nobody ? NOBODY : EVERYONE),
   traps: Object.fromEntries((data.bearTraps ?? []).map((trap) => [trap.trap, trap.value])),
 });
 
@@ -93,7 +112,7 @@ function sameForm(one: Form, other: Form): boolean {
   return (
     one.channelId === other.channelId &&
     one.lead === other.lead &&
-    one.roleId === other.roleId &&
+    one.mention === other.mention &&
     one.events.length === other.events.length &&
     one.events.every((slot) => other.events.includes(slot)) &&
     TRAPS.every((trap) => (one.traps[trap] ?? "").trim() === (other.traps[trap] ?? "").trim())
@@ -198,7 +217,8 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
       send<JobView<CalendarPingsResult>>("PUT", `${scope.api}/calendar-pings`, {
         channelId: form.channelId,
         leadMinutes: form.lead,
-        roleId: form.roleId || null,
+        roleId: form.mention === EVERYONE || form.mention === NOBODY ? null : form.mention,
+        nobody: form.mention === NOBODY,
         events,
         ...(events.length ? { bearTraps: TRAPS.map((trap) => ({ trap, start: form.traps[trap] ?? "" })) } : {}),
       }),
@@ -214,9 +234,10 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
 
   const gone = {
     channel: Boolean(form?.channelId && data && !data.channels.some((channel) => channel.id === form.channelId)),
-    role: Boolean(form?.roleId && data && !data.roles.some((role) => role.id === form.roleId)),
+    role: Boolean(form && form.mention !== EVERYONE && form.mention !== NOBODY && data && !data.roles.some((role) => role.id === form.mention)),
   };
-  const roles = (data?.roles ?? []).filter((role) => !role.managed && role.id !== scope.server?.id && role.name !== "@everyone");
+  // Saved by someone who may not mention that role there: the menu names a role nobody hears.
+  const unheard = Boolean(data?.enabled && data.roleId && data.pings.length === 0 && form?.mention === data.roleId);
   const toggle = (slot: string, on: boolean) => change((current) => ({ ...current, events: on ? [...current.events, slot] : current.events.filter((entry) => entry !== slot) }));
   const bearSlot = (trap: number) => `bear-trap-${trap}`;
   // A time typed for a trap picks it; clearing the time drops it.
@@ -338,17 +359,19 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                 </SelectField>
                 <SelectField
                   label={t("Mention", "Кого згадати")}
-                  value={form.roleId}
+                  value={form.mention}
                   error={gone.role ? t("This role is not in the server any more. Pick another one, or @everyone.", "Цієї ролі вже немає на сервері. Оберіть іншу або @everyone.") : undefined}
-                  onChange={(event) => change((current) => ({ ...current, roleId: event.target.value }))}
+                  warning={
+                    unheard && !gone.role
+                      ? t("Now nobody is mentioned: who saved this may not mention that role there.", "Зараз нікого не згадано: хто це зберіг, не може згадувати там цю роль.")
+                      : undefined
+                  }
+                  onChange={(event) => change((current) => ({ ...current, mention: event.target.value }))}
                 >
-                  <option value="">@everyone</option>
-                  {gone.role && <option value={form.roleId}>{t("A role that was deleted", "Роль, яку видалили")}</option>}
-                  {roles.map((role) => (
-                    <option key={role.id} value={role.id}>
-                      @{role.name}
-                    </option>
-                  ))}
+                  <option value={NOBODY}>{t("Nobody", "Нікого")}</option>
+                  <option value={EVERYONE}>@everyone</option>
+                  {gone.role && <option value={form.mention}>{t("A role that was deleted", "Роль, яку видалили")}</option>}
+                  <RoleOptions roles={data.roles} />
                 </SelectField>
               </div>
             </PingPart>

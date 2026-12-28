@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta, UTC
 from zoneinfo import ZoneInfo
 
@@ -104,6 +105,7 @@ from services.guild_configuration_service import (
     canonical_time_zone,
     known_time_zones,
 )
+from services.reminder_rules import NO_PING
 from services.server_settings import TEXT_CHANNEL_KINDS, ServerFacts, settings_values
 from services.translation_languages import MAX_SERVER_LANGUAGES, SERVER_LANGUAGES, languages_from_setting
 
@@ -925,15 +927,26 @@ def _reminder_select():
     )
 
 
-def _roles(value: str | None) -> list[str]:
+def _strings(value: str | None) -> list[str]:
     try:
         parsed = json.loads(value or "[]")
     except ValueError:
         return []
-    if not isinstance(parsed, list):
-        return []
-    # "nobody" marks a reminder posted without a ping (services.reminder_rules.NO_PING).
-    return [str(role) for role in parsed if str(role).strip().casefold() != "nobody"]
+    return [str(entry).strip() for entry in parsed if str(entry).strip()] if isinstance(parsed, list) else []
+
+
+def _mentioned(value: str | None) -> list[str]:
+    """Whom a reminder mentions. Saved without targets it has always mentioned @everyone."""
+    return [name for name in _strings(value) or ["everyone"] if name.casefold() != NO_PING]
+
+
+async def _role_names(session, ids: Iterable[str]) -> dict[str, str]:
+    """The names of the roles that reminders store by their id."""
+    numbers = {number for number in map(parse_id, ids) if number is not None}
+    if not numbers:
+        return {}
+    rows = await session.execute(select(DiscordRole.role_id, DiscordRole.name).where(DiscordRole.role_id.in_(numbers)))
+    return {str(row.role_id): row.name for row in rows}
 
 
 def _ping_events(keys: str | None, details: str | None) -> list[PingEvent]:
@@ -943,18 +956,20 @@ def _ping_events(keys: str | None, details: str | None) -> list[PingEvent]:
     if parsed is not None:
         return [PingEvent(art=item.art, title=item.title, category=item.category) for item in parsed.items]
     events = []
-    for key in _roles(keys):
+    for key in _strings(keys):
         slot = key.partition("@")[0]
         art = BEAR_TRAP_KEY if bear_trap_of(slot) is not None else slot.partition(":")[0]
         events.append(PingEvent(art=art, title=title_of_slot(slot)))
     return events
 
 
-def _reminders(result) -> list[ReminderRow]:
+async def _reminders(session, result) -> list[ReminderRow]:
+    rows = [(dict(row._mapping), _mentioned(row.role_names_json)) for row in result]
+    names = await _role_names(session, (role for _, mentioned in rows for role in mentioned))
     reminders = []
-    for row in result:
-        fields = dict(row._mapping)
-        fields["roles"] = _roles(fields.pop("role_names_json"))
+    for fields, mentioned in rows:
+        del fields["role_names_json"]
+        fields["roles"] = [names.get(role, role) for role in mentioned]
         fields["events"] = _ping_events(fields.pop("calendar_events", None), fields.pop("calendar_details", None))
         reminders.append(ReminderRow.model_validate(fields))
     return reminders
@@ -964,11 +979,11 @@ _REMINDER_ORDER = (ScheduledReminder.is_active.desc(), ScheduledReminder.reminde
 
 
 async def list_reminders(session) -> list[ReminderRow]:
-    return _reminders(await session.execute(_reminder_select().order_by(*_REMINDER_ORDER).limit(1000)))
+    return await _reminders(session, await session.execute(_reminder_select().order_by(*_REMINDER_ORDER).limit(1000)))
 
 
 async def get_reminder(session, reminder_id: int) -> ReminderRow | None:
-    found = _reminders(await session.execute(_reminder_select().where(ScheduledReminder.id == reminder_id)))
+    found = await _reminders(session, await session.execute(_reminder_select().where(ScheduledReminder.id == reminder_id)))
     return found[0] if found else None
 
 
@@ -1165,7 +1180,7 @@ async def get_guild(session, guild_id: int) -> GuildDetail | None:
         managers=int(people[1] or 0),
         commands=_rows(CommandUse, commands),
         usage_by_day=_rows(DayUses, usage_by_day),
-        reminders=_reminders(reminders),
+        reminders=await _reminders(session, reminders),
         translations=translations,
     )
 
@@ -1252,7 +1267,7 @@ async def get_overview(session, view: View) -> Overview:
     totals = totals.one()
     recent_codes = _rows(CodeRow, recent_codes)
     commands = _rows(CommandUse, commands)
-    failing_reminders = _reminders(failing_reminders)
+    failing_reminders = await _reminders(session, failing_reminders)
     recent_users = _rows(UserRow, recent_users)
     return Overview(
         totals=Totals(**dict(totals._mapping), **_redemption_totals(by_day)),
@@ -1529,10 +1544,10 @@ def _reminder_of(guild_id: int):
     )
 
 
-def _server_reminders(result, time_zone: str) -> list[ServerReminder]:
+async def _server_reminders(session, result, time_zone: str) -> list[ServerReminder]:
     zone = ZoneInfo(time_zone)
     reminders = []
-    for row in _reminders(result):
+    for row in await _reminders(session, result):
         local = row.reminder_time.astimezone(zone).strftime("%Y-%m-%d %H:%M")
         reminders.append(ServerReminder(**row.model_dump(), local_time=local, time_zone=time_zone))
     return reminders
@@ -1542,16 +1557,18 @@ async def list_server_reminders(session, guild_id: int, *, active_only: bool = T
     statement = _reminder_select().where(_reminder_of(guild_id))
     if active_only:
         statement = statement.where(ScheduledReminder.is_active.is_(True))
-    time_zone, reminders, channels = await together(
+    time_zone, reminders, channels, roles = await together(
         session,
         lambda own: get_time_zone(own, guild_id),
         _execute(statement.order_by(*_REMINDER_ORDER).limit(500)),
-        _execute(_channel_select(guild_id).where(DiscordChannel.kind.in_(sorted(TEXT_CHANNEL_KINDS)))),
+        lambda own: list_text_channels(own, guild_id),
+        lambda own: list_roles(own, guild_id),
     )
     return ServerReminders(
         time_zone=time_zone,
-        reminders=_server_reminders(reminders, time_zone),
-        channels=_rows(ChannelRow, channels),
+        reminders=await _server_reminders(session, reminders, time_zone),
+        channels=channels,
+        roles=roles,
     )
 
 
@@ -1562,7 +1579,7 @@ async def get_server_reminder(session, guild_id: int, reminder_id: int) -> Serve
         _execute(_reminder_select().where(ScheduledReminder.id == reminder_id, _reminder_of(guild_id))),
         lambda own: get_time_zone(own, guild_id),
     )
-    found = _server_reminders(result, time_zone)
+    found = await _server_reminders(session, result, time_zone)
     return found[0] if found else None
 
 
@@ -1595,11 +1612,14 @@ async def get_calendar_ping_setting(session, guild_id: int) -> PingSettings | No
     return PingSettings.from_model(row) if row is not None else None
 
 
-async def is_role_of(session, guild_id: int, role_id: int) -> bool:
+async def are_roles_of(session, guild_id: int, role_ids: Iterable[int]) -> bool:
+    wanted = set(role_ids)
+    if not wanted:
+        return True
     found = await session.execute(
-        select(DiscordRole.role_id).where(DiscordRole.guild_id == guild_id, DiscordRole.role_id == role_id)
+        select(DiscordRole.role_id).where(DiscordRole.guild_id == guild_id, DiscordRole.role_id.in_(wanted))
     )
-    return found.first() is not None
+    return set(found.scalars()) == wanted
 
 
 async def list_text_channels(session, guild_id: int) -> list[ChannelRow]:
@@ -1626,7 +1646,7 @@ async def list_calendar_pings(session, guild_id: int, time_zone: str, now: datet
         .order_by(ScheduledReminder.reminder_time)
         .limit(limit)
     )
-    return _server_reminders(result, time_zone)
+    return await _server_reminders(session, result, time_zone)
 
 
 async def is_text_channel_of(session, guild_id: int, channel_id: int) -> bool:

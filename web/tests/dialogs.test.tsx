@@ -149,13 +149,14 @@ test("the result of an import counts long groups and starts with those without a
 });
 
 const channels = [channel("10", "general")];
+const roles = [{ id: "555", name: "Officers", position: 2, color: 0, mentionable: true, managed: false }];
 /** The reminders page; `answer` is what the bot says to a reminder it is asked to check or save. */
 const reminding = (answer: (body: any) => unknown) => (path: string, method: string, body: any) => {
   if (path === "/me") return me();
   if (path.endsWith("/overview")) return overview();
   if (path.endsWith("/calendar-pings")) return refuse(503);
   if (path.endsWith("/reminders") && method === "POST") return answer(body);
-  if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+  if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels, roles };
 };
 const fill = async () => {
   await waitFor(() => expect((screen.getByRole("button", { name: "New reminder" }) as HTMLButtonElement).disabled).toBe(false));
@@ -180,6 +181,45 @@ test("a reminder is shown before it is saved, with what the bot will leave out",
   press("Create");
   await screen.findByRole("heading", { name: "Reminder created" });
   expect(asked.filter((request) => request.method === "POST").map((request) => (request.body as { preview: boolean }).preview)).toEqual([true, false]);
+});
+
+const sent = () => asked.filter((request) => request.method === "POST" || request.method === "PATCH").map((request) => request.body as { mentions?: string[] });
+const mention = () => within(dialog()).getByLabelText("Mention") as HTMLSelectElement;
+
+test("a new reminder mentions nobody until somebody is picked", async () => {
+  site("/s/1/reminders", reminding(() => job(null, { status: "failed", error: "unknown_role" })));
+  await fill();
+  expect([...mention().options].map((option) => option.textContent)).toEqual(["Nobody", "@everyone", "@Officers"]);
+  expect(mention().value).toBe("");
+  press("Next");
+  await waitFor(() => expect(sent()).toHaveLength(1));
+  // A role deleted meanwhile is said at its field.
+  await waitFor(() => expect(mention().getAttribute("aria-invalid")).toBe("true"));
+  fireEvent.change(mention(), { target: { value: "555" } });
+  press("Next");
+  await waitFor(() => expect(sent().map((body) => body.mentions)).toEqual([[], ["555"]]));
+});
+
+test("an edit keeps whom a reminder mentions until another choice is made", async () => {
+  const reminder = (id: string, mentions: string[]) => ({
+    id, guildId: "1", channelId: "10", channelName: "general", reminderTime: "2099-01-02T15:00:00Z", roles: mentions, message: `Reminder ${id}`, repeatEveryDays: null, isActive: true,
+    createdBy: null, createdByName: null, lastSentAt: null, lastError: null, createdAt: "2026-12-01T00:00:00Z", fromCalendar: false, events: [], localTime: "2099-01-02 15:00", timeZone: "UTC",
+  });
+  const shown: Record<string, [string[], string]> = {
+    1: [["everyone"], "@everyone"], 2: [["Officers"], "@Officers"], 3: [["Officers", "everyone"], "As now: @Officers, @everyone"], 4: [["123456789012345678"], "As now: a deleted role"], 5: [[], "Nobody"],
+  };
+  for (const [id, [mentions, option]] of Object.entries(shown)) {
+    site(`/s/1/reminders/${id}`, (path, method, body) => {
+      if (path.endsWith(`/reminders/${id}`)) return method === "PATCH" ? job(null, { status: "failed", error: "bot_unavailable" }) : reminder(id, mentions);
+      return reminding(() => undefined)(path, method, body);
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await waitFor(() => expect(mention().selectedOptions[0]?.textContent).toBe(option));
+    press("Next");
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]).not.toHaveProperty("mentions");
+    cleanup();
+  }
 });
 
 test("why a reminder was not taken stands at its field, or beside the buttons when it has none", async () => {

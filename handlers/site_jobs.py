@@ -35,12 +35,15 @@ from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_ti
 from services.player_enrollment_service import Enrollment, add_players_by_id
 from services.public_signup import PublicSignupRules
 from services.reminder_rules import (
+    EVERYONE_NAMES,
     NO_PING,
     ReminderProblem,
     author_targets,
     bot_permission_problems,
     check_reminder,
+    find_role,
     ping_labels,
+    role_target,
     split_when,
 )
 from services.server_settings import (
@@ -411,13 +414,14 @@ class SiteJobs:
         """Create or change a reminder: the form and the preview of ``/reminders``.
 
         Payload: ``{"reminderId": id or None, "channelId": id, "when": "YYYY-MM-DD HH:MM"
-        or None, "message": "...", "repeatEveryDays": n or None, "preview": bool}``.
-        ``when`` is in the server's timezone; None keeps a reminder's stored moment. With
-        ``preview`` everything is checked and nothing is saved.
+        or None, "message": "...", "repeatEveryDays": n or None, "mentions": ["everyone" or a
+        role's id] or None, "preview": bool}``. ``when`` is in the server's timezone; None keeps
+        a reminder's stored moment. ``mentions`` empty mentions nobody, None keeps whom a
+        reminder mentions. With ``preview`` everything is checked and nothing is saved.
 
         The author's permissions in the reminder's channel are taken from Discord now:
-        who cannot write there cannot schedule posts there, and who cannot mention
-        @everyone gets a reminder without a ping.
+        who cannot write there cannot schedule posts there, and a mention they may not
+        use there is left out.
         """
         guild, _, is_operator = await self._manager(job)
         payload = job.payload
@@ -450,12 +454,14 @@ class SiteJobs:
         problem, targets, dropped = author_targets(
             self._permissions_in(guild, channel, job.requested_by_user_id, is_operator),
             guild,
-            event.role_names if event is not None else ["everyone"],
+            self._wanted_mentions(guild, payload.get("mentions"), event),
             in_thread=in_thread,
         )
         if problem:
             raise JobFailed("cannot_post", "You can't post in this channel, so you can't schedule reminders there.")
-        blocked, bot_warning = bot_permission_problems(channel, getattr(guild, "me", None), targets, in_thread=in_thread)
+        blocked, bot_warning = bot_permission_problems(
+            channel, getattr(guild, "me", None), targets, guild=guild, in_thread=in_thread
+        )
         if blocked:
             raise JobFailed("bot_cannot_post", "The bot can't post in this channel.")
 
@@ -464,7 +470,7 @@ class SiteJobs:
             warnings.append(
                 {
                     "code": "bot_cannot_ping",
-                    "message": "The bot may not mention @everyone in this channel: the reminder is posted "
+                    "message": "The bot may not mention that in this channel: the reminder is posted "
                     "without notifying anyone.",
                 }
             )
@@ -472,8 +478,8 @@ class SiteJobs:
             warnings.append(
                 {
                     "code": "ping_dropped",
-                    "message": "You can't mention " + ", ".join(ping_labels(dropped)) + " in this channel, "
-                    "so the reminder is saved without that ping.",
+                    "message": "You can't mention " + ", ".join(ping_labels(dropped, guild)) + " in this channel, "
+                    "so the reminder is saved without that mention.",
                 }
             )
 
@@ -506,8 +512,8 @@ class SiteJobs:
             "timeZone": time_zone,
             "message": message,
             "repeatEveryDays": repeat,
-            "pings": [] if targets == [NO_PING] else ping_labels(targets),
-            "droppedPings": ping_labels(dropped) if dropped else [],
+            "pings": ping_labels(targets, guild),
+            "droppedPings": ping_labels(dropped, guild) if dropped else [],
             "warnings": warnings,
         }
 
@@ -542,6 +548,22 @@ class SiteJobs:
             job.requested_by_user_id, event.id, channel.id, guild.id,
         )
         return {"cancelled": True, "reminderId": str(event.id), "channelId": str(channel.id)}
+
+    @staticmethod
+    def _wanted_mentions(guild: Any, picked: Any, event: Any) -> list[str]:
+        """Whom the author wants to mention, as a reminder stores it."""
+        if picked is None:
+            return list(event.role_names) if event is not None else [NO_PING]
+        targets = []
+        for value in map(str, picked):
+            if value in EVERYONE_NAMES:
+                targets.append("everyone")
+                continue
+            role = find_role(guild, value) if value.isdigit() else None
+            if role is None:
+                raise JobFailed("unknown_role", "Pick a role of this server.")
+            targets.append(role_target(role))
+        return targets or [NO_PING]
 
     @staticmethod
     def _reminder_channel(guild: Any, channel_id: Any) -> Any:

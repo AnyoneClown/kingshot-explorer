@@ -195,6 +195,7 @@ class ReminderRow(ApiModel):
     channel_id: str
     channel_name: str | None = None
     reminder_time: Timestamp
+    # Whom it mentions: ``everyone``, role names (the id of a role that was deleted); [] nobody.
     roles: list[str]
     message: str
     repeat_every_days: int | None
@@ -813,10 +814,14 @@ class ServerReminders(ApiModel):
     reminders: list[ServerReminder]
     # Where a reminder can be created: the server's text and announcement channels.
     channels: list[ChannelRow]
+    # Whom a reminder can mention, besides @everyone.
+    roles: list[RoleRow]
 
 
 ReminderText = Annotated[str, Field(min_length=1, max_length=4000)]
 ReminderWhen = Annotated[str, Field(min_length=1, max_length=40)]
+# Whom a reminder mentions: ``everyone`` or a role's id each; as many as Discord's form takes.
+ReminderMentions = Annotated[list[Annotated[str, Field(min_length=1, max_length=20)]], Field(max_length=5)]
 
 
 class NewReminder(ApiModel):
@@ -825,6 +830,8 @@ class NewReminder(ApiModel):
     when: ReminderWhen
     message: ReminderText
     repeat_every_days: int | None = None
+    # [] mentions nobody.
+    mentions: ReminderMentions = []
     # True: check everything and answer what would be saved, without saving.
     preview: bool = False
 
@@ -834,6 +841,8 @@ class ReminderEdit(ApiModel):
     when: ReminderWhen | None = None
     message: ReminderText
     repeat_every_days: int | None = None
+    # Null keeps whom the reminder mentions, [] mentions nobody.
+    mentions: ReminderMentions | None = None
     preview: bool = False
 
 
@@ -1020,7 +1029,7 @@ class BearTrapRow(ApiModel):
 
 
 class CalendarPings(ApiModel):
-    """The server's pings before calendar events, as ``/calendar`` → Event pings sets them."""
+    """The server's pings before calendar events, as **Event pings** in Discord sets them."""
 
     kingdom: int | None
     time_zone: str
@@ -1028,7 +1037,9 @@ class CalendarPings(ApiModel):
     events: list[str]
     channel_id: str | None
     lead_minutes: int
+    # Null: @everyone, or nobody when ``nobody`` is true.
     role_id: str | None
+    nobody: bool
     # Whom the pings mention: ``@everyone``, ``@Officers``; [] when nobody is pinged.
     pings: list[str]
     choices: list[EventChoiceRow]
@@ -1052,8 +1063,9 @@ class BearTrapChange(ApiModel):
 class CalendarPingsChange(ApiModel):
     channel_id: str
     lead_minutes: int
-    # Null: @everyone (when the manager may mention it there).
+    # Null: @everyone (when the manager may mention it there), or nobody with ``nobody``.
     role_id: str | None = None
+    nobody: bool = False
     # [] turns the pings off.
     events: list[Annotated[str, Field(max_length=80)]] = Field(max_length=25)
     # Null keeps the Bear Traps' times as they are.

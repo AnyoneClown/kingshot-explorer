@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 
 import { asked, channel, later, me, overview, pause, player, players, refuse, site } from "./site";
@@ -10,7 +10,7 @@ const settings = (kingdom: number) => ({
   canChangeManagerRole: true, channels, roles: [], languages: [], maxLanguages: 3, timeZones: ["UTC"],
 });
 const pings = (more: object) => ({
-  kingdom: 830, timeZone: "UTC", enabled: true, events: ["ev-a"], channelId: "10", leadMinutes: 10, roleId: null, choices: [choice("ev-a", "Event A"), choice("ev-b", "Event B")],
+  kingdom: 830, timeZone: "UTC", enabled: true, events: ["ev-a"], channelId: "10", leadMinutes: 10, roleId: null, nobody: false, pings: ["@everyone"], choices: [choice("ev-a", "Event A"), choice("ev-b", "Event B")],
   leadChoices: [5, 10, 30], channels, roles: [], upcoming: [], refreshing: false, bearTraps: [], ...more,
 });
 const select = (label: string) => screen.getByLabelText(label) as HTMLSelectElement;
@@ -24,7 +24,7 @@ test("a form opened again shows what is saved now, not the answer kept from befo
     if (path.endsWith("/overview")) return overview();
     if (path.endsWith("/settings")) return settings(kingdom);
     if (path.endsWith("/calendar-pings") && method === "GET") return pings(saved);
-    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels, roles: [] };
   });
   const field = () => container.querySelector<HTMLInputElement>('input[inputmode="numeric"]');
   await waitFor(() => expect(field()?.value).toBe("830"));
@@ -96,16 +96,45 @@ test("a deleted role or channel is named as such and must be replaced before sav
     if (path === "/me") return me();
     if (path.endsWith("/overview")) return overview();
     if (path.endsWith("/calendar-pings")) return pings({ roleId: "555", channelId: "99" });
-    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels, roles: [] };
   });
   await waitFor(() => expect(select("Mention").selectedOptions[0]?.textContent).toBe("A role that was deleted"));
   expect(select("Channel").selectedOptions[0]?.textContent).toBe("A channel that was deleted");
   fireEvent.change(select("When"), { target: { value: "5" } });
   const save = screen.getByRole("button", { name: "Save pings" }) as HTMLButtonElement;
   expect(save.disabled).toBe(true);
-  fireEvent.change(select("Mention"), { target: { value: "" } });
+  fireEvent.change(select("Mention"), { target: { value: "everyone" } });
   fireEvent.change(select("Channel"), { target: { value: "11" } });
   expect(save.disabled).toBe(false);
+});
+
+test("event pings mention @everyone, a role or nobody, and what is saved is shown as it works", async () => {
+  const roles = [
+    { id: "1", name: "@everyone", position: 0, color: 0, mentionable: false, managed: false },
+    { id: "555", name: "Officers", position: 2, color: 0, mentionable: true, managed: false },
+    { id: "556", name: "Some Bot", position: 1, color: 0, mentionable: false, managed: true },
+  ];
+  const saved = (more: object) =>
+    site("/s/1/reminders", (path) => {
+      if (path === "/me") return me();
+      if (path.endsWith("/overview")) return overview();
+      if (path.endsWith("/calendar-pings")) return pings({ roles, ...more });
+      if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels, roles };
+    });
+  saved({});
+  await waitFor(() => expect(select("Mention").selectedOptions[0]?.textContent).toBe("@everyone"));
+  expect([...select("Mention").options].map((option) => option.textContent)).toEqual(["Nobody", "@everyone", "@Officers"]);
+  fireEvent.change(select("Mention"), { target: { value: "nobody" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save pings" }));
+  await waitFor(() => expect(asked.find((request) => request.method === "PUT")?.body).toMatchObject({ roleId: null, nobody: true }));
+
+  for (const [more, shown] of [[{ nobody: true, pings: [] }, "Nobody"], [{ roleId: "555", pings: [] }, "@Officers"]] as const) {
+    cleanup();
+    saved(more);
+    await waitFor(() => expect(select("Mention").selectedOptions[0]?.textContent).toBe(shown));
+  }
+  // The role is chosen, but whoever saved it may not mention it there.
+  screen.getByText(/Now nobody is mentioned/);
 });
 
 test("the events to ping are listed by category, and a pick can be saved or thrown away", async () => {
@@ -114,7 +143,7 @@ test("the events to ping are listed by category, and a pick can be saved or thro
     if (path === "/me") return me();
     if (path.endsWith("/overview")) return overview();
     if (path.endsWith("/calendar-pings")) return pings({ choices });
-    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels, roles: [] };
   });
   const alliance = within(await screen.findByRole("group", { name: "Alliance" }));
   const box = alliance.getByRole("checkbox", { name: /Event B/ }) as HTMLInputElement;
@@ -253,7 +282,7 @@ test("one failed answer while the calendar loads does not stop the page from ask
       if (asks === 1) return pings({ choices: [], events: [], refreshing: true });
       return asks === 2 ? refuse(503) : pings({});
     }
-    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels };
+    if (path.includes("/reminders")) return { timeZone: "UTC", reminders: [], channels, roles: [] };
   });
   await screen.findByText(/Loading the calendar/);
   expect(await screen.findAllByText("Event A", {}, { timeout: 10_000 })).not.toHaveLength(0);

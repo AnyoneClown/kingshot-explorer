@@ -85,6 +85,7 @@ async def server_calendar_pings(request: Request):
         channel_id=str(setting.channel_id) if setting is not None else None,
         lead_minutes=setting.lead_minutes if setting is not None else DEFAULT_LEAD,
         role_id=str(setting.role_id) if setting is not None and setting.role_id is not None else None,
+        nobody=setting is not None and setting.role_id is None and setting.mentions_nobody,
         pings=target_labels(setting.targets, role_names) if setting is not None else [],
         choices=[
             EventChoiceRow(slot=choice.slot, title=choice.title, category=choice.category, next_start=choice.next_start)
@@ -143,7 +144,7 @@ async def change_server_calendar_pings(body: CalendarPingsChange, request: Reque
         return channel_id is not None and await queries.is_text_channel_of(session, guild_id, channel_id)
 
     async def is_role(session) -> bool:
-        return not body.role_id or (role_id is not None and await queries.is_role_of(session, guild_id, role_id))
+        return not body.role_id or (role_id is not None and await queries.are_roles_of(session, guild_id, [role_id]))
 
     async def load(session):
         return await queries.together(
@@ -164,6 +165,7 @@ async def change_server_calendar_pings(body: CalendarPingsChange, request: Reque
             "channelId": channel_id,
             "leadMinutes": body.lead_minutes,
             "roleId": role_id,
+            "nobody": body.nobody,
             "events": list(body.events),
             "bearTraps": bear_traps,
         },

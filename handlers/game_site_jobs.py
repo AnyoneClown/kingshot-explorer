@@ -190,9 +190,10 @@ class GameSiteJobs:
     # --- pings before calendar events ---------------------------------------------------
 
     async def save_pings(self, job: Job) -> dict[str, Any]:
-        """Payload: ``{"channelId": id, "leadMinutes": n, "roleId": id or None, "events": [...],
-        "bearTraps": [{"trap": 1, "start": ISO}] or None}``; ``events`` empty turns the pings
-        off, ``bearTraps`` None keeps the traps' times."""
+        """Payload: ``{"channelId": id, "leadMinutes": n, "roleId": id or None, "nobody": bool,
+        "events": [...], "bearTraps": [{"trap": 1, "start": ISO}] or None}``. Without a role the
+        pings mention @everyone, or ``nobody``; ``events`` empty turns the pings off,
+        ``bearTraps`` None keeps the traps' times."""
         guild, _, is_operator = await self._jobs._manager(job)
         payload = job.payload
         if not payload.get("events"):
@@ -226,6 +227,7 @@ class GameSiteJobs:
             channel=channel,
             me=getattr(guild, "me", None),
             role_id=role_id,
+            nobody=payload.get("nobody") is True,
             events=payload.get("events"),
             lead_minutes=payload.get("leadMinutes"),
         )
