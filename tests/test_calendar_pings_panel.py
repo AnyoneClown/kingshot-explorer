@@ -200,7 +200,7 @@ def test_preview_shows_the_next_ping_privately_with_its_picture():
         await view._preview(pressed)
         sent = pressed.followup.send.call_args
         assert sent.kwargs["ephemeral"] is True and sent.kwargs["file"].filename == "event-ping.png"
-        assert "Castle Battle" in sent.args[0] and sent.kwargs["embed"].thumbnail.url == "attachment://event-ping.png"
+        assert "Castle Battle" in sent.args[0] and sent.kwargs["embed"].image.url == "attachment://event-ping.png"
 
         view.events = []
         nothing = interaction(Channel())

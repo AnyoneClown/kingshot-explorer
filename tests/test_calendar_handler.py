@@ -557,9 +557,9 @@ def test_calendar_command_posts_the_servers_kingdom_publicly():
         assert not first.fields and not first.footer.text
         assert image_names(sent["embeds"]) == ["attachment://calendar-today-1.png", "attachment://calendar-today-2.png"]
         assert [file.filename for file in sent["files"]] == ["calendar-today-1.png", "calendar-today-2.png"]
-        # The pictures say themselves that they are in game time and which dates are estimated.
+        # The pictures say themselves that they are in game time; the footer explains their EST. mark.
         # Discord writes the time the data was read after the footer: it says what that time is.
-        assert second.footer.text == "Updated"
+        assert second.footer.text == "Updated · est.: expected from the usual rotation, not confirmed"
         assert [file.description for file in sent["files"]] == [f"{first.title}, picture 1", f"{first.title}, picture 2"]
         assert second.timestamp == NOW and second.color == first.color
         assert isinstance(sent["view"], CalendarView) and sent["view"].message is not None
@@ -659,7 +659,9 @@ def test_daily_post_goes_out_once_per_day_at_the_post_time():
         assert await handler.post_due_digests(utc(11, 8)) == 1
         sent = channel.send.call_args.kwargs
         assert sent["embeds"][0].title == "Kingdom 795 · Wednesday, Nov 11"
-        assert sent["embeds"][-1].footer.text == "Posted daily at 08:00 UTC"
+        assert sent["embeds"][-1].footer.text == (
+            "Posted daily at 08:00 UTC · est.: expected from the usual rotation, not confirmed"
+        )
         assert [file.filename for file in sent["files"]] == ["calendar-today-1.png", "calendar-today-2.png"]
         assert all(file.fp.read(8) == b"\x89PNG\r\n\x1a\n" for file in sent["files"])
         assert sent["view"].is_persistent()

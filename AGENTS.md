@@ -6,6 +6,10 @@ Python Discord bot for translation, scheduling, player lookup, KvK tracking and 
 
 Read [local project instructions](.codex/AGENTS.md) for documentation rules and the API reference index. For setup and operation, see [README.md](README.md).
 
+## Pictures need the owner's approval
+
+Never change a picture the bot posts (`services/*_card_renderer.py`, `services/card_drawing.py`, `services/card_theme.py`, `assets/fonts/`, or whether and with what a handler posts it) without showing the owner the rendered before and after and getting a clear yes. This holds for side effects of refactoring and optimization too; approval of a general redesign is not approval of the pictures.
+
 ## Commands
 
 | Task | Command |

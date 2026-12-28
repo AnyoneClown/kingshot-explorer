@@ -402,13 +402,13 @@ async def test_reminders_list_handles_database_errors_and_posts_public_panel():
     assert sent["view"].select_event.options[0].label == "#1 · Bear Trap"
     fields = {field.name: field.value for field in sent["embed"].fields}
     assert fields["Pings"] == "@Officers" and "Missing permission" in fields["Last problem"]
-    # A single reminder gets no dashboard card: it would only draw what the message says.
-    assert sent["files"] == [] and sent["embed"].image.url is None
+    # A single reminder has its dashboard card too.
+    assert sent["embed"].image.url == "attachment://reminders.png"
+    assert [file.filename for file in sent["files"]] == ["reminders.png"]
     (row,) = sent["view"].card_rows()
-    assert (row.number, row.title, row.has_problem) == (1, "Bear Trap", True)
+    assert (row.number, row.title, row.targets, row.has_problem) == (1, "Bear Trap", "@Officers", True)
     member.delete_original_response.assert_awaited_once()
 
-    # From the second reminder on, the card of the channel's reminders is attached.
     service.get_events_for_channel.return_value *= 2
     manager = guild_interaction(manage_guild=True)
     await handler._handle_list_events(manager)

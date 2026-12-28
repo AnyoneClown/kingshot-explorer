@@ -559,6 +559,7 @@ class EventListView(OwnedView):
                 when=event.event_time,
                 message=event.message,
                 repeat_every_days=event.repeat_every_days,
+                targets=format_targets(event.role_names),
                 has_problem=bool(event.last_error),
             )
             for number, event in enumerate(self.events, 1)
@@ -568,14 +569,11 @@ class EventListView(OwnedView):
         """The selected reminder's embed with the dashboard card of all reminders.
 
         The card is drawn again for every selection (it highlights the selected
-        reminder); without one the embed stands on its own. A single reminder gets no
-        card: it would only draw what the embed says.
+        reminder); without one the embed stands on its own.
         """
         if not self.events:
             return self.empty_embed(), []
         embed = self.embed()
-        if len(self.events) == 1:
-            return embed, []
         card = await render_card(
             reminder_card_renderer.render_reminders_card,
             self.card_rows(),

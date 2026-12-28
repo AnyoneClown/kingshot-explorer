@@ -89,7 +89,7 @@ CATEGORY_LABELS = {
     CATEGORY_SPECIAL: "Other",
     CATEGORY_PACK: "Packs",
 }
-# Under a text calendar; the pictures say "estimated" themselves.
+# What the "est." of a text calendar and the EST. of a picture mean.
 ESTIMATED_NOTE = "est.: expected from the usual rotation, not confirmed"
 # Rendered cards kept for the same calendar, view and minute: a daily post for many
 # servers of one kingdom draws its pictures once.
@@ -293,7 +293,7 @@ def build_today_embed(
             # Discord puts the time of the data after it; alone it would read as an event's hour.
             f"Posted daily at {DAILY_POST_TIME:%H:%M} UTC" if daily else "Updated" if pictures else "",
             "" if pictures or daily else "Times are in your time zone",
-            "" if pictures else ESTIMATED_NOTE if _has_estimates(shown) else "",
+            ESTIMATED_NOTE if _has_estimates(shown) else "",
         )
     )
     embed.timestamp = calendar.fetched_at
@@ -402,7 +402,7 @@ def build_week_embed(
     embed.set_footer(
         text=_footer(
             "Updated" if pictures else "Game days (UTC), events start at 00:00 unless a time is shown",
-            "" if pictures else ESTIMATED_NOTE if _has_estimates(shown) else "",
+            ESTIMATED_NOTE if _has_estimates(shown) else "",
         )
     )
     embed.timestamp = calendar.fetched_at

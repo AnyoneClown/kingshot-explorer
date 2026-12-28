@@ -146,7 +146,7 @@ async def test_auto_redemption_announces_mixed_results_with_a_success(monkeypatc
     (card,) = gift_cards
     assert card.stats.counts[STATUS_SUCCESS] == 1
     assert card.stats.counts[STATUS_API_REJECTED] == 1
-    assert card.title == "Result"
+    assert card.title == "Gift code redeemed"
     embed = channel.sent_embeds[0]
     assert embed.image.url == "attachment://gift-code.png"
     assert embed.fields == [] and "**1 of 2** accounts" in embed.description

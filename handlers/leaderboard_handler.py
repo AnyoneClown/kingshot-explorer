@@ -47,11 +47,8 @@ MAX_MENU_OPTIONS = 25
 
 def entry_name(board: Board, entry: BoardEntry) -> str:
     """A row's name; an ID stands in for a name that is not known."""
-    return entry.name or entry_stand_in(board, entry)
-
-
-def entry_stand_in(board: Board, entry: BoardEntry) -> str:
-    """What names a row whose name is unknown, or is in a script the card cannot draw."""
+    if entry.name:
+        return entry.name
     if board.alliance:
         # A tag alone is a fine label; without one the ID is all there is.
         return "Alliance" if entry.tag else f"Alliance {entry.alliance_id or 'unknown'}"
@@ -141,7 +138,6 @@ class LeaderboardView(OwnedView):
                 text=entry.text,
                 rank=entry.rank,
                 tag=entry.tag,
-                stand_in=entry_stand_in(self.snapshot.board, entry),
             )
             for entry in self.page_entries()
         ]
@@ -220,6 +216,9 @@ class LeaderboardView(OwnedView):
                 self.snapshot.title,
                 self.rows(),
                 note=self.snapshot.board.unit,
+                # The bars of every page are measured against the first place of the whole board.
+                scale=max((entry.value or 0 for entry in self.snapshot.entries), default=0),
+                count=len(self.snapshot.entries),
             )
         self._update_controls()
 

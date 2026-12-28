@@ -8,9 +8,8 @@ A ping (``services/calendar_ping_service.py``) stores what it shows in
   below: the line is true at the moment of the ping, the embed counts on from there.
 - **an embed** in the category color: the start as Discord timestamps, so it counts down
   and reads in each member's own clock. For one event also when it ends and the game time
-  (UTC), with the event's artwork beside them.
-- **a picture** (``services/ping_card_renderer.py``) when several events start together: a
-  row for each, with its artwork, run and length.
+  (UTC).
+- **a picture** (``services/ping_card_renderer.py``): the events' artwork, run and length.
 
 Without **Attach Files** in the channel, or when a picture cannot be drawn, the embed says it
 all in text instead. A ping written before ``calendar_details`` existed has none and is
@@ -29,9 +28,7 @@ from collections.abc import Sequence
 import discord
 
 from services.calendar_ping_service import PingDetails, PingItem, parse_details  # noqa: F401  (re-exported)
-from services.card_drawing import RENDER_LOCK
 from services.ping_card_renderer import (
-    artwork,
     category_color,
     render_ping_card,
     short_duration,
@@ -41,8 +38,6 @@ from services.ping_card_renderer import (
 logger = logging.getLogger(__name__)
 
 IMAGE_NAME = "event-ping.png"
-# Discord shows an embed's thumbnail at 80 points; twice that is sharp on a phone.
-THUMBNAIL_SIZE = 160
 # Names written out in the notification line; the rest are counted.
 NAMES_IN_LINE = 3
 # Events the text-only embed lists; the rest are counted.
@@ -110,21 +105,9 @@ def build_embed(details: PingDetails, *, with_image: bool) -> discord.Embed:
     one_category = len({item.category for item in items}) == 1
     color = category_color(first.category if one_category else "PACK")
     embed = discord.Embed(description="\n".join(lines)[:4000], color=discord.Color.from_rgb(*color))
-    if with_image and len(items) == 1:
-        embed.set_thumbnail(url=f"attachment://{IMAGE_NAME}")
-    elif with_image:
+    if with_image:
         embed.set_image(url=f"attachment://{IMAGE_NAME}")
     return embed
-
-
-def _draw(details: PingDetails) -> bytes:
-    """The PNG of a ping: the artwork of its one event, or a card with a row for each."""
-    if len(details.items) > 1:
-        return render_ping_card(details.items)
-    output = io.BytesIO()
-    with RENDER_LOCK:
-        artwork(details.items[0], THUMBNAIL_SIZE).save(output, format="PNG", optimize=True)
-    return output.getvalue()
 
 
 @dataclass
@@ -149,7 +132,7 @@ async def build_post(details: PingDetails, mentions: str, now: datetime | None =
     content = f"{mentions}\n{line}" if mentions else line
     plain = build_embed(details, with_image=False)
     try:
-        image = await asyncio.to_thread(_draw, details)
+        image = await asyncio.to_thread(render_ping_card, details.items, now)
     except Exception:
         logger.warning("Could not draw the picture of a calendar ping", exc_info=True)
         return PingPost(content, plain, plain)

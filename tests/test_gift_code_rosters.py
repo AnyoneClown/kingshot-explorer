@@ -1191,7 +1191,7 @@ async def test_retry_pass_edits_the_first_announcement_instead_of_posting_again(
     assert len(channel.sent) == 1
     first = channel.sent[0]["embed"]
     assert "The game did not answer for 1; the bot tries it again by itself." in first.description
-    assert gift_cards[0].stats.counts["success"] == 1 and gift_cards[0].title == "Result so far"
+    assert gift_cards[0].stats.counts["success"] == 1 and gift_cards[0].title == "Redeeming · retrying 1"
 
     responses.pop(942)
     code_row = (await handler._gift_code_service.list_pending_gift_codes())[0]
@@ -1202,7 +1202,7 @@ async def test_retry_pass_edits_the_first_announcement_instead_of_posting_again(
     posted.edit.assert_awaited_once()
     final = posted.edit.await_args.kwargs["embed"]
     assert final.description.endswith("\n**All 2 accounts** have the reward. Look in your in-game mail.")
-    assert gift_cards[-1].stats.counts["success"] == 2 and gift_cards[-1].title == "Result"
+    assert gift_cards[-1].stats.counts["success"] == 2 and gift_cards[-1].title == "Gift code redeemed"
     assert handler._auto_announcements == {}
 
 

@@ -311,7 +311,7 @@ async def test_long_runs_announce_the_code_while_redeeming_and_then_edit_the_sum
     assert final.title == "New gift code" and final.image.url == "attachment://gift-code.png"
     assert "**All 4 accounts** have the reward. Look in your in-game mail." in final.description
     assert [file.filename for file in edited["attachments"]] == ["gift-code.png"]
-    assert gift_cards[-1].stats.counts["success"] == 4 and gift_cards[-1].title == "Result"
+    assert gift_cards[-1].stats.counts["success"] == 4 and gift_cards[-1].title == "Gift code redeemed"
     assert gift_cards[-1].stats.total == 4
     assert await handler._gift_code_service.get_announcements("LIVE") == {777: 4242}
     assert len(handler._gift_code_service.calls) == 5

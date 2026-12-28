@@ -238,10 +238,6 @@ def test_rows_without_a_name_show_what_is_known():
     assert entry_name(alliances, BoardEntry(1, 1.0, "1", alliance_id=83900004)) == "Alliance 83900004"
     assert entry_name(alliances, BoardEntry(1, 1.0, "1", tag="KOR", alliance_id=83900004)) == "Alliance"
     assert entry_name(alliances, BoardEntry(1, 1.0, "1", "Serendipity", "KOR", alliance_id=83900004)) == "Serendipity"
-    # Every row brings its stand-in along: only the card knows which names its fonts lack.
-    view = LeaderboardView(handler(), 1, board=power, kingdom=830)
-    view.snapshot = BoardSnapshot(board=power, kingdom=830, entries=[BoardEntry(1, 1.0, "1", "ღ", "KOR", "125276803")])
-    assert [(row.name, row.stand_in) for row in view.rows()] == [("ღ", "ID 125276803")]
 
 
 @pytest.mark.asyncio
@@ -342,15 +338,14 @@ async def test_an_event_is_shown_and_paged_like_a_ranking():
     # How old it is stands above the card, not under it a second time.
     assert embed.footer.text == f"Ranks 1–{PAGE_SIZE} of 30" and embed.timestamp is None
     first = view.rows()[0]
-    assert (first.rank, first.tag, first.name, first.text, first.stand_in) == (1, "kor", "Gov 1", "3M", "ID 120479317")
+    assert (first.rank, first.tag, first.name, first.text) == (1, "kor", "Gov 1", "3M")
     assert [option.default for option in view.event_select.options] == [True]
     # Discord does not answer a second pick of a menu's default, and the ranking must stay reachable.
     assert not any(option.default for option in view.board_select.options)
     assert view.site_path() == f"/s/5/rankings?event={running.key}"
 
     await view.next_button.callback(ctx)
-    await view.next_button.callback(ctx)
-    assert [row.rank for row in view.rows()] == list(range(25, 31)) and view.next_button.disabled
+    assert [row.rank for row in view.rows()] == list(range(PAGE_SIZE + 1, 31)) and view.next_button.disabled
     # The events came with one answer: nothing was asked for since the first ranking.
     assert service.requests == [(3, 830)]
 
@@ -502,4 +497,3 @@ async def test_an_events_players_are_players_also_after_a_ranking_of_alliances()
     await choose_event(view, interaction(), nameless)
 
     assert [row.name for row in view.rows()] == ["ID 120479317", "No name"]
-    assert not any("lliance" in (row.stand_in or "") for row in view.rows())

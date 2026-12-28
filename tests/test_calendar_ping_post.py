@@ -50,7 +50,7 @@ def test_the_notification_names_the_events_and_how_soon():
 
 
 @pytest.mark.asyncio
-async def test_one_event_is_named_once_and_shown_with_its_artwork():
+async def test_one_event_is_named_once_and_shown_with_its_picture():
     post = await build_post(parse_details(ping_details([CASTLE], "Europe/Kyiv")), "@everyone", NOW)
     start, end = int(START.timestamp()), int((START + timedelta(hours=6)).timestamp())
     assert post.content == "@everyone\n**Castle Battle** starts in 10 min"
@@ -59,11 +59,11 @@ async def test_one_event_is_named_once_and_shown_with_its_artwork():
     assert post.embed.description.splitlines() == [
         f"<t:{start}:R> · <t:{start}:t>", f"Until <t:{end}:t> (6h)", "12:00 UTC in the game",
     ]
-    assert post.embed.thumbnail.url == f"attachment://{IMAGE_NAME}" and post.embed.image.url is None
+    assert post.embed.image.url == f"attachment://{IMAGE_NAME}" and post.embed.thumbnail.url is None
     with Image.open(io.BytesIO(post.image)) as picture:
-        assert max(picture.size) == 160
+        assert picture.width > 900
     # Without a picture nothing else changes.
-    assert post.plain_embed.thumbnail.url is None and post.plain_embed.description == post.embed.description
+    assert post.plain_embed.image.url is None and post.plain_embed.description == post.embed.description
 
 
 def test_an_open_hour_an_estimated_date_and_a_long_run_are_said():
@@ -130,14 +130,14 @@ async def test_a_calendar_ping_is_posted_with_its_picture_and_once_without_it_wh
     assert outcome.delivered and outcome.error is None
     [(content, sent)] = channel.sent
     assert content.startswith("@everyone\n**Castle Battle** starts")
-    assert sent["file"].filename == IMAGE_NAME and sent["embed"].thumbnail.url == f"attachment://{IMAGE_NAME}"
+    assert sent["file"].filename == IMAGE_NAME and sent["embed"].image.url == f"attachment://{IMAGE_NAME}"
     assert sent["allowed_mentions"].everyone is True
 
     refused = Channel(failures=[_forbidden()])
     outcome = await _handler(refused)._attempt_send(_ping(ping_details([CASTLE], "UTC")))
     assert outcome.delivered and "without the picture" in outcome.error
     [(content, sent)] = refused.sent
-    assert "file" not in sent and "Castle Battle" in content and sent["embed"].thumbnail.url is None
+    assert "file" not in sent and "Castle Battle" in content and sent["embed"].image.url is None
 
     # No Send Messages either: nothing is posted, and it is not retried.
     closed = Channel(failures=[_forbidden(), _forbidden()])

@@ -120,13 +120,15 @@ class GiftAnnouncementsMixin:
     def _auto_card_style(
         cls, results: list[dict[str, Any]], *, final: bool, rejection: dict[str, Any] | None = None
     ) -> tuple[str, Any]:
-        """Title and accent color of the result card. The post above it has the headline, so
-        the title only says what the numbers are."""
-        if not final:
-            return "Result so far", BLUE
+        """Title and accent color of the result card."""
         if cls._code_rejection(results, rejection) is not None:
-            return "Result", AMBER
-        return "Result", GOOD if has_success(results) else MUTED
+            return "Gift code partly redeemed", AMBER
+        if not final:
+            retrying = sum(1 for result in results if is_retryable_result(result))
+            return (f"Redeeming · retrying {retrying}" if retrying else "Redeeming…"), BLUE
+        if not has_success(results):
+            return "No new rewards", MUTED
+        return "Gift code redeemed", GOOD
 
     async def _render_auto_card(
         self,
@@ -135,12 +137,10 @@ class GiftAnnouncementsMixin:
         kingdoms: dict[str, Any] | None,
         *,
         final: bool,
+        expires_at: Any = None,
         rejection: dict[str, Any] | None = None,
     ) -> bytes | None:
-        """The result card as PNG bytes, or None when it cannot be drawn (the counts stay as text).
-
-        The expiry is not on it: the post has it as a timestamp in each reader's own time zone.
-        """
+        """The result card as PNG bytes, or None when it cannot be drawn (the counts stay as text)."""
         if not results:
             return None
         try:
@@ -151,6 +151,7 @@ class GiftAnnouncementsMixin:
                 stats,
                 title=title,
                 accent=accent,
+                expires_at=expires_at if isinstance(expires_at, datetime) else None,
             )
         except Exception:
             logger.warning("Could not draw the result card of gift code '%s'", gift_code, exc_info=True)
@@ -524,7 +525,7 @@ class GiftAnnouncementsMixin:
             if announce_new or channel_id in existing
         ]
         card = (
-            await self._render_auto_card(gift_code, results, kingdoms, final=final)
+            await self._render_auto_card(gift_code, results, kingdoms, final=final, expires_at=expires_at)
             if channels and len(results) == total_players
             else None
         )
@@ -597,7 +598,7 @@ class GiftAnnouncementsMixin:
                 # The picture counts the answers only: with accounts still missing, it would
                 # contradict the sentence above it.
                 card = await self._render_auto_card(
-                    gift_code, subset, kingdoms, final=settled, rejection=rejection
+                    gift_code, subset, kingdoms, final=settled, expires_at=expires_at, rejection=rejection
                 )
             try:
                 action = await self._post_or_update_announcement(

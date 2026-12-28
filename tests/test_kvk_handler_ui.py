@@ -108,27 +108,27 @@ def test_history_without_a_card_is_text_with_the_last_ten_matches(monkeypatch):
     asyncio.run(check())
 
 
-def test_a_kingdom_without_matches_gets_a_sentence_and_no_picture():
+def test_a_kingdom_without_matches_gets_a_sentence_with_its_picture():
     async def check():
         empty = {"history": [], "matchCount": 0, "wins": 0, "losses": 0}
         service = SimpleNamespace(get_kingdom_stats=AsyncMock(return_value={"success": True, "data": empty}))
         interaction = _interaction()
         await KVKHandler(service, object())._handle_kvk(interaction, 1999)
         sent = interaction.followup.send.call_args.kwargs
-        assert sent["files"] == [] and sent["embed"].image.url is None and not sent["embed"].fields
+        assert [file.filename for file in sent["files"]] == ["kvk-history.png"] and not sent["embed"].fields
         assert sent["embed"].description == "No KvK matches recorded for kingdom 1999 yet."
 
-        # The same in a comparison: a picture only when one of the two has a record.
+        # The same in a comparison.
         met = _comparison(_history(2))["data"]
-        for data, text, files in (
-            (dict(met, kingdom_a=empty), "Kingdom 1999 has no recorded KvK matches yet.", 1),
-            (dict(met, kingdom_a=empty, kingdom_b=empty), "Neither kingdom has a recorded KvK match yet.", 0),
+        for data, text in (
+            (dict(met, kingdom_a=empty), "Kingdom 1999 has no recorded KvK matches yet."),
+            (dict(met, kingdom_a=empty, kingdom_b=empty), "Neither kingdom has a recorded KvK match yet."),
         ):
             service = SimpleNamespace(compare_kingdoms=AsyncMock(return_value={"success": True, "data": data}))
             interaction = _interaction()
             await KVKHandler(service, object())._handle_kvk(interaction, 1999, 831)
             sent = interaction.followup.send.call_args.kwargs
-            assert sent["embed"].description == text and len(sent["files"]) == files and not sent["embed"].fields
+            assert sent["embed"].description == text and len(sent["files"]) == 1 and not sent["embed"].fields
 
     asyncio.run(check())
 
@@ -409,9 +409,8 @@ def test_a_player_without_a_name_is_a_governor_id_and_never_the_internal_number(
         {"rank": 3, "name": "\ua9c1", "abbr": None, "player_id": "7", "score": 1},
     ]
     section = {"ok": True, "data": rows, "error": None}
-    first, second, third = ranked_rows(section, "score")
+    first, second, _ = ranked_rows(section, "score")
     assert (first.name, second.name) == ("ID 125276803", "No name")
-    assert (third.stand_in, second.stand_in) == ("ID 7", "")
     handler = KVKHandler(SimpleNamespace(), object())
     assert handler._format_ranked_players(section).split("\n")[:2] == ["1. [KOR] ID 125276803 · 5", "2. No name · ?"]
     alliances = {"ok": True, "data": [{"abbr": None, "name": None, "power": 5}], "error": None}

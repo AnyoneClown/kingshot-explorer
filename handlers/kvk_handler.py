@@ -297,12 +297,7 @@ class KVKHandler:
             details, forecast = await asyncio.gather(
                 self._latest_details(kingdom_number, stats), self._next_kvk(kingdom_number)
             )
-            # A kingdom without matches gets a sentence, not a picture of dashes.
-            card = (
-                await render_card(kvk_card_renderer.render_kvk_history_card, kingdom_number, stats)
-                if stats.get("history")
-                else None
-            )
+            card = await render_card(kvk_card_renderer.render_kvk_history_card, kingdom_number, stats)
             embed = self._build_history_embed(
                 kingdom_number, stats, pictures=bool(card), details=details, forecast=forecast
             )
@@ -378,16 +373,14 @@ class KVKHandler:
                 description=description,
                 color=EmbedColors.INFO,
             )
-            card = None
-            if len(new) < 2:
-                card = await render_card(
-                    kvk_card_renderer.render_kvk_compare_card, kingdom_a, kingdom_b, stats_a, stats_b
-                )
-                if card is None:
-                    for kingdom, stats in ((kingdom_a, stats_a), (kingdom_b, stats_b)):
-                        embed.add_field(name=f"Kingdom {kingdom}", value=self._record_text(stats), inline=True)
-                else:
-                    embed.set_image(url=f"attachment://{kvk_card_renderer.COMPARE_FILENAME}")
+            card = await render_card(
+                kvk_card_renderer.render_kvk_compare_card, kingdom_a, kingdom_b, stats_a, stats_b, h2h
+            )
+            if card is not None:
+                embed.set_image(url=f"attachment://{kvk_card_renderer.COMPARE_FILENAME}")
+            elif len(new) < 2:
+                for kingdom, stats in ((kingdom_a, stats_a), (kingdom_b, stats_b)):
+                    embed.add_field(name=f"Kingdom {kingdom}", value=self._record_text(stats), inline=True)
             view: discord.ui.View | None = None
             if self.has_dossier:
                 view = KVKCompareView(self, kingdom_a, kingdom_b, interaction.user.id, site_path)
@@ -486,7 +479,8 @@ class KVKHandler:
             *names,
             [
                 VersusSection(
-                    "Top alliances by power",
+                    "Top alliances",
+                    "power",
                     rows_a=ranked_rows(intel_a.get("alliances"), "power"),
                     rows_b=ranked_rows(intel_b.get("alliances"), "power"),
                 )
@@ -497,18 +491,18 @@ class KVKHandler:
             *names,
             [
                 VersusSection(
-                    "Top players by power",
+                    "Top power",
+                    "player power",
                     rows_a=ranked_rows(intel_a.get("top_power"), "score"),
                     rows_b=ranked_rows(intel_b.get("top_power"), "score"),
                 ),
                 VersusSection(
-                    "Top players by kills",
+                    "Top kills",
+                    "kills",
                     rows_a=ranked_rows(intel_a.get("top_kills"), "score"),
                     rows_b=ranked_rows(intel_b.get("top_kills"), "score"),
                 ),
             ],
-            # The first picture of the message has them.
-            lights=False,
         )
         if alliances is None or players is None:
             return [self._build_dossier_embed(kingdom_a, kingdom_b, dossier)], []

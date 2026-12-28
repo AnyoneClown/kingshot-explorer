@@ -21,7 +21,6 @@ from services.leaderboard_service import (
 from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError, uploaded_photo
 from services.interaction_tracking_service import InteractionTrackingService
 from services.jeabslist_service import JeabslistService
-from services.hero_lineup import lineup_from_heroes
 from services.text_utils import positive_int
 from handlers.i18n import tr
 from handlers.kingdom_default import PublicReply, defer_for_kingdom
@@ -36,8 +35,6 @@ MYSTIC_TRIAL = BOARDS_BY_TYPE[20]
 # /scout shows this many players unless the command asks for another number.
 SCOUT_DEFAULT_PLAYERS = scout_card_renderer.DEFAULT_SCOUT_PLAYERS
 SCOUT_MAX_PLAYERS = scout_card_renderer.MAX_SCOUT_PLAYERS
-# What the numbers without a name on a scout card mean; shown above the first picture.
-SCOUT_CARD_LEGEND = "Right: power. Gold: exclusive weapon level. Below it: gear enhancement, red past +100."
 
 
 def _plain(text: Any) -> str:
@@ -428,7 +425,7 @@ class PlayerInfoHandler:
                 self._scout_player(entry, profile, index)
                 for index, (entry, profile) in enumerate(zip(entries, profiles, strict=True))
             ]
-            cards = await self._render_scout_cards([player["row"] for player in players])
+            cards = await self._render_scout_cards(kingdom_number, [player["row"] for player in players])
             embeds = self._build_scout_embeds(kingdom_number, players, pictures=len(cards))
             await reply.send(
                 embeds=embeds,
@@ -489,19 +486,27 @@ class PlayerInfoHandler:
             return None
         return profile
 
-    async def _render_scout_cards(self, rows: list[scout_card_renderer.ScoutPlayer]) -> list[bytes]:
+    async def _render_scout_cards(
+        self, kingdom_number: int, rows: list[scout_card_renderer.ScoutPlayer]
+    ) -> list[bytes]:
         """The report's pictures, or none at all when one of them cannot be drawn."""
         cards: list[bytes] = []
-        for chunk in scout_card_renderer.split_players(rows):
+        shown = 0
+        chunks = scout_card_renderer.split_players(rows)
+        for chunk in chunks:
             async with self._render_semaphore:
                 card = await render_card(
                     scout_card_renderer.render_scout_card,
+                    f"Kingdom {kingdom_number} · Scout report",
                     chunk,
+                    note=f"Mystic Trial top {len(rows)}",
+                    count=len(chunk) if len(chunks) == 1 else f"{shown + 1}–{shown + len(chunk)}",
                     assets=self.ASSET_DIRS,
                 )
             if card is None:
                 return []
             cards.append(card)
+            shown += len(chunk)
         return cards
 
     @staticmethod
@@ -525,7 +530,7 @@ class PlayerInfoHandler:
         power = positive_int(known.get("power")) or positive_int(entry.get("power"))
         score = positive_int(entry.get("score"))
         player_id = cls._entry_player_id(entry)
-        heroes = lineup_from_heroes(_part(profile, "hero_gear").get("heroes")) or ()
+        heroes = scout_card_renderer.lineup_from_heroes(_part(profile, "hero_gear").get("heroes")) or ()
         row = scout_card_renderer.ScoutPlayer(
             name=str(known.get("name") or entry.get("name") or "Unknown player"),
             rank=positive_int(entry.get("rank")) or index + 1,
@@ -534,8 +539,6 @@ class PlayerInfoHandler:
             power=compact_number(power) if power else "",
             score=f"{score:,}" if score else "",
             heroes=heroes if profile is not None else None,
-            # For a name in a script the card cannot draw.
-            stand_in=f"ID {player_id}" if player_id else "",
         )
         return {"row": row, "player_id": player_id, "stored_at": _heroes_stored_at(profile) if heroes else None}
 
@@ -556,7 +559,6 @@ class PlayerInfoHandler:
             stored = [player["stored_at"] for player in players if player["stored_at"]]
             if stored:
                 embed.description += f" Heroes as of {_day(min(stored))}" + (" or later." if len(stored) > 1 else ".")
-            embed.description += f"\n{SCOUT_CARD_LEGEND}"
             embed.set_image(url=f"attachment://{scout_card_renderer.card_filename(0)}")
             for index in range(1, pictures):
                 more = discord.Embed(color=EmbedColors.INFO)

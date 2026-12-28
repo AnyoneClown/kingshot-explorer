@@ -71,7 +71,6 @@ def ranked_rows(section: dict[str, Any] | None, value_key: str) -> list[RankedRo
                 value=value,
                 rank=rank,
                 tag=str(row.get("abbr") or ""),
-                stand_in=f"ID {row['player_id']}" if row.get("player_id") else "",
             )
         )
     return rows

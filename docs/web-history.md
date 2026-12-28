@@ -37,13 +37,17 @@ the audit's findings were implemented; the owner has not gone through them one b
 | 3 | The phone's sections are four tabs at the foot of the window and **More**; the strip under the bar is gone | The strip showed three of nine sections and hid the rest behind a scroll |
 | 4 | An overview answers "is there a code to redeem, what is on today" first, and has no tiles of totals | The totals were the first thing on the page and nobody acts on them |
 | 5 | The identity stays: the winter palette, Ysabeau Office, one amber action, flat rows without boxes | It was the site's own; what looked machine-made was the layout and the wording on top of it |
-| 6 | The bot's **classic** cards take the site's night colors, the Christmas ones keep pine and gold; both take the site's typeface | A card and the page about the same thing should look like one product, but the Christmas look was chosen and announced |
-| 7 | On the Christmas cards the decoration stays in the header | Snow and candy stripes on the data made numbers harder to read |
-| 8 | No picture is taller than about 330 points and no text on one is under 11.5 pt; longer lists go on in another picture (`/scout`: three players each, `/leaderboard`: 12 rows) | Discord scales a tall picture down until it can't be read on a phone |
-| 9 | A picture does not count down and does not repeat the message above it; what must stay true is in the message as a Discord time | A picture is never redrawn after it is posted |
+| 6 | *Undone on 2026-12-28.* The bot's **classic** cards take the site's night colors, the Christmas ones keep pine and gold; both take the site's typeface | A card and the page about the same thing should look like one product, but the Christmas look was chosen and announced |
+| 7 | *Undone on 2026-12-28.* On the Christmas cards the decoration stays in the header | Snow and candy stripes on the data made numbers harder to read |
+| 8 | *Undone on 2026-12-28.* No picture is taller than about 330 points and no text on one is under 11.5 pt; longer lists go on in another picture (`/scout`: three players each, `/leaderboard`: 12 rows) | Discord scales a tall picture down until it can't be read on a phone |
+| 9 | *Undone on 2026-12-28.* A picture does not count down and does not repeat the message above it; what must stay true is in the message as a Discord time | A picture is never redrawn after it is posted |
 | 10 | `/settings`, News & notices and "My accounts" are messages made of components: every setting or account beside its own button | With an embed on top and all controls under it, one had to look up which control belongs to what |
 | 11 | The game's and the bot's own technical words (health fields, raw error answers) are for the bot owners; everyone else gets a sentence | Members can't act on them |
 | 12 | `/giftadmin import` takes the alliance first; the kingdom is optional | The server's kingdom is nearly always the one meant |
+
+Decisions 6 to 9 changed the bot's pictures without the owner's approval. The owner rejected
+them, and the pictures are back as they were before 2026-12-23
+([event-calendar.md, "Pictures"](event-calendar.md#pictures)).
 
 ## History
 

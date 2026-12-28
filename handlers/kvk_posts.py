@@ -214,7 +214,6 @@ def _board_rows(side: int, board: dict[str, Any]) -> list[RankedRow]:
             name=shown_name(entry.get("name"), entry.get("playerId")),
             value=entry.get("score"),
             tag=str(entry.get("tag") or ""),
-            stand_in=f"ID {entry['playerId']}" if entry.get("playerId") else "",
         )
         for entry in board.get("entries") or []
         if entry.get("kingdom") == side

@@ -96,7 +96,7 @@ wrong.
   with `lv: 1` and no `training_lev` is drawn without a level, because the real one is not known.
 - **Governor gear** is in `hero_gear.extras.lord_equipment[]`: `lords_equipment.equipid` is
   `slot * 1000 + level`, the charms are in `gems`. `lords_equip_show: false` means the player hides
-  it, `gear_read: false` that it was not read. `/player` draws the row only when every worn item
+  it, `gear_read: false` that it was not read. `/player` draws the row only when a worn item
   has a picture in `images/gear/`. The pictures end at level 8 and the profiles we read had 16 to
   39, so for now the row is practically never there. New pictures named by `equipid` bring it back
   without a change in the code.
