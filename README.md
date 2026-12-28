@@ -580,16 +580,18 @@ Additional commands are provided by translation, event, player info, KVK, and da
   - the preparation: its day, both kingdoms' points, who won which days, the kingdom's first
     players of the last day, and when the battle is;
   - the castle battle: who attacks, who defends and until when (nobody is called the attacker
-    before the game names the host), and the points of the preparation;
+    before the game names the host), and the points of the preparation; once its winner is known,
+    who won, also before the battle's time is up;
   - between two KvKs: when the next opponent is drawn, the preparation and the battle after it, the
     five kingdoms closest in strength, and how the last KvK ended. While the next one cannot be
     foretold, the last KvK is the title.
 
   These come from Jeabslist, and the worker keeps them for the servers' kingdoms
   ([KvK details](docs/game-data-api.md#kvk-details)); without them one sentence tells the last
-  match. For a kingdom without recorded matches the title says so, over the empty card.
+  match, or the day of a castle battle still ahead. For a kingdom without recorded matches the title says so, over the empty card.
 
-  With an opponent the text says how often the two met, who won the castle and the preparation,
+  With an opponent the text says how often the two met before (a KvK that is drawn or running does
+  not count), who won the castle and the preparation,
   and how the last meeting ended, and the comparison card compares their whole records by the
   share won: castle battles, preparation, castles captured and castles defended. While the option
   is typed, the opponent of the running or next KvK is offered first ("K914, this KvK"). The button **Top alliances and

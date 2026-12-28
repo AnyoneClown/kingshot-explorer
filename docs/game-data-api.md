@@ -195,7 +195,8 @@ Decisions:
 
 - **One piece of news is fresh at a time**, until the next stage ends (`fresh_news`). A server
   that picks a channel on day 3, or a worker that was down for two days, gets the newest one and
-  no pile of old ones. The winner stays news for 4 days.
+  no pile of old ones. One that picks it when the castle has already fallen gets the winner, not
+  the battle, also before the battle's time is up. The winner stays news for 4 days.
 - `guild_configurations.kvk_post_last` (migration `20261223200000`) holds
   `kingdom:season:news` of the last post. It is claimed before posting and given back when the
   post fails, as for the alliance notices. A new channel clears it, so during a KvK the fresh

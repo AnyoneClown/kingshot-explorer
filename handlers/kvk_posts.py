@@ -29,6 +29,7 @@ from handlers.i18n import plural, plural_uk, tr, tr_count
 from handlers.kvk_text import (
     compact,
     direct_matchups,
+    dossier_meetings,
     escape,
     fit_embed,
     has_both,
@@ -76,7 +77,8 @@ def fresh_news(record: KvkRecord, now: datetime) -> tuple[str | None, datetime |
     draw, day_ends, over = record.stage_time(DRAW), record.day_ends(), record.battle_end
     if record.opponent is None or draw is None or over is None or not day_ends or now < draw:
         return None, None
-    if now >= over:
+    # A winner may be known before the battle's time is up: then nobody is told that it is on.
+    if now >= over or (record.winner is not None and now >= record.battle_at):
         until = over + RESULT_NEWS
         return (THE_RESULT, until) if now < until else (None, None)
     closed = sum(1 for end in day_ends if end <= now)
@@ -90,6 +92,8 @@ class News:
     title: str
     lines: list[str]
     color: discord.Color
+    # What is on the card, for a screen reader.
+    alt: str = ""
     # (name, text, beside the one before it)
     fields: list[tuple[str, str, bool]] = field(default_factory=list)
     card: bytes | None = None
@@ -98,7 +102,7 @@ class News:
 
     def message(self, *, pictures: bool) -> tuple[discord.Embed, list[discord.File]]:
         embed = discord.Embed(title=self.title, description="\n".join(self.lines) or None, color=self.color)
-        files = card_files(self.card if pictures else None, CARD_FILENAME, self.title)
+        files = card_files(self.card if pictures else None, CARD_FILENAME, self.alt)
         for name, text, inline in self.fields if files else [*self.fields, *self.card_fields]:
             embed.add_field(name=name, value=text, inline=inline)
         if files:
@@ -116,20 +120,6 @@ def _rows_text(rows: Sequence[RankedRow] | None, locale) -> str:
 
 
 # ------------------------------------------------------------------ the draw
-
-
-def _before_this_kvk(head_to_head: dict[str, Any]) -> dict[str, Any]:
-    """The kingdoms' meetings as ``direct_matchups`` takes them. kingshot.net may list the KvK
-    that was just drawn already: without a result it is no meeting yet."""
-    data = head_to_head.get("data") or {}
-    recent, count = list(data.get("recent") or []), data.get("match_count") or 0
-    if recent and not {recent[0].get("castleResult"), recent[0].get("prepResult")} & {"win", "loss"}:
-        recent, count = recent[1:], count - 1
-    return {
-        "available": bool(head_to_head.get("ok")),
-        "kingdom_a": {**(data.get("kingdom_a") or {}), "matchCount": count},
-        "matches": recent,
-    }
 
 
 def _kingdom_text(intel: dict[str, Any], locale) -> str:
@@ -168,9 +158,14 @@ async def draw_news(record: KvkRecord, dossier: dict[str, Any], now: datetime, l
             else tr(locale, f"Preparation started {begins}", f"Підготовка почалася {begins}"),
             tr(locale, f"Castle battle {battle}", f"Битва за замок {battle}"),
             "",
-            direct_matchups(kingdom, opponent, _before_this_kvk(dossier.get("head_to_head") or {}), locale),
+            direct_matchups(kingdom, opponent, dossier_meetings(dossier), locale, now=now),
         ],
         color=EmbedColors.HIGHLIGHT,
+        alt=tr(
+            locale,
+            f"Top alliances and players of K{kingdom} and K{opponent} by power",
+            f"Найсильніші альянси й гравці K{kingdom} і K{opponent}",
+        ),
         fields=[
             (tr(locale, f"Kingdom {side}", f"Королівство {side}"), _kingdom_text(intel, locale), True)
             for side, intel in ((kingdom, ours), (opponent, theirs))
@@ -338,8 +333,15 @@ async def day_news(record: KvkRecord, day: int, locale=None) -> News:
         ],
     )
     heading = tr(locale, f"top players of day {day}", f"найкращі гравці дня {day}")
+    news.alt = tr(
+        locale,
+        f"Top players of K{kingdom} and K{opponent} on day {day}",
+        f"Найкращі гравці K{kingdom} і K{opponent} за день {day}",
+    )
     if not final:
-        heading += tr(locale, ", before the day ended", ", ще до його кінця")
+        early = tr(locale, ", before the day ended", ", ще до його кінця")
+        heading += early
+        news.alt += early
     news.card_fields = [(f"K{side}: {heading}", _rows_text(rows[side], locale), False) for side in rows]
     return news
 

@@ -611,7 +611,8 @@ the best is about 2% ([The next KvK](game-data-api.md#the-next-kvk)).
 
 The KvK page leads with a "This KvK" / "Next KvK" / "Last KvK" scoreboard: the server's
 kingdom on the left, the opponent on the right, and between them the preparation score while it
-runs (and who is ahead), "Battle" during the castle battle, then the outcome. The block stays up
+runs (and who is ahead), "Battle" during the castle battle until its winner is known, then the
+outcome. The block stays up
 to 21 days after the event; after that, or without details, the newest kingshot.net history row
 takes its place. The phase is computed in the browser from the stage times, so a copy up to
 30 minutes old still shows the right one; times are on the server's clock. Under it the

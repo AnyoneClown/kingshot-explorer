@@ -194,7 +194,8 @@ function phaseOf(details: KvkDetails, now: number): Phase {
   if ([start, battle, battleEnd, end].some(Number.isNaN)) return "unknown";
   if (now < start) return "matchmaking";
   if (now < battle) return "preparation";
-  if (now < battleEnd) return "battle";
+  // The castle may fall before the battle's time is up.
+  if (now < battleEnd && details.winner == null) return "battle";
   if (now < end) return "after";
   return "ended";
 }

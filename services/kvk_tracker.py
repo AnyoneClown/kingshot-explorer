@@ -434,14 +434,17 @@ class KvkRecord:
         return draw + KVK_STEP if draw is not None else None
 
     def phase(self, now: datetime) -> str:
-        """``matchmaking``, ``preparation``, ``battle``, ``after`` (the event's last days), ``ended`` or ``unknown``."""
+        """``matchmaking``, ``preparation``, ``battle``, ``after`` (the event's last days), ``ended`` or ``unknown``.
+
+        A battle whose winner is known is over, also before its time is up.
+        """
         if len(self.stage_times) != STAGE_COUNT:
             return "unknown"
         if now < self.prep_start:
             return "matchmaking"
         if now < self.battle_at:
             return "preparation"
-        if now < self.battle_end:
+        if now < self.battle_end and self.winner is None:
             return "battle"
         if now < self.ends_at:
             return "after"

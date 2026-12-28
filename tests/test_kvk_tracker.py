@@ -5,6 +5,7 @@ The API is a fake that records every call and answers in the shapes seen live on
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, UTC
 
 import pytest
@@ -377,6 +378,8 @@ def test_the_phase_and_the_preparation_day_follow_the_stage_times():
     assert (record.phase(at("2026-12-01T05:00")), record.prep_day(at("2026-12-01T05:00"))) == ("preparation", 2)
     assert record.prep_day(at("2026-12-05T09:59")) == 5
     assert record.phase(at("2026-12-05T12:00")) == "battle"
+    # The castle may fall hours before the battle's time is up.
+    assert replace(record, winner=OPPONENT).phase(at("2026-12-05T12:00")) == "after"
     assert record.phase(at("2026-12-07T00:00")) == "after"
     assert record.phase(at("2026-12-09T00:00")) == "ended"
     assert record.next_draw == at("2026-12-27T00:00")

@@ -51,6 +51,18 @@ test("a KvK that is over: who won the castle, and the preparation's total above 
   expect(rows[3]).toBe("572MDay 3lost1.06B");
 });
 
+test("a castle that fell before the battle's time is up is a result, not a battle under way", async () => {
+  const { container } = openKvk(kvk(5.1, { winner: 795 }));
+  await screen.findByRole("heading", { name: "This KvK" });
+  expect(container.querySelector(".kvk-verdict")!.textContent).toBe("Wonthe castle battle");
+  expect(screen.queryByText(/castle battle ends on/)).toBeNull();
+  cleanup();
+
+  const running = openKvk(kvk(5.1));
+  await screen.findByText(/^The castle battle ends on /);
+  expect(running.container.querySelector(".kvk-verdict")!.textContent).toBe("Battleunder way");
+});
+
 test("points last read before a day ended are shown without saying who won it", async () => {
   const days = [
     { day: 1, points: 4.375e8, opponentPoints: 3.5e8, leader: null },

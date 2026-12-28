@@ -6,7 +6,7 @@ the news, the person's for a private copy, and none, which is English, for a pub
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import discord
@@ -77,15 +77,43 @@ def preparation_line(record: KvkRecord, locale=None) -> str:
     return f"{won}: {score}"
 
 
-def direct_matchups(kingdom_a: int, kingdom_b: int, h2h: dict[str, Any], locale=None) -> str:
-    """How often two kingdoms met, who won what, and how the last meeting ended."""
+def is_ahead(match: dict[str, Any], now: datetime | None = None) -> bool:
+    """Whether a match from kingshot.net is the KvK that is drawn or running: the site may list it
+    before its end. It has no result, and the day of its castle battle is not over."""
+    if {match.get("castleResult"), match.get("prepResult")} & {"win", "loss"}:
+        return False
+    try:
+        day = date.fromisoformat(str(match.get("season_date"))[:10])
+    except ValueError:
+        return True
+    return day >= (now or datetime.now(UTC)).date()
+
+
+def dossier_meetings(dossier: dict[str, Any]) -> dict[str, Any]:
+    """The meetings in a dossier (``KvKDossierService``) as ``direct_matchups`` takes them."""
+    section = dossier.get("head_to_head") or {}
+    data = section.get("data") or {}
+    return {
+        "available": bool(section.get("ok")),
+        "kingdom_a": {**(data.get("kingdom_a") or {}), "matchCount": data.get("match_count") or 0},
+        "matches": data.get("recent"),
+    }
+
+
+def direct_matchups(
+    kingdom_a: int, kingdom_b: int, h2h: dict[str, Any], locale=None, *, now: datetime | None = None
+) -> str:
+    """How often two kingdoms met before, who won what, and how the last meeting ended."""
     summary = h2h.get("kingdom_a") or {}
     count = summary.get("matchCount") if h2h.get("available") else None
     if count is None:
         return tr(locale, "Their direct matches did not load.", "Їхні попередні зустрічі не завантажилися.")
+    matches = h2h.get("matches") or []
+    if matches and is_ahead(matches[0], now):
+        matches, count = matches[1:], count - 1
     if not count:
         return tr(locale, "They have not met in a KvK yet.", "У KvK вони ще не зустрічалися.")
-    latest = (h2h.get("matches") or [{}])[0]
+    latest = (matches or [{}])[0]
     season = latest.get("season_id")
     ending = _winners(kingdom_a, kingdom_b, latest, locale)
     if count == 1:
@@ -114,14 +142,14 @@ def _winners(kingdom_a: int, kingdom_b: int, match: dict[str, Any], locale) -> s
     if castle and castle == prep:
         return tr(
             locale,
-            f"{castle} won both the castle battle and preparation",
+            f"{castle} won both the castle battle and the preparation",
             f"{castle} виграло і битву за замок, і підготовку",
         )
     known = []
     if castle:
         known.append(tr(locale, f"{castle} won the castle battle", f"{castle} виграло битву за замок"))
     if prep:
-        known.append(tr(locale, f"{prep} won preparation", f"{prep} виграло підготовку"))
+        known.append(tr(locale, f"{prep} won the preparation", f"{prep} виграло підготовку"))
     return ", ".join(known) or tr(locale, "no result yet", "результату ще немає")
 
 
