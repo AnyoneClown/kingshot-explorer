@@ -58,6 +58,7 @@ from services.card_heroes import (
     gear_level_color,
     read_heroes,
 )
+from services.card_theme import active_theme
 from services.text_utils import positive_int
 
 __all__ = ["AssetDirs", "PlayerCard", "charm_level", "clear_caches", "render_player_card", "worn_gear"]
@@ -67,8 +68,8 @@ logger = logging.getLogger(__name__)
 HEROES_PER_ROW = 5
 # A guard against a broken answer, not a limit anyone reaches: a lineup has five.
 MAX_HEROES = 40
-# Room for the string of lights: this card has no header.
-TOP = 22.0
+# Room for the string of lights: this card has no header. See ``top_margin``.
+LIGHTS_TOP = 22.0
 BOTTOM = 12.0
 HERO_GAP = 6.0
 HERO_WIDTH = (CARD_WIDTH - 2 * PADDING - (HEROES_PER_ROW - 1) * HERO_GAP) / HEROES_PER_ROW
@@ -157,6 +158,11 @@ def governor_items(gear: Iterable[Any], assets: AssetDirs) -> list[GovernorItem]
     return items if any(item.worn for item in items) else []
 
 
+def top_margin() -> float:
+    """The space over the heroes: the lights hang there; a look without them has an even margin."""
+    return LIGHTS_TOP if active_theme().festive else PADDING
+
+
 def _draw_hero(card: Card, hero: Hero, left: float, top: float, assets: AssetDirs) -> None:
     right = left + HERO_WIDTH
     card.box(left, top, HERO_WIDTH, HERO_HEIGHT, mix(TEXT, BACKGROUND, 0.07), radius=5)
@@ -236,12 +242,13 @@ def render_player_card(
     rows = [lineup[start : start + HEROES_PER_ROW] for start in range(0, len(lineup), HEROES_PER_ROW)]
     heroes_height = len(rows) * (HERO_HEIGHT + HERO_GAP) - HERO_GAP if rows else 0
     governor_height = (GOVERNOR_GAP if rows else 0) + GOVERNOR_HEIGHT if governor else 0
+    margin = top_margin()
     with RENDER_LOCK:
-        card = Card(TOP + heroes_height + governor_height + BOTTOM)
+        card = Card(margin + heroes_height + governor_height + BOTTOM)
         for row_index, row in enumerate(rows):
-            top = TOP + row_index * (HERO_HEIGHT + HERO_GAP)
+            top = margin + row_index * (HERO_HEIGHT + HERO_GAP)
             for column, hero in enumerate(row):
                 _draw_hero(card, hero, PADDING + column * (HERO_WIDTH + HERO_GAP), top, assets)
         if governor:
-            _draw_governor_gear(card, governor, TOP + heroes_height + governor_height - GOVERNOR_HEIGHT, assets)
+            _draw_governor_gear(card, governor, margin + heroes_height + governor_height - GOVERNOR_HEIGHT, assets)
         return PlayerCard(card.png(), heroes_drawn=len(lineup), gear_drawn=sum(item.worn for item in governor))

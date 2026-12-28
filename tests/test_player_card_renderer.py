@@ -2,9 +2,9 @@ import io
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
-from services import card_drawing, card_heroes
+from services import card_drawing, card_heroes, card_theme
 from services import player_card_renderer as card_renderer
 
 IMAGES = Path(__file__).resolve().parents[1] / "images"
@@ -75,7 +75,7 @@ def test_documented_gear_and_charm_ids_map_to_shipped_artwork():
     card = card_renderer.render_player_card([], [{"slot": 1, "equipid": 1005, "charms": [201, 201, 201]}])
 
     assert card.gear_drawn == 1 and card.heroes_drawn == 0
-    assert _opened(card.png).size == _size(card_renderer.TOP + card_renderer.GOVERNOR_HEIGHT + card_renderer.BOTTOM)
+    assert _opened(card.png).size == _size(card_renderer.top_margin() + card_renderer.GOVERNOR_HEIGHT + card_renderer.BOTTOM)
 
 
 def test_charm_level_is_inferred_from_id():
@@ -137,7 +137,7 @@ def test_render_is_pure_and_reuses_the_scaled_artwork(tmp_path):
     assert {(200, 10, 10), (240, 180, 0), (10, 200, 10), (10, 10, 200)} <= _colors(first.png)
     # The governor gear stands under the heroes.
     assert _opened(first.png).size == _size(
-        card_renderer.TOP
+        card_renderer.top_margin()
         + card_renderer.HERO_HEIGHT
         + card_renderer.GOVERNOR_GAP
         + card_renderer.GOVERNOR_HEIGHT
@@ -151,7 +151,29 @@ def test_every_hero_of_the_player_is_drawn_five_in_a_row(count, rows):
 
     assert card.heroes_drawn == count
     heroes = rows * (card_renderer.HERO_HEIGHT + card_renderer.HERO_GAP) - card_renderer.HERO_GAP
-    assert _opened(card.png).size == _size(card_renderer.TOP + heroes + card_renderer.BOTTOM)
+    assert _opened(card.png).size == _size(card_renderer.top_margin() + heroes + card_renderer.BOTTOM)
+
+
+def test_a_look_without_lights_has_the_same_margin_on_every_side(monkeypatch):
+    heroes = [_hero(index) for index in range(5)]
+    gear = [{"slot": 1, "equipid": 1005, "charms": [201, 201, 201]}]
+    heights = {}
+    for theme in card_theme.THEMES.values():
+        monkeypatch.setattr(card_theme, "CHOSEN_THEME", theme)
+        heights[theme] = [
+            _opened(card_renderer.render_player_card(*shown).png).height for shown in ((heroes, []), (heroes, gear), ([], gear))
+        ]
+
+    # Only the room for the lights is gone, whatever stands under it.
+    strip = card_drawing.px(card_renderer.LIGHTS_TOP - card_drawing.PADDING)
+    assert [festive - plain for festive, plain in zip(heights[card_theme.CHRISTMAS], heights[card_theme.CLASSIC])] == [strip] * 3
+
+    monkeypatch.setattr(card_theme, "CHOSEN_THEME", card_theme.CLASSIC)
+    card = _opened(card_renderer.render_player_card(heroes, []).png).convert("RGB")
+    empty = Image.new("RGB", card.size, card_theme.CLASSIC.background)
+    margin = card_drawing.px(card_drawing.PADDING)
+    left, top, right, bottom = ImageChops.difference(card, empty).getbbox()
+    assert [left, top, card.width - right, card.height - bottom] == pytest.approx([margin] * 4, abs=1)
 
 
 def test_hero_level_is_the_training_level_when_that_is_higher(tmp_path, texts):
