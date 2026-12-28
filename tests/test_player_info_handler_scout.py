@@ -257,7 +257,7 @@ def test_scout_posts_the_top_five_in_one_message_without_controls():
         interaction.followup.send.assert_awaited_once()
         sent = interaction.followup.send.call_args.kwargs
         assert "view" not in sent and "ephemeral" not in sent
-        assert [file.filename for file in sent["files"]] == ["scout_1.png"]
+        assert [file.filename for file in sent["files"]] == ["scout_1.png", "scout_2.png"]
         assert all(file.fp.read(8) == b"\x89PNG\r\n\x1a\n" for file in sent["files"])
         assert sent["files"][0].description == "Scout report for kingdom 830, picture 1"
         embed = sent["embeds"][0]
@@ -274,8 +274,8 @@ def test_scout_posts_the_top_five_in_one_message_without_controls():
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("top, pictures", [(1, 1), (3, 1), (5, 1), (6, 2), (10, 2)])
-def test_scout_shows_the_asked_number_of_players_five_to_a_picture(monkeypatch, top, pictures):
+@pytest.mark.parametrize("top, pictures", [(1, 1), (3, 1), (5, 2), (6, 2), (10, 4)])
+def test_scout_shows_the_asked_number_of_players_three_to_a_picture(monkeypatch, top, pictures):
     async def check():
         drawn = []
 
@@ -378,7 +378,7 @@ def test_scout_is_not_held_up_by_failed_or_slow_lookups():
         interaction = _scout_interaction()
         await handler._handle_scout_slash(interaction, 830)
         sent = interaction.followup.send.call_args.kwargs
-        assert [file.filename for file in sent["files"]] == ["scout_1.png"]
+        assert [file.filename for file in sent["files"]] == ["scout_1.png", "scout_2.png"]
         # Everyone keeps the Governor ID of the ranking, and no date is given for heroes nobody has.
         assert sent["embeds"][0].fields[0].value.count("`") == 8
         assert sent["embeds"][0].description == "Top 4 of the Mystic Trial."

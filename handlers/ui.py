@@ -12,7 +12,7 @@ from io import BytesIO
 import discord
 
 from handlers.i18n import tr
-from services.card_theme import THEME
+from services.card_theme import active_theme
 
 logger = logging.getLogger(__name__)
 
@@ -167,27 +167,43 @@ async def send_ui_error(interaction: discord.Interaction, error: Exception) -> N
     )
 
 
-class EmbedColors:
-    """Consistent embed colors across commands, from the active theme."""
+class _ThemeColor:
+    """A class attribute that is a color of the theme at the moment it is read."""
 
-    SUCCESS = discord.Color(THEME.embed_success)
-    WARNING = discord.Color(THEME.embed_warning)
-    ERROR = discord.Color(THEME.embed_error)
-    INFO = discord.Color(THEME.embed_info)
-    NEUTRAL = discord.Color(THEME.embed_neutral)
+    def __init__(self, name: str):
+        self._name = name
+
+    def __get__(self, instance: object, owner: type) -> discord.Color:
+        return discord.Color(getattr(active_theme(), self._name))
+
+
+class EmbedColors:
+    """Consistent embed colors across commands, from the active theme.
+
+    Read them when a message is built: one kept in a constant or a default argument stays
+    behind when the theme changes with the date.
+    """
+
+    SUCCESS = _ThemeColor("embed_success")
+    WARNING = _ThemeColor("embed_warning")
+    ERROR = _ThemeColor("embed_error")
+    INFO = _ThemeColor("embed_info")
+    NEUTRAL = _ThemeColor("embed_neutral")
     # Days that deserve attention, such as the start of a main event.
-    HIGHLIGHT = discord.Color(THEME.embed_highlight)
+    HIGHLIGHT = _ThemeColor("embed_highlight")
 
 
 def build_status_embed(
     *,
     title: str,
     description: str,
-    color: discord.Color = EmbedColors.INFO,
+    color: discord.Color | None = None,
     footer: str | None = None,
 ) -> discord.Embed:
-    """Build a compact status embed with optional footer text."""
-    embed = discord.Embed(title=title, description=description, color=color)
+    """Build a compact status embed with optional footer text; blue unless ``color`` says otherwise."""
+    embed = discord.Embed(
+        title=title, description=description, color=EmbedColors.INFO if color is None else color
+    )
     if footer:
         embed.set_footer(text=footer)
     return embed

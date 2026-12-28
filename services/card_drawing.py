@@ -3,13 +3,16 @@
 A card is a dark panel styled after kingshot.net: a header with a colored dot, rows of
 text set in Space Grotesk, thin separators and rounded bars. Layout sizes are in
 points; the image is ``SCALE`` times larger, so cards stay sharp on high-density
-screens and when opened full size.
+screens and when opened full size. Rounded shapes are drawn larger still and scaled
+down: Pillow's own have jagged edges.
 
-The palette comes from the active theme (``card_theme``). A festive theme also
-decorates every card: snow in the background, a string of lights along the top edge,
-a bauble in place of the header dot and candy stripes on value bars. Decoration never
-changes the size of a card or where its content sits, apart from the first header,
-which moves down a little to hang clear of the lights.
+The colors below are names, not values: each is looked up in the theme of the moment
+(``card_theme``), so a card drawn on 8 January is no longer a Christmas one. A festive theme
+also decorates a card: a string of lights along the top edge, a little snow in the header
+band, a bauble in place of the header dot, a ribbon on a won castle. Nothing is ever drawn
+behind a row of text or over a value, and diagonal stripes mean one thing: an estimated date.
+Decoration never changes the size of a card or where its content sits, apart from the first
+header, which moves down a little to hang clear of the lights.
 
 Everything here is CPU-bound and synchronous: callers on the event loop must go
 through ``asyncio.to_thread``. Renderers hold ``RENDER_LOCK`` while drawing, because
@@ -25,12 +28,11 @@ import logging
 import random
 import threading
 import unicodedata
-from datetime import timedelta
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from services.card_theme import THEME
+from services.card_theme import Color, ThemeColor, active_theme
 
 logger = logging.getLogger(__name__)
 
@@ -55,32 +57,37 @@ SCALE = 2.5
 CARD_WIDTH = 440
 PADDING = 12
 HEADER_HEIGHT = 34
-# The smallest text a card may draw, in points. Discord on a phone shows an embed
-# image about 340 dp wide, so a 440-point card comes out at roughly 0.77: 9 points
-# is then about 7 dp, the least that still reads without zooming in. A line that does
-# not fit at this size is left out rather than drawn smaller.
-MIN_TEXT_SIZE = 9.0
-# Badges are short capitals, which read at the minimum size.
-BADGE_TEXT_SIZE = MIN_TEXT_SIZE
+# The smallest text of a row a reader reads, in points. Discord on a phone shows an embed
+# image about 340 dp wide, so a 440-point card comes out at roughly 0.77: 10 points is
+# then about 8 dp. A text that does not fit is cut or left out rather than drawn smaller.
+MIN_TEXT_SIZE = 10.0
+# Two exceptions. The words around a value (the note of a header, "power" after a number,
+# the level under a piece of gear), and short capitals in a frame together with the place
+# numbers of a versus card, whose rows are half as wide.
+NOTE_TEXT_SIZE = 9.5
+BADGE_TEXT_SIZE = 9.0
 
-Color = tuple[int, int, int]
+BACKGROUND = ThemeColor("background")
+LINE = ThemeColor("line")
+TRACK = ThemeColor("track")
+PILL = ThemeColor("pill")
+TODAY_TINT = ThemeColor("today_tint")
+TEXT = ThemeColor("text")
+MUTED = ThemeColor("muted")
+INK = ThemeColor("ink")
+GOOD = ThemeColor("good")
+AMBER = ThemeColor("amber")
+RED = ThemeColor("red")
+RED_TEXT = ThemeColor("red_text")
+BLUE = ThemeColor("blue")
+LILAC = ThemeColor("lilac")
+SPECIAL = ThemeColor("special")
+LEVEL_PLATE = ThemeColor("level_plate")
+PODIUM: dict[int, ThemeColor] = {1: ThemeColor("gold"), 2: ThemeColor("silver"), 3: ThemeColor("bronze")}
 
-BACKGROUND: Color = THEME.background
-LINE: Color = THEME.line
-TRACK: Color = THEME.track
-PILL: Color = THEME.pill
-TODAY_TINT: Color = THEME.today_tint
-TEXT: Color = THEME.text
-MUTED: Color = THEME.muted
-INK: Color = THEME.ink
-GOOD: Color = THEME.good
-AMBER: Color = THEME.amber
-RED: Color = THEME.red
-BLUE: Color = THEME.blue
-SPECIAL: Color = THEME.special
-PODIUM: dict[int, Color] = dict(enumerate(THEME.podium, start=1))
+# A color of the palette, or a fixed one.
+Paint = Color | ThemeColor
 
-FESTIVE = THEME.festive
 # How far the first header moves down to hang clear of the string of lights.
 GARLAND_SHIFT = 3.0
 # Decoration colors are deliberately not palette colors: a card must show GOOD, RED,
@@ -99,7 +106,12 @@ def px(points: float) -> int:
     return round(points * SCALE)
 
 
-def mix(color: Color, background: Color, amount: float) -> Color:
+def rgb(color: Paint) -> Color:
+    """The color as the plain tuple Pillow takes."""
+    return tuple(color)  # type: ignore[return-value]
+
+
+def mix(color: Paint, background: Paint, amount: float) -> Color:
     """``color`` at ``amount`` opacity over ``background``."""
     return tuple(round(c * amount + b * (1 - amount)) for c, b in zip(color, background))  # type: ignore[return-value]
 
@@ -210,22 +222,83 @@ def badge_width(text: str) -> float:
     return text_width(text, get_font(BADGE_TEXT_SIZE, 600)) / SCALE + 8
 
 
-def format_duration(delta: timedelta) -> str:
-    """``1d 4h``, ``5h 12m`` or ``42m``, like the countdowns on the site."""
-    minutes = max(0, int(delta.total_seconds() // 60))
-    days, rest = divmod(minutes, 1440)
-    hours, mins = divmod(rest, 60)
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {mins}m"
-    return f"{mins}m"
+# ------------------------------------------------------------------- shapes
+
+# Rounded shapes are drawn this many times larger and scaled down, for smooth edges.
+_SMOOTH = 4
+
+
+@functools.lru_cache(maxsize=512)
+def _rounded_mask(width: int, height: int, radius: int) -> Image.Image:
+    """The shape of a rounded rectangle, in pixels."""
+    big = Image.new("L", (width * _SMOOTH, height * _SMOOTH), 0)
+    ImageDraw.Draw(big).rounded_rectangle(
+        (0, 0, width * _SMOOTH - 1, height * _SMOOTH - 1), radius=radius * _SMOOTH, fill=255
+    )
+    return big.resize((width, height), Image.LANCZOS)
+
+
+def rounded_tile(size: int, radius: int, color: Color) -> Image.Image:
+    """A square of ``size`` pixels with smooth rounded corners, to draw an icon on."""
+    tile = Image.new("RGBA", (size, size), color + (255,))
+    tile.putalpha(_rounded_mask(size, size, radius))
+    return tile
+
+
+@functools.lru_cache(maxsize=128)
+def _frame_mask(width: int, height: int, radius: int, thickness: int) -> Image.Image:
+    """The outline of a rounded rectangle, in pixels."""
+    big = Image.new("L", (width * _SMOOTH, height * _SMOOTH), 0)
+    draw = ImageDraw.Draw(big)
+    draw.rounded_rectangle(
+        (0, 0, width * _SMOOTH - 1, height * _SMOOTH - 1),
+        radius=radius * _SMOOTH,
+        outline=255,
+        width=thickness * _SMOOTH,
+    )
+    return big.resize((width, height), Image.LANCZOS)
+
+
+@functools.lru_cache(maxsize=128)
+def _hatch(width: int, height: int, color: Color, background: Color, radius: int) -> Image.Image:
+    """A hatched bar in ``color``, in pixels."""
+    big_width, big_height = width * _SMOOTH, height * _SMOOTH
+    big = Image.new("RGB", (big_width, big_height), mix(color, background, 0.28))
+    draw = ImageDraw.Draw(big)
+    for offset in range(-big_height, big_width + big_height, px(4) * _SMOOTH):
+        draw.line((offset, big_height, offset + big_height, 0), fill=color, width=px(1.4) * _SMOOTH)
+    image = big.resize((width, height), Image.LANCZOS).convert("RGBA")
+    image.putalpha(_rounded_mask(width, height, radius))
+    return image
+
+
+# Marks, as lines through shares of a square.
+_CROSS = (((0.32, 0.32), (0.68, 0.68)), ((0.68, 0.32), (0.32, 0.68)))
+_CHECK = (((0.29, 0.52), (0.44, 0.67), (0.72, 0.35)),)
+
+
+@functools.lru_cache(maxsize=32)
+def _mark(size: int, strokes: tuple[tuple[tuple[float, float], ...], ...]) -> Image.Image:
+    """The shape of a cross or a check in a square of ``size`` pixels, its lines round at the ends."""
+    side = size * _SMOOTH
+    thickness = side * 1.5 / 22
+    big = Image.new("L", (side, side), 0)
+    draw = ImageDraw.Draw(big)
+    for stroke in strokes:
+        points = [(x * side, y * side) for x, y in stroke]
+        draw.line(points, fill=255, width=round(thickness), joint="curve")
+        for x, y in points:
+            draw.ellipse(
+                (x - thickness / 2, y - thickness / 2, x + thickness / 2, y + thickness / 2), fill=255
+            )
+    return big.resize((size, size), Image.LANCZOS)
 
 
 # ----------------------------------------------------------------- decoration
 
-# Decoration is drawn this many times larger and scaled down, for smooth edges.
+# Decoration is drawn this many times larger and scaled down.
 _SUPERSAMPLE = 3
+SNOWFLAKES = 26
 GARLAND_SPANS = 11
 GARLAND_HEIGHT = 15.0
 BAUBLE_BOX = 12.0
@@ -233,16 +306,18 @@ BAUBLE_BOX = 12.0
 _BAUBLE_CENTER = (6.0, 7.2)
 
 
-def _snowflake(draw: ImageDraw.ImageDraw, x: float, y: float, radius: float, fill: Color) -> None:
-    """A six-armed crystal, each arm with a pair of barbs."""
-    for arm in range(6):
-        direction = complex(0, 1) * complex(0.5, 0.8660254) ** arm
-        tip = direction * radius
-        draw.line((x, y, x + tip.real, y + tip.imag), fill=fill, width=1)
-        fork = direction * radius * 0.58
-        for turn in (complex(0.5, 0.8660254), complex(0.5, -0.8660254)):
-            barb = fork + direction * turn * radius * 0.3
-            draw.line((x + fork.real, y + fork.imag, x + barb.real, y + barb.imag), fill=fill, width=1)
+@functools.lru_cache(maxsize=2)
+def _snow(width: int) -> Image.Image:
+    """Snow for the header band of a card ``width`` pixels wide: always the same flakes."""
+    height = px(HEADER_HEIGHT)
+    big = Image.new("L", (width * _SUPERSAMPLE, height * _SUPERSAMPLE), 0)
+    draw = ImageDraw.Draw(big)
+    rng = random.Random(width)
+    for _ in range(SNOWFLAKES):
+        x, y = rng.uniform(0, width) * _SUPERSAMPLE, rng.uniform(0, height) * _SUPERSAMPLE
+        radius = SCALE * rng.uniform(0.35, 0.95) * _SUPERSAMPLE
+        draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=int(255 * rng.uniform(0.08, 0.2)))
+    return big.resize((width, height), Image.LANCZOS)
 
 
 @functools.lru_cache(maxsize=2)
@@ -301,39 +376,60 @@ def _bauble(color: Color) -> Image.Image:
     return image.resize((px(BAUBLE_BOX), px(BAUBLE_BOX)), Image.LANCZOS)
 
 
-def _backdrop(size: tuple[int, int]) -> Image.Image:
-    """The empty card: a plain panel, or a winter night with snow and a string of lights."""
-    if not FESTIVE:
-        return Image.new("RGB", size, BACKGROUND)
-    width, height = size
-    fade = Image.new("RGB", (1, 2), BACKGROUND)
-    fade.putpixel((0, 1), THEME.background_bottom)
+@functools.lru_cache(maxsize=32)
+def _present(size: int, color: Color, radius: int) -> Image.Image:
+    """A present ``size`` pixels wide: a box, its ribbon, and a bow that stands above it."""
+    side, rise = size * _SMOOTH, _bow_rise(size) * _SMOOTH
+    unit = side / 22
+    # The ribbon lies on whole pixels in the middle, for clean edges.
+    wide = max(1, round(size * 1.5 / 22))
+    wide += (size - wide) % 2
+    start, end = (size - wide) // 2 * _SMOOTH, (size + wide) // 2 * _SMOOTH - 1
+    ribbon = _RIBBON + (255,)
+    big = Image.new("RGBA", (side, side + rise), color + (0,))
+    draw = ImageDraw.Draw(big)
+    draw.rounded_rectangle((0, rise, side - 1, rise + side - 1), radius=radius * _SMOOTH, fill=color + (255,))
+    draw.rectangle((start, rise, end, rise + side - 1), fill=ribbon)
+    draw.rectangle((0, rise + start, side - 1, rise + end), fill=ribbon)
+    for turn in (-1, 1):
+        loop = side / 2 + turn * 1.9 * unit
+        draw.ellipse((loop - 1.9 * unit, rise - 1.9 * unit, loop + 1.9 * unit, rise + 1.3 * unit), fill=ribbon)
+    return big.resize((size, size + _bow_rise(size)), Image.LANCZOS)
+
+
+def _bow_rise(size: int) -> int:
+    """How far the bow of a present stands above its box, in pixels."""
+    return round(size * 2 / 22) + 1
+
+
+def _backdrop(size: tuple[int, int], decorated: bool) -> Image.Image:
+    """The empty card: a plain panel, or a winter night with lights and some snow at the top."""
+    theme = active_theme()
+    fade = Image.new("RGB", (1, 2), theme.background)
+    fade.putpixel((0, 1), theme.background_bottom)
     image = fade.resize(size, Image.BILINEAR)
-    draw = ImageDraw.Draw(image)
-    # Seeded by the size, so a card of a given size always gets the same snowfall.
-    rng = random.Random(width * 8191 + height)
-    area = (width / SCALE) * (height / SCALE)
-    for _ in range(max(1, round(area / 13000))):
-        x, y = rng.uniform(0, width), rng.uniform(px(HEADER_HEIGHT), max(px(HEADER_HEIGHT) + 1, height))
-        _snowflake(draw, x, y, SCALE * rng.uniform(4.0, 7.0), mix(_WHITE, BACKGROUND, 0.06))
-    for _ in range(round(area / 420)):
-        x, y = rng.uniform(0, width), rng.uniform(0, height)
-        radius = SCALE * rng.uniform(0.35, 1.05)
-        draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=mix(_WHITE, BACKGROUND, rng.uniform(0.07, 0.2)))
-    garland = _garland(width)
-    image.paste(garland, (0, 0), garland)
+    if decorated:
+        image.paste(_WHITE, (0, 0), _snow(size[0]))
+        garland = _garland(size[0])
+        image.paste(garland, (0, 0), garland)
     return image
 
 
 class Card:
-    """A card being drawn. Coordinates are layout points, converted on the way in."""
+    """A card being drawn. Coordinates are layout points, converted on the way in.
 
-    def __init__(self, height: float):
+    A message with several pictures hangs the lights on its first one only: the others
+    are ``decorated=False``.
+    """
+
+    def __init__(self, height: float, *, decorated: bool = True):
         self.height = height
-        self.image = _backdrop((px(CARD_WIDTH), px(height)))
+        self.festive = active_theme().festive
+        self.decorated = decorated and self.festive
+        self.image = _backdrop((px(CARD_WIDTH), px(height)), self.decorated)
         self.draw = ImageDraw.Draw(self.image)
 
-    def text(self, x: float, baseline: float, text: str, font, fill: Color, *, anchor: str = "ls") -> float:
+    def text(self, x: float, baseline: float, text: str, font, fill: Paint, *, anchor: str = "ls") -> float:
         """Draw text on a baseline; returns its width in points.
 
         ``anchor`` is Pillow's: ``l``/``m``/``r`` then ``s`` (baseline) or ``m`` (middle).
@@ -342,6 +438,7 @@ class Card:
         runs = text_runs(text, font)
         if not runs:
             return 0.0
+        fill = rgb(fill)
         if len(runs) == 1 and runs[0][0] is font:
             self.draw.text((px(x), px(baseline)), runs[0][1], font=font, fill=fill, anchor=anchor)
             return font.getlength(runs[0][1]) / SCALE
@@ -357,69 +454,68 @@ class Card:
             left += run_font.getlength(run)
         return total / SCALE
 
-    def line(self, x1: float, y1: float, x2: float, y2: float, fill: Color = LINE) -> None:
-        self.draw.line((px(x1), px(y1), px(x2), px(y2)), fill=fill, width=max(1, px(0.5)))
+    def line(self, x1: float, y1: float, x2: float, y2: float, fill: Paint = LINE, *, width: float = 0.5) -> None:
+        self.draw.line((px(x1), px(y1), px(x2), px(y2)), fill=rgb(fill), width=max(1, px(width)))
 
-    def bar(
+    def box(
         self,
         x: float,
         y: float,
         width: float,
         height: float,
-        fill: Color,
+        fill: Paint,
         *,
-        radius: float | None = None,
-        candy: bool = False,
+        radius: float = 0,
+        outline: Paint | None = None,
+        outline_width: float = 0.8,
     ) -> None:
-        """A rounded bar. ``candy`` marks a value bar, which a festive theme stripes like a candy cane."""
+        """A rectangle with smooth rounded corners; an ``outline`` lies inside its edge."""
+        left, top, right, bottom = px(x), px(y), px(x + width), px(y + height)
+        if right <= left or bottom <= top:
+            return
+        color = rgb(fill if outline is None else outline)
+        shape = _rounded_mask(right - left, bottom - top, px(radius)) if radius > 0 else None
+        self.image.paste(color, (left, top, right, bottom), shape)
+        if outline is not None:
+            edge = outline_width
+            self.box(x + edge, y + edge, width - 2 * edge, height - 2 * edge, fill, radius=max(0, radius - edge))
+
+    def frame(
+        self, x: float, y: float, width: float, height: float, color: Paint, *, radius: float, thickness: float
+    ) -> None:
+        """The outline of a rounded rectangle, over whatever is already there."""
+        left, top, right, bottom = px(x), px(y), px(x + width), px(y + height)
+        mask = _frame_mask(right - left, bottom - top, px(radius), max(1, px(thickness)))
+        self.image.paste(rgb(color), (left, top, right, bottom), mask)
+
+    def bar(self, x: float, y: float, width: float, height: float, fill: Paint, *, radius: float | None = None) -> None:
+        """A bar, pill-shaped unless ``radius`` says otherwise. However small, it stays visible."""
         if width <= 0:
             return
-        radius = height / 2 if radius is None else radius
-        box = (px(x), px(y), max(px(x) + 1, px(x + width)), px(y + height))
-        self.draw.rounded_rectangle(box, radius=px(radius), fill=fill)
-        # Thin or short bars stay plain: stripes would only blur them.
-        if candy and FESTIVE and height >= 5 and width >= 6:
-            self._candy_stripes(box, px(radius), fill)
+        if radius is None:
+            self.box(x, y, max(width, height), height, fill, radius=height / 2)
+        else:
+            self.box(x, y, max(width, 2), height, fill, radius=radius)
 
-    def _candy_stripes(self, box: tuple[int, int, int, int], radius: int, fill: Color) -> None:
-        """Lighter diagonal stripes over a bar already drawn in ``fill``."""
-        left, top, right, bottom = box
-        width, height = right - left + 1, bottom - top + 1
-        big_width, big_height = width * 2, height * 2
-        stripes = Image.new("L", (big_width, big_height), 0)
-        pen = ImageDraw.Draw(stripes)
-        for offset in range(-big_height, big_width + big_height, px(5) * 2):
-            pen.line((offset, big_height, offset + big_height, 0), fill=255, width=px(1.5) * 2)
-        shape = Image.new("L", (big_width, big_height), 0)
-        ImageDraw.Draw(shape).rounded_rectangle((0, 0, big_width - 1, big_height - 1), radius=radius * 2, fill=255)
-        mask = ImageChops.multiply(stripes, shape).resize((width, height), Image.LANCZOS)
-        # Lightened in proportion to the bar's own brightness, so a dimmed bar keeps quiet stripes.
-        self.image.paste(mix(_WHITE, fill, 0.3 * max(fill) / 255), (left, top), mask)
-
-    def present(self, x: float, y: float, size: float, fill: Color, *, radius: float = 4.0) -> None:
-        """A square mark; a festive theme ties it up with a ribbon and a bow."""
-        self.bar(x, y, size, size, fill, radius=radius)
-        if not FESTIVE:
-            return
-        half = px(0.75)
-        center_x, center_y = px(x + size / 2), px(y + size / 2)
-        self.draw.rectangle((center_x - half, px(y), center_x + half, px(y + size)), fill=_RIBBON)
-        self.draw.rectangle((px(x), center_y - half, px(x + size), center_y + half), fill=_RIBBON)
-        for side in (-1, 1):
-            loop_x = x + size / 2 + side * 1.9
-            self.draw.ellipse((px(loop_x - 1.9), px(y - 1.9), px(loop_x + 1.9), px(y + 1.3)), fill=_RIBBON)
-
-    def striped_bar(self, x: float, y: float, width: float, height: float, color: Color, *, radius: float) -> None:
+    def striped_bar(self, x: float, y: float, width: float, height: float, color: Paint, *, radius: float) -> None:
         """A hatched bar: the mark for a date that is only estimated."""
-        box_width, box_height = max(2, px(width)), max(2, px(height))
-        layer = Image.new("RGB", (box_width, box_height), mix(color, BACKGROUND, 0.28))
-        stripes = ImageDraw.Draw(layer)
-        step = max(4, px(4))
-        for offset in range(-box_height, box_width + box_height, step):
-            stripes.line((offset, box_height, offset + box_height, 0), fill=color, width=max(1, px(1.1)))
-        mask = Image.new("L", (box_width, box_height), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, box_width - 1, box_height - 1), radius=px(radius), fill=255)
-        self.image.paste(layer, (px(x), px(y)), mask)
+        image = _hatch(max(2, px(width)), max(2, px(height)), rgb(color), rgb(BACKGROUND), px(radius))
+        self.image.paste(image, (px(x), px(y)), image)
+
+    def won(self, x: float, y: float, size: float, fill: Paint, *, radius: float) -> None:
+        """The mark of a win: a present under a festive theme, else a full square with a check."""
+        if self.festive:
+            side = px(size)
+            image = _present(side, rgb(fill), px(radius))
+            self.image.paste(image, (px(x), px(y) - _bow_rise(side)), image)
+            return
+        self.box(x, y, size, size, fill, radius=radius)
+        self.image.paste(rgb(INK), (px(x), px(y)), _mark(px(size), _CHECK))
+
+    def lost(self, x: float, y: float, size: float, color: Paint, *, radius: float) -> None:
+        """The mark of a loss: an empty square with a cross, so that it is told from a win by its shape too."""
+        self.frame(x, y, size, size, color, radius=radius, thickness=1.4)
+        self.image.paste(rgb(color), (px(x), px(y)), _mark(px(size), _CROSS))
 
     def paste(self, icon: Image.Image, x: float, y: float, box: float) -> None:
         """Paste ``icon`` centered in a square of ``box`` points."""
@@ -428,43 +524,44 @@ class Card:
         top = px(y) + (size - icon.height) // 2
         self.image.paste(icon, (left, top), icon)
 
-    def badge(self, x: float, baseline: float, text: str, color: Color) -> float:
+    def badge(self, x: float, baseline: float, text: str, color: Paint) -> float:
         """A small outlined label; returns the width it took, in points."""
-        font = get_font(BADGE_TEXT_SIZE, 600)
         width = badge_width(text)
-        top = baseline - 10.5
-        self.draw.rounded_rectangle(
-            (px(x), px(top), px(x + width), px(top + 14)),
-            radius=px(3),
-            outline=mix(color, BACKGROUND, 0.75),
-            width=max(1, px(0.6)),
-        )
-        self.text(x + 4, baseline - 0.4, text, font, color)
+        self.frame(x, baseline - 10.5, width, 14, mix(color, BACKGROUND, 0.75), radius=3, thickness=0.6)
+        self.text(x + 4, baseline - 0.4, text, get_font(BADGE_TEXT_SIZE, 600), color)
         return width
 
+    def rank(self, x: float, middle: float, rank: int, font, *, height: float) -> None:
+        """A place in a column 18 points wide: on a plate in its podium color for the first three."""
+        color = PODIUM.get(rank)
+        if color is not None:
+            self.box(x, middle - height / 2, 18, height, color, radius=4)
+        self.text(x + 9, middle, str(rank), font, MUTED if color is None else INK, anchor="mm")
+
     def header(
-        self, top: float, title: str, color: Color, *, count: int | str | None = None, note: str = ""
+        self, top: float, title: str, color: Paint, *, count: int | str | None = None, note: str = ""
     ) -> None:
         middle = top + HEADER_HEIGHT / 2
-        if FESTIVE:
-            if top == 0:
+        if self.festive:
+            if self.decorated and top == 0:
                 middle += GARLAND_SHIFT
-            bauble = _bauble(color)
+            bauble = _bauble(rgb(color))
             center_x, center_y = _BAUBLE_CENTER
             self.image.paste(bauble, (px(PADDING + 3.5 - center_x), px(middle - center_y)), bauble)
         else:
-            self.draw.ellipse((px(PADDING), px(middle - 3.5), px(PADDING + 7), px(middle + 3.5)), fill=color)
-        self.text(PADDING + 14, middle, title, get_font(13.5, 600), TEXT, anchor="lm")
+            self.box(PADDING, middle - 3.5, 7, 7, color, radius=3.5)
         right = CARD_WIDTH - PADDING
         if count is not None:
-            font = get_font(9.5, 500)
+            font = get_font(NOTE_TEXT_SIZE, 500)
             label = str(count)
             width = max(20.0, text_width(label, font) / SCALE + 12)
             self.bar(right - width, middle - 8, width, 16, PILL)
             self.text(right - width / 2, middle, label, font, MUTED, anchor="mm")
             right -= width + 8
         if note:
-            self.text(right, middle, note, get_font(9.5, 400), MUTED, anchor="rm")
+            right -= self.text(right, middle, note, get_font(NOTE_TEXT_SIZE, 400), MUTED, anchor="rm") + 10
+        left, font = PADDING + 14, get_font(13.5, 600)
+        self.text(left, middle, ellipsize(title, font, px(right - left)), font, TEXT, anchor="lm")
         self.line(0, top + HEADER_HEIGHT, CARD_WIDTH, top + HEADER_HEIGHT)
 
     def png(self) -> bytes:
@@ -484,6 +581,21 @@ def compact_number(value) -> str:
         # From 999,995 on, thousands with two decimals would read "1000K": that is 1M.
         if abs(number) >= divisor * 0.999995:
             return f"{number / divisor:.2f}".rstrip("0").rstrip(".") + suffix
+    return f"{int(number):,}"
+
+
+def short_number(value) -> str:
+    """Three figures at any size: ``1.24B``, ``985M``, ``98.5M``. For a column of numbers, where
+    ``862.65M`` under ``1.2B`` looks like the larger one."""
+    number = as_number(value)
+    if number is None:
+        return "–"
+    for divisor, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        # What would round to "1000M" is 1.00B.
+        if abs(number) >= divisor * 0.9995:
+            scaled = abs(number) / divisor
+            decimals = 2 if scaled < 9.995 else 1 if scaled < 99.95 else 0
+            return f"{number / divisor:.{decimals}f}{suffix}"
     return f"{int(number):,}"
 
 

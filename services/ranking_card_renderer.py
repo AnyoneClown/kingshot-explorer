@@ -1,8 +1,8 @@
 """PNG cards for ranked lists: a leaderboard, and two kingdoms' rankings side by side.
 
 Used by ``/leaderboard`` (any ranking board) and the KvK prep dossier (top alliances,
-top players by power and by kills). Bars are scaled to the largest value on the card,
-so the two kingdoms of a dossier can be compared at a glance.
+top players by power and by kills). A bar under each name is scaled to the largest value
+on the card, so the two kingdoms of a dossier can be compared at a glance.
 
 CPU-bound and synchronous: callers on the event loop go through ``asyncio.to_thread``.
 """
@@ -14,35 +14,37 @@ from collections.abc import Sequence
 
 from services.card_drawing import (
     AMBER,
+    BADGE_TEXT_SIZE,
     BLUE,
     CARD_WIDTH,
     HEADER_HEIGHT,
-    INK,
     MUTED,
+    NOTE_TEXT_SIZE,
     PADDING,
     PODIUM,
     RENDER_LOCK,
     TEXT,
     TRACK,
     Card,
-    Color,
+    Paint,
     can_draw,
     compact_number,
     ellipsize,
     get_font,
     px,
+    short_number,
 )
 
 LEADERBOARD_FILENAME = "leaderboard.png"
-LEADERBOARD_ROW_HEIGHT = 22
+LEADERBOARD_ROW_HEIGHT = 24
 MAX_LEADERBOARD_ROWS = 15
 
 VERSUS_COLUMN_HEADER = 20
 VERSUS_ROW_HEIGHT = 26
 MAX_VERSUS_ROWS = 5
 
-SIDE_A: Color = BLUE
-SIDE_B: Color = AMBER
+SIDE_A = BLUE
+SIDE_B = AMBER
 
 
 @dataclass(frozen=True)
@@ -83,49 +85,51 @@ def _largest(rows: Sequence[RankedRow]) -> float:
 # -------------------------------------------------------------- leaderboard
 
 
+def _column_value(row: RankedRow) -> str:
+    """The value in a column of values: large numbers all have three figures, whatever their size."""
+    shown = row.shown_value
+    return short_number(row.value) if row.value is not None and shown == compact_number(row.value) else shown
+
+
+def _places(ranks: Sequence[int], total: int) -> str:
+    """``1–15 of 100``: which places are on the card."""
+    first, last = ranks[0], ranks[-1]
+    return f"{first} of {total}" if first == last else f"{first}–{last} of {total}"
+
+
 def render_leaderboard_card(
     title: str,
     rows: Sequence[RankedRow],
     *,
     note: str = "",
-    accent: Color = BLUE,
+    accent: Paint = BLUE,
     scale: float | None = None,
-    count: int | str | None = None,
+    count: int | None = None,
 ) -> bytes:
-    """A ranked list with a bar per row; the first three places get podium colors.
+    """A ranked list with a bar under each name; the first three places get podium colors.
 
     A page of a longer ranking passes ``scale`` (the value of a full bar, so later
-    pages keep the first page's scale) and ``count`` (what the header pill shows).
+    pages keep the first page's scale) and ``count`` (how many places the ranking has).
+    ``note`` (the unit) is accepted but not drawn: the title says what is ranked.
     """
     shown = list(rows[:MAX_LEADERBOARD_ROWS])
     largest = scale if scale and scale > 0 else _largest(shown)
+    ranks = [index if row.rank is None else row.rank for index, row in enumerate(shown, start=1)]
+    left, right = PADDING + 26, CARD_WIDTH - PADDING
     with RENDER_LOCK:
-        card = Card(HEADER_HEIGHT + len(shown) * LEADERBOARD_ROW_HEIGHT + 10)
-        card.header(0, title, accent, count=len(rows) if count is None else count, note=note)
-        name_font, value_font, rank_font = get_font(10.5, 500), get_font(10.5, 600), get_font(9.5, 700)
-        name_left = PADDING + 26
-        bar_left, bar_right = PADDING + 176, CARD_WIDTH - PADDING - 74
-        for index, row in enumerate(shown):
-            middle = HEADER_HEIGHT + 5 + index * LEADERBOARD_ROW_HEIGHT + LEADERBOARD_ROW_HEIGHT / 2
-            rank = row.rank if row.rank is not None else index + 1
-            color = PODIUM.get(rank)
-            if color is not None:
-                card.bar(PADDING, middle - 8, 18, 16, color, radius=4)
-                card.text(PADDING + 9, middle, str(rank), rank_font, INK, anchor="mm")
-            else:
-                card.text(PADDING + 9, middle, str(rank), rank_font, MUTED, anchor="mm")
-            _name(card, name_left, middle, row, name_font, bar_left - name_left - 8, anchor="lm")
-            card.bar(bar_left, middle - 3, bar_right - bar_left, 6, TRACK)
+        card = Card(HEADER_HEIGHT + len(shown) * LEADERBOARD_ROW_HEIGHT + 8)
+        card.header(0, title, accent, note=_places(ranks, len(rows) if count is None else count) if ranks else "")
+        name_font, value_font, rank_font = get_font(12, 500), get_font(12, 700), get_font(10.5, 700)
+        for index, (row, rank) in enumerate(zip(shown, ranks)):
+            top = HEADER_HEIGHT + 4 + index * LEADERBOARD_ROW_HEIGHT
+            middle = top + 10
+            card.rank(PADDING, middle, rank, rank_font, height=15)
+            value_width = card.text(right, middle, _column_value(row), value_font, TEXT, anchor="rm")
+            _name(card, left, middle, row, name_font, right - value_width - 10 - left, anchor="lm")
+            card.bar(left, top + 19.5, right - left, 2.4, TRACK)
             if row.value:
-                card.bar(
-                    bar_left,
-                    middle - 3,
-                    (bar_right - bar_left) * min(1.0, row.value / largest),
-                    6,
-                    color or accent,
-                    candy=True,
-                )
-            card.text(CARD_WIDTH - PADDING, middle, row.shown_value, value_font, TEXT, anchor="rm")
+                share = min(1.0, row.value / largest)
+                card.bar(left, top + 19.5, (right - left) * share, 2.4, PODIUM.get(rank, accent))
         return card.png()
 
 
@@ -156,7 +160,7 @@ def _versus_column(
     top: float,
     width: float,
     title: str,
-    color: Color,
+    color: Paint,
     rows: Sequence[RankedRow] | None,
     largest: float,
 ) -> None:
@@ -164,9 +168,9 @@ def _versus_column(
     rows_top = top + VERSUS_COLUMN_HEADER
     if not rows:
         message = "Unavailable" if rows is None else "No ranking returned"
-        card.text(left + PADDING, rows_top + 15, message, get_font(9.5, 400), MUTED)
+        card.text(left + PADDING, rows_top + 15, message, get_font(NOTE_TEXT_SIZE, 400), MUTED)
         return
-    name_font, value_font, rank_font = get_font(10, 500), get_font(10, 600), get_font(9, 600)
+    name_font, value_font, rank_font = get_font(10, 500), get_font(10, 600), get_font(BADGE_TEXT_SIZE, 600)
     inner_right = left + width - PADDING
     for index, row in enumerate(list(rows)[:MAX_VERSUS_ROWS]):
         row_top = rows_top + index * VERSUS_ROW_HEIGHT

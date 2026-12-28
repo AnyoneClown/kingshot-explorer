@@ -4,17 +4,17 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from services import card_drawing
+from services import card_drawing, card_heroes
 from services import scout_card_renderer as renderer
-from services.player_card_renderer import AssetDirs
-from services.scout_card_renderer import ScoutGear, ScoutHero, ScoutPlayer
+from services.card_heroes import AssetDirs, Hero, HeroGear
+from services.scout_card_renderer import ScoutPlayer
 
 
 @pytest.fixture(autouse=True)
 def fresh_cache():
-    renderer.clear_caches()
+    card_heroes.clear_caches()
     yield
-    renderer.clear_caches()
+    card_heroes.clear_caches()
 
 
 def opened(png):
@@ -27,10 +27,10 @@ def pixels(points):
     return round(points * card_drawing.SCALE)
 
 
-def card_height(with_lineup, without_lineup=0):
-    blocks = with_lineup * (renderer.HEAD_HEIGHT + renderer.LINEUP_HEIGHT + renderer.BLOCK_BOTTOM)
+def card_height(with_lineup, without_lineup=0, *, header=True):
+    blocks = with_lineup * (renderer.HEAD_HEIGHT + renderer.HERO_HEIGHT + renderer.BLOCK_BOTTOM)
     blocks += without_lineup * (renderer.HEAD_HEIGHT + renderer.NOTE_HEIGHT + renderer.BLOCK_BOTTOM)
-    return pixels(card_drawing.HEADER_HEIGHT + renderer.COLUMNS_HEIGHT + blocks + 2)
+    return pixels((card_drawing.HEADER_HEIGHT if header else 0) + renderer.EDGE + blocks)
 
 
 def _assets(tmp_path: Path) -> AssetDirs:
@@ -43,9 +43,9 @@ def _assets(tmp_path: Path) -> AssetDirs:
 def hero(hero_id=50024, **changes):
     values = dict(
         hero_id=hero_id, level=80, stars=30, weapon_id=1050024, weapon_level=10,
-        gear=tuple(ScoutGear(item_id, 200, 20) for item_id in (1011501, 1021501, 1031501, 1041501)),
+        gear=tuple(HeroGear(item_id, 200, 20) for item_id in (1011501, 1021501, 1031501, 1041501)),
     )
-    return ScoutHero(**{**values, **changes})
+    return Hero(**{**values, **changes})
 
 
 def player(index, heroes):
@@ -91,9 +91,9 @@ def test_stored_heroes_become_a_lineup_in_formation_order():
 
 @pytest.mark.parametrize(
     "count, sizes",
-    [(0, []), (1, [1]), (3, [3]), (5, [5]), (6, [3, 3]), (7, [4, 3]), (9, [5, 4]), (10, [5, 5]), (14, [5, 5])],
+    [(0, []), (1, [1]), (3, [3]), (4, [2, 2]), (5, [3, 2]), (7, [3, 2, 2]), (9, [3, 3, 3]), (10, [3, 3, 2, 2]), (14, [3, 3, 2, 2])],
 )
-def test_a_report_is_cut_into_even_pictures_of_five_players_at_most(count, sizes):
+def test_a_report_is_cut_into_even_pictures_of_three_players_at_most(count, sizes):
     players = [player(index, None) for index in range(count)]
     chunks = renderer.split_players(players)
     assert [len(chunk) for chunk in chunks] == sizes
@@ -106,7 +106,7 @@ def test_card_has_a_block_per_player_with_the_lineup_under_the_name():
     players = [player(index, lineup) for index in range(8)]
     card = opened(renderer.render_scout_card("Kingdom 830 · Scout report", players, note="Mystic Trial top 5"))
     assert card.width == pixels(card_drawing.CARD_WIDTH)
-    # Five players to a picture, whatever is passed in.
+    # Three players to a picture, whatever is passed in.
     assert card.height == card_height(renderer.PLAYERS_PER_CARD)
     assert set(card_drawing.PODIUM.values()) <= {color for _, color in card.convert("RGB").getcolors(maxcolors=1 << 24)}
 
@@ -117,7 +117,50 @@ def test_card_has_a_block_per_player_with_the_lineup_under_the_name():
     assert opened(renderer.render_scout_card("Top", [])).height == card_height(0)
 
 
-def test_players_without_a_lineup_get_a_short_block_and_missing_columns_a_dash():
+def test_only_the_first_picture_of_a_report_has_the_header_and_the_lights(monkeypatch):
+    drawn, lights = [], []
+
+    class Recording(card_drawing.Card):
+        def __init__(self, height, *, decorated=True):
+            lights.append(decorated)
+            super().__init__(height, decorated=decorated)
+
+        def text(self, x, baseline, value, font, fill, **kwargs):
+            drawn.append(value)
+            return super().text(x, baseline, value, font, fill, **kwargs)
+
+    monkeypatch.setattr(renderer, "Card", Recording)
+    players = [ScoutPlayer(name=f"Player {index}", heroes=(hero(),)) for index in range(5)]
+
+    first, second = renderer.render_scout_cards("Kingdom 830 · Scout report", players, note="Mystic Trial top 5")
+
+    assert lights == [True, False]
+    assert drawn.count("Kingdom 830 · Scout report") == drawn.count("Mystic Trial top 5") == 1
+    assert (opened(first).height, opened(second).height) == (card_height(3), card_height(2, header=False))
+    # Players without a rank of their own are counted through the whole report.
+    assert [drawn[drawn.index(f"Player {index}") - 1] for index in range(5)] == ["1", "2", "3", "4", "5"]
+    assert renderer.render_scout_cards("Top", []) == []
+
+
+def test_gear_is_marked_by_its_level_and_the_mastery_is_left_to_player(monkeypatch):
+    drawn = []
+    text = card_drawing.Card.text
+
+    def recording(self, x, baseline, value, font, fill, **kwargs):
+        drawn.append((value, tuple(fill)))
+        return text(self, x, baseline, value, font, fill, **kwargs)
+
+    monkeypatch.setattr(card_drawing.Card, "text", recording)
+    gear = (HeroGear(1011501, 159, 12), HeroGear(1021501, 100, 10), HeroGear(1031401, 80, 0))
+    card = opened(renderer.render_scout_card("Top", [player(0, (hero(gear=gear),))]))
+
+    assert drawn[-3:] == [("59", card_drawing.RED_TEXT), ("100", card_drawing.TEXT), ("80", card_drawing.TEXT)]
+    assert not {"12", "159"} & {value for value, _ in drawn}
+    colors = {color for _, color in card.convert("RGB").getcolors(maxcolors=1 << 24)}
+    assert {card_heroes.RED_QUALITY, card_heroes.QUALITY_COLORS[5], card_heroes.QUALITY_COLORS[4]} <= colors
+
+
+def test_players_without_a_lineup_get_a_short_block():
     players = [
         ScoutPlayer(name="Nobody"),
         ScoutPlayer(name="مرحبا", tag="ARB", score="12", heroes=()),
@@ -134,7 +177,7 @@ def test_unknown_heroes_and_items_are_drawn_as_placeholders(tmp_path):
     (assets.heroes / "50001.png").write_bytes(b"not a png")
     Image.new("RGBA", (128, 128), (40, 40, 200, 255)).save(assets.hero_gear / "1011501.png")
     lineup = (
-        hero(50024, gear=(ScoutGear(1011501, 100, 20), ScoutGear(1999999, 45, 0))),
+        hero(50024, gear=(HeroGear(1011501, 100, 20), HeroGear(1999999, 45, 0))),
         hero(50001, weapon_id=None, weapon_level=0, stars=0, level=0, gear=()),
         hero(59999, weapon_id=1059999),
     )
@@ -144,6 +187,6 @@ def test_unknown_heroes_and_items_are_drawn_as_placeholders(tmp_path):
     assert (200, 40, 40) in colors and (40, 40, 200) in colors
 
     # Artwork is decoded once and reused by the next card.
-    before = renderer._artwork.cache_info().misses
+    before = card_heroes.artwork.cache_info().misses
     renderer.render_scout_card("Top", [player(0, lineup), player(1, lineup)], assets=assets)
-    assert renderer._artwork.cache_info().misses == before
+    assert card_heroes.artwork.cache_info().misses == before
