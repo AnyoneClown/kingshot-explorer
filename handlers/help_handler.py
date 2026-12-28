@@ -34,7 +34,7 @@ COMMANDS = (
     ("player", ("a player's profile", "профіль гравця")),
     ("scout", ("top Mystic Trial players", "найкращі в Mystic Trial")),
     ("leaderboard", ("rankings", "рейтинги")),
-    ("kvk", ("KvK history, compare kingdoms", "історія KvK, порівняння")),
+    ("kvk", ("this KvK, the next one, past results", "поточний, наступний і минулі KvK")),
     ("calendar", ("the kingdom's events", "події королівства")),
     ("reminders", ("reminders and event pings", "нагадування й сповіщення про події")),
 )

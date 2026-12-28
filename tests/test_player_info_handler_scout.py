@@ -10,7 +10,7 @@ from PIL import Image
 
 from handlers.player_info_handler import PlayerInfoHandler
 from handlers.ui import EmbedColors
-from services import player_card_renderer as card_renderer
+from services import player_card_renderer as card_renderer, scout_card_renderer
 from services.leaderboard_service import BOARDS_BY_TYPE, BoardEntry, BoardSnapshot
 from services.player_info_service import PlayerLookupUnavailable
 
@@ -261,7 +261,9 @@ def test_scout_posts_the_top_five_in_one_message_without_controls():
         assert "view" not in sent and "ephemeral" not in sent
         assert [file.filename for file in sent["files"]] == ["scout_1.png", "scout_2.png"]
         assert all(file.fp.read(8) == b"\x89PNG\r\n\x1a\n" for file in sent["files"])
-        assert sent["files"][0].description == "Scout report for kingdom 830"
+        assert [file.description for file in sent["files"]] == [
+            f"Scout report for kingdom 830, picture {number} of 2" for number in (1, 2)
+        ]
         embed = sent["embeds"][0]
         assert embed.title == "Scout report for kingdom 830"
         # Whose top this is stands in the picture. The heroes are stored on different days: the
@@ -283,14 +285,14 @@ def test_scout_shows_the_asked_number_of_players_three_to_a_picture(monkeypatch,
     async def check():
         drawn = []
 
-        def recording_render(title, players, *, note, count, assets):
-            drawn.append([player.rank for player in players])
-            assert (title, note) == ("Kingdom 830 · Scout report", f"Mystic Trial top {top}")
-            # The header counts the players, or says which of them this picture has.
-            assert count == (top if pictures == 1 else f"{drawn[-1][0]}–{drawn[-1][-1]}")
-            return b"\x89PNG\r\n\x1a\n" + bytes([len(drawn)])
+        render = scout_card_renderer.render_scout_cards
 
-        monkeypatch.setattr("handlers.player_info_handler.scout_card_renderer.render_scout_card", recording_render)
+        def recording_render(title, players, *, note, assets):
+            drawn.extend(player.rank for player in players)
+            assert (title, note) == ("Kingdom 830 · Scout report", f"Mystic Trial top {top}")
+            return render(title, players, note=note, assets=assets)
+
+        monkeypatch.setattr("handlers.player_info_handler.scout_card_renderer.render_scout_cards", recording_render)
         service = _scout_service(_board(100))
         handler = PlayerInfoHandler(object(), object(), object(), service)
         interaction = _scout_interaction()
@@ -298,8 +300,7 @@ def test_scout_shows_the_asked_number_of_players_three_to_a_picture(monkeypatch,
 
         service.get_kingdom_board.assert_awaited_once_with(20, 830)
         assert service.get_player.await_count == top
-        assert len(drawn) == pictures
-        assert [rank for ranks in drawn for rank in ranks] == list(range(1, top + 1))
+        assert drawn == list(range(1, top + 1))
         sent = interaction.followup.send.call_args.kwargs
         names = [f"scout_{index + 1}.png" for index in range(pictures)]
         assert [file.filename for file in sent["files"]] == names
@@ -326,7 +327,7 @@ def test_scout_rows_take_rank_and_score_from_the_ranking_and_the_rest_from_the_p
     player = scout(_profile(hero_gear=_hero_gear()))
     row = player["row"]
     assert (row.rank, row.name, row.tag) == (1, "Resolved Player", "FKA")
-    assert (row.town_center, row.power, row.score) == ("TG8", "773.16M", "2,846")
+    assert (row.town_center, row.power, row.score) == ("TG8", "773M", "2,846")
     (hero,) = row.heroes
     assert (hero.hero_id, hero.level, hero.stars, hero.weapon_id, hero.weapon_level) == (50024, 80, 30, 1050024, 10)
     assert [(item.item_id, item.level, item.mastery) for item in hero.gear] == [(1011501, 200, 20)]
@@ -335,7 +336,7 @@ def test_scout_rows_take_rank_and_score_from_the_ranking_and_the_rest_from_the_p
 
     # Without a profile the ranking still gives a full row, minus the Town Center and the heroes.
     bare = scout(None)["row"]
-    assert (bare.name, bare.tag, bare.town_center, bare.power, bare.score) == ("Old Name", "OLD", "", "802.72M", "2,846")
+    assert (bare.name, bare.tag, bare.town_center, bare.power, bare.score) == ("Old Name", "OLD", "", "803M", "2,846")
     # A profile that did not load says nothing about the heroes; one without them has none stored yet.
     assert bare.heroes is None and scout(None)["stored_at"] is None
     assert scout(_profile())["row"].heroes == () and scout(_profile())["stored_at"] is None
@@ -408,7 +409,7 @@ def test_scout_text_fallback_lists_the_same_columns(monkeypatch):
         def broken(*args, **kwargs):
             raise RuntimeError("no fonts")
 
-        monkeypatch.setattr("handlers.player_info_handler.scout_card_renderer.render_scout_card", broken)
+        monkeypatch.setattr("handlers.player_info_handler.scout_card_renderer.render_scout_cards", broken)
         interaction = _scout_interaction()
         await handler._handle_scout_slash(interaction, 830)
         sent = interaction.followup.send.call_args.kwargs

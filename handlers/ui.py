@@ -229,11 +229,6 @@ def fit_messages(embeds: Iterable[discord.Embed]) -> list[list[discord.Embed]]:
     return messages
 
 
-def status_value(ok: bool, success_text: str = "Online", failure_text: str = "Unavailable") -> str:
-    """Format a boolean health state for embeds."""
-    return f"✅ {success_text}" if ok else f"⚠️ {failure_text}"
-
-
 async def render_card(render, *args, **kwargs) -> bytes | None:
     """Draw a picture card off the event loop; None when it cannot be drawn.
 

@@ -32,6 +32,7 @@ from openai import AsyncOpenAI
 from config import BotConfig
 from config.logging_config import setup_logging
 from db import init_db
+from handlers import command_mentions
 from handlers.alliance_notices import AllianceNoticeHandler
 from handlers.calendar_handler import CalendarHandler
 from handlers.event_handler import EventHandler
@@ -263,6 +264,8 @@ class Worker:
             asyncio.create_task(self.lease.keep(self._lost_lease), name="worker-lease")
         )
         await self.discord.start_rest(self.config.discord_token)
+        # The posts name commands; with their IDs the names can be pressed.
+        await command_mentions.load(self.discord)
         self._tasks.append(asyncio.create_task(self.discord.keep_fresh(), name="worker-servers"))
 
         self.event_handler.start_scheduler_task()

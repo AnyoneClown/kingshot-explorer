@@ -73,7 +73,6 @@ async def test_send_failure_in_one_channel_does_not_stop_others_or_lose_state():
     health = handler.scheduler_health()
     assert health.sent_count == 1 and health.failed_count == 2 and health.last_run_at is not None
     assert "Reminder #" in health.last_error
-    assert "Sent 1 · Failed 2 · Missed 0" in health.summary()
 
     clock.value += timedelta(minutes=1)
     await handler.run_scheduler_iteration()

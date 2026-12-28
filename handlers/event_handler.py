@@ -46,6 +46,7 @@ from handlers.calendar_ping_post import build_post, parse_details
 from handlers.calendar_pings import PINGS_BUTTON_ID
 from services.calendar_ping_service import post_removal_time
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
+from services.time_zones import time_zone_label
 from services.reminder_rules import (
     EVERYONE_NAMES,
     HERE_NAMES,
@@ -132,23 +133,6 @@ class SchedulerHealth:
     sent_count: int
     missed_count: int
 
-    def summary(self) -> str:
-        """Compact multi-line text for a status embed field (under 1024 characters).
-
-        Error text can contain database details and other servers' reminder IDs, so
-        ``/status`` shows this to the bot owners only.
-        """
-        lines = []
-        if self.last_run_at is None:
-            lines.append("No run yet")
-        else:
-            lines.append(f"Last run <t:{int(self.last_run_at.timestamp())}:R>")
-        lines.append(f"Sent {self.sent_count} · Failed {self.failed_count} · Missed {self.missed_count}")
-        if self.last_error:
-            when = f" (<t:{int(self.last_error_at.timestamp())}:R>)" if self.last_error_at else ""
-            lines.append(f"Last error{when}: {self.last_error[:300]}")
-        return "\n".join(lines)
-
 
 def seconds_to_next_minute(now: datetime) -> float:
     return 60.2 - now.second - now.microsecond / 1_000_000
@@ -156,8 +140,9 @@ def seconds_to_next_minute(now: datetime) -> float:
 
 def when_label(time_zone: str, locale=None) -> str:
     """Label of the form's date/time field; it names the timezone (Discord allows 45 characters)."""
-    label = tr(locale, f"Date and time ({time_zone})", f"Дата й час ({time_zone})")
-    return label if len(label) <= 45 else tr(locale, f"When ({time_zone})", f"Коли ({time_zone})")[:45]
+    zone = time_zone_label(time_zone)
+    label = tr(locale, f"Date and time ({zone})", f"Дата й час ({zone})")
+    return label if len(label) <= 45 else tr(locale, f"When ({zone})", f"Коли ({zone})")[:45]
 
 
 def _missing_roles(missing: list[str]) -> str:
@@ -1126,7 +1111,7 @@ class EventHandler:
         does to a repeat."""
         zone = ZoneInfo(time_zone)
         repeat = repeat_words(draft.repeat_every_days, source)
-        stamp = f"<t:{int(draft.event_time.timestamp())}:F> ({draft.event_time.astimezone(zone):%H:%M} {time_zone})"
+        stamp = f"<t:{int(draft.event_time.timestamp())}:F> ({draft.event_time.astimezone(zone):%H:%M} {time_zone_label(time_zone)})"
         text = tr(source, f"Posted {stamp}", f"Вийде {stamp}")
         if repeat:
             text += tr(source, f", then {repeat}", f", далі {repeat}")

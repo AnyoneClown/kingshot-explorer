@@ -65,8 +65,12 @@ jobs:
       - name: Run tests
         run: uv run pytest -q -n auto
 
-      - name: Run card tests in the classic theme
-        run: BOT_THEME=classic uv run pytest -q tests/test_card_theme.py tests/test_*_card_renderer.py
+      # Without BOT_THEME the look follows the date, so each one is also tested by name.
+      - name: Run card tests in both themes
+        run: |
+          for theme in classic christmas; do
+            BOT_THEME=$theme uv run pytest -q tests/test_card_theme.py tests/test_card_heroes.py tests/test_*_card_renderer.py
+          done
 
   # The other tests use SQLite built from the models: only this one runs the migrations.
   database:

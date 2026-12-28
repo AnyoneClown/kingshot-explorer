@@ -10,7 +10,7 @@ from discord.ext import commands
 
 from services import player_card_renderer as card_renderer
 from services import scout_card_renderer
-from services.card_drawing import compact_number
+from services.card_drawing import compact_number, short_number
 from services.leaderboard_service import (
     BOARDS_BY_TYPE,
     BoardEntry,
@@ -59,24 +59,6 @@ def _plain(text: Any) -> str:
 def _facts(*facts: str | None) -> str:
     """The known ones of the facts that share a line."""
     return ", ".join(fact for fact in facts if fact)
-
-
-def draw_scout_cards(
-    title: str,
-    players: list[scout_card_renderer.ScoutPlayer],
-    *,
-    note: str,
-    assets: card_renderer.AssetDirs,
-) -> list[bytes]:
-    """The pictures of a scout report, drawn one after another."""
-    chunks = scout_card_renderer.split_players(players)
-    cards: list[bytes] = []
-    shown = 0
-    for chunk in chunks:
-        count = len(chunk) if len(chunks) == 1 else f"{shown + 1}–{shown + len(chunk)}"
-        cards.append(scout_card_renderer.render_scout_card(title, chunk, note=note, count=count, assets=assets))
-        shown += len(chunk)
-    return cards
 
 
 def _part(profile: Any, name: str) -> dict[str, Any]:
@@ -581,7 +563,7 @@ class PlayerInfoHandler:
         """The report's pictures, or none at all when one of them cannot be drawn."""
         async with self._render_semaphore:
             cards = await render_card(
-                draw_scout_cards,
+                scout_card_renderer.render_scout_cards,
                 f"Kingdom {kingdom_number} · Scout report",
                 rows,
                 note=f"Mystic Trial top {len(rows)}",
@@ -616,7 +598,7 @@ class PlayerInfoHandler:
             rank=positive_int(entry.get("rank")) or index + 1,
             tag=str(tag or ""),
             town_center=town_center_label(level) if level else "",
-            power=compact_number(power) if power else "",
+            power=short_number(power) if power else "",
             score=f"{score:,}" if score else "",
             heroes=heroes if profile is not None else None,
         )

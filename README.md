@@ -695,10 +695,10 @@ keeps working. A reminder stored without any choice, from before the form had on
 wrote stays.
 
 Interactive panels belong to the person who opened them; anyone else who presses a
-control on a public panel (`/leaderboard`)
-gets their own private copy of it in the same state instead of a refusal. Public browse
-panels stay active for 15 minutes; expired controls are disabled (a link to the site keeps
-working); rerun the command to open a fresh panel. Missing data is labeled unavailable,
+control on a public panel (`/leaderboard`) gets their own private copy of it in the same state
+instead of a refusal. Panels stay active for 15 minutes; then the controls of a public one are
+removed, those of a private one disabled, and a link to the site keeps working. Rerun the
+command to open a fresh panel. Missing data is labeled unavailable,
 and status messages use both text and color.
 
 ## Project Layout

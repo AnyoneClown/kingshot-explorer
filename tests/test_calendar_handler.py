@@ -9,7 +9,6 @@ import discord.ext.commands
 import pytest
 
 from handlers.calendar_handler import (
-    CALENDAR_GOLD,
     TAB_NEXT,
     TAB_TODAY,
     TAB_WEEK,
@@ -333,11 +332,11 @@ def test_a_crowded_day_names_the_first_events_and_counts_the_rest():
 def test_today_embed_highlights_a_main_event_that_starts_later_today():
     embed = build_today_embed(make_calendar(), utc(21, 8))
 
-    assert embed.color == CALENDAR_GOLD
+    assert embed.color == EmbedColors.HIGHLIGHT
     assert fields(embed)["Starts today"] == (
         f"**Castle Battle** at {stamp(utc(21, 12), 't')} ({stamp(utc(21, 12))})"
     )
-    assert build_calendar_embed(make_calendar(), TAB_WEEK, utc(21, 8), daily=True).color == CALENDAR_GOLD
+    assert build_calendar_embed(make_calendar(), TAB_WEEK, utc(21, 8), daily=True).color == EmbedColors.HIGHLIGHT
 
 
 def test_the_footer_explains_an_estimated_date_only_where_a_picture_has_one():

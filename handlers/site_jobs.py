@@ -101,7 +101,7 @@ ALLIANCE_REFUSALS = {
     alliances.ALLIANCE_NOT_IN_LIST: "Choose an alliance from this kingdom's list, or enter its exact 3-character tag or its ID.",
     alliances.ALLIANCE_WITHOUT_ID: "This alliance cannot be imported. Pick another one from the list.",
     alliances.IMPORT_FETCH_FAILED: "The alliance's members could not be loaded. Try again in a minute.",
-    alliances.IMPORT_WRONG_ALLIANCE: "Jeabslist answered with another alliance. Try again in a minute.",
+    alliances.IMPORT_WRONG_ALLIANCE: "The game data came for a different alliance. Try again in a minute.",
     alliances.IMPORT_NO_MEMBERS: "There is no member list of this alliance yet. Try again in a few minutes.",
 }
 

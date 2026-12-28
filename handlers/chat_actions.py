@@ -412,14 +412,15 @@ async def send_chat_posts(
     posts: list[ChatPost],
     *,
     allowed_mentions: Any = None,
-) -> None:
-    """Reply to ``message`` with ``text`` and the tools' posts.
+) -> bool:
+    """Reply to ``message`` with ``text`` and the tools' posts; returns whether anything was posted.
 
     The text goes with the first post. When Discord refuses a post (for example no
     Attach Files permission) the text is still sent on its own.
     """
     allowed_mentions = allowed_mentions or discord.AllowedMentions.none()
     text_sent = not text
+    posted = False
     for post in posts:
         kwargs: dict[str, Any] = {"allowed_mentions": allowed_mentions, "mention_author": False}
         if not text_sent:
@@ -439,8 +440,10 @@ async def send_chat_posts(
                 error,
             )
             continue
-        text_sent = True
+        text_sent = posted = True
         if post.on_sent is not None:
             post.on_sent(sent)
     if not text_sent:
         await message.reply(content=text, allowed_mentions=allowed_mentions, mention_author=False)
+        posted = True
+    return posted

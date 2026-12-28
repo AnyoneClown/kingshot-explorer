@@ -777,7 +777,7 @@ async def test_entering_a_code_that_is_being_redeemed_right_now_says_so(db):
 
     embed = action.followup.sent[0]["embed"]
     assert embed.title == "Already in progress"
-    assert "being redeemed for every account" in embed.description
+    assert "being redeemed for all accounts" in embed.description
     assert handler._gift_code_service.calls == []
 
 

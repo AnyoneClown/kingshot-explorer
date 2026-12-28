@@ -107,13 +107,11 @@ COMMAND_TEXTS_UK: dict[str, str] = {
     "The gift code, exactly as published (e.g., KINGSHOTXMAS)": (
         "Подарунковий код точно так, як його опублікували (наприклад, KINGSHOTXMAS)"
     ),
-    "Import an alliance into the gift-code list": "Імпортувати альянс у список подарункових кодів",
+    "Add every member of an alliance": "Додати всіх учасників альянсу",
     "Pick an alliance, or type its name, tag or ID to find it (may take a moment to load)": (
         "Оберіть альянс або введіть його назву, тег чи ID (список може вантажитися кілька секунд)"
     ),
-    "Manage the accounts added to the gift-code list in this server": (
-        "Акаунти, додані до списку подарункових кодів на цьому сервері"
-    ),
+    "Manage the gift-code accounts of this server": "Акаунти цього сервера, для яких бот активує коди",
     "Bot owners only: every account of a kingdom, from any server": (
         "Лише для власників бота: усі акаунти королівства з будь-якого сервера"
     ),

@@ -684,7 +684,10 @@ class TranslationHandler:
             posts = outbox.posts if outbox is not None else []
             if text or posts:
                 if posts:
-                    await send_chat_posts(message, text or None, posts, allowed_mentions=NO_MENTIONS)
+                    posted = await send_chat_posts(message, text or None, posts, allowed_mentions=NO_MENTIONS)
+                    if not posted and direct_trigger:
+                        # Discord refused the card and there was no text beside it.
+                        await self._send_reply(message.reply, content=await self._no_answer(message))
                 else:
                     await self._send_reply(message.reply, content=text)
                 answered = True

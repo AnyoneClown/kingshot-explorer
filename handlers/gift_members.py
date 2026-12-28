@@ -767,9 +767,9 @@ class GiftMembersMixin:
         if auto:
             description = tr(
                 locale,
-                f"`{gift_code}` is being redeemed for every account on the list right now. "
+                f"`{gift_code}` is being redeemed for all accounts right now. "
                 "The gift-code channel shows the result when it is done.",
-                f"`{gift_code}` саме зараз активується для всіх акаунтів зі списку. "
+                f"`{gift_code}` саме зараз активується для всіх акаунтів. "
                 "Коли все завершиться, результат з'явиться в каналі подарункових кодів.",
             )
         else:
@@ -1139,14 +1139,14 @@ class GiftMembersMixin:
             state = (
                 tr(
                     interaction,
-                    f"`{safe_code}` is being redeemed for everyone on the list right now.",
-                    f"`{safe_code}` саме зараз активується для всіх зі списку.",
+                    f"`{safe_code}` is being redeemed for all accounts right now.",
+                    f"`{safe_code}` саме зараз активується для всіх акаунтів.",
                 )
                 if status == AUTO_REDEEM_PENDING
                 else tr(
                     interaction,
-                    f"`{safe_code}` has been redeemed for everyone on the list.",
-                    f"`{safe_code}` уже активовано для всіх зі списку.",
+                    f"`{safe_code}` has been redeemed for all accounts.",
+                    f"`{safe_code}` уже активовано для всіх акаунтів.",
                 )
             )
             await reply(

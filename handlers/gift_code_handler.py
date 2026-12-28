@@ -272,7 +272,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             """Offer the codes the bot has; any other text is taken as a new code."""
             return await self._suggest_codes(current)
 
-        @admin.command(name="import", description="Import an alliance into the gift-code list")
+        @admin.command(name="import", description="Add every member of an alliance")
         @app_commands.describe(
             alliance="Pick an alliance, or type its name, tag or ID to find it (may take a moment to load)",
             kingdom="Kingdom number. Leave empty to use this server's kingdom",
@@ -301,7 +301,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             """Accept a positive kingdom number while warming its alliance cache."""
             return await self._get_kid_autocomplete_choices(interaction, current)
 
-        @admin.command(name="roster", description="Manage the accounts added to the gift-code list in this server")
+        @admin.command(name="roster", description="Manage the gift-code accounts of this server")
         @app_commands.describe(kingdom="Bot owners only: every account of a kingdom, from any server")
         async def list_players(
             interaction: discord.Interaction,

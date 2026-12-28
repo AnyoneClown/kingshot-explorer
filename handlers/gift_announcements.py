@@ -201,16 +201,20 @@ class GiftAnnouncementsMixin:
         results: list[dict[str, Any]],
         kingdoms: dict[str, Any] | None,
         *,
+        total: int,
         final: bool,
         expires_at: Any = None,
         rejection: dict[str, Any] | None = None,
     ) -> bytes | None:
-        """The result card as PNG bytes, or None when it cannot be drawn (the counts stay as text)."""
+        """The result card as PNG bytes, or None when it cannot be drawn (the counts stay as text).
+
+        ``total`` is how many accounts the run is for: the ones without an answer yet are counted too.
+        """
         if not results:
             return None
         try:
             title, accent = self._auto_card_style(results, final=final, rejection=rejection)
-            stats = gift_card_renderer.build_redemption_stats(gift_code, results, kingdoms)
+            stats = gift_card_renderer.build_redemption_stats(gift_code, results, kingdoms, total_players=total)
             return await asyncio.to_thread(
                 gift_card_renderer.render_redemption_card,
                 stats,
@@ -780,7 +784,9 @@ class GiftAnnouncementsMixin:
             if announce_new or channel_id in existing
         ]
         card = (
-            await self._render_auto_card(gift_code, results, kingdoms, final=final, expires_at=expires_at)
+            await self._render_auto_card(
+                gift_code, results, kingdoms, total=total_players, final=final, expires_at=expires_at
+            )
             if channels and len(results) == total_players
             else None
         )
@@ -871,7 +877,7 @@ class GiftAnnouncementsMixin:
                 # The picture counts the answers only: with accounts still missing, it would
                 # contradict the sentence above it.
                 card = await self._render_auto_card(
-                    gift_code, subset, kingdoms, final=settled, expires_at=expires_at, rejection=rejection
+                    gift_code, subset, kingdoms, total=total, final=settled, expires_at=expires_at, rejection=rejection
                 )
             try:
                 action = await self._post_or_update_announcement(

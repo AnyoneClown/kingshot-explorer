@@ -470,6 +470,8 @@ class TranslatorBot:
             guild_configuration_service=self.guild_configuration_service,
             player_avatar_service=self.player_avatar_service,
             leaderboard_service=self.leaderboard_service,
+            event_boards_service=self.event_boards_service,
+            player_registry_service=self.player_registry_service,
         )
         self.kvk_handler = KVKHandler(
             self.kvk_service,
@@ -484,6 +486,7 @@ class TranslatorBot:
             self.bot,
             guild_configuration_service=self.guild_configuration_service,
             event_boards_service=self.event_boards_service,
+            player_registry_service=self.player_registry_service,
         )
         self.gift_code_handler = GiftCodeHandler(
             self.gift_code_service,

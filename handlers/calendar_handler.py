@@ -72,7 +72,6 @@ PANEL_TIMEOUT_SECONDS = 840.0
 EMBED_TOTAL_LIMIT = 6000
 EMBED_DESCRIPTION_LIMIT = 4096
 EMBED_FIELD_LIMIT = 1024
-CALENDAR_GOLD = EmbedColors.HIGHLIGHT
 
 TAB_TODAY = "today"
 TAB_WEEK = "week"
@@ -364,7 +363,7 @@ def _day_color(events: Iterable[CalendarEvent], now: datetime) -> discord.Color:
     """Gold on the day a main event starts."""
     today = start_of_day(now)
     main_start = any(event.is_main and start_of_day(event.start) == today and not event.has_ended(now) for event in events)
-    return CALENDAR_GOLD if main_start else EmbedColors.NEUTRAL
+    return EmbedColors.HIGHLIGHT if main_start else EmbedColors.NEUTRAL
 
 
 def build_today_embed(

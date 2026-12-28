@@ -1,4 +1,4 @@
-"""The pings before calendar events, as `/calendar` sets them in Discord."""
+"""The pings before calendar events, as Event pings of `/reminders` sets them in Discord."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ routers = [manager_routes]
 
 @manager_routes.get("/calendar-pings", response_model=CalendarPings)
 async def server_calendar_pings(request: Request):
-    """What ``/calendar`` -> Event pings shows a manager: the choice, and what to choose from."""
+    """What ``/reminders`` -> Event pings shows a manager: the choice, and what to choose from."""
     guild_id = request.state.server.id
     now = datetime.now(UTC)
 

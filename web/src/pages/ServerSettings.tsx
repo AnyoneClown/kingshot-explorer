@@ -405,7 +405,7 @@ export function ServerSettingsPage() {
             />
             <ChannelSelect
               label={t("Daily event calendar", "Щоденний календар подій")}
-              hint={t("Every day the bot posts that day's events.", "Щодня бот публікує події цього дня.")}
+              hint={t("Every day the bot posts this week's events.", "Щодня бот публікує події цього тижня.")}
               more={<Link to={`${scope.base}/reminders#event-pings`}>{t("Event pings", "Сповіщення про події")}</Link>}
               none={t("No channel: no calendar", "Без каналу: календаря не буде")}
               channels={data.channels}
@@ -418,7 +418,7 @@ export function ServerSettingsPage() {
               hint={
                 form.kvkPostChannelId && !typedKingdom
                   ? t("Enter the kingdom too: the news are about it.", "Введіть і королівство: новини будуть про нього.")
-                  : t("The opponent, the score after each preparation day, and who won the castle battle.", "Суперник, рахунок після кожного дня підготовки та хто виграв битву за замок.")
+                  : t("The opponent, the score after each preparation day, the start of the castle battle and who won it.", "Суперник, рахунок після кожного дня підготовки, початок битви за замок і хто її виграв.")
               }
               none={t("No channel: no KvK news", "Без каналу: новин KvK не буде")}
               channels={data.channels}

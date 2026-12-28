@@ -5,6 +5,7 @@ import pytest
 
 from handlers.gift_code_handler import GiftCodeHandler
 from handlers.gift_members import CHECK_ACCEPTED, CHECK_UNREACHABLE
+from services.gift_card_renderer import UNANSWERED
 from services.gift_redemption_service import (
     STATUS_ALREADY_REDEEMED,
     STATUS_API_REJECTED,
@@ -172,12 +173,14 @@ async def test_result_card_breaks_the_run_down_by_the_accounts_stored_kingdoms(g
         SimpleNamespace(player_id="4", kingdom="795"),
     ]
 
-    assert await handler._render_auto_card("CODE", results, handler._kingdoms_of(players), final=True)
+    assert await handler._render_auto_card("CODE", results, handler._kingdoms_of(players), total=5, final=True)
 
     (card,) = gift_cards
     assert [(row.kingdom, sum(row.counts.values())) for row in card.stats.kingdoms] == [
         ("830", 2), ("777", 1), ("795", 1),
     ]
+    # The fifth account of the run has no answer yet: it is counted, and not as refused.
+    assert card.stats.total == 5 and card.stats.counts[UNANSWERED] == 1
 
 
 @pytest.mark.asyncio

@@ -20,7 +20,7 @@ import discord
 
 from config.logging_config import describe_error
 from handlers import command_mentions
-from handlers.i18n import UKRAINIAN, tr
+from handlers.i18n import UKRAINIAN
 from handlers.setup_prompts import bot_can_post
 from handlers.ui import EmbedColors, fit_messages, send_nonce
 from services.translation_languages import ENGLISH, Language, languages_from_setting
@@ -97,25 +97,6 @@ def news_channel(guild, settings):
     if chosen:
         return _open_channel(guild, chosen)
     return _open_channel(guild, getattr(settings, "gift_code_channel_id", None)) or general_channel(guild)
-
-
-def describe_destination(guild, settings, locale=None) -> str:
-    """Where bot news goes, as the settings panel says it (in ``locale``, ``handlers.i18n``)."""
-    if not getattr(settings, "update_news_enabled", True):
-        return tr(locale, "off", "вимкнено")
-    chosen = getattr(settings, "update_news_channel_id", None)
-    if chosen:
-        return f"<#{chosen}>"
-    if guild is None:
-        # Which channels are open to the bot is not known here.
-        default = getattr(settings, "gift_code_channel_id", None)
-        if not default:
-            return tr(locale, "the server's general channel", "загальний канал сервера")
-    else:
-        default = getattr(news_channel(guild, settings), "id", None)
-        if default is None:
-            return tr(locale, "nowhere, no channel is picked", "ніде, канал не обрано")
-    return tr(locale, f"<#{default}>, by default", f"<#{default}>, за замовчуванням")
 
 
 def keeps_code_spans(original: str, translated: str) -> bool:

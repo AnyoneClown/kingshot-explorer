@@ -173,7 +173,6 @@ async def test_kingdom_defaults_to_the_server_setting_and_is_asked_for_without_o
         ctx.followup.send.assert_not_awaited()
         asked = ctx.edit_original_response.call_args.kwargs["embed"]
         assert asked.title == "Which kingdom?" and "kingdom:830" in asked.description
-        assert ("/settings" in asked.description) is (ctx.guild_id is not None)
         assert "scope" not in asked.description
     assert service.requests == [(3, 795)]
 

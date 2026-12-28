@@ -251,8 +251,8 @@ async def test_the_setup_form_redraws_the_panel_it_was_opened_from():
     await form.on_submit(submitted)
 
     shown = text_of(view.message.edits[-1]["view"])
-    assert "**Kingdom 777**" in shown and f"Gift codes, calendar and bot news in <#{GAME_CODES}>" not in shown
-    assert f"Gift codes and calendar in <#{GAME_CODES}>." in shown
+    # The bot news follow the gift codes until somebody picks a channel for them.
+    assert "**Kingdom 777**" in shown and f"Gift codes, calendar and bot news in <#{GAME_CODES}>." in shown
     assert f"-# Saved. Posted today's calendar in <#{EVENTS}>." in shown
     # Nothing is left to say, so the private receipt goes away.
     assert submitted.kinds() == ["defer", "delete"]

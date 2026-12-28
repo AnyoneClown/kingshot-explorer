@@ -16,7 +16,6 @@ from handlers.update_news_handler import (
     NEWS_FOOTER_UK,
     UKRAINIAN_NAMES,
     UpdateNewsHandler,
-    describe_destination,
     general_channel,
     keeps_code_spans,
     news_channel,
@@ -371,7 +370,7 @@ def test_without_a_choice_the_gift_code_channel_comes_before_the_general_one():
     assert len(gifts.sent) == 1 and general.sent == []
 
     settings = SimpleNamespace(gift_code_channel_id=40)
-    assert describe_destination(guild, settings) == "<#40>, by default"
+    assert news_channel(guild, settings) is gifts
     # A choice still wins, and a gift-code channel that is gone or closed gives way.
     settings.update_news_channel_id = 10
     assert news_channel(guild, settings) is general
@@ -651,18 +650,3 @@ def test_no_notes_means_nothing_is_read_or_posted():
     handler = UpdateNewsHandler(SimpleNamespace(guilds=[object()]), None, notes=())
 
     assert asyncio.run(handler.post_pending()) == 0
-
-
-def test_settings_say_where_the_news_goes():
-    general = FakeChannel(10)
-    guild = FakeGuild(system_channel=general)
-    settings = lambda **values: SimpleNamespace(**values)  # noqa: E731
-
-    assert describe_destination(guild, settings()) == "<#10>, by default"
-    assert describe_destination(guild, settings(update_news_channel_id=20)) == "<#20>"
-    assert describe_destination(guild, settings(update_news_enabled=False, update_news_channel_id=20)) == "off"
-    assert describe_destination(FakeGuild(), settings()) == "nowhere, no channel is picked"
-    assert describe_destination(guild, settings(), "uk") == "<#10>, за замовчуванням"
-    # The server is not in the bot's cache.
-    assert describe_destination(None, settings()) == "the server's general channel"
-    assert describe_destination(None, settings(gift_code_channel_id=40)) == "<#40>, by default"
