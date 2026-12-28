@@ -70,7 +70,7 @@ FORMS = {
         lambda locale: EventForm(None, 7, 123, locale=locale),
         lambda form: [form.when, form.message_input, form.roles, form.repeat],
         ["Date and time (UTC)", "Reminder message", "Who to mention (empty: nobody)", "Repeat every N days (empty: once)"],
-        ["Дата й час (UTC)", "Текст нагадування", "Кого згадати (порожньо — нікого)", "Повторювати кожні N днів (порожньо — раз)"],
+        ["Дата й час (UTC)", "Текст нагадування", "Кого згадати (порожньо — нікого)", "Повтор кожні N днів (порожньо — один раз)"],
     ),
 }
 

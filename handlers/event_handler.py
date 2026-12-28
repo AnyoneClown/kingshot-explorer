@@ -263,7 +263,7 @@ class EventForm(discord.ui.Modal):
             (when_label(time_zone, locale), self.when),
             (tr(locale, "Reminder message", "Текст нагадування"), self.message_input),
             (tr(locale, "Who to mention (empty: nobody)", "Кого згадати (порожньо — нікого)"), self.roles),
-            (tr(locale, "Repeat every N days (empty: once)", "Повторювати кожні N днів (порожньо — раз)"), self.repeat),
+            (tr(locale, "Repeat every N days (empty: once)", "Повтор кожні N днів (порожньо — один раз)"), self.repeat),
         ):
             self.add_item(discord.ui.Label(text=text, component=field))
 
