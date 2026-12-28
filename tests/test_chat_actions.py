@@ -464,7 +464,7 @@ def test_a_mention_gets_the_card_with_the_reply():
 
 
 def test_the_failure_sentence_is_not_posted_next_to_a_card():
-    handler, _ = chat_handler(ChatReply("I couldn't generate a reply just now.", is_fallback=True))
+    handler, _ = chat_handler(ChatReply("", is_fallback=True))
     message = Message()
 
     asyncio.run(handler._handle_contextual_chat(message))

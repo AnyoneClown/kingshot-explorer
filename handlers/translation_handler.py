@@ -12,35 +12,45 @@ from discord import app_commands
 from discord.ext import commands
 
 from handlers.chat_actions import send_chat_posts
-from handlers.i18n import is_ukrainian, tr
+from handlers.chat_translation import COMMAND_LIKE, NO_MENTIONS, ChatTranslator, ReadTranslationButton, same_text
+from handlers.command_mentions import mention
+from handlers.i18n import tr
 from handlers.setup_prompts import bot_can_reply
-from handlers.ui import EmbedColors, build_status_embed
+from handlers.translation_text import (
+    DISCORD_LIMIT,
+    has_picture,
+    is_translation_post,
+    message_text,
+    own_words,
+    quoted_chunks,
+    readable_text,
+    text_locale,
+)
+from handlers.ui import failure_embed, problem_embed
 from services.chat_images import ChatImageLoader, MediaRef
 from services.chat_tools import ChatOutbox, ToolContext
 from services.chatbot_service import IChatbotService
 from services.guild_configuration_service import GuildConfigurationService
 from services.interaction_tracking_service import InteractionTrackingService
-from services.text_utils import split_for_discord, truncate_cleanly
-from services.translation_languages import ENGLISH, Language, languages_from_setting, same_language
+from services.text_utils import truncate_cleanly
+from services.translation_languages import ENGLISH, Language, post_locale
 from services.translation_service import (
     ITranslationService,
     TranslationUnavailableError,
     UnknownLanguageError,
     has_translatable_text,
     is_english_language,
-    looks_clearly_english,
-    needs_no_translation,
 )
 from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
 
-# Messages that are commands for some bot ("!rank", "/roll"), not text to translate.
-_COMMAND_LIKE = re.compile(r"[!$/?.][A-Za-z]")
-
-# Model output (translations, chat replies) must never ping anyone.
-NO_MENTIONS = discord.AllowedMentions.none()
-
+# A command the chat model names in its answer, with or without the backticks around it.
+# ``/giftadmin`` is only a group: Discord opens its commands, not the group itself.
+_COMMAND_NAME = re.compile(
+    r"(?<![\w/<.`])(`?)/(giftadmin (?:redeem|import|roster)|(?!giftadmin)[a-z]+)\b\1(?![\w/`])"
+)
+_COMMAND_LINK = re.compile(r"</([^:<>]+):\d+>")
 # Discord client languages -> the language the "Translate" message command targets.
 LOCALE_LANGUAGES = {
     "en-US": "English", "en-GB": "English", "uk": "Ukrainian", "de": "German",
@@ -51,11 +61,32 @@ LOCALE_LANGUAGES = {
     "zh-CN": "Chinese (Simplified)", "zh-TW": "Chinese (Traditional)", "vi": "Vietnamese",
     "th": "Thai", "id": "Indonesian", "hi": "Hindi",
 }
-TRANSLATE_MENU_COOLDOWN_SECONDS = 5.0
+# Uses of Apps → Translate one person has in so many seconds; each is a paid model request.
+TRANSLATE_MENU_USES, TRANSLATE_MENU_SECONDS = 5, 30.0
+# How long a channel keeps what !t and !en say about a mistake.
+COMMAND_NOTE_SECONDS = 15
 # Attachments the chat model can look at (by content type, or by name when Discord sent none).
 _IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 # Sticker formats that are pictures; a Lottie sticker is a JSON animation.
 _PICTURE_STICKER_FORMATS = {"png", "apng", "gif"}
+
+# What the bot says about a message it cannot translate, in English and Ukrainian.
+NO_WORDS = ("There are no words to translate here.", "Тут немає слів для перекладу.")
+NO_TEXT_IN_PICTURE = (
+    "There is no text here. I can't translate the text in a picture.",
+    "Тут немає тексту. Текст на картинці я перекласти не можу.",
+)
+# In a server with AI replies the chat model does look at pictures.
+ASK_ABOUT_PICTURE = (
+    "There is no text here. To ask what the picture says, reply to it and mention me.",
+    "Тут немає тексту. Щоб спитати, що на картинці, дайте на неї відповідь і згадайте мене.",
+)
+CANNOT_TRANSLATE = (
+    "I can't translate right now. Try again in a minute.",
+    "Зараз не можу перекласти. Спробуйте ще раз за хвилину.",
+)
+# The author's name still has to fit above the first part of a private translation.
+PRIVATE_CHUNK_LIMIT = 1900
 
 
 def language_for_locale(locale) -> str:
@@ -63,18 +94,21 @@ def language_for_locale(locale) -> str:
     return LOCALE_LANGUAGES.get(str(getattr(locale, "value", locale) or ""), "English")
 
 
+def clickable_commands(text: str) -> str:
+    """An answer of the chat model with the bot's commands in it as links that open them, if there is room."""
+
+    def link(match: re.Match) -> str:
+        clickable = mention(match[2])
+        return clickable if clickable.startswith("</") else match[0]
+
+    linked = _COMMAND_NAME.sub(link, text)
+    return linked if len(linked) <= DISCORD_LIMIT else text
+
+
 class TranslationHandler:
     """Handles translation-related Discord commands and events."""
 
     DEFAULT_CHAT_USER_COOLDOWN_SECONDS = 10.0
-    EMBED_TEXT_LIMIT = 3800
-    MESSAGE_CHUNK_LIMIT = 1800
-    MAX_TRANSLATION_MESSAGES = 3
-    # Chat translation asks the model about almost every message of a server with two
-    # languages. A burst waits its turn; past the backlog limit messages are skipped
-    # rather than answered minutes late or pushing the API key over its rate limit.
-    MAX_CONCURRENT_AUTO_TRANSLATIONS = 3
-    MAX_PENDING_AUTO_TRANSLATIONS = 12
     # Pictures the bot looks at for one reply (``CHAT_MAX_IMAGES``). A picture in the
     # message being answered, or in the one it replies to, keeps enough detail to read a
     # screenshot; pictures from earlier chat are context and get a smaller, cheaper copy.
@@ -116,8 +150,11 @@ class TranslationHandler:
         self._interaction_tracking_service = interaction_tracking_service or InteractionTrackingService()
         self._guild_configuration_service = guild_configuration_service
         self._access = access_policy
-        self._auto_translation_slots = asyncio.Semaphore(self.MAX_CONCURRENT_AUTO_TRANSLATIONS)
-        self._pending_auto_translations = 0
+        # The question of each member that waits out the pause between two answers.
+        self._waiting_questions: dict[tuple[int, int], asyncio.Event] = {}
+        self._translator = ChatTranslator(
+            translation_service, guild_configuration_service, track=self._track_translations
+        )
 
     def register_commands(self):
         """Register all translation commands with the bot."""
@@ -146,13 +183,17 @@ class TranslationHandler:
         if tree is not None and hasattr(tree, "context_menu"):
 
             @tree.context_menu(name="Translate")
-            @app_commands.checks.cooldown(1, TRANSLATE_MENU_COOLDOWN_SECONDS)
+            @app_commands.checks.cooldown(TRANSLATE_MENU_USES, TRANSLATE_MENU_SECONDS)
             async def translate_message(interaction: discord.Interaction, message: discord.Message):
                 """Right-click a message → Apps → Translate: a private translation."""
                 await self._handle_translate_message_menu(interaction, message)
 
+        # The buttons under long translations, also of posts from before this start.
+        ReadTranslationButton.open_translation = self._open_translation
+        self._bot.add_dynamic_items(ReadTranslationButton)
+
     def register_events(self):
-        """Register message events for automatic translation."""
+        """Register message events for automatic translation and chat replies."""
 
         @self._bot.event
         async def on_message(message):
@@ -175,17 +216,39 @@ class TranslationHandler:
             if self._is_command(message.content) or not message.guild:
                 return
 
-            # Side by side: an answer to a mention does not wait for the translation of
-            # the same message (a model request, a Discord post and a database write).
-            # The other one still finishes when one of them fails.
+            self._translator.note(message)
+            direct_trigger = await self._asks_the_bot(message)
+            if direct_trigger and bot_can_reply(message.channel):
+                # The answer brings its own translation; the question gets one only when
+                # there was no answer after all.
+                if not await self._handle_contextual_chat(message, direct_trigger=True):
+                    await self._handle_auto_translation(message, late=True)
+                return
+
+            # Side by side: a remark of the bot does not wait for the translation of the
+            # same message. The other one still finishes when one of them fails.
             outcomes = await asyncio.gather(
                 self._handle_auto_translation(message),
-                self._handle_contextual_chat(message),
+                self._handle_contextual_chat(message, direct_trigger=direct_trigger),
                 return_exceptions=True,
             )
             for outcome in outcomes:
                 if isinstance(outcome, BaseException):
                     raise outcome
+
+        # Raw events: they also come for messages the bot no longer has in its cache.
+        async def message_edited(payload):
+            await self._translator.edited(payload)
+
+        async def message_deleted(payload):
+            await self._translator.deleted([payload.message_id])
+
+        async def messages_deleted(payload):
+            await self._translator.deleted(payload.message_ids)
+
+        self._bot.add_listener(message_edited, "on_raw_message_edit")
+        self._bot.add_listener(message_deleted, "on_raw_message_delete")
+        self._bot.add_listener(messages_deleted, "on_raw_bulk_message_delete")
 
     # ------------------------------------------------------------------ access
 
@@ -205,316 +268,228 @@ class TranslationHandler:
         banned = getattr(self._config, "banned_players", None) or ()
         return user_id in banned
 
-    async def _reply_blocked(self, ctx) -> None:
-        await ctx.reply(
-            embed=build_status_embed(
-                title="Translation blocked",
-                description="You are currently blocked from using translation commands.",
-                color=EmbedColors.ERROR,
-            )
-        )
-
-    @staticmethod
-    def _message_text(message) -> str:
-        """Message text; a forwarded message has empty content and keeps it in its snapshot."""
-        content = getattr(message, "content", None) or ""
-        if content.strip():
-            return content
-        snapshots = getattr(message, "message_snapshots", None)
-        for snapshot in snapshots if isinstance(snapshots, (list, tuple)) else ():
-            snapshot_content = getattr(snapshot, "content", None)
-            if isinstance(snapshot_content, str) and snapshot_content.strip():
-                return snapshot_content
-        return content
-
-    @staticmethod
-    def _unavailable_embed(locale=None) -> discord.Embed:
-        return build_status_embed(
-            title=tr(locale, "Translation unavailable", "Переклад недоступний"),
-            description=tr(
-                locale,
-                "The translation service is unavailable right now. Try again in a moment.",
-                "Служба перекладу зараз недоступна. Спробуйте ще раз за хвилину.",
-            ),
-            color=EmbedColors.ERROR,
-        )
-
-    @staticmethod
-    def _nothing_to_translate_embed(locale=None, *, replied: bool = True) -> discord.Embed:
-        return build_status_embed(
-            title=tr(locale, "Nothing to translate", "Нічого перекладати"),
-            description=tr(
-                locale,
-                ("The replied-to message" if replied else "This message")
-                + " only contains emoji, mentions, links or numbers.",
-                "Це повідомлення містить лише емодзі, згадки, посилання або числа.",
-            ),
-            color=EmbedColors.WARNING,
-        )
-
-    async def _fetch_replied_text(self, ctx) -> str | None:
-        """Return the replied-to message text, replying with an explanation when unusable."""
-        try:
-            original_message = await ctx.channel.fetch_message(ctx.message.reference.message_id)
-        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-            await ctx.reply(
-                embed=build_status_embed(
-                    title="Message unavailable",
-                    description="I couldn't read the replied-to message. It may have been deleted.",
-                    color=EmbedColors.WARNING,
-                )
-            )
-            return None
-
-        text_to_translate = self._message_text(original_message)
-        if not text_to_translate:
-            await ctx.reply(
-                embed=build_status_embed(
-                    title="Empty message",
-                    description="The replied-to message does not contain text to translate.",
-                    color=EmbedColors.WARNING,
-                )
-            )
-            return None
-        if not has_translatable_text(text_to_translate):
-            await ctx.reply(embed=self._nothing_to_translate_embed())
-            return None
-        return text_to_translate
-
-    # ------------------------------------------------------------------ commands
+    # ------------------------------------------------------------------ private translation
 
     async def _handle_translate_message_menu(self, interaction: discord.Interaction, message: discord.Message):
         """Translate one message into the caller's Discord language, visible only to them."""
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        text = readable_text(message)
         language = language_for_locale(getattr(interaction, "locale", None))
-        # The frame is in the reader's language too: Ukrainian for a Ukrainian client (the
-        # translation then is Ukrainian as well), English for every other one.
-        ukrainian = is_ukrainian(interaction)
-        text = self._message_text(message)
-        if not text.strip() or not has_translatable_text(text):
-            await interaction.response.send_message(
-                embed=self._nothing_to_translate_embed(interaction, replied=False), ephemeral=True
+        result = await self._translate_privately(interaction, message, text, language)
+        if result is not None:
+            await self._track_translations(
+                interaction.user,
+                original_text=text,
+                translations=[(language, result["text"])],
+                source_language=result.get("language"),
+                translation_type="context_menu",
+                guild=interaction.guild,
+                channel=interaction.channel or message.channel,
             )
-            return
+
+    async def _open_translation(self, interaction: discord.Interaction, message_id: int, language: Language) -> None:
+        """A button under a long translation: the whole of it, for the one who pressed it."""
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            result = await self._translation_service.translate_to_language(text, language)
-        except TranslationUnavailableError:
-            await interaction.followup.send(embed=self._unavailable_embed(interaction), ephemeral=True)
-            return
-        except Exception as e:
-            logger.error(f"Error in the Translate message command: {e}", exc_info=True)
-            await interaction.followup.send(embed=self._unavailable_embed(interaction), ephemeral=True)
-            return
-
-        translated_text = (result or {}).get("text")
-        if not translated_text:
+            message = await interaction.channel.fetch_message(message_id)
+        except discord.NotFound:
             await interaction.followup.send(
-                embed=self._nothing_to_translate_embed(interaction, replied=False), ephemeral=True
-            )
-            return
-        if self._same_text(translated_text, text):
-            await interaction.followup.send(
-                embed=build_status_embed(
-                    title="Уже українською" if ukrainian else f"Already {language}",
-                    description=(
-                        "Це повідомлення вже українською."
-                        if ukrainian
-                        else f"This message already appears to be in {language}."
-                    ),
-                    color=EmbedColors.SUCCESS,
+                embed=problem_embed(
+                    tr(interaction, "This message was deleted", "Це повідомлення видалили"),
+                    tr(interaction, "There is nothing left to translate.", "Перекладати вже нічого."),
                 ),
                 ephemeral=True,
             )
             return
+        except (discord.HTTPException, aiohttp.ClientError, OSError) as exc:
+            logger.warning("Could not read message %s for its translation: %s", message_id, describe_error(exc))
+            await interaction.followup.send(embed=self._unavailable_embed(interaction), ephemeral=True)
+            return
+        # The translation is in the service's cache unless the bot was restarted since.
+        await self._translate_privately(interaction, message, message_text(message), language.name)
 
+    async def _translate_privately(
+        self, interaction: discord.Interaction, message: discord.Message, text: str, language: str
+    ) -> dict | None:
+        """Send ``text`` of a message in ``language`` to one person; None when it could not be translated."""
+        if not has_translatable_text(text):
+            await interaction.followup.send(
+                await self._no_words(interaction, message, interaction.guild), ephemeral=True
+            )
+            return None
+        try:
+            result = await self._translation_service.translate_to_language(text, language) or {}
+        except TranslationUnavailableError:
+            await interaction.followup.send(embed=self._unavailable_embed(interaction), ephemeral=True)
+            return None
+        except Exception as e:
+            logger.error(f"Error in a private translation: {e}", exc_info=True)
+            await interaction.followup.send(embed=self._unavailable_embed(interaction), ephemeral=True)
+            return None
+
+        translated_text = result.get("text")
+        if not translated_text:
+            await interaction.followup.send(tr(interaction, *NO_WORDS), ephemeral=True)
+            return None
+        if same_text(translated_text, text):
+            await interaction.followup.send(
+                tr(
+                    interaction,
+                    f"This is already in {language}.",
+                    "Це вже українською." if language == "Ukrainian" else "Це вже цією мовою.",
+                ),
+                ephemeral=True,
+            )
+            return None
+
+        chunks = quoted_chunks(translated_text, limit=PRIVATE_CHUNK_LIMIT)
         author_name = getattr(getattr(message, "author", None), "display_name", None)
-        by_author = tr(interaction, f"Message by {author_name} · ", f"Повідомлення від {author_name} · ")
-        embed = build_status_embed(
-            title="Переклад українською" if ukrainian else f"Translated to {language}",
-            description=self._quote_for_embed(translated_text),
-            color=EmbedColors.INFO,
-            footer=(by_author if author_name else "") + tr(interaction, "Only you can see this", "Це бачите лише ви"),
-        )
+        if author_name:
+            chunks[0] = f"-# {discord.utils.escape_markdown(author_name)}\n{chunks[0]}"
         extras = {}
         jump_url = getattr(message, "jump_url", None)
         if jump_url:
             view = discord.ui.View()
-            view.add_item(
-                discord.ui.Button(label=tr(interaction, "Original message", "Оригінал повідомлення"), url=jump_url)
-            )
+            view.add_item(discord.ui.Button(label=tr(interaction, "Go to message", "До оригіналу"), url=jump_url))
             extras["view"] = view
-        await interaction.followup.send(embed=embed, ephemeral=True, allowed_mentions=NO_MENTIONS, **extras)
-        await self._track_translation(
-            interaction.user,
-            original_text=text,
-            translated_text=translated_text,
-            target_language=language,
-            source_language=(result or {}).get("language"),
-            translation_type="context_menu",
-            guild=getattr(interaction, "guild", None),
-            channel=getattr(interaction, "channel", None) or getattr(message, "channel", None),
+        for index, chunk in enumerate(chunks):
+            await interaction.followup.send(
+                chunk,
+                ephemeral=True,
+                allowed_mentions=NO_MENTIONS,
+                suppress_embeds=True,
+                **(extras if index == len(chunks) - 1 else {}),
+            )
+        return result
+
+    @staticmethod
+    def _unavailable_embed(locale) -> discord.Embed:
+        return failure_embed(
+            tr(locale, "I can't translate right now", "Зараз не можу перекласти"),
+            tr(locale, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
         )
 
+    async def _no_words(self, locale, message, guild) -> str:
+        """Why there is nothing to translate in a message."""
+        if not has_picture(message):
+            return tr(locale, *NO_WORDS)
+        reads_pictures = self._image_loader is not None and await self._ai_replies_enabled_for_guild(
+            getattr(guild, "id", None), default_enabled=False
+        )
+        return tr(locale, *(ASK_ABOUT_PICTURE if reads_pictures else NO_TEXT_IN_PICTURE))
+
+    # ------------------------------------------------------------------ !t and !en
+
     async def _handle_translate_to_language(self, ctx, target_language: str):
-        """Handle translation to a specific language command."""
+        """``!t <language>``: translate the replied-to message for the whole channel."""
+        await self._translate_replied(ctx, target_language)
+
+    async def _handle_translate_to_english(self, ctx):
+        """``!en``: the same into English."""
+        await self._translate_replied(ctx, None)
+
+    async def _translate_replied(self, ctx, target_language: str | None) -> None:
+        """Answer the replied-to message with its translation (``None``: into English)."""
         if self._is_banned(ctx.author.id):
-            await self._reply_blocked(ctx)
             return
-
         if not ctx.message.reference:
-            await ctx.reply(
-                embed=build_status_embed(
-                    title="Reply required",
-                    description="Reply to a message first, then use this command. Example: `!t spanish`.",
-                    color=EmbedColors.WARNING,
-                )
-            )
+            await self._explain_commands(ctx)
             return
-
         try:
-            text_to_translate = await self._fetch_replied_text(ctx)
-            if text_to_translate is None:
+            try:
+                original = await ctx.channel.fetch_message(ctx.message.reference.message_id)
+            except discord.HTTPException:
+                await self._note(
+                    ctx,
+                    "I can't see that message. It may be deleted.",
+                    "Не бачу того повідомлення. Можливо, його видалили.",
+                )
                 return
-
+            text = readable_text(original)
+            if not has_translatable_text(text):
+                await self._note(ctx, *[await self._no_words(locale, original, ctx.guild) for locale in ("en", "uk")])
+                return
             try:
                 async with ctx.typing():
-                    result = await self._translation_service.translate_to_language(text_to_translate, target_language)
+                    if target_language is None:
+                        result = await self._translation_service.translate_to_english(text)
+                    else:
+                        result = await self._translation_service.translate_to_language(text, target_language)
             except UnknownLanguageError:
-                await ctx.reply(
-                    embed=build_status_embed(
-                        title="Unknown language",
-                        description=(
-                            f"I don't recognise `{truncate_cleanly(target_language, 40)}` as a language. "
-                            "Try a common language name like `Spanish`, `French`, or `English`."
-                        ),
-                        color=EmbedColors.WARNING,
-                    ),
-                    allowed_mentions=NO_MENTIONS,
-                )
-                return
-            except TranslationUnavailableError:
-                await ctx.reply(embed=self._unavailable_embed())
+                name = truncate_cleanly(" ".join(target_language.replace("`", "").split()), 40) or "?"
+                await self._note(ctx, f"I don't know the language `{name}`.", f"Не знаю мови `{name}`.")
                 return
 
             translated_text = (result or {}).get("text")
+            source_language = (result or {}).get("language")
             if not translated_text:
-                await ctx.reply(embed=self._nothing_to_translate_embed())
+                await self._note(ctx, *NO_WORDS)
                 return
-
-            embed = build_status_embed(
-                title=f"Translated to {truncate_cleanly(target_language, 60)}",
-                description=self._quote_for_embed(translated_text),
-                color=EmbedColors.INFO,
-            )
-            await self._send_reply(
-                ctx.reply,
-                embed=embed,
-            )
-
-            await self._track_translation(
-                ctx.author,
-                original_text=text_to_translate,
-                translated_text=translated_text,
-                target_language=target_language,
-                source_language=result.get("language"),
-                translation_type="command",
-                guild=ctx.guild,
-                channel=ctx.channel,
-            )
-        except Exception as e:
-            logger.error(f"Error in translate command: {e}", exc_info=True)
-            await ctx.reply(embed=self._unavailable_embed())
-
-    async def _handle_translate_to_english(self, ctx):
-        """Handle translation to English command."""
-        if self._is_banned(ctx.author.id):
-            await self._reply_blocked(ctx)
-            return
-
-        if not ctx.message.reference:
-            await ctx.reply(
-                embed=build_status_embed(
-                    title="Reply required",
-                    description="Reply to a message first, then use `!en`.",
-                    color=EmbedColors.WARNING,
-                )
-            )
-            return
-
-        try:
-            text_to_translate = await self._fetch_replied_text(ctx)
-            if text_to_translate is None:
-                return
-
-            try:
-                async with ctx.typing():
-                    result = await self._translation_service.translate_to_english(text_to_translate)
-            except TranslationUnavailableError:
-                await ctx.reply(embed=self._unavailable_embed())
-                return
-
-            if not result or not result.get("text"):
-                await ctx.reply(embed=self._nothing_to_translate_embed())
-                return
-
-            translated_text = result["text"]
-            source_language = result.get("language")
-            if is_english_language(source_language) or self._same_text(translated_text, text_to_translate):
-                await ctx.reply(
-                    embed=build_status_embed(
-                        title="Already English",
-                        description="The replied-to message already appears to be in English.",
-                        color=EmbedColors.SUCCESS,
-                    )
+            if same_text(translated_text, text) or (target_language is None and is_english_language(source_language)):
+                await self._note(
+                    ctx,
+                    "This is already in English." if target_language is None else "This is already in that language.",
+                    "Це вже англійською." if target_language is None else "Це вже цією мовою.",
                 )
                 return
 
-            embed = build_status_embed(
-                title=f"Translated from {truncate_cleanly(str(source_language or 'unknown'), 60)}",
-                description=self._quote_for_embed(translated_text),
-                color=EmbedColors.INFO,
-            )
-            await self._send_reply(
-                ctx.reply,
-                embed=embed,
-            )
-
-            await self._track_translation(
+            chunks = quoted_chunks(translated_text)
+            sent = await self._send_reply(original.reply, content=chunks[0], suppress_embeds=True)
+            self._translator.remember_on_request(original.id, sent)
+            for chunk in chunks[1:]:
+                sent = await ctx.channel.send(content=chunk, allowed_mentions=NO_MENTIONS, suppress_embeds=True)
+                self._translator.remember_on_request(original.id, sent)
+            await self._track_translations(
                 ctx.author,
-                original_text=text_to_translate,
-                translated_text=translated_text,
-                target_language="en",
+                original_text=text,
+                translations=[(target_language or ENGLISH.code, translated_text)],
                 source_language=source_language,
                 translation_type="command",
                 guild=ctx.guild,
                 channel=ctx.channel,
             )
+        except TranslationUnavailableError:
+            await self._note(ctx, *CANNOT_TRANSLATE)
         except Exception as e:
-            logger.error(f"Error in !en command: {e}", exc_info=True)
-            await ctx.reply(embed=self._unavailable_embed())
+            logger.error(f"Error in a translation command: {e}", exc_info=True)
+            await self._note(ctx, *CANNOT_TRANSLATE)
+
+    async def _explain_commands(self, ctx) -> None:
+        prefix = getattr(ctx, "clean_prefix", None) or "!"
+        commands_named = f"`{prefix}en`", f"`{prefix}t Spanish`"
+        await self._note(
+            ctx,
+            "Reply to a message with {} or {}.".format(*commands_named),
+            "Дайте відповідь на повідомлення: {} або {}.".format(*commands_named),
+        )
+
+    async def _note(self, ctx, english: str, ukrainian: str) -> None:
+        """A line about a mistake that goes away by itself.
+
+        A typed command does not tell the reader's language, so it is in both where the
+        server's languages include Ukrainian.
+        """
+        languages = await self._translator.languages(ctx.guild)
+        both = any(language.code == "uk" for language in languages)
+        try:
+            await ctx.reply(
+                f"{english}\n{ukrainian}" if both else english,
+                mention_author=False,
+                allowed_mentions=NO_MENTIONS,
+                delete_after=COMMAND_NOTE_SECONDS,
+            )
+        except discord.HTTPException as exc:
+            logger.info("Could not answer a translation command: %s", describe_error(exc))
 
     async def _handle_command_error(self, ctx, error):
         """Handle errors for translation commands."""
         if isinstance(error, commands.MissingRequiredArgument):
-            prefix = getattr(ctx, "clean_prefix", None) or "!"
-            await ctx.reply(
-                embed=build_status_embed(
-                    title="Language required",
-                    description=f"Reply to a message with `{prefix}t <language>`, for example `{prefix}t spanish`.",
-                    color=EmbedColors.WARNING,
-                )
-            )
+            await self._explain_commands(ctx)
         else:
             logger.error("Unhandled error in command", exc_info=(type(error), error, error.__traceback__))
-            await ctx.reply(
-                embed=build_status_embed(
-                    title="Command failed",
-                    description="An unexpected error occurred while processing the command.",
-                    color=EmbedColors.ERROR,
-                )
-            )
+            await self._note(ctx, *CANNOT_TRANSLATE)
 
-    # ------------------------------------------------------------------ auto translation
+    # ------------------------------------------------------------------ chat translation
 
     async def adopt_translator_roles(self, guilds) -> None:
         """``adopt_translator_role`` for every server the bot is in, when it starts.
@@ -565,131 +540,11 @@ class TranslationHandler:
         except Exception:
             logger.warning("Could not carry over the translator role of guild %s", guild.id, exc_info=True)
 
-    async def _server_languages(self, guild) -> tuple[Language, ...]:
-        """The languages this server translates its chat into (none: translation is off)."""
-        service = self._guild_configuration_service
-        if service is None or guild is None:
-            return ()
-        try:
-            settings = await service.get_or_create_for_guild(guild.id)
-        except Exception as exc:
-            # Translation is chosen per server: a database hiccup must not switch it on.
-            logger.error("Guild configuration lookup failed for translation in guild %s: %s", guild.id, describe_error(exc))
-            return ()
-        return languages_from_setting(getattr(settings, "translation_languages", None))
-
-    async def _handle_auto_translation(self, message: discord.Message):
+    async def _handle_auto_translation(self, message: discord.Message, *, late: bool = False):
         """Translate a chat message into every server language it is not written in."""
-        content = self._message_text(message)
-        # Skip empty or command-like messages ("!rank", "?help"); "?? 왜" and "$100 es
-        # mucho" are ordinary chat.
-        if not content.strip() or _COMMAND_LIKE.match(content):
-            return
-
         if self._is_banned(message.author.id):
-            logger.debug(f"User {message.author.id} is banned from auto-translation")
             return
-
-        # Cheap local gates before the settings lookup and the LLM call.
-        if not has_translatable_text(content) or needs_no_translation(content):
-            return
-
-        languages = await self._server_languages(message.guild)
-        if not languages:
-            return
-        if looks_clearly_english(content):
-            # No need to ask the model which language this is.
-            languages = tuple(language for language in languages if language.code != ENGLISH.code)
-            if not languages:
-                return
-        if not bot_can_reply(message.channel):
-            return  # A channel the bot only reads: the translation could not be posted.
-
-        if self._pending_auto_translations >= self.MAX_PENDING_AUTO_TRANSLATIONS:
-            logger.warning(
-                "Auto-translation skipped in guild %s: %s translations are already waiting",
-                message.guild.id,
-                self._pending_auto_translations,
-            )
-            return
-        self._pending_auto_translations += 1
-        try:
-            async with self._auto_translation_slots:
-                result = await self._translation_service.translate_to_languages(
-                    content, [language.name for language in languages]
-                )
-        except TranslationUnavailableError as exc:
-            logger.warning("Auto-translation skipped, service unavailable: %s", describe_error(exc))
-            return
-        except Exception as e:
-            logger.error(f"Auto-translation error: {e}", exc_info=True)
-            return
-        finally:
-            self._pending_auto_translations -= 1
-
-        if not result:
-            return
-        source_language = result.get("language")
-        raw_translations = result.get("translations")
-        if not isinstance(raw_translations, dict):
-            return
-        translations: list[tuple[Language, str]] = []
-        for language in languages:
-            translated_text = raw_translations.get(language.name)
-            if (
-                not translated_text
-                or same_language(source_language, language.name)
-                or self._same_text(translated_text, content)
-            ):
-                continue
-            translations.append((language, translated_text))
-        if not translations:
-            return
-
-        try:
-            chunks = self._translation_messages(translations)
-            await self._send_reply(
-                message.reply,
-                content=chunks[0],
-                mention_author=False,
-            )
-            for chunk in chunks[1:]:
-                await message.channel.send(content=chunk, allowed_mentions=NO_MENTIONS)
-        except Exception as e:
-            logger.error(f"Auto-translation reply failed: {e}", exc_info=True)
-            return
-
-        await self._track_translations(
-            message.author,
-            original_text=content,
-            translations=[(language.code, translated_text) for language, translated_text in translations],
-            source_language=source_language,
-            translation_type="auto",
-            guild=message.guild,
-            channel=message.channel,
-        )
-
-    async def _track_translation(
-        self,
-        author,
-        *,
-        original_text: str,
-        translated_text: str,
-        target_language: str,
-        source_language: str | None,
-        translation_type: str,
-        guild,
-        channel,
-    ) -> None:
-        await self._track_translations(
-            author,
-            original_text=original_text,
-            translations=[(target_language, translated_text)],
-            source_language=source_language,
-            translation_type=translation_type,
-            guild=guild,
-            channel=channel,
-        )
+        await self._translator.handle(message, late=late)
 
     async def _track_translations(
         self,
@@ -723,38 +578,43 @@ class TranslationHandler:
 
     # ------------------------------------------------------------------ contextual chat
 
-    async def _handle_contextual_chat(self, message: discord.Message):
-        """Optionally reply to chat using recent message history as context."""
-        if self._is_banned(message.author.id):
-            return
-
+    async def _asks_the_bot(self, message: discord.Message) -> bool:
+        """Whether a message is addressed to the bot in a server where it answers."""
         guild_id = message.guild.id if message.guild else None
         direct_trigger = self._has_direct_mention_or_resolved_reply(message)
-        if not direct_trigger and self._has_unresolved_reference(message):
-            # Only pay for the referenced-message fetch when replies are on for this server.
-            if await self._ai_replies_enabled_for_guild(guild_id, default_enabled=True):
-                direct_trigger = await self._is_direct_mention_or_reply(message)
+        if not direct_trigger and not self._has_unresolved_reference(message):
+            return False
+        # Only pay for the referenced-message fetch when replies are on for this server.
+        if not await self._ai_replies_enabled_for_guild(guild_id, default_enabled=True):
+            return False
+        return direct_trigger or await self._is_direct_mention_or_reply(message)
 
+    async def _handle_contextual_chat(self, message: discord.Message, *, direct_trigger: bool | None = None) -> bool:
+        """Optionally reply to chat using recent message history as context.
+
+        ``direct_trigger`` is ``_asks_the_bot``, asked here when it is not given. True when
+        the bot answered in words, or with a card.
+        """
+        if self._is_banned(message.author.id):
+            return False
+        if direct_trigger is None:
+            direct_trigger = await self._asks_the_bot(message)
+
+        guild_id = message.guild.id if message.guild else None
         if not (message.content or "").strip() and not direct_trigger:
-            return
+            return False
 
-        reply_candidate = await self._should_attempt_reply(message, direct_trigger=direct_trigger)
+        reply_candidate = direct_trigger or await self._should_attempt_reply(message)
         # A message nobody addressed to the bot may still get an emoji from it.
         named = not direct_trigger and self._names_bot(message)
         reaction_candidate = not direct_trigger and await self._should_consider_reaction(message, named=named)
         if not reply_candidate and not reaction_candidate:
-            return
+            return False
         if not bot_can_reply(message.channel):
-            return
+            return False
 
         previous_reaction_at = self._last_reaction_at.get(message.channel.id)
-        if direct_trigger:
-            # Random candidates are limited by the channel cooldown; they must not use up
-            # the user's slot, or a real question right afterwards would be ignored.
-            if not self._claim_user_reply_slot(message.author.id):
-                logger.debug("Chat reply skipped for user %s: per-user cooldown", message.author.id)
-                return
-        else:
+        if not direct_trigger:
             # Claim the channel before generating: a second candidate arriving while the
             # model is still deciding must not produce a second random reply or reaction.
             if reply_candidate:
@@ -762,6 +622,7 @@ class TranslationHandler:
             if reaction_candidate:
                 self._last_reaction_at[message.channel.id] = time.monotonic()
 
+        answered = False
         try:
             latest = self._with_media({}, message)
             # Cards the tools want posted with the reply (a /player card, a reminder preview).
@@ -778,8 +639,15 @@ class TranslationHandler:
                 else None
             )
             async with self._typing(message.channel) if direct_trigger else contextlib.nullcontext():
+                # Random candidates are limited by the channel's pause; they must not use up
+                # the member's, or a real question right afterwards would have to wait.
+                waited = await self._wait_for_turn(message) if direct_trigger else 0.0
+                if waited is None:
+                    logger.debug("Question %s gives way to a newer one of its author", message.id)
+                    return False
                 history, reply_context = await asyncio.gather(
-                    self._collect_conversation_context(message), self._collect_reply_context(message)
+                    self._collect_conversation_context(message, until_now=waited > 0),
+                    self._collect_reply_context(message),
                 )
                 # The bot looks at pictures only when it was asked something; a random
                 # candidate is told that a picture was posted, nothing more.
@@ -796,46 +664,60 @@ class TranslationHandler:
                     allow_reply=reply_candidate,
                     named=named,
                 )
+                failed = getattr(reply_text, "is_fallback", False)
+                # Only a reaction was on offer for a message that is no reply candidate.
+                text = "" if failed or not reply_candidate else str(reply_text or "")
+                if text:
+                    limit = self._config.max_chat_response_chars if self._config else 500
+                    text = clickable_commands(truncate_cleanly(text, limit))
+                    text = await self._translator.with_translation(text, message)
 
             reaction = getattr(reply_text, "reaction", None)
-            if reaction:
-                await self._add_reaction(message, reaction, direct=direct_trigger)
-            elif reaction_candidate:
+            reacted = bool(reaction) and await self._add_reaction(message, reaction, direct=direct_trigger)
+            if not reaction and reaction_candidate:
                 # Nothing to react to: the channel's pause between reactions was not used.
                 if previous_reaction_at is None:
                     self._last_reaction_at.pop(message.channel.id, None)
                 else:
                     self._last_reaction_at[message.channel.id] = previous_reaction_at
 
-            if not direct_trigger and not reply_candidate:
-                # Only a reaction was on offer for this message.
-                reply_text = ""
             posts = outbox.posts if outbox is not None else []
-            if posts and getattr(reply_text, "is_fallback", False):
-                # The card answers the request; "I couldn't generate a reply" next to it would not.
-                reply_text = ""
-            if not reply_text and not posts:
-                if not reaction:
-                    logger.info(
-                        "Contextual chat produced no reply for message %s in channel %s (direct_trigger=%s)",
-                        message.id,
-                        message.channel.id,
-                        direct_trigger,
-                    )
-                return
-
-            text = truncate_cleanly(
-                str(reply_text),
-                self._config.max_chat_response_chars if self._config else 500,
-            ) if reply_text else None
-            if posts:
-                await send_chat_posts(message, text, posts, allowed_mentions=NO_MENTIONS)
-            else:
-                await self._send_reply(message.reply, content=text, mention_author=False)
-
-            self._last_chat_reply_at[message.channel.id] = time.monotonic()
+            if text or posts:
+                if posts:
+                    await send_chat_posts(message, text or None, posts, allowed_mentions=NO_MENTIONS)
+                else:
+                    await self._send_reply(message.reply, content=text)
+                answered = True
+                self._last_chat_reply_at[message.channel.id] = time.monotonic()
+            elif direct_trigger and not reacted:
+                # A question never ends in silence: the emoji in words when it may not be a
+                # reaction, or a sentence that says there is no answer.
+                await self._send_reply(message.reply, content=reaction or await self._no_answer(message))
+            elif not reacted:
+                logger.info(
+                    "Contextual chat produced no reply for message %s in channel %s", message.id, message.channel.id
+                )
         except Exception as e:
             logger.error(f"Contextual chat error: {e}", exc_info=True)
+            if direct_trigger and not answered:
+                try:
+                    await self._send_reply(message.reply, content=await self._no_answer(message))
+                except discord.HTTPException as exc:
+                    logger.info("Could not answer message %s: %s", message.id, describe_error(exc))
+        return answered
+
+    async def _no_answer(self, message: discord.Message) -> str:
+        """What the bot says when no model answered: in the language of the question, or of the
+        server for a question without words."""
+        locale = text_locale(message.content)
+        if locale is None and self._guild_configuration_service is not None and message.guild:
+            with contextlib.suppress(Exception):
+                locale = post_locale(await self._guild_configuration_service.get_or_create_for_guild(message.guild.id))
+        return tr(
+            locale,
+            "I can't answer right now. Ask me again in a minute.",
+            "Зараз не можу відповісти. Спитайте ще раз за хвилину.",
+        )
 
     @staticmethod
     @contextlib.asynccontextmanager
@@ -884,7 +766,7 @@ class TranslationHandler:
         if not self._reactions_enabled():
             return False
         content = (message.content or "").strip()
-        if not has_translatable_text(content) or _COMMAND_LIKE.match(content):
+        if not has_translatable_text(content) or COMMAND_LIKE.match(content):
             return False
         last = self._last_reaction_at.get(message.channel.id)
         cooldown = float(getattr(self._config, "reaction_cooldown_seconds", 120.0))
@@ -896,73 +778,66 @@ class TranslationHandler:
         # Reactions belong to the same per-server switch as AI replies.
         return await self._ai_replies_enabled_for_guild(guild_id, default_enabled=False)
 
-    async def _add_reaction(self, message: discord.Message, emoji: str, *, direct: bool) -> None:
-        """Put an emoji under a message; a missing permission or a deleted message is not an error."""
+    async def _add_reaction(self, message: discord.Message, emoji: str, *, direct: bool) -> bool:
+        """Put an emoji under a message; False when it may not or the message is gone."""
         try:
             await message.add_reaction(emoji)
         except Exception as exc:
             logger.info("Could not react to message %s: %s", message.id, exc)
-            return
+            return False
         logger.info(
             "Reacted to message %s in channel %s with %s (direct_trigger=%s)",
             message.id, message.channel.id, emoji, direct,
         )
+        return True
 
-    def _claim_user_reply_slot(self, user_id: int) -> bool:
-        """Allow at most one AI reply attempt per user per cooldown window."""
+    async def _wait_for_turn(self, message: discord.Message) -> float | None:
+        """Wait out the rest of the pause between two answers to one member (seconds waited).
+
+        One question of a member waits in a channel. None when a newer one took its place:
+        the model reads the recent chat, so the answer to that one covers both.
+        """
         cooldown = getattr(self._config, "chat_user_cooldown_seconds", None)
-        if cooldown is None:
-            cooldown = self.DEFAULT_CHAT_USER_COOLDOWN_SECONDS
-        cooldown = float(cooldown)
+        cooldown = self.DEFAULT_CHAT_USER_COOLDOWN_SECONDS if cooldown is None else float(cooldown)
         if cooldown <= 0:
-            return True
+            return 0.0
 
-        now = time.monotonic()
-        last = self._last_user_reply_at.get(user_id)
-        if last is not None and now - last < cooldown:
-            return False
-        self._last_user_reply_at[user_id] = now
+        user_id = message.author.id
+        key = (message.channel.id, user_id)
+        earlier = self._waiting_questions.get(key)
+        if earlier is not None:
+            earlier.set()
+        replaced = self._waiting_questions[key] = asyncio.Event()
+        waited = 0.0
+        try:
+            while (rest := self._last_user_reply_at.get(user_id, -cooldown) + cooldown - time.monotonic()) > 0:
+                waited += rest
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(replaced.wait(), timeout=rest)
+                    return None
+        finally:
+            if self._waiting_questions.get(key) is replaced:
+                del self._waiting_questions[key]
+        now = self._last_user_reply_at[user_id] = time.monotonic()
         if len(self._last_user_reply_at) > 1000:
             self._last_user_reply_at = {
                 uid: stamp for uid, stamp in self._last_user_reply_at.items() if now - stamp < cooldown
             }
-        return True
+        return waited
 
     # ------------------------------------------------------------------ replies
 
-    async def _send_reply(
-        self,
-        reply_callable,
-        *,
-        content: str | None = None,
-        embed: discord.Embed | None = None,
-        mention_author: bool = False,
-    ):
+    @staticmethod
+    async def _send_reply(reply_callable, *, content: str, **options):
         """Send a reply that never pings anyone."""
-        reply_kwargs = {"allowed_mentions": NO_MENTIONS, "mention_author": mention_author}
-        if content is not None:
-            reply_kwargs["content"] = content
-        if embed is not None:
-            reply_kwargs["embed"] = embed
-        return await reply_callable(**reply_kwargs)
+        return await reply_callable(content=content, allowed_mentions=NO_MENTIONS, mention_author=False, **options)
 
-    async def _should_attempt_reply(self, message: discord.Message, *, direct_trigger: bool | None = None) -> bool:
-        """Return True if the bot should try generating a chat reply."""
-        if direct_trigger is None:
-            direct_trigger = self._has_direct_mention_or_resolved_reply(message)
-
+    async def _should_attempt_reply(self, message: discord.Message) -> bool:
+        """Return True if the bot should try joining the chat with a message nobody addressed to it."""
+        if not self._config or self._config.random_reply_chance <= 0:
+            return False
         guild_id = message.guild.id if message.guild else None
-        default_enabled = True if direct_trigger else bool(getattr(self._config, "random_reply_chance", 0) > 0)
-        if not await self._ai_replies_enabled_for_guild(guild_id, default_enabled=default_enabled):
-            return False
-
-        if direct_trigger:
-            return True
-
-        if not self._config:
-            return False
-
-        if self._config.random_reply_chance <= 0:
+        if not await self._ai_replies_enabled_for_guild(guild_id, default_enabled=True):
             return False
 
         content = (message.content or "").strip()
@@ -1017,13 +892,7 @@ class TranslationHandler:
 
     def _message_speaks_for_bot(self, message: object) -> bool:
         """The bot's own words. A translation is somebody else's: a reply to it is for them."""
-        return self._message_is_from_bot(message) and not self._is_translation_post(message)
-
-    @staticmethod
-    def _is_translation_post(message: object) -> bool:
-        """Whether a message of the bot is a translation: quotes under language headings only."""
-        lines = str(getattr(message, "content", None) or "").splitlines()
-        return bool(lines) and all(line.startswith((">", "-# ")) for line in lines)
+        return self._message_is_from_bot(message) and not is_translation_post(message)
 
     @staticmethod
     def _is_forward(message: object) -> bool:
@@ -1066,7 +935,7 @@ class TranslationHandler:
 
         bot_id = getattr(bot_user, "id", None)
         resolved = getattr(getattr(message, "reference", None), "resolved", None)
-        if self._message_is_from_bot(resolved) and self._is_translation_post(resolved):
+        if self._message_is_from_bot(resolved) and is_translation_post(resolved):
             # Discord also counts the author of the replied-to message as mentioned.
             if bot_id in (getattr(message, "raw_mentions", None) or ()):
                 return True
@@ -1099,27 +968,37 @@ class TranslationHandler:
     def _content_for_ai(message: discord.Message) -> str:
         """Return content with Discord mention tokens resolved to readable names."""
         clean_content = getattr(message, "clean_content", None)
-        if isinstance(clean_content, str) and clean_content.strip():
-            return clean_content.strip()
-        return str(TranslationHandler._message_text(message)).strip()
+        if not isinstance(clean_content, str) or not clean_content.strip():
+            clean_content = message_text(message)
+        return _COMMAND_LINK.sub(r"/\1", clean_content).strip()
 
-    async def _collect_conversation_context(self, message: discord.Message) -> list[dict[str, object]]:
-        """Collect recent messages above the current one for context."""
+    async def _collect_conversation_context(
+        self, message: discord.Message, *, until_now: bool = False
+    ) -> list[dict[str, object]]:
+        """Collect recent messages above the current one for context.
+
+        ``until_now``: the question has waited, so what was said since counts too, first of
+        all the bot's answer to the question before it.
+        """
         history_limit = self._config.chat_history_limit if self._config else 25
         collected: list[dict[str, object]] = []
 
-        async for previous in message.channel.history(limit=history_limit, before=message, oldest_first=False):
+        before = None if until_now else message
+        async for previous in message.channel.history(limit=history_limit, before=before, oldest_first=False):
             if previous.author.bot and previous.author != self._bot.user:
+                continue
+            if until_now and previous.id == message.id:
                 continue
 
             is_own = previous.author == self._bot.user
-            if is_own and self._is_translation_post(previous):
+            if is_own and is_translation_post(previous):
                 continue  # The message it translates is in the history already.
+            content = self._content_for_ai(previous)
             entry = {
                 "author": previous.author.display_name,
                 "is_bot": is_own,
                 "timestamp": previous.created_at.isoformat(),
-                "content": self._content_for_ai(previous),
+                "content": own_words(content) if is_own else content,
             }
             # The bot's own picture cards are not re-read as chat context.
             if not is_own:
@@ -1151,12 +1030,22 @@ class TranslationHandler:
         if replied_to is None:
             return None
 
+        is_own = replied_to.author == self._bot.user
+        author, content = replied_to.author.display_name, self._content_for_ai(replied_to)
+        if is_own:
+            content = own_words(content)
+            originals = self._translator.originals(replied_to.id)
+            if originals:
+                # A translation is the words of the member it translates, not the bot's.
+                is_own, author = False, originals[-1].author.display_name
+                written = "\n".join(self._content_for_ai(original) for original in originals)
+                content = f"{written}\n(translated for the chat: {content})"
         entry = self._with_media(
             {
-                "author": replied_to.author.display_name,
-                "is_bot": replied_to.author == self._bot.user,
+                "author": author,
+                "is_bot": is_own,
                 "timestamp": replied_to.created_at.isoformat(),
-                "content": self._content_for_ai(replied_to),
+                "content": content,
             },
             replied_to,
         )
@@ -1258,60 +1147,3 @@ class TranslationHandler:
             attachments = [loaded.get(ref.key) or "image" for ref in media] + list(notes)
             if attachments:
                 holder["attachments"] = attachments
-
-    # ------------------------------------------------------------------ formatting
-
-    @staticmethod
-    def _same_text(left: str | None, right: str | None) -> bool:
-        def normalize(value: str | None) -> str:
-            return " ".join(str(value or "").split()).casefold()
-
-        return normalize(left) == normalize(right)
-
-    @classmethod
-    def _quote_for_embed(cls, text: str, limit: int = 4000) -> str:
-        quoted = cls._as_quote_block(truncate_cleanly(text, cls.EMBED_TEXT_LIMIT))
-        return quoted if len(quoted) <= limit else truncate_cleanly(quoted, limit)
-
-    def _quoted_chunks(self, text: str) -> list[str]:
-        """Split a long translation into quoted messages that each fit Discord's limit.
-
-        Quoting adds two characters per line, so a chunk of many short lines can pass
-        2000 characters after it was split; the split is redone with a smaller limit
-        instead of cutting lines out of the middle of the translation.
-        """
-        limit = self.MESSAGE_CHUNK_LIMIT
-        while True:
-            chunks = split_for_discord(text, limit, max_chunks=self.MAX_TRANSLATION_MESSAGES)
-            quoted = [self._as_quote_block(chunk) for chunk in chunks]
-            if all(len(chunk) <= 2000 for chunk in quoted) or limit <= 400:
-                return [chunk if len(chunk) <= 2000 else truncate_cleanly(chunk, 2000) for chunk in quoted]
-            limit -= 200
-
-    def _translation_messages(self, translations: list[tuple[Language, str]]) -> list[str]:
-        """The reply for one message's translations, as Discord messages of at most 2000 characters.
-
-        One translation is a plain quote. Several are quotes under a small heading
-        with each language's flag and own name, packed into as few messages as fit.
-        """
-        if len(translations) == 1:
-            return self._quoted_chunks(translations[0][1])
-        blocks: list[str] = []
-        for language, text in translations:
-            heading = f"-# {language.flag} {language.native}"
-            chunks = self._quoted_chunks(text)
-            blocks.append(truncate_cleanly(f"{heading}\n{chunks[0]}", 2000))
-            blocks.extend(chunks[1:])
-        messages: list[str] = []
-        for block in blocks:
-            if messages and len(messages[-1]) + 1 + len(block) <= 2000:
-                messages[-1] = f"{messages[-1]}\n{block}"
-            else:
-                messages.append(block)
-        return messages
-
-    @staticmethod
-    def _as_quote_block(text: str) -> str:
-        """Convert arbitrary text to Discord quote block formatting."""
-        lines = text.splitlines() or [text]
-        return "\n".join(f"> {line}" if line else ">" for line in lines)

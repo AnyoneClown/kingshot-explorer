@@ -54,21 +54,25 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   ([KvK news](docs/game-data-api.md#kvk-news)).
 - Two-way chat translation without roles: a server manager picks the server's languages
   in `/settings` (up to three, for example English + Ukrainian), and every chat message
-  gets a reply in each of those languages it is not written in. English is answered in
+  is translated into each of those languages it is not written in. English is answered in
   Ukrainian, Ukrainian in English, Korean in both. One language (English) translates
   everything else into it; no languages switches chat translation off, and up to 25 channels
-  can be left out of it. Translations keep mentions, emoji, links, `inline code` (gift codes, command names) and line breaks intact, skip text that needs no translation
-  ("ok", "lol", emoji, links) and cache repeated messages. When more translations are
-  waiting than the model can answer promptly, new messages are skipped instead of being
-  answered late.
-- Right-click a message → **Apps → Translate** shows a private translation in the
-  reader's own Discord language. Forwarded messages are translated from the forwarded
-  text, here and in chat translation.
+  can be left out. What a member writes in a row gets one post, a long message its beginning
+  and a button for the rest, and a translation is changed or deleted with its original.
+  Translations keep mentions, emoji, links, `inline code` (gift codes, command names) and
+  line breaks intact, skip text that needs no translation ("ok", "thanks", emoji, links) and
+  cache repeated messages ([how it works](docs/ai-providers.md#chat-translation)).
+- **Apps → Translate** on a message (right-click it, or hold it on a phone) shows a private
+  translation in the reader's own Discord language. A reply with `!en` or `!t Spanish`
+  translates a message for the whole channel. Both also read embeds: gift-code posts, news,
+  posts of other bots.
 - The bot answers each person in their Discord language, English or Ukrainian: private
   replies, forms, `/help`, errors and the panels opened for one person follow the
   client's language, and the commands' descriptions are shown in Ukrainian to Ukrainian
-  clients (the command names stay English). What a channel sees (posted panels, picture
-  cards, gift-code summaries, reminders, calendar posts) stays English. The bot and the
+  clients (the command names stay English). What the bot posts in a channel by itself (gift codes,
+  the daily calendar, event pings, KvK news) is in Ukrainian where the chat languages include
+  Ukrainian and not English, and in English everywhere else; public answers to a command and
+  the picture cards stay English. The bot and the
   [web site](docs/web.md#the-site-and-the-bot-in-two-languages) share one glossary:
   Governor ID / ID правителя, Town Center / Ратуша, Codes on / Коди увімк., gift-code
   panel / панель подарункових кодів, bot owners / власники бота.
@@ -756,12 +760,12 @@ generation fails or returns no usable answer. Temporary provider errors (timeout
 connection errors, 429, 5xx) allow up to four attempts with 2-, 4- and 8-second backoff;
 empty or malformed answers allow two attempts; permanent HTTP errors are not retried.
 Each stream is limited to 30 seconds and the complete reply to 60 seconds. If all
-attempts fail, the bot reports a generation failure instead of asking for more context.
+attempts fail, the bot says so in the language of the question.
 Stream summaries log stop reasons and token usage for diagnosis. See
 [contextual chat recovery](docs/contextual-chat.md) for details. Random replies first
-pass a cheap yes/no check on `NVIDIA_MODEL` and get a single attempt. AI replies have a
-per-user cooldown (`CHAT_USER_COOLDOWN_SECONDS`, default 10 s) and at most two
-concurrent model requests. `NVIDIA_MODEL` controls translation and KingShot RAG requests
+pass a cheap yes/no check on `NVIDIA_MODEL` and get a single attempt. A member's next
+question waits until `CHAT_USER_COOLDOWN_SECONDS` (default 10) have passed since the last
+one, and at most two model requests run at once. `NVIDIA_MODEL` controls translation and KingShot RAG requests
 and defaults to the same Nemotron 3.5 Super VL model; these short requests (and the
 random-reply check) disable thinking to reserve their completion budget for the answer.
 The chat persona favors concise, context-specific dry humor and playful sarcasm while

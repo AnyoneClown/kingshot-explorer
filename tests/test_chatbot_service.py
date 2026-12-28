@@ -302,8 +302,8 @@ def test_force_reply_falls_back_after_two_empty_attempts():
 
     result = asyncio.run(service.generate_contextual_reply("<@123456>", [], force_reply=True))
 
-    assert result == "I couldn't generate a reply just now. Please try again in a moment."
-    assert result.is_fallback is True
+    # The handler puts the failure into words, in the language of the question.
+    assert (result, result.is_fallback) == ("", True)
     assert len(client.completions.calls) == 2
 
 
@@ -381,14 +381,13 @@ def test_stream_summary_logs_share_a_request_id(caplog):
     assert all("thinking only" not in message for message in summaries)
 
 
-def test_api_failure_gives_honest_unavailable_reply_for_direct_mentions():
+def test_api_failure_is_reported_for_direct_mentions():
     timeout = openai.APITimeoutError(request=httpx.Request("POST", "https://nim.test"))
     service, _ = make_service([timeout, timeout])
 
     result = asyncio.run(service.generate_contextual_reply("are you there?", [], force_reply=True))
 
-    assert result == ChatbotService.UNAVAILABLE_REPLY
-    assert result.is_fallback is True
+    assert (result, result.is_fallback) == ("", True)
 
 
 def test_api_failure_is_silent_for_random_replies():

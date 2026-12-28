@@ -105,10 +105,12 @@ _AMBIGUOUS_WORDS = _HOMOGRAPHS | frozenset(
 )
 
 
-# Chat noises every player reads without a translation, whatever their language.
+# Chat noises, greetings and one-word answers every player reads without a translation,
+# whatever their language. Only the English ones: "так" or "네" may be unknown to the others.
 _UNIVERSAL_WORDS = frozenset(
     """
     ok okay okey kk lol lmao lmfao rofl omg gg ggs ggwp gj wp gl hf afk xd xdd wow wtf mdr
+    hi hey hello bye gm gn yes yep no nope ty thx thanks np pls plz brb omw
     ок окей лол кек гг хд
     """.split()
 )
@@ -134,7 +136,7 @@ def has_translatable_text(text: str | None) -> bool:
 
 
 def needs_no_translation(text: str | None) -> bool:
-    """True for chat noises that read the same in every language ("ok", "lol", "хаха")."""
+    """True for text of nothing but words every player knows ("ok", "lol", "thanks", "хаха")."""
     if not text:
         return False
     words = _ANY_WORD_PATTERN.findall(_PROTECTED_PATTERN.sub(" ", text).casefold())

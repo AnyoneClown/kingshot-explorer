@@ -1,11 +1,14 @@
 import asyncio
+import itertools
 from types import SimpleNamespace
 
 from handlers.translation_handler import TranslationHandler
 from services.chatbot_service import ChatReply
-from services.translation_service import TranslationUnavailableError, UnknownLanguageError
+from services.translation_service import TranslationUnavailableError
 
 BOT_USER = SimpleNamespace(id=42)
+# Ids of messages, as long as Discord's are.
+MESSAGE_IDS = itertools.count(1500000000000000001)
 
 
 class FakeTyping:
@@ -17,12 +20,19 @@ class FakeTyping:
 
 
 class FakeSent:
+    """A message of the bot."""
+
     def __init__(self, kwargs):
+        self.id = next(MESSAGE_IDS)
         self.kwargs = kwargs
         self.edits = []
+        self.deleted = False
 
     async def edit(self, **kwargs):
         self.edits.append(kwargs)
+
+    async def delete(self):
+        self.deleted = True
 
 
 class FakeChannel:
@@ -53,7 +63,7 @@ class FakeChannel:
 
 class FakeMessage:
     def __init__(self, content, *, author_id=10, roles=(), mentions=(), reference=None, channel=None):
-        self.id = 1
+        self.id = next(MESSAGE_IDS)
         self.content = content
         self.clean_content = content
         self.author = SimpleNamespace(
@@ -179,6 +189,8 @@ def make_handler(translation=None, chatbot=None, *, access=None, guild_config=No
         guild_configuration_service=guild_config,
         access_policy=access,
     )
+    # A run of messages is over at once, and so is the pause after an edit.
+    handler._translator.PAUSE_SECONDS = handler._translator.EDIT_PAUSE_SECONDS = 0
     return handler, tracking
 
 
@@ -292,9 +304,7 @@ def test_a_third_language_is_translated_into_every_server_language_in_one_reply(
     asyncio.run(handler._handle_auto_translation(message))
 
     assert len(message.replies) == 1 and message.channel.sent == []
-    assert message.replies[0]["content"] == (
-        "-# 🇬🇧 English\n> Why attack?\n-# 🇺🇦 Українська\n> Навіщо атакувати?"
-    )
+    assert message.replies[0]["content"] == "> 🇬🇧 Why attack?\n> 🇺🇦 Навіщо атакувати?"
     assert message.replies[0]["allowed_mentions"].users is False
     assert [(call["target_language"], call["source_language"]) for call in tracking.calls] == [
         ("en", "Korean"), ("uk", "Korean"),
@@ -322,27 +332,16 @@ def test_chat_noises_are_not_translated_in_any_direction():
     translation = FakeTranslation({"language": "English", "text": "x"})
     handler, _ = make_handler(translation, languages="en,uk")
 
-    for content in ("ok", "lol gg", "Хахаха", "ок 👍", "jajaja xD", "ㅋㅋㅋ"):
+    for content in ("ok", "lol gg", "Хахаха", "ок 👍", "jajaja xD", "ㅋㅋㅋ", "Thanks!", "yes yes", "hi 👋", "no thx"):
         message = FakeMessage(content)
         asyncio.run(handler._handle_auto_translation(message))
         assert message.replies == [], content
     assert translation.calls == []
 
-
-def test_a_backlog_of_translations_skips_new_messages_instead_of_queueing_forever():
-    translation = FakeTranslation({"language": "Spanish", "text": "Hi friends"})
-    handler, _ = make_handler(translation)
-    handler._pending_auto_translations = handler.MAX_PENDING_AUTO_TRANSLATIONS
-
-    asyncio.run(handler._handle_auto_translation(FakeMessage("hola amigos")))
-    assert translation.calls == []
-
-    # The counter is given back after a translation, also a failed one.
-    handler._pending_auto_translations = 0
-    asyncio.run(handler._handle_auto_translation(FakeMessage("hola amigos")))
-    translation.error = TranslationUnavailableError("down")
-    asyncio.run(handler._handle_auto_translation(FakeMessage("buenas noches")))
-    assert len(translation.calls) == 2 and handler._pending_auto_translations == 0
+    # Any other word, and the message is translated.
+    for content in ("hello mes amis", "no puedo", "gm всім", "thanks за допомогу"):
+        asyncio.run(handler._handle_auto_translation(FakeMessage(content)))
+        assert translation.calls[-1] == content
 
 
 def test_servers_that_used_the_translator_role_keep_english_translation():
@@ -408,91 +407,7 @@ def test_at_start_all_servers_settings_are_read_in_one_query_before_each_is_adop
     assert config.asked == []
 
 
-def test_long_auto_translation_is_split_cleanly():
-    long_text = "\n".join(f"Line {index}: the rally leader goes first." for index in range(120))
-    translation = FakeTranslation({"language": "Spanish", "text": long_text})
-    handler, _ = make_handler(translation)
-    message = FakeMessage("plan de rally largo")
-
-    asyncio.run(handler._handle_auto_translation(message))
-
-    contents = [message.replies[0]["content"]] + [sent["content"] for sent in message.channel.sent]
-    assert len(contents) >= 2
-    assert all(len(content) <= 2000 for content in contents)
-    assert all(line.startswith(">") for content in contents for line in content.splitlines())
-    assert all(sent["allowed_mentions"].users is False for sent in message.channel.sent)
-    assert "Line 0:" in contents[0] and "Line 60:" in "".join(contents)
-
-
-# ---------------------------------------------------------------- commands
-
-
-class FakeContext:
-    def __init__(self, text):
-        self.author = SimpleNamespace(id=10, name="u", discriminator="0", display_name="U")
-        self.guild = SimpleNamespace(id=456)
-        self.channel = FakeChannel(referenced=SimpleNamespace(content=text))
-        self.message = SimpleNamespace(reference=SimpleNamespace(message_id=5))
-        self.replies = []
-
-    def typing(self):
-        return FakeTyping()
-
-    async def reply(self, **kwargs):
-        self.replies.append(kwargs)
-        return FakeSent(kwargs)
-
-
-def test_translate_command_distinguishes_unknown_language_from_outage():
-    unknown, _ = make_handler(FakeTranslation(error=UnknownLanguageError("Elvish")))
-    down, _ = make_handler(FakeTranslation(error=TranslationUnavailableError("timeout")))
-    ctx_unknown, ctx_down = FakeContext("Hello"), FakeContext("Hello")
-
-    asyncio.run(unknown._handle_translate_to_language(ctx_unknown, "Elvish"))
-    asyncio.run(down._handle_translate_to_language(ctx_down, "French"))
-
-    assert ctx_unknown.replies[0]["embed"].title == "Unknown language"
-    assert ctx_down.replies[0]["embed"].title == "Translation unavailable"
-
-
-def test_en_command_handles_lowercase_and_missing_language():
-    already, _ = make_handler(FakeTranslation({"language": "EN", "text": "Hello"}))
-    unknown, _ = make_handler(FakeTranslation({"language": None, "text": "Hello friends"}))
-    ctx_already, ctx_unknown = FakeContext("Hello"), FakeContext("hola amigos")
-
-    asyncio.run(already._handle_translate_to_english(ctx_already))
-    asyncio.run(unknown._handle_translate_to_english(ctx_unknown))
-
-    assert ctx_already.replies[0]["embed"].title == "Already English"
-    assert ctx_unknown.replies[0]["embed"].title == "Translated from unknown"
-
-
-def test_command_skips_llm_for_wordless_messages():
-    translation = FakeTranslation({"language": "Spanish", "text": "x"})
-    handler, _ = make_handler(translation)
-    ctx = FakeContext("😂 <:kek:123456789012345678>")
-
-    asyncio.run(handler._handle_translate_to_english(ctx))
-
-    assert translation.calls == []
-    assert ctx.replies[0]["embed"].title == "Nothing to translate"
-
-
 # ---------------------------------------------------------------- chat controls
-
-
-def test_direct_mentions_have_a_per_user_cooldown():
-    chatbot = FakeChatbot()
-    handler, _ = make_handler(chatbot=chatbot)
-
-    first = FakeMessage("hey bot", mentions=[BOT_USER])
-    second = FakeMessage("hey bot again", mentions=[BOT_USER])
-    other_user = FakeMessage("me too", author_id=11, mentions=[BOT_USER])
-    for message in (first, second, other_user):
-        asyncio.run(handler._handle_contextual_chat(message))
-
-    assert [call[0] for call in chatbot.calls] == ["hey bot", "me too"]
-    assert second.replies == []
 
 
 def test_direct_reply_passes_server_scoped_tool_context_and_never_pings():

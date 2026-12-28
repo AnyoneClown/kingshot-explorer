@@ -210,6 +210,7 @@ def on_message(handler):
     handler._bot = SimpleNamespace(
         user=BOT_USER, command_prefix="!", process_commands=process_commands,
         event=lambda function: events.setdefault(function.__name__, function),
+        add_listener=lambda function, name: events.setdefault(name, function),
     )
     handler.register_events()
     return events["on_message"]
@@ -253,7 +254,10 @@ def test_a_forwarded_message_is_translated_and_seen():
     assert entry["content"] == "Ataquen a las cinco" and [ref.name for ref in entry["media"]] == ["map.png"]
 
 
-TRANSLATIONS = ["> When do we start?\n>\n> Tell me", "-# 🇬🇧 English\n> When?\n-# 🇰🇷 한국어\n> 언제?"]
+# The last one is how the bot used to write them: such posts are still in the chats.
+TRANSLATIONS = [
+    "> When do we start?\n>\n> Tell me", "> 🇬🇧 When?\n> 🇰🇷 언제?", "-# 🇬🇧 English\n> When?\n-# 🇰🇷 한국어\n> 언제?",
+]
 
 
 @pytest.mark.parametrize("translation", TRANSLATIONS)
