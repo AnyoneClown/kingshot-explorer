@@ -700,7 +700,7 @@ class LeaderboardHandler:
         _, _, accounts = await asyncio.gather(
             view.load(),
             view.find_events(EVENTS_WAIT_SECONDS),
-            own_accounts(self._player_registry_service, interaction.user.id),
+            own_accounts(self._player_registry_service, interaction.user.id, guild_id, self._bot),
         )
         if not view.snapshot.entries:
             await interaction.edit_original_response(

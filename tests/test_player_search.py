@@ -17,7 +17,8 @@ from handlers.player_search import (
     suggest,
 )
 from services.leaderboard_service import BoardEntry
-from services.player_registry_service import RosterEntry
+from services.player_registry_service import PlayerRegistryService, RosterEntry
+from tests.sqlite_helpers import SqliteDb
 
 
 def ranked(*names):
@@ -114,6 +115,43 @@ def test_only_a_plain_number_is_an_id():
 @pytest.mark.asyncio
 async def test_accounts_that_could_not_be_read_are_not_the_same_as_none():
     entry = RosterEntry("1")
-    assert await own_accounts(SimpleNamespace(list_owned_entries=AsyncMock(return_value=[entry])), 5) == [entry]
-    assert await own_accounts(SimpleNamespace(list_owned_entries=AsyncMock(side_effect=OSError("down"))), 5) is None
-    assert await own_accounts(None, 5) == []
+    assert await own_accounts(SimpleNamespace(list_owned_entries=AsyncMock(return_value=[entry])), 5, 7, None) == [entry]
+    down = AsyncMock(side_effect=OSError("down"))
+    assert await own_accounts(SimpleNamespace(list_owned_entries=down), 5, 7, None) is None
+    nothing = AsyncMock(return_value=[])
+    assert await own_accounts(SimpleNamespace(list_owned_entries=nothing, list_viewed_entries=down), 5, 7, None) is None
+    assert await own_accounts(None, 5, 7, None) == []
+
+
+@pytest.mark.asyncio
+async def test_somebody_whose_account_was_imported_has_it_until_they_add_their_own():
+    manager, member, server, other_server = 1, 2, 7, 8
+    registry = PlayerRegistryService(db_manager=SqliteDb())
+
+    async def add(user_id, guild_id, *player_ids):
+        await registry.register_players(
+            [{"player_id": player_id, "player_name": f"P{player_id}", "kingdom": "830"} for player_id in player_ids],
+            added_by_user_id=user_id, added_in_guild_id=guild_id,
+        )
+
+    members = {member}
+    guild = SimpleNamespace(get_member=lambda user_id: user_id if user_id in members else None)
+    bot = SimpleNamespace(get_guild={other_server: guild}.get)
+
+    async def own(user_id=member, guild_id=server):
+        return [entry.player_id for entry in await own_accounts(registry, user_id, guild_id, bot)]
+
+    await add(manager, server, "600000001", "600000002")
+    await add(manager, other_server, "600000003")
+    assert await own() == []
+    # What "Add my ID" remembers when the account is on the list already.
+    await registry.remember_viewer(member, ["600000001", "600000003"], keep=3)
+    assert await own() == ["600000001", "600000003"]
+    assert await own(manager) == ["600000001", "600000002", "600000003"]
+    # An account of a server the person has left is not shown to them any more.
+    members.clear()
+    assert await own() == ["600000001"]
+
+    # One they asked about can be a friend's: never beside, nor before, their own.
+    await add(member, server, "600000009")
+    assert await own() == ["600000009"]

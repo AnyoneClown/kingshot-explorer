@@ -37,6 +37,7 @@ from handlers.ui import (
     problem_embed,
     site_button,
 )
+from handlers.player_search import may_view
 from services.gift_redemption_service import (
     ALREADY_REDEEMED_ERROR_CODES,
     JOB_AUTO,
@@ -183,15 +184,9 @@ class MyAccountsView(AccountsLayout):
         registry = self.handler._player_registry_service
         self.entries = list(await registry.list_owned_entries(self.author_id))
         viewed = await registry.list_viewed_entries(self.author_id)
-        self.viewed = [entry for entry in viewed if self._may_view(entry)][: self.handler.MY_ACCOUNTS_VIEWED]
-
-    def _may_view(self, entry: Any) -> bool:
-        """The members of an account's server may see its name and results, and nobody else."""
-        guild_id = getattr(entry, "added_in_guild_id", None)
-        if guild_id is None or guild_id == self.guild_id:
-            return guild_id is not None
-        guild = self.handler._bot.get_guild(guild_id)
-        return guild is not None and guild.get_member(self.author_id) is not None
+        self.viewed = [
+            entry for entry in viewed if may_view(entry, self.author_id, self.guild_id, self.handler._bot)
+        ][: self.handler.MY_ACCOUNTS_VIEWED]
 
     @property
     def selected(self) -> Any:

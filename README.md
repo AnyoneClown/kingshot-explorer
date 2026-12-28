@@ -533,7 +533,9 @@ Additional commands are provided by translation, event, player info, KVK, and da
   and goes on with it once it is saved; everyone else is told to name one, for example
   `/kvk kingdom:830`.
 - `/player [governor_id]` takes a Governor ID or a name, and shows the caller's own account (the
-  first of the gift-code list) when left empty. While somebody types it suggests their own accounts
+  first of the gift-code list) when left empty. For somebody who added none, their accounts here and
+  on `/leaderboard` are the ones somebody else added and they asked about in `/gift`. While somebody
+  types it suggests their own accounts
   and then the players named in the rankings of the server's kingdom that the bot has in memory
   (`handlers/player_search.py`): after a restart, until a ranking is opened, that is their own
   accounts only. The post shows the player's alliance and kingdom, power and kills,
