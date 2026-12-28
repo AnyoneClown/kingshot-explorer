@@ -122,5 +122,7 @@ Every redemption is an automatic run of a `pending` code: a code found by pollin
 code entered by a member (**Submit a code** on the gift-code panel) or a manager
 (`/giftadmin redeem`), and a finished code that is queued again for accounts added
 later or by a manager. The person who entered a code gets a private answer at once; the
-result is the summary card in the server's gift-code channel. Pending codes are stored
+result is the summary card in the server's gift-code channel. A result has a category
+(`categorize_result`); an account without an answer (an outage, a rate limit, a failed
+lookup) is `unanswered`, which is not a refusal and is tried again. Pending codes are stored
 in the database and resume after a bot restart.

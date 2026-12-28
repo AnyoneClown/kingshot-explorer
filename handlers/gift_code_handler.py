@@ -21,14 +21,14 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from config.bot_config import BotConfig
-from handlers.gift_panel import GiftPanelView
+from handlers.command_mentions import mention
+from handlers.gift_panel import PANEL_MINE_ID, GiftPanelView, panel_buttons
 from handlers.permissions import AccessPolicy
-from handlers.i18n import plural
+from handlers.i18n import plural, plural_uk, tr
 from handlers.ui import EmbedColors, build_status_embed, site_view
 from services.gift_code_service import IGiftCodeService
 from services.gift_redemption_service import (
     JOB_AUTO,
-    STATUS_ORDER,
     CodeJobGuard,
     GiftRedemptionService,
     RedemptionJob,
@@ -42,9 +42,10 @@ from services.interaction_tracking_service import InteractionTrackingService
 from services.jeabslist_service import JeabslistService
 from services.player_info_service import IPlayerInfoService
 from services.player_registry_service import PlayerRegistryService
+from services.translation_languages import post_locale
 from handlers.gift_common import (
-    ACCOUNT_ERROR_HINTS,
     AUTO_REDEEM_PENDING,
+    AUTO_REDEEM_REJECTED,
     _player_label,
     bounded_join,
 )
@@ -54,6 +55,10 @@ from handlers.gift_members import GiftMembersMixin
 from handlers.gift_roster import GiftRosterMixin
 
 logger = logging.getLogger(__name__)
+
+# Discord allows this many suggestions in a command's field, and 2000 characters in a message.
+MAX_SUGGESTIONS = 25
+MAX_MESSAGE_CHARS = 2000
 
 
 class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMixin, GiftRosterMixin):
@@ -83,6 +88,12 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
     AUTO_DISABLE_MIN_FAILURES = 3
     # The active codes of the last poll are trusted this long before asking again.
     ACTIVE_CODES_MAX_AGE_SECONDS = 10 * 60.0
+    # New accounts also get the codes members handed in, among this many of the latest codes.
+    SUBMITTED_CODES_SEARCHED = 5
+    # The field of /giftadmin redeem suggests codes from this many of the latest ones, or none
+    # when the database does not answer in time (Discord waits three seconds).
+    SUGGESTED_CODES_SEARCHED = 50
+    SUGGEST_CODES_SECONDS = 1.5
 
     def __init__(
         self,
@@ -242,7 +253,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
 
         admin = app_commands.Group(
             name="giftadmin",
-            description="Managers: redeem a code, import an alliance, manage the roster",
+            description="Managers: redeem a code, import an alliance, manage this server's accounts",
             guild_only=True,
             default_permissions=discord.Permissions(manage_guild=True),
         )
@@ -252,6 +263,14 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         async def redeem_gift_code(interaction: discord.Interaction, gift_code: str):
             """Check a new code and queue it, or run a known one again for accounts without it."""
             await self._handle_enter_code(interaction, gift_code)
+
+        @redeem_gift_code.autocomplete("gift_code")
+        async def gift_code_autocomplete(
+            interaction: discord.Interaction,
+            current: str,
+        ) -> list[app_commands.Choice[str]]:
+            """Offer the codes the bot has; any other text is taken as a new code."""
+            return await self._suggest_codes(current)
 
         @admin.command(name="import", description="Import an alliance into the gift-code list")
         @app_commands.describe(
@@ -292,6 +311,29 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             await self._handle_list_players_slash(interaction, kingdom)
 
         self._bot.tree.add_command(admin)
+
+    async def _suggest_codes(self, current: str) -> list[app_commands.Choice[str]]:
+        """The bot's codes that still work and contain ``current``, newest first.
+
+        From the database: the runs and the poll are in the worker, so this process has no
+        list of its own. Never raises, since the field takes any text without them.
+        """
+        try:
+            async with asyncio.timeout(self.SUGGEST_CODES_SECONDS):
+                rows = await self._gift_code_service.get_recent_gift_codes(self.SUGGESTED_CODES_SEARCHED)
+        except Exception:
+            logger.warning("Could not load the gift codes to suggest", exc_info=True)
+            return []
+        typed = (current or "").strip().casefold()
+        codes = [
+            str(row.code)
+            for row in rows
+            if getattr(row, "auto_redeem_status", None) != AUTO_REDEEM_REJECTED and not self._has_expired(row)
+        ]
+        # A suggestion can have 100 characters.
+        return [
+            app_commands.Choice(name=code, value=code) for code in codes if typed in code.casefold() and len(code) <= 100
+        ][:MAX_SUGGESTIONS]
 
     def register_persistent_views(self) -> None:
         """Make the buttons of gift-code panels posted earlier work again (call once, on ready)."""
@@ -443,6 +485,29 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 self._remember_active_codes(response.get("data") or [])
         return list(self._active_codes)
 
+    async def _submitted_codes(self, listed: Sequence[str]) -> list[str]:
+        """Codes that members handed in and the upstream list does not have (yet).
+
+        A post about such a code also says that a new account gets it, so it must. One that
+        stopped working costs one request: the game's answer marks it as rejected. Never
+        raises: the listed codes do not depend on it.
+        """
+        known = {CodeJobGuard.key(code) for code in listed}
+        try:
+            rows = await self._gift_code_service.get_recent_gift_codes(self.SUBMITTED_CODES_SEARCHED)
+        except Exception:
+            logger.warning("Could not look up the submitted gift codes for new accounts", exc_info=True)
+            return []
+        return [
+            str(row.code)
+            for row in rows
+            # A negative ID: not from the list (``GiftCodeRepository.add_submitted``).
+            if row.id < 0
+            and row.expires_at is None
+            and row.auto_redeem_status != AUTO_REDEEM_REJECTED
+            and CodeJobGuard.key(row.code) not in known
+        ]
+
     async def _reopen_code(self, code_row: Any) -> bool:
         """Queue a finished code for another automatic pass; False when it was not queued."""
         reopen = getattr(self._gift_code_service, "reopen_gift_code", None)
@@ -467,7 +532,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             return 0
         queued = 0
         try:
-            for code in await self._active_gift_codes():
+            active = await self._active_gift_codes()
+            for code in [*active, *await self._submitted_codes(active)]:
                 key = CodeJobGuard.key(code)
                 if key in self._running_codes:
                     # The run took its list of accounts before these were added.
@@ -542,10 +608,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                     for player in targets
                     if str(player.player_id) in recorded
                 ]
-                await self._announce_auto_redemption(
-                    code, results, final=True, players=targets,
-                    note="The code expired before the bot could try the others again.",
-                )
+                await self._announce_auto_redemption(code, results, final=True, players=targets, expired=True)
         except Exception:
             logger.exception("Could not finalize the announcements of expired code '%s'", code)
         finally:
@@ -608,6 +671,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             expires_at = getattr(code_row, "expires_at", None)
             if not targets:
                 logger.info("No enabled players to auto-redeem '%s' for; marking it completed", code)
+                if not rerun:
+                    await self._invite_every_server(code, expires_at=expires_at)
                 await self._gift_code_service.mark_gift_code_completed(code_row.id)
                 completed = True
                 return True
@@ -725,7 +790,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             logger.info(
                 "Auto-redemption of '%s' completed: %s",
                 code,
-                ", ".join(f"{status}={counts[status]}" for status in STATUS_ORDER),
+                ", ".join(f"{status}={count}" for status, count in counts.items()),
             )
             # Announce before marking the code completed: if the bot stops in between,
             # the code is still pending, so the next start (which skips every recorded
@@ -774,6 +839,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         """
         total = len(targets)
         state: dict[str, Any] = {"logged": 0, "announced_at": None}
+        settled: set[int] = set()
 
         async def progress(results: list[dict], phase: str) -> None:
             processed = len(results)
@@ -792,7 +858,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             state["announced_at"] = now
             try:
                 await self._announce_auto_progress(
-                    gift_code, targets, list(results), expires_at=expires_at, started_at=job.started_at
+                    gift_code, targets, list(results), expires_at=expires_at, started_at=job.started_at,
+                    settled=settled,
                 )
             except Exception:
                 logger.exception("Could not update the live announcement for '%s'", gift_code)
@@ -829,52 +896,52 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             logger.exception("Could not report the paused accounts after '%s'", gift_code)
         return failing
 
-    # How the fix is put to each reader of the paused-accounts notice.
-    PAUSED_FIX_CHANNEL = (
-        "Check the Governor ID in the game: a typo or a move to another kingdom is the usual cause. "
-        "Whoever added the account then opens **My accounts** in `/gift` or on the web site and "
-        "removes a wrong ID and adds the right one, or presses **Switch codes on** if the ID is right."
-    )
-    PAUSED_FIX_OWNER = (
-        "Check the Governor ID in the game: a typo or a move to another kingdom is the usual cause. "
-        "Then open **My accounts** on the web site: remove a wrong ID and add the right one, or press "
-        "**Switch codes on** if the ID is right."
-    )
-    PAUSED_FIX_OPERATORS = (
-        "A typo in the Governor ID or a move to another kingdom is the usual cause. Whoever added the "
-        "account fixes it under **My accounts** in `/gift`; the server's managers can do the same in "
-        "`/giftadmin roster`."
-    )
-
+    @staticmethod
     def _build_disabled_accounts_embed(
-        self,
         failing: Sequence[Any],
         *,
-        scope: str,
-        fix: str | None = None,
+        fix: str,
         owners: dict[str, Any] | None = None,
+        locale: Any = None,
     ) -> discord.Embed:
-        """The paused accounts; with ``owners``, each line names who added the account."""
+        """The paused accounts and what to do (``fix``); with ``owners``, each line names who
+        added the account."""
 
         def line(player: Any) -> str:
-            text = (
-                f"{_player_label(player.player_id, player.player_name)}: "
-                f"{ACCOUNT_ERROR_HINTS.get(player.error_code, 'invalid account')} on "
-                f"{plural(player.failed_codes, 'code')}"
+            # The only two reasons an account is paused for (``BROKEN_ACCOUNT_ERROR_CODES``).
+            reason = (
+                tr(locale, "other kingdom", "інше королівство")
+                if player.error_code == "KINGDOM_MISMATCH"
+                else tr(locale, "ID not found", "ID не знайдено")
             )
+            text = f"{_player_label(player.player_id, player.player_name)}: {reason}"
             owner = (owners or {}).get(str(player.player_id))
-            return f"{text}, added by <@{owner}>" if owner else text
+            return f"{text}, <@{owner}>" if owner else text
 
-        embed = discord.Embed(
-            title=f"Codes switched off for {plural(len(failing), 'account')}",
-            description=(
-                f"The game refused {'this account' if len(failing) == 1 else 'these accounts'} {scope} on the latest "
-                "gift codes, so the bot stopped trying.\n\n" + bounded_join([line(p) for p in failing], limit=3000)
-            ),
+        count = len(failing)
+        them, them_uk = ("it", "йому") if count == 1 else ("them", "їм")
+        why = tr(
+            locale,
+            f"The game refused {them} on the latest codes: the Governor ID is wrong or the player changed kingdom.",
+            f"На останніх кодах гра {them_uk} відмовила: ID правителя хибний або гравець змінив королівство.",
+        )
+        stopped = plural_uk(
+            count, "акаунт більше не отримує", "акаунти більше не отримують", "акаунтів більше не отримують"
+        )
+        return discord.Embed(
+            title=tr(locale, f"{plural(count, 'account')} stopped getting gift codes", f"{stopped} подарункові коди"),
+            description=f"{why}\n\n{bounded_join([line(p) for p in failing], limit=3000, locale=locale)}\n\n{fix}",
             color=EmbedColors.WARNING,
         )
-        embed.add_field(name="How to fix it", value=fix or self.PAUSED_FIX_OPERATORS, inline=False)
-        return embed
+
+    @staticmethod
+    def _paused_fix(locale: Any = None) -> str:
+        """What whoever added a paused account does about it."""
+        return tr(
+            locale,
+            "In **My accounts**, remove a wrong ID and add the right one, or switch the codes on again.",
+            "У розділі **Мої акаунти** приберіть хибний ID і додайте правильний або знову увімкніть коди.",
+        )
 
     async def _notify_disabled_accounts(
         self, failing: Sequence[Any], servers: dict[str, Any], owners: dict[str, Any] | None = None
@@ -882,7 +949,8 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         """Tell the people who can fix the paused accounts.
 
         Each server's gift-code channel hears about its own accounts and mentions who
-        added each one, since the fix (correct the ID, switch its codes back on) is theirs. Whoever
+        added each one, since the fix (correct the ID, switch its codes back on) is theirs; the
+        panel's **My accounts** button under the notice opens it. Whoever
         added an account that no channel was told about (an account with no server, or
         a server without a gift-code channel) gets a DM with a link to their accounts on
         the web site. The operators get a DM about all of them. ``servers`` is the
@@ -891,6 +959,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         owners = {key: value for key, value in (owners or {}).items() if value}
         told: set[str] = set()
         all_settings: Sequence[Any] = ()
+        roster = mention("giftadmin roster")
         if self._guild_configuration_service is not None:
             try:
                 all_settings = await self._guild_configuration_service.list_all()
@@ -903,12 +972,23 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             if channel is None or not mine:
                 continue
             mentioned = list(dict.fromkeys(owners[pid] for p in mine if (pid := str(p.player_id)) in owners))
+            locale = post_locale(settings)
+            view = discord.ui.View(timeout=None)
+            for button in panel_buttons(locale, (PANEL_MINE_ID,)):
+                view.add_item(button)
+            # Not everybody listed has an adder who is still around: a manager can do it too.
+            fix = self._paused_fix(locale) + tr(
+                locale, f" A manager can do it in {roster}.", f" Менеджер може зробити це в {roster}."
+            )
             try:
                 await channel.send(
-                    content=" ".join(f"<@{owner}>" for owner in mentioned) or None,
-                    embed=self._build_disabled_accounts_embed(
-                        mine, scope="of this server", fix=self.PAUSED_FIX_CHANNEL, owners=owners
-                    ),
+                    content=bounded_join(
+                        [f"<@{owner}>" for owner in mentioned], separator=" ", limit=MAX_MESSAGE_CHARS, empty="",
+                        locale=locale,
+                    )
+                    or None,
+                    embed=self._build_disabled_accounts_embed(mine, fix=fix, owners=owners, locale=locale),
+                    view=view,
                     allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
                 )
                 told.update(str(player.player_id) for player in mine)
@@ -916,6 +996,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
                 logger.warning("Could not report paused accounts to guild %s", settings.guild_id, exc_info=True)
 
         operators = self._access.super_admin_ids
+        by_guild = {settings.guild_id: settings for settings in all_settings or ()}
         untold: dict[Any, list[Any]] = {}
         for player in failing:
             owner = owners.get(str(player.player_id))
@@ -923,11 +1004,21 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
             if owner and str(player.player_id) not in told and int(owner) not in operators:
                 untold.setdefault(owner, []).append(player)
         for owner, theirs in untold.items():
-            embed = self._build_disabled_accounts_embed(theirs, scope="of yours", fix=self.PAUSED_FIX_OWNER)
-            if not await self._send_dm(owner, embed=embed, view=site_view("My accounts", "/me/players")):
+            # Discord does not say a member's language here: their server's is the best guess.
+            locale = post_locale(by_guild.get(servers.get(str(theirs[0].player_id))))
+            embed = self._build_disabled_accounts_embed(theirs, fix=self._paused_fix(locale), locale=locale)
+            view = site_view(tr(locale, "My accounts", "Мої акаунти"), "/me/players")
+            if not await self._send_dm(owner, embed=embed, view=view):
                 logger.info("Could not DM user %s about their paused accounts", owner)
 
-        embed = self._build_disabled_accounts_embed(failing, scope="(from every server)", owners=owners)
+        embed = self._build_disabled_accounts_embed(
+            failing,
+            fix=(
+                "These are the accounts of every server. Whoever added an account fixes it in **My accounts**, "
+                f"a manager in {roster}."
+            ),
+            owners=owners,
+        )
         for admin_id in sorted(self._access.super_admin_ids):
             if not await self._send_dm(admin_id, embed=embed):
                 logger.info("Could not DM operator %s about paused accounts", admin_id)

@@ -153,7 +153,9 @@ Gift code support includes:
   manual job.
 - Active codes for accounts added later. When an account is added, imported or switched
   back on, the codes the source still lists are queued again. Such a re-run skips every
-  account with a stored result, so it costs one request per new account and code; an
+  account with a stored result, so it costs one request per new account and code. The same
+  goes for a code a member handed in that the source does not list, among the five latest
+  codes and until the game refuses it for everyone; an
   account changed since its failure (switched back on, its ID or kingdom corrected) is
   tried again. It is quiet: it updates the summaries of the servers whose accounts it
   tried and posts nothing new, and when the code has stopped working meanwhile it leaves
@@ -169,15 +171,18 @@ Gift code support includes:
   who enter a known code are told the bot already has it.
 - The post about a code has the code as copyable text with its expiry, and one sentence
   that says how many of the server's accounts have the reward. The same post is updated
-  while the run goes on. A result card (picture) under it says how many of the accounts have
-  the reward, how many got it now or had it already, how many the game has not answered for
-  yet and how many it refused, and splits the first number per kingdom when there are two or
-  more (the five largest; the rest folded into one row). **Add an account** leads to the
-  site's "My accounts" and, in a server, **All results** to that code's page in the
-  server's part of the site. Where the bot lacks **Attach Files**, or the
-  card cannot be drawn, the counts are posted as text instead. Cards are drawn by
-  `services/gift_card_renderer.py` with the same drawing code as the calendar cards
-  (`services/card_drawing.py`).
+  while the run goes on; a server whose accounts are all through gets the final sentence
+  at once, although the run goes on for others. An account the game has not answered for
+  yet is called that, not refused. A result card (picture) under it says how many of the
+  accounts have the reward, how many got it now or had it already, how many have no answer yet
+  and how many the game refused, and splits the first number per kingdom when there are two or
+  more (the five largest; the rest folded into one row); its description for screen readers
+  says how many accounts have the reward. Under the post are the panel's own **Add my ID** and
+  **My accounts**, answered in Discord and still working after a restart, and, in a server,
+  **All results**, a link to that code's page in the server's part of the site. Where the
+  bot lacks **Attach Files**, or the card cannot be drawn, the counts are posted as text
+  instead. Cards are drawn by `services/gift_card_renderer.py` with the same drawing code as
+  the calendar cards (`services/card_drawing.py`).
 - Members' own accounts go first: a run redeems self-registered accounts (owners with
   at most `MAX_SELF_REGISTERED_PLAYERS` accounts on the list), then the accounts added
   in bulk, and the public sign-up's accounts last. The gift-code server allows about 30
@@ -203,26 +208,33 @@ Gift code support includes:
 - Accounts that keep failing are paused. After a completed run, an account whose
   Governor ID or kingdom was rejected on at least 3 of the last 5 codes (including the
   current one) and that none of them reached is disabled. The gift-code channel of
-  the server each account was added from gets that server's list, mentioning who added
-  each account (only those people are pinged); whoever added an account that no channel
-  was told about (no server, or a server without a gift-code channel) gets a DM with a
-  **My accounts** link to the site; the bot owners get the whole list by DM. A manager of
-  that server switches the account's codes back on in `/giftadmin roster`, or whoever
-  added it presses **Switch codes on** under **My accounts**, after fixing the ID.
+  the server each account was added from gets that server's list with the panel's **My
+  accounts** button, mentioning who added each account (only those people are pinged);
+  whoever added an account that no channel was told about (no server, or a server without a
+  gift-code channel) gets a DM with a **My accounts** link to the site; the bot owners get
+  the whole list by DM. A manager of that server switches the account's codes back on in
+  `/giftadmin roster`, or whoever added it presses **Switch codes on** under **My
+  accounts**, after fixing the ID.
 - One job per code: runs and the check of an entered code share a guard, so a code is
   never redeemed twice concurrently.
 - Posting summary embeds when at least one auto-redemption succeeds: each server's
-  summary (the accounts added in that server; a server with none gets no summary)
-  goes to the gift-code channel set in `/settings`, and
+  summary (the accounts added in that server) goes to the gift-code channel set in `/settings`, and
   the legacy `AUTO_REDEEM_CHANNELS` receive the global summary (a legacy channel that a
   server also chose in `/settings` gets only that server's summary). While at least a
-  minute of a run is left, the same message is posted early as "New Gift Code —
-  Redeeming…" with the code, its expiry, progress and how to claim it by hand; it is
-  refreshed about once a minute and becomes the summary. Message IDs are stored, so a
-  restart edits the message instead of posting a second one.
+  minute of a run is left, the same message is posted early with the code, its expiry,
+  the progress and about when the run ends; it is refreshed about once a minute and
+  becomes the summary. Message IDs are stored, so a restart edits the message instead of
+  posting a second one.
+- Telling a server without accounts. A server that has a gift-code channel and where nobody
+  added an account gets a new code once somebody has received it: the code and an **Add my
+  ID** button, no results and no picture. It is one post per code, changed later only when
+  the code ends before the run does. The third one in a row says that no more follow until
+  somebody adds an account, and none do (`gift_quiet_codes` of the server's settings). A code
+  run again is no news, and a server whose accounts all have codes off is told nothing.
 
-The redemption summary separates outcomes by category (Success, Already redeemed, API
-rejected, Invalid ID) using one label map everywhere.
+The posts in a channel are in the server's language: Ukrainian where the translation
+languages chosen in `/settings` have Ukrainian and no English, otherwise English
+(`post_locale`). The picture is in English.
 
 ## Requirements
 
@@ -447,7 +459,8 @@ Gift code related commands:
 - `/giftadmin redeem gift_code:<code>` (managers; "Redeem a gift code for every account
   with codes on") hands the bot a code: a new one is
   checked and queued for every enabled account, a finished one is run again for the
-  accounts without it (see Gift Code Flow).
+  accounts without it (see Gift Code Flow). The field suggests the bot's codes that still
+  work and takes any other text.
 - `/giftadmin import alliance:<choice> [kingdom:<number>]` (managers; without `kingdom` it
   is the server's kingdom from `/settings`). The suggestions are the kingdom's 100 strongest
   alliances and can be searched by name, tag or alliance ID; tags are case-sensitive, as in
@@ -466,8 +479,11 @@ player through Jeabslist and retries once with the new kingdom. When that lookup
 answered, the account is tried again later; only an unknown player is a final failure.
 It validates a code with one player before starting bounded bulk batches, so expired,
 unknown, or globally exhausted codes do not produce hundreds of redundant requests.
-Announcements are posted only when at least one redemption succeeded (a manager who runs
-a code again always gets the summary).
+A new code that nobody received is not announced (a manager who runs a code again always gets
+the summary). Whoever enters a code is told in their language why the game refuses it: it does not
+know the code, the code has expired, or its claim limit is reached. When the game refuses only
+the accounts the code was tried on, the answer says it is not clear whether the code works and
+links to the game's own page.
 Century Games advertises a 30-request-per-minute limit, so requests are globally paced
 with at least two seconds between starts. Each request is attempted once by the API
 client; the only retry layer is `GiftRedemptionService.redeem_with_retries`. An

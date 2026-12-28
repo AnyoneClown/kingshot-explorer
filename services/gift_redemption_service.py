@@ -43,7 +43,11 @@ STATUS_ALREADY_REDEEMED = "already_redeemed"
 STATUS_API_REJECTED = "api_rejected"
 STATUS_INVALID_ID = "invalid_id"
 STATUS_SKIPPED = "skipped"
+# No answer about the account yet (an outage, a limit, a failed lookup). It is asked about
+# again, so it is not a refusal and not among the outcomes below.
+STATUS_UNANSWERED = "unanswered"
 
+# What can become of an account, in the order it is shown.
 STATUS_ORDER = (
     STATUS_SUCCESS,
     STATUS_ALREADY_REDEEMED,
@@ -51,16 +55,6 @@ STATUS_ORDER = (
     STATUS_INVALID_ID,
     STATUS_SKIPPED,
 )
-
-# What the text of a code's post calls each result; its picture uses the same words
-# (``gift_card_renderer.STATUS_STYLE``).
-STATUS_LABELS: dict[str, str] = {
-    STATUS_SUCCESS: "Received",
-    STATUS_ALREADY_REDEEMED: "Already had it",
-    STATUS_API_REJECTED: "Rejected",
-    STATUS_INVALID_ID: "Invalid ID",
-    STATUS_SKIPPED: "Skipped",
-}
 
 ALREADY_REDEEMED_ERROR_CODES = frozenset(
     {"ALREADY_REDEEMED", "ALREADY_REDEEMED_BY_API"}
@@ -148,17 +142,11 @@ ProgressCallback = Callable[[list[dict], str], Awaitable[None]]
 
 
 def count_statuses(results: Iterable[dict]) -> dict[str, int]:
-    counts = dict.fromkeys(STATUS_ORDER, 0)
+    counts = dict.fromkeys((*STATUS_ORDER, STATUS_UNANSWERED), 0)
     for result in results:
         status = result.get("status_category")
         counts[status if status in counts else STATUS_API_REJECTED] += 1
     return counts
-
-
-def format_status_counts(results: Iterable[dict]) -> str:
-    """The results that occurred, one per line; a line with a zero says nothing."""
-    counts = count_statuses(results)
-    return "\n".join(f"{STATUS_LABELS[status]}: {counts[status]}" for status in STATUS_ORDER if counts[status])
 
 
 def has_success(results: Iterable[dict]) -> bool:
@@ -186,7 +174,7 @@ def categorize_result(result: dict) -> str:
         return STATUS_ALREADY_REDEEMED
     if result.get("error_code") in INVALID_ID_ERROR_CODES:
         return STATUS_INVALID_ID
-    return STATUS_API_REJECTED
+    return STATUS_UNANSWERED if _looks_temporary(result) else STATUS_API_REJECTED
 
 
 def _changed_since_failure(player: Any, row: Any) -> bool:
@@ -224,8 +212,11 @@ def is_rate_limited_result(result: dict) -> bool:
 
 def is_retryable_result(result: dict) -> bool:
     """Return whether a failed redemption looks transient enough to retry."""
-    if categorize_result(result) != STATUS_API_REJECTED:
-        return False
+    return categorize_result(result) == STATUS_UNANSWERED
+
+
+def _looks_temporary(result: dict) -> bool:
+    """Whether a failure's code or message says that the game did not answer about the player."""
     code = _error_code(result)
     if code in _RETRYABLE_ERROR_CODES:
         return True
@@ -610,7 +601,7 @@ class GiftRedemptionService:
             "error_code": "PLAYER_LOOKUP_UNAVAILABLE"
             if unavailable
             else "PLAYER_LOOKUP_FAILED",
-            "status_category": STATUS_API_REJECTED
+            "status_category": STATUS_UNANSWERED
             if unavailable
             else STATUS_INVALID_ID,
             "lookup_unavailable": unavailable,

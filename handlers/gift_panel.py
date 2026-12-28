@@ -63,11 +63,13 @@ def build_panel_embed(max_self_registered: int, locale=None) -> discord.Embed:
 
 
 class _PanelButton(discord.ui.Button):
-    """A button of the panel under another message."""
+    """A panel button under another message.
+
+    discord.py keeps the controls of a message this process sent and asks them first when one
+    is pressed. This one has nothing to answer, so it is not kept: the registered panel does.
+    """
 
     def is_dispatchable(self) -> bool:
-        """No: discord.py must not keep this copy, which has no callback, with the sent message.
-        It would answer the press itself, with silence, before the panel gets to it."""
         return False
 
 
