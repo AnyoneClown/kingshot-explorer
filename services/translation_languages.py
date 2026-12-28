@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from collections.abc import Iterable
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -108,3 +109,15 @@ def same_language(reported: str | None, target: str) -> bool:
     # The script of Chinese is a detail: a message in either needs no other.
     base = _name_words(re.sub(r"\(.*?\)", " ", target))
     return bool(base) and base <= reported_words
+
+
+def post_locale(settings: Any) -> str:
+    """The language of what the bot posts by itself for a whole channel: "uk" or "en".
+
+    Ukrainian when the server's chat languages include Ukrainian and not English, English for
+    every other server, the ones with both included. Pass it to ``handlers.i18n.tr`` as the
+    locale. Posts that are translated into each language of the server (bot news, alliance
+    notices) do not need it.
+    """
+    codes = {language.code for language in languages_from_setting(getattr(settings, "translation_languages", None))}
+    return "uk" if "uk" in codes and "en" not in codes else "en"

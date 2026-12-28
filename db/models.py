@@ -169,6 +169,32 @@ class RegisteredPlayer(Base):
         )
 
 
+class AccountViewer(Base):
+    """A member who looks at an account somebody else added (an imported alliance's, usually).
+
+    Written when they type its Governor ID in **Add my ID**; from then on **My accounts**
+    shows it to them, without its controls.
+    """
+
+    __tablename__ = "account_viewers"
+
+    discord_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    player_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AllianceNoticeOriginal(Base):
+    """The text a player wrote, kept for the **Original** button under its translations."""
+
+    __tablename__ = "alliance_notice_originals"
+
+    # ``<alliance's game id>:<AllianceNotice.marker>``, which the button carries.
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    language: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class SiteSetting(Base):
     """A setting of the whole bot that the owners change on the web site, one row per key.
 
@@ -320,6 +346,10 @@ class ScheduledReminder(Base):
     # A calendar ping: what its post shows (JSON: each event's name, category, artwork, start
     # and end), so it can be drawn when it is sent. None for older pings and other reminders.
     calendar_details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # A calendar ping that was posted: its message, and when to remove it (its events are over).
+    # Both are empty once it is removed, and for a reminder someone wrote.
+    post_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    delete_post_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -459,6 +489,16 @@ class GuildConfiguration(Base):
     kvk_post_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     # What was posted last (``kingdom:season:stage``); unset: the current stage is due.
     kvk_post_last: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # Channels chat is not translated in, as "123,456"; empty is none of them.
+    translation_skip_channel_ids: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The gift-code panel in the server, so that posting it again replaces it.
+    gift_panel_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    gift_panel_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Codes posted in a row while the server had no account; after a few it goes quiet.
+    gift_quiet_codes: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # The last calendar post, removed when the next one is there.
+    calendar_post_channel_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    calendar_post_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

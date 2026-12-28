@@ -14,6 +14,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from handlers import command_mentions
 from handlers.i18n import tr
 from handlers.permissions import AccessPolicy
 from handlers.ui import EmbedColors, site_view
@@ -70,7 +71,9 @@ class HelpHandler:
 
     def remember_commands(self, synced: Iterable) -> None:
         """Keep the IDs of the synced commands (called after ``tree.sync()``)."""
-        for command in synced or ():
+        synced = list(synced or ())
+        command_mentions.remember(synced)  # for every other text that names a command
+        for command in synced:
             name, command_id = getattr(command, "name", None), getattr(command, "id", None)
             if name and command_id:
                 self._command_ids[str(name)] = int(command_id)

@@ -7,17 +7,23 @@ The view is persistent (no timeout, fixed ``custom_id`` values), so the buttons 
 panel posted weeks ago keep working after restarts once ``bot.add_view`` has
 registered it.
 
-The posted panel is read by everyone, so it stays English. The copy ``/gift`` opens is
-for one person and follows their Discord language, and so do the forms its buttons open
-(``handlers.i18n``).
+The posted panel is read by everyone, so it is in the server's language
+(``services.translation_languages.post_locale``). The copy ``/gift`` opens is for one person
+and follows their Discord language, and so do the forms its buttons open (``handlers.i18n``).
 """
 
 from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from typing import Any
 
 import discord
 
 from handlers.i18n import plural, plural_uk, tr
 from handlers.ui import EmbedColors, send_ui_error
+
+logger = logging.getLogger(__name__)
 
 PANEL_ADD_ID = "giftpanel:add"
 PANEL_MINE_ID = "giftpanel:mine"
@@ -54,6 +60,56 @@ def build_panel_embed(max_self_registered: int, locale=None) -> discord.Embed:
         )
     )
     return embed
+
+
+def panel_buttons(locale=None, ids: Iterable[str] = (PANEL_ADD_ID, PANEL_MINE_ID)) -> list[discord.ui.Button]:
+    """The panel's own buttons for another message (a new code's post, the welcome).
+
+    They carry the panel's ``custom_id``, so the registered ``GiftPanelView`` answers them,
+    after a restart too; whoever adds them needs no callback, and the worker, which gets no
+    interactions, can post them.
+    """
+    labels = {
+        PANEL_ADD_ID: tr(locale, "Add my ID", "Додати свій ID"),
+        PANEL_MINE_ID: tr(locale, "My accounts", "Мої акаунти"),
+        PANEL_CODES_ID: tr(locale, "Active codes", "Активні коди"),
+        PANEL_SUBMIT_ID: tr(locale, "Submit a code", "Надіслати код"),
+    }
+    return [
+        discord.ui.Button(
+            label=labels[custom_id],
+            style=discord.ButtonStyle.primary if custom_id == PANEL_ADD_ID else discord.ButtonStyle.secondary,
+            custom_id=custom_id,
+        )
+        for custom_id in ids
+    ]
+
+
+async def pin_panel(message: Any) -> bool:
+    """Pin the panel where the bot may; False when it stays unpinned."""
+    channel = getattr(message, "channel", None)
+    me = getattr(getattr(channel, "guild", None), "me", None)
+    try:
+        if me is None or not channel.permissions_for(me).pin_messages:
+            return False
+        await message.pin()
+    except (discord.HTTPException, AttributeError):
+        logger.info("Could not pin the gift-code panel", exc_info=True)
+        return False
+    return True
+
+
+async def remove_panel(guild: Any, settings: Any) -> None:
+    """Delete the panel the server's settings remember, if it is still there. Never raises."""
+    channel_id = getattr(settings, "gift_panel_channel_id", None)
+    message_id = getattr(settings, "gift_panel_message_id", None)
+    channel = guild.get_channel(channel_id) if channel_id and message_id else None
+    if channel is None:
+        return
+    try:
+        await channel.get_partial_message(message_id).delete()
+    except discord.HTTPException:
+        logger.debug("Could not delete the previous gift-code panel", exc_info=True)
 
 
 class AddPlayerModal(discord.ui.Modal, title="Add my Governor ID"):
@@ -130,7 +186,7 @@ class GiftPanelView(discord.ui.View):
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         await send_ui_error(interaction, error)
 
-    @discord.ui.button(label="Add my ID", style=discord.ButtonStyle.success, custom_id=PANEL_ADD_ID, row=0)
+    @discord.ui.button(label="Add my ID", style=discord.ButtonStyle.primary, custom_id=PANEL_ADD_ID, row=0)
     async def add_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(AddPlayerModal(self._handler, locale=interaction))
 

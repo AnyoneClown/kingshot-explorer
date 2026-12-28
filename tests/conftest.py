@@ -2,6 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from handlers import command_mentions
+
 
 @pytest.fixture
 def gift_cards(monkeypatch):
@@ -14,3 +16,11 @@ def gift_cards(monkeypatch):
 
     monkeypatch.setattr("services.gift_card_renderer.render_redemption_card", fake_render)
     return drawn
+
+
+@pytest.fixture(autouse=True)
+def _no_known_command_ids():
+    """Command IDs are kept for the whole process: a test must not see those of another one."""
+    command_mentions.forget()
+    yield
+    command_mentions.forget()

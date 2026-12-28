@@ -30,6 +30,11 @@ def site_url(path: str = "") -> str:
     return f"{base}{path}"
 
 
+def open_on_site(locale=None) -> str:
+    """The one label of a link that shows the same thing on the site as the message does."""
+    return tr(locale, "Open on the site", "Відкрити на сайті")
+
+
 def site_button(label: str = "Open the site", path: str = "") -> discord.ui.Button:
     """A link button to the web site: Discord opens it, the bot gets no interaction."""
     return discord.ui.Button(style=discord.ButtonStyle.link, label=label, url=site_url(path))
@@ -53,6 +58,11 @@ class OwnedControls:
 
     author_id: int
     message: discord.Message | None = None
+    # A public panel sets this: when it expires its controls go away and only the links stay,
+    # so no grey buttons are left in the channel. A private one keeps them, disabled, which
+    # tells its reader why nothing happens. For a view under a message only: the controls of a
+    # layout stand between its texts, so they are disabled there in any case.
+    remove_when_expired: bool = False
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -74,6 +84,10 @@ class OwnedControls:
         return False
 
     async def on_timeout(self) -> None:
+        if self.remove_when_expired and isinstance(self, discord.ui.View):
+            for item in list(self.children):
+                if getattr(item, "url", None) is None:
+                    self.remove_item(item)
         # In a layout the controls are inside rows and sections, not directly in the view.
         for item in self.walk_children():
             # A link to the site needs no bot to answer it, so it keeps working.
@@ -177,6 +191,16 @@ def build_status_embed(
     if footer:
         embed.set_footer(text=footer)
     return embed
+
+
+def problem_embed(title: str, description: str) -> discord.Embed:
+    """What the reader can put right: the title says what happened, the text what to do."""
+    return discord.Embed(title=title, description=description, color=EmbedColors.WARNING)
+
+
+def failure_embed(title: str, description: str) -> discord.Embed:
+    """What the reader cannot help, because the bot or a service failed. Same shape, in red."""
+    return discord.Embed(title=title, description=description, color=EmbedColors.ERROR)
 
 
 def fit_messages(embeds: Iterable[discord.Embed]) -> list[list[discord.Embed]]:

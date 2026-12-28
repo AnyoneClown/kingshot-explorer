@@ -2,10 +2,14 @@
 
 The bot answers in the language of the person's Discord client: Ukrainian when it is
 set to Ukrainian, English otherwise (``interaction.locale``). Only what one person sees
-is translated: private (ephemeral) replies, forms and the panels opened for them. What
-everyone in a channel sees (posted panels, picture cards, summaries, reminders) stays
-English, because a message posted once cannot follow each reader's language and the
-cards are drawn for English text.
+is translated that way: private (ephemeral) replies, forms and the panels opened for them.
+
+What everyone in a channel sees cannot follow each reader. What the bot posts there by itself
+(the gift-code panel and posts, the calendar, event pings, KvK news) is in the server's
+language: ``tr(post_locale(settings), "English", "Українська")`` with
+``services.translation_languages.post_locale``, which is Ukrainian for a server that chose
+Ukrainian without English and English for every other. The public answer to somebody's command
+is English. Picture cards are always English: they are drawn for English text.
 
 Every text is written in both languages where it is used, ``tr(interaction, "English",
 "Українська")``, like the web site's ``t("English", "Українська")``, so a reader of the

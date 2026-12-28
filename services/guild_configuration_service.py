@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, fields
 from datetime import date
 from functools import lru_cache
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from zoneinfo import ZoneInfo, available_timezones
 
 from sqlalchemy import select
@@ -40,6 +40,12 @@ EDITABLE_GUILD_SETTINGS = frozenset(
         "alliance_notice_last",
         "kvk_post_channel_id",
         "kvk_post_last",
+        "translation_skip_channel_ids",
+        "gift_panel_channel_id",
+        "gift_panel_message_id",
+        "gift_quiet_codes",
+        "calendar_post_channel_id",
+        "calendar_post_message_id",
     }
 )
 
@@ -87,6 +93,16 @@ def canonical_time_zone(raw: str | None) -> str | None:
     return name
 
 
+def parse_channel_ids(raw: str | None) -> frozenset[int]:
+    """The channel ids stored as "123,456"; anything else in the text is left out."""
+    return frozenset(int(part) for part in str(raw or "").split(",") if part.strip().isdecimal())
+
+
+def format_channel_ids(ids: Iterable[int]) -> str | None:
+    """Channel ids as they are stored (``parse_channel_ids``); None for no channel."""
+    return ",".join(str(channel_id) for channel_id in sorted(set(ids))) or None
+
+
 @dataclass(frozen=True)
 class GuildSettings:
     """Immutable, cache-safe snapshot of a guild's configuration row."""
@@ -120,6 +136,21 @@ class GuildSettings:
     # posted last.
     kvk_post_channel_id: int | None = None
     kvk_post_last: str | None = None
+    # Channels chat is not translated in ("123,456"); read it as ``translation_skip_channels``.
+    translation_skip_channel_ids: str | None = None
+    # The gift-code panel in the server (``handlers.gift_panel.publish_panel``).
+    gift_panel_channel_id: int | None = None
+    gift_panel_message_id: int | None = None
+    # Codes posted in a row while the server had no account.
+    gift_quiet_codes: int = 0
+    # The last calendar post, removed when the next one is there.
+    calendar_post_channel_id: int | None = None
+    calendar_post_message_id: int | None = None
+
+    @property
+    def translation_skip_channels(self) -> frozenset[int]:
+        """Ids of the channels chat is not translated in."""
+        return parse_channel_ids(self.translation_skip_channel_ids)
 
     @classmethod
     def from_model(cls, model) -> GuildSettings:

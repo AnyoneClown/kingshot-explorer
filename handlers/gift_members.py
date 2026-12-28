@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 import discord
 
-from handlers.gift_panel import AddPlayerModal, GiftPanelView, build_panel_embed
+from handlers.gift_panel import AddPlayerModal, GiftPanelView, build_panel_embed, pin_panel, remove_panel
 from handlers.i18n import locale_of, is_ukrainian, plural_uk, tr, tr_count
 from handlers.permissions import interaction_guild_id, send_denied
 from handlers.ui import EmbedColors, OwnedLayout, site_button
@@ -32,6 +32,7 @@ from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
 from services.kingshot_api import HOSTNAME as GIFT_CODE_SITE
 from services.leaderboard_service import town_center_name
 from services.public_signup import is_public_account
+from services.translation_languages import post_locale
 from handlers.gift_common import (
     ACCOUNT_ERROR_HINTS,
     ACCOUNT_ERROR_HINTS_UK,
@@ -375,13 +376,35 @@ class GiftMembersMixin:
             ephemeral=True,
         )
 
-    async def post_panel(self, channel: Any) -> None:
-        """Post the permanent panel in ``channel``; raises ``discord.HTTPException`` when it cannot.
+    async def post_panel(self, channel: Any) -> bool:
+        """Post the permanent panel in ``channel`` in place of the server's previous one.
 
-        The one way to post it is **Post the gift-code panel** in ``/settings``, which
-        posts it in the server's gift-code channel.
+        Raises ``discord.HTTPException`` when it cannot be posted; the old panel then stays.
+        Returns whether the bot could pin it, so that a manager is asked to only when it could
+        not. ``/settings`` posts it when the server's gift-code channel is picked.
         """
-        await channel.send(embed=build_panel_embed(self._max_self_registered), view=GiftPanelView(self))
+        guild = getattr(channel, "guild", None)
+        service = self._guild_configuration_service
+        settings = None
+        if guild is not None and service is not None:
+            try:
+                settings = await service.get_or_create_for_guild(guild.id)
+            except Exception:
+                logger.warning("Could not read the settings of guild %s for its panel", guild.id, exc_info=True)
+        locale = post_locale(settings)
+        message = await channel.send(
+            embed=build_panel_embed(self._max_self_registered, locale), view=GiftPanelView(self, locale=locale)
+        )
+        pinned = await pin_panel(message)
+        if settings is not None:
+            await remove_panel(guild, settings)
+            try:
+                await service.update_for_guild(
+                    guild.id, gift_panel_channel_id=channel.id, gift_panel_message_id=getattr(message, "id", None)
+                )
+            except Exception:
+                logger.warning("Could not record the gift-code panel of guild %s", guild.id, exc_info=True)
+        return pinned
 
     # ------------------------------------------------------------ my accounts
 
