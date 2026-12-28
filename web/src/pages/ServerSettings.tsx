@@ -37,10 +37,12 @@ const turned = (sign: string): string => (sign === "-" ? "+" : "-");
 /** A stored zone as people write it. */
 const shownZone = (name: string): string => name.replace(/^Etc\/GMT([+-])([1-9]\d?)$/, (_all, sign: string, hours: string) => `UTC${turned(sign)}${hours}`);
 
-/** The zone meant by what is typed: "UTC+2", "GMT+2" and "+2" are two hours ahead. */
-function meantZone(typed: string): string {
-  const offset = /^(?:utc|gmt)?\s*([+\-−–])0?(\d{1,2})(?::00)?$/i.exec(typed.trim());
-  if (!offset) return typed.trim();
+/** The zone meant by what is typed: "UTC+2", "GMT+2" and "+2" are two hours ahead. What the page
+    cannot read ("UTC+5:30", "Київ") stays as typed: the bot's rules know more names. */
+function meantZone(typed: string, zones: string[]): string {
+  const text = typed.trim();
+  const offset = /^(?:utc|gmt)?\s*([+\-−–])0?(\d{1,2})(?::00)?$/i.exec(text);
+  if (!offset) return zones.find((zone) => zone.toLowerCase() === text.toLowerCase()) ?? text;
   const [, sign = "+", hours = "0"] = offset;
   return Number(hours) === 0 ? "UTC" : `Etc/GMT${turned(sign === "+" ? "+" : "-")}${Number(hours)}`;
 }
@@ -86,7 +88,7 @@ const MAX_SKIP_CHANNELS = 25;
 
 const UNKNOWN_ZONE = t(
   "Choose a time zone from the list, for example Europe/Kyiv, or type an offset, such as UTC+2.",
-  "Оберіть часовий пояс зі списку, наприклад Europe/Kyiv, або введіть зсув, наприклад UTC+2.",
+  "Оберіть часовий пояс зі списку, наприклад Europe/Kyiv, або введіть різницю з UTC, наприклад UTC+2.",
 );
 
 /** A wrong value, in the page's language. A code the page doesn't know keeps the bot's sentence. */
@@ -181,11 +183,9 @@ function planOf(
   const skipped = (ids: string[]) => [...ids].sort().join(",");
   if (skipped(form.translationSkipChannelIds) !== skipped(saved.translationSkipChannelIds)) changes.translationSkipChannelIds = form.translationSkipChannelIds;
 
-  const zone = meantZone(form.timeZone);
+  // The API answers a name nobody knows (unknown_time_zone).
+  const zone = meantZone(form.timeZone, timeZones);
   if (zone === "") local.timeZone = t("Choose a time zone from the list.", "Оберіть часовий пояс зі списку.");
-  // A name the bot doesn't know ("Kyiv") is caught here, not after a round trip.
-  // The saved zone stays acceptable even if the list no longer has it.
-  else if (zone !== saved.timeZone && !timeZones.includes(zone)) local.timeZone = UNKNOWN_ZONE;
   else if (zone !== saved.timeZone) changes.timeZone = zone;
 
   if (canChangeManagerRole && (form.managerRoleId || null) !== saved.managerRoleId) changes.managerRoleId = form.managerRoleId || null;
@@ -607,6 +607,8 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
     );
   }
   if (edited && result.warnings.length === 0 && !result.calendar && !result.panelPosted) return null;
+  // Said where the panel is, not as a warning of its own.
+  const unpinned = result.warnings.some((warning) => warning.code === "panel_not_pinned");
   return (
     <div className="outcome">
       {!edited && (
@@ -619,7 +621,7 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
           </p>
         </div>
       )}
-      {result.warnings.map((warning) => (
+      {result.warnings.filter((warning) => warning.code !== "panel_not_pinned").map((warning) => (
         <div className="outcome-group warn" key={`${warning.code}:${warning.field ?? ""}`}>
           <strong>{warning.code === "bot_cannot_post" ? t("The bot can't post in a chosen channel", "Бот не може писати в обраному каналі") : warning.code === "kingdom_unchecked" ? t("The kingdom was not checked", "Королівство не перевірено") : warning.code === "alliance_notice_off" ? t("Alliance notices are off", "Оголошення альянсу вимкнено") : warning.code === "panel_not_posted" ? t("The gift-code panel is not posted", "Панель подарункових кодів не опубліковано") : t("Worth a look", "Варто глянути")}</strong>
           <p>
@@ -641,7 +643,7 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
                   : warning.code === "panel_not_posted"
                     ? t(
                         "The gift-code channel is saved, but the bot could not post the panel there. In Discord, open /settings, Channels, and post it from there.",
-                        "Канал подарункових кодів збережено, але бот не зміг опублікувати в ньому панель. У Discord відкрийте /settings, «Канали», і опублікуйте її звідти.",
+                        "Канал подарункових кодів збережено, але бот не зміг опублікувати в ньому панель. У Discord відкрийте /settings, розділ «Канали», і опублікуйте її там.",
                       )
                     : warning.message}
           </p>
@@ -650,7 +652,9 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
       {result.panelPosted && (
         <div className="outcome-group">
           <strong>{t("The gift-code panel is posted", "Панель подарункових кодів опубліковано")}</strong>
-          <p>{t(`It is in ${channelName(result.settings.giftCodeChannelId)}: players add their IDs there.`, `Вона в ${channelName(result.settings.giftCodeChannelId)}: гравці додають там свої ID.`)}</p>
+          <p>{t(`It is in ${channelName(result.settings.giftCodeChannelId)}: players add their IDs there.`, `Вона в ${channelName(result.settings.giftCodeChannelId)}: гравці додають там свої ID.`)}
+            {unpinned && <> {t("Pin it so they can always find it.", "Закріпіть її, щоб її завжди було легко знайти.")}</>}
+          </p>
         </div>
       )}
       {result.calendar && (
@@ -977,10 +981,8 @@ function ownZone(zones: string[]): string | null {
 
 function TimeZone({ zones, value, onChange, error }: { zones: string[]; value: string; onChange: (value: string) => void; error?: string }) {
   const list = useId();
-  const zone = meantZone(value);
+  const zone = meantZone(value, zones);
   const now = zones.includes(zone) ? clockIn(zone) : null;
-  // While the visitor types, a half-typed name is not an error yet: the hint says what to do.
-  const [typing, setTyping] = useState(false);
   const mine = ownZone(zones);
   const picks = COMMON_ZONES.filter((zone) => zones.includes(zone) && zone !== value.trim() && zone !== mine);
   return (
@@ -991,20 +993,20 @@ function TimeZone({ zones, value, onChange, error }: { zones: string[]; value: s
         list={list}
         autoComplete="off"
         spellCheck={false}
+        maxLength={64}
         placeholder="Europe/Kyiv"
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        onFocus={() => setTyping(true)}
-        onBlur={() => setTyping(false)}
-        error={typing && error === UNKNOWN_ZONE ? undefined : error}
+        error={error}
         hint={
           now
             ? t(`It is ${now} there now.`, `Зараз там ${now}.`)
-            : t("Start typing a city, for example Kyiv or Warsaw, and choose a name from the list, or type an offset, such as UTC+2.", "Почніть вводити місто, наприклад Kyiv чи Warsaw, і оберіть назву зі списку або введіть зсув, наприклад UTC+2.")
+            : t("Start typing a city, for example Kyiv or Warsaw, and choose a name from the list, or type an offset, such as UTC+2.", "Почніть вводити місто, наприклад Kyiv чи Warsaw, і оберіть назву зі списку або введіть різницю з UTC, наприклад UTC+2.")
         }
       />
       <datalist id={list}>
-        {zones.map((zone) => (
+        {/* Not the fixed offsets: whoever types GMT+2 would be offered Etc/GMT+2, two hours behind UTC. */}
+        {zones.filter((zone) => !/^(Etc\/|GMT.)/.test(zone)).map((zone) => (
           <option key={zone} value={zone} />
         ))}
       </datalist>
