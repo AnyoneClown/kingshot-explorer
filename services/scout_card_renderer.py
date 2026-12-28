@@ -160,7 +160,9 @@ def _draw_head(card: Card, player: ScoutPlayer, rank: int, top: float) -> None:
     card.rank(PADDING, middle, rank, get_font(10, 700), height=16)
     right = float(CARD_WIDTH - PADDING)
     unit_font, value_font = get_font(NOTE_TEXT_SIZE, 400), get_font(11.5, 700)
-    for value, unit in ((player.score, "stages"), (player.power, "power"), (player.town_center, "")):
+    # A Truegold level ("TG5") says what it is, a plain one ("28", "30-2") is only a number.
+    level_unit = "" if player.town_center.startswith("TG") else "Town Center"
+    for value, unit in ((player.score, "stages"), (player.power, "power"), (player.town_center, level_unit)):
         if not value:
             continue
         if unit:

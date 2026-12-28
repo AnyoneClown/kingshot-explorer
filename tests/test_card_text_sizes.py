@@ -107,8 +107,8 @@ def _lineup() -> tuple[Hero, ...]:
 def _scout_players() -> list[scout.ScoutPlayer]:
     lineups = [_lineup(), (), None, (Hero(1), Hero(2, gear=(HeroGear(7, 100),))), _lineup()]
     return [
-        scout.ScoutPlayer(name=name, rank=98 + i, tag="WWW", town_center="TG10", power="1.24B", score="3,024", heroes=heroes)
-        for i, (name, heroes) in enumerate(zip(NAMES, lineups))
+        scout.ScoutPlayer(name=name, rank=98 + i, tag="WWW", town_center=level, power="1.24B", score="3,024", heroes=heroes)
+        for i, (name, level, heroes) in enumerate(zip(NAMES, ("TG10", "30-4", "28", "TG3-4", "30-4"), lineups))
     ]
 
 
@@ -223,7 +223,7 @@ def test_no_card_draws_text_too_small_to_read_on_a_phone(texts):
     words = {(size, value) for size, value in small if not value.isdigit()}
     assert {value for size, value in words if size == badge} == {"NEW", "LAST DAY", "EST."}
     assert {value for size, value in words if size == note} == {
-        "power", "stages", "times in UTC", "all recorded seasons", "Mystic Trial top 5", "2 matches", "10 matches",
+        "power", "stages", "Town Center", "times in UTC", "all recorded seasons", "Mystic Trial top 5", "2 matches", "10 matches",
         "0 matches", "1–15 of 100", "Wed, Nov 11", "Unavailable", "No ranking returned",
     }  # fmt: skip
 
