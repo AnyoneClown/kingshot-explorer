@@ -818,8 +818,11 @@ What the pages do since that day, briefly:
   list opens on its server's Reminders page; Cancel there asks in a dialog. The server
   drawer links to that server's Settings, Reminders and Players and names its manager role
   and chat languages (`GuildDetail.languages`).
-- **Settings.** The time zone must be one from the list; the page checks it before saving,
-  offers **Use my time zone** and common zones in one tap. A translation language has its own
+- **Settings.** The time zone is picked from the list or typed: a city, a zone's name or an
+  offset, by the rules of `/settings`. The API checks it on Save, and one it does not know is
+  marked at the field. The list leaves out the tz database's fixed offsets, because its
+  `Etc/GMT+2` is two hours behind UTC. **Use my time zone** and common zones take one tap. A
+  translation language has its own
   name and the name in the reader's language. The calendar-channel hint links to the event
   pings.
 - **Reminders.** A closed reminder dialog keeps its draft until Cancel or a save. The form
@@ -1499,8 +1502,9 @@ A schema change in `db/models.py` that renames or drops a column the site reads 
   site refuses a manager's change of the manager role (not an owner's).
 - The site's reminder form picks one role; the one in Discord up to five. A reminder with several
   keeps them when it is edited on the site. Reminders cannot be created in threads from the site.
-- The site does not post the gift-code panel and does not hand the bot a new gift code;
-  both stay in Discord (**Post the gift-code panel** in `/settings`, `/giftadmin redeem`).
+- Choosing or changing the gift-code channel on the site posts or moves the gift-code panel.
+  Posting it again after somebody deleted it stays in Discord (**Post the gift-code panel** in
+  `/settings` → **Channels**), and so does handing the bot a new gift code (`/giftadmin redeem`).
 - When a server's next re-run is allowed is read from `gift_code_reruns`, which the bot
   writes from this release on. A re-run made in the hour before the release is known
   only to the old bot's memory, so right after the deploy the page may offer a run the
@@ -1610,9 +1614,8 @@ From the UI/UX overhaul (2026-12-13):
   embed footer is not clickable, and the cards are shared by everyone in the channel.
 - **What stays English in the bot's private replies:** free-text reasons that come from
   `services/` (some `services/reminder_rules.py` checks, `services/server_settings.py`
-  messages that `/settings` does not map), the private copy of a shared panel someone else
-  opens by pressing it (calendar, leaderboard: the copy keeps the shared
-  panel's English labels), and the last scheduler error in the owners' `/status`. The rule in
+  messages that `/settings` does not map) and the last scheduler error in the owners'
+  `/status`. The rule in
   `assets/update_news.toml` that "the bot's buttons are in English" holds now only for what
   a channel sees.
 - Signing out asks only when unsaved changes would be lost; a mistaken sign-out tap otherwise
