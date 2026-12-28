@@ -653,7 +653,7 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
         <div className="outcome-group">
           <strong>{t("The gift-code panel is posted", "Панель подарункових кодів опубліковано")}</strong>
           <p>{t(`It is in ${channelName(result.settings.giftCodeChannelId)}: players add their IDs there.`, `Вона в ${channelName(result.settings.giftCodeChannelId)}: гравці додають там свої ID.`)}
-            {unpinned && <> {t("Pin it so they can always find it.", "Закріпіть її, щоб її завжди було легко знайти.")}</>}
+            {unpinned && <> {t("Pin it so they can always find it.", "Закріпіть панель, щоб її завжди було легко знайти.")}</>}
           </p>
         </div>
       )}

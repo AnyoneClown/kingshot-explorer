@@ -822,9 +822,8 @@ What the pages do since that day, briefly:
   offset, by the rules of `/settings`. The API checks it on Save, and one it does not know is
   marked at the field. The list leaves out the tz database's fixed offsets, because its
   `Etc/GMT+2` is two hours behind UTC. **Use my time zone** and common zones take one tap. A
-  translation language has its own
-  name and the name in the reader's language. The calendar-channel hint links to the event
-  pings.
+  translation language has its own name and the name in the reader's language. The
+  calendar-channel hint links to the event pings.
 - **Reminders.** A closed reminder dialog keeps its draft until Cancel or a save. The form
   has two steps: **Next** shows what the bot will post, whom it will mention and what it
   will leave out, then **Create** or **Save**. Times are on the server's clock with its
@@ -1615,9 +1614,8 @@ From the UI/UX overhaul (2026-12-13):
 - **What stays English in the bot's private replies:** free-text reasons that come from
   `services/` (some `services/reminder_rules.py` checks, `services/server_settings.py`
   messages that `/settings` does not map) and the last scheduler error in the owners'
-  `/status`. The rule in
-  `assets/update_news.toml` that "the bot's buttons are in English" holds now only for what
-  a channel sees.
+  `/status`. The rule in `assets/update_news.toml` that "the bot's buttons are in English"
+  holds now only for what a channel sees.
 - Signing out asks only when unsaved changes would be lost; a mistaken sign-out tap otherwise
   signs out at once (it loses nothing).
 - The `/reminders` panel does not list every reminder's full text for a channel with few of
