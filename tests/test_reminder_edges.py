@@ -446,6 +446,9 @@ def test_every_refusal_of_the_event_pings_is_said_in_both_languages():
          "я не можу писати в цьому каналі"),
         ("The bot can no longer access this channel.", "I can't see this channel any more", "я більше не бачу цього каналу"),
         ("Discord error 503: Service Unavailable", "Discord did not answer", "Discord не відповів"),
+        # The exception behind it is for the log, not for a manager.
+        ("Unexpected error while sending the reminder: 'NoneType' object is not callable", "something failed on my side",
+         "збій на моєму боці"),
         ("Its role was deleted, so it was not pinged.", "the role was deleted, so it was not mentioned",
          "роль видалено, тож її не згадано"),
         ("Roles not found, so not pinged: R4, R5", "the roles R4, R5 were not found, so they were not mentioned",

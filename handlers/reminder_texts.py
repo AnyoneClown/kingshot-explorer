@@ -289,6 +289,10 @@ _STORED: tuple[tuple[re.Pattern[str], Callable[[re.Match], tuple[str, str]]], ..
         lambda found: ("Discord did not answer", "Discord не відповів"),
     ),
     (
+        re.compile(r"^Unexpected error"),
+        lambda found: ("something failed on my side", "збій на моєму боці"),
+    ),
+    (
         re.compile(r"Its role was deleted"),
         lambda found: ("the role was deleted, so it was not mentioned", "роль видалено, тож її не згадано"),
     ),

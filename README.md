@@ -24,12 +24,13 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
 - Kingdom event calendar from kingshot.net as picture cards with the event artwork:
   `/calendar` shows what is running today, what is next, and a timeline of this week and
   the next; a server can have the daily card posted every day at 08:00 UTC.
-- Event pings: under `/reminders` or `/calendar` → **Event pings** (or on the site's
+- Event pings: under `/reminders` → **Event pings** (or on the site's
   Reminders page, its one place there) a
-  manager picks calendar events, a channel, 5 to 60 minutes and a role, and the bot pings
-  before each start in the server's timezone. They go through the reminder scheduler: one
+  manager picks calendar events, a channel, 5 to 60 minutes and whom to mention (a role, @everyone or
+  nobody), and the bot pings before each start and removes the post when the events are over. They go
+  through the reminder scheduler: one
   ping per start, also across restarts, none after the event began, and the same rules for
-  `@everyone` and channels as `/reminders` ([event calendar](docs/event-calendar.md#event-pings)).
+  mentions and channels as `/reminders` ([event calendar](docs/event-calendar.md#event-pings)).
 - Update news: after a deploy the bot tells every server what is new, once, in the
   server's chat languages. The notes are written by hand in `assets/update_news.toml`
   (one `[[update]]` per post, new ones at the bottom; the file explains its rules). A
@@ -592,26 +593,28 @@ docker compose up -d translator-bot-local worker
   first one is posted right away, and the buttons under each post keep working after
   restarts; a **Calendar on the site** link goes to the server's calendar page. See
   [event calendar](docs/event-calendar.md).
-- `/reminders` is the one reminders command. It shows the selected reminder: its text, next
-  time, repeat, pings, last delivery and last problem. From the second reminder on there is
-  also a card of all the channel's reminders: a strip of the next seven days with a mark per
-  reminder and up to eight rows around the selected one, with times in UTC; it is redrawn when
-  another reminder is selected. Server managers
-  get **Edit reminder**, **Cancel reminder** (with confirmation) and **Create reminder**;
-  a channel without reminders still offers **Create reminder**. A ping before a calendar
-  event can be cancelled here, not edited: its settings are under Event pings. In a server the
-  panel also has **Event pings**, the same panel as under `/calendar`. Anyone else who presses a
-  control gets a private copy of the panel at the same reminder.
-- The reminder form asks for the date and time the reminder is posted, the message and
-  an optional repeat interval. Times are entered in the server's timezone from
-  `/settings` (UTC until one is set); the form and the preview name it. Nothing is saved
-  until **Save reminder**. The form refuses a channel where the bot or the author cannot
-  post, and the preview warns when the bot lacks **Mention @everyone** there (the reminder
-  would be posted without a ping). The ping follows the author's own rights: a manager
-  who may not mention @everyone in the channel saves the reminder without a ping, and
-  editing a reminder whose ping the editor could not send turns that ping off (the preview
-  says so first). Recurring reminders keep the same UTC time; local time may
-  change with daylight saving. Ambiguous or nonexistent local times must be corrected
+- `/reminders` is the one reminders command. It answers privately, in the reader's language, with the
+  selected reminder: its whole text, the exact time in the reader's own zone, whom it mentions and what
+  went wrong the last time. Beside it is a picture of the channel's reminders, also when there is only
+  one: a strip of the next seven days with a mark per reminder and up to eight rows around the
+  selected one, with times in UTC and the repeat; it is redrawn when another reminder is selected.
+  Server managers get **Create reminder**, **Edit reminder** and **Cancel reminder** (with
+  confirmation); a channel without reminders still offers **Create reminder**. A ping before a
+  calendar event is named by its events and says where it is set: here a manager can only cancel this
+  one ping. In a server the panel also has **Event pings**.
+- The reminder form has the date and time, the message, up to five roles to mention and an optional
+  repeat of 1 to 365 days. Without a role nobody is mentioned; @everyone is in the same menu. The time
+  is typed as people write it, in the server's timezone from `/settings` (UTC until one is set):
+  `20:00` (the next one), `31.12 20:00`, `31.12.2026 20:00` or `2026-12-31 20:00`. A day without a year
+  is this year's, or the next year's when it is more than 30 days ago. When something cannot be saved,
+  a private message says what, with one button that opens the form again as it was filled in.
+- The preview is the post as the channel will read it, with the date, the repeat and any warning under
+  it. Nothing is saved until **Save reminder**. A channel where the bot or the author cannot post is
+  refused. The mentions follow the author's own rights: a role or @everyone they may not mention in
+  the channel is left out, also when they edit somebody else's reminder, and the preview says so. It
+  also warns when the bot may not mention them there (without **Mention @everyone, @here and All
+  Roles** it can only mention roles that anyone may). Recurring reminders keep the same UTC time;
+  local time may change with daylight saving. Ambiguous or nonexistent local times must be corrected
   before saving.
 
 Reminder delivery: the scheduler runs every minute and survives errors (a failing
@@ -622,9 +625,10 @@ nonce), missing channels or permissions are recorded and skipped. A pass runs ri
 each full minute. Reminders of a server the bot was removed from wait until it is added
 again. After downtime, one-time
 reminders more than 30 minutes overdue are marked missed instead of firing late, and
-recurring ones skip to their next occurrence. Reminders with stored roles ping those
-roles (the roles must be mentionable or the bot needs "Mention all roles"); others
-ping `@everyone`.
+recurring ones skip to their next occurrence. The roles of a reminder are stored by ID, so a renamed one
+keeps working. A reminder stored without any choice, from before the form had one, mentions
+`@everyone`. The post of an event ping is removed when its events are over; a reminder somebody
+wrote stays.
 
 Interactive panels belong to the person who opened them; anyone else who presses a
 control on a public panel (`/calendar`, `/leaderboard`, `/reminders`, a KvK comparison)

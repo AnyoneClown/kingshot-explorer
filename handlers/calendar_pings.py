@@ -2,8 +2,7 @@
 whom to mention; the bot pings before each start (``services/calendar_ping_service.py``).
 
 Its button is on the ``/reminders`` panel, where managers look for pings, like the
-web site's Reminders page, and under ``/calendar``, where the events are. ``/settings`` says
-whether the pings are on and points here: with these menus too it would go over the 40
+web site's Reminders page. ``/settings`` says whether the pings are on and points here: with these menus too it would go over the 40
 components Discord allows in a message. Members who press the button see what the server is
 pinged about, without the controls.
 

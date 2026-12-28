@@ -1,8 +1,8 @@
 """Pings before the kingdom's calendar events: what a server chose, and the reminders it makes.
 
 A server manager picks events of the kingdom calendar (**Event pings** under ``/reminders``
-and ``/calendar`` in Discord, the Reminders page on the web site), a channel, how many
-minutes before the start the ping comes, and whom it mentions. That choice is one row of
+in Discord, the Reminders page on the web site), a channel, how many minutes before the start
+the ping comes, and whom it mentions. That choice is one row of
 ``calendar_ping_settings``.
 
 The pings themselves are ordinary rows of ``scheduled_reminders``: ``sync`` is a *feeder*

@@ -197,37 +197,46 @@ The post time is the constant `DAILY_POST_TIME` in `handlers/calendar_handler.py
 
 A manager picks calendar events (the KvK phases, Castle Battle and the other events
 kingshot.net lists, and the alliance's two Bear Traps), a channel, how early (5, 10, 15, 30
-or 60 minutes) and optionally a role; before each start of those events the bot posts a
-ping there. Events that start at the same moment share one ping.
+or 60 minutes) and whom to mention (a role, @everyone or nobody); before each start of those
+events the bot posts a ping there. Events that start at the same moment share one ping.
 
-What a ping posts (`handlers/calendar_ping_post.py`, `services/ping_card_renderer.py`):
+What a ping posts (`handlers/calendar_ping_post.py`, `services/ping_card_renderer.py`): a plain
+message with a picture, in the server's language (Ukrainian when its chat languages include
+Ukrainian and not English, English otherwise).
 
-- **Content**: the mention and one line, `**Castle Battle** starts in 10 min` (several
-  events: `**A**, **B** and 1 more start in 10 min`). Phone notifications show this line,
-  so it names the events and how soon; the minutes are counted when the ping is sent.
-- **Embed** in the category color: the countdown (`<t:…:R>`) and the start on each reader's own
-  clock (`<t:…:t>`). For one event also its end and the game time (UTC). It says when the hour is
-  not announced or the date is estimated.
-- **Picture**: one card like the calendar's, a row per event with its artwork on a tile in
-  its category color, its run (`War · 12:00 – 18:00 UTC`) and its length; a single event
+- **First line**: the mention, then `**Castle Battle** starts in 10 min` (several events:
+  `**A**, **B** and 1 more start in 10 min`). Phone notifications show this line, so it names the
+  events and how soon; the minutes are counted when the ping is sent. The picture's description
+  for screen readers is the same line.
+- **Second line**: the time on each reader's own clock with a countdown
+  (`<t:…:t> to <t:…:t> your time (<t:…:R>)`), or the date when the hour is not announced. One more
+  line when the game has not confirmed the date.
+- **Picture**: one card like the calendar's, in English, a row per event with its artwork on a
+  tile in its category color, its run (`War · 12:00 – 18:00 UTC`) and its length; a single event
   gets a larger row. Up to 8 rows, then "and N more".
 - Without **Attach Files** in the channel the post fails with `403`, nothing is posted, and
-  the bot posts once more without the picture (the embed then lists the events) and records
-  "Posted without the picture" as the reminder's warning. If the picture cannot be drawn
-  the text form is posted. A ping without stored details (written before 2026-12-10) is
-  posted as its plain text, as before.
+  the bot posts once more without the picture, with the game time (UTC) and the list of the events
+  in the text, and records "Posted without the picture" as the reminder's warning. If the picture
+  cannot be drawn the same text is posted. A ping without stored details (written before 2026-12-10)
+  is posted as its plain text, as before.
+- **The post is removed when it is over**: after the last of its events ended, and 24 hours after the
+  start at the latest, because the start of an event of several days is no news by then. The scheduler
+  in the worker does it, a few posts a minute (`EventHandler._remove_old_pings`); the message is kept in
+  `scheduled_reminders.post_message_id` and the moment in `delete_post_at`. A post that is already gone,
+  or in a channel the bot no longer sees, is forgotten; when Discord does not answer it is tried again
+  for a day. Reminders that somebody wrote are never removed.
 
 ### Bear Trap
 
 The alliance's Bear Hunt has two traps; an R4/R5 opens each one, it lasts 30 minutes and
 can be opened again two days later. kingshot.net does not publish them, so a manager gives
 the **next opening of each trap in game time (UTC)**, as the game shows it: `19:30` (the
-next 19:30) or `2026-12-11 19:30`; empty means not set. The bot repeats each opening every
+next 19:30), `11.12 19:30` or `2026-12-11 19:30`; empty means not set. The bot repeats each opening every
 48 hours (`BEAR_TRAP_EVERY`) and treats it as a 30-minute event (`BEAR_TRAP_LENGTH`) in the
 Alliance category. Times are kept in UTC, so daylight saving never moves them.
 
 - The traps are slots `bear-trap-1` and `bear-trap-2`, chosen like any event and sharing
-  the lead time, channel and role. A trap with a time is offered first; one without a time
+  the lead time, channel and mention. A trap with a time is offered first; one without a time
   is not offered. Their pings need no calendar, so they go out even when kingshot.net is
   down or no other event is chosen.
 - Stored in `calendar_ping_settings.bear_traps_json` (`[{"trap": 1, "start": ISO}]`). A
@@ -239,22 +248,23 @@ Alliance category. Times are kept in UTC, so daylight saving never moves them.
 
 Where:
 
-- **Discord**: the **Event pings** button on the `/calendar` panel and, since 2026-12-13,
-  on the `/reminders` panel (in a server; managers look for the pings with the reminders,
-  and `/help` lists them there). A manager
-  gets a private panel: the events (up to 25, Bear Traps and war events first), the channel,
-  the lead time, the role to mention, and **Save**, **Bear Trap times**, **Preview** and
-  **Turn off** (`handlers/calendar_pings.py`). The panel shows the state
-  in one line (on/off, channel, minutes, whom), the chosen events, the
-  traps' times, the next pings with countdowns, and a "Not saved yet" block only while the
-  controls differ from what is saved. The traps' times are shown in game time (UTC) and on
-  the server's clock (the time zone in `/settings`), which is how reminders are typed. **Bear
-  Trap times** opens a form for both traps' next opening, in game time; its hint says how the
-  server's clock stands to UTC (`Europe/Kyiv = UTC+2`). It saves at once (a trap that gets a
-  time is picked, one that loses it is dropped). **Preview** posts privately what the next ping
-  of the chosen events will look like, drawn as it will be at the lead time. Anyone else sees
-  what is set and the next pings, read-only. The pings are not set in `/settings`, because their
-  menus would take that message over Discord's limit of 40 components; no new command was added.
+- **Discord**: the **Event pings** button on the `/reminders` panel (in a server; managers look
+  for the pings with the reminders, and `/help` lists them there). A manager gets a private panel
+  made of components (`handlers/calendar_pings.py`), with a heading above each control: whether the
+  pings are on and which comes next, the Bear Traps' times, the events (up to 25, Bear Traps and war
+  events first, each with its next start on the server's clock), the channel, the minutes, whom to
+  mention, and **Save**, **Preview** and **Turn off**. A "Not saved yet" line stands above the buttons
+  only while the controls differ from what is saved.
+  - **Whom to mention** is a role menu that holds @everyone too; left empty it means nobody. Pings
+    saved without a role, before the menu said so, mention @everyone, and the menu shows it picked.
+  - The Bear Trap form takes both traps' next opening in game time; its hint says how the server's
+    clock stands to UTC (`Europe/Kyiv = UTC+2`). It only fills the panel (a trap that gets a time is
+    picked, one that loses it is dropped): nothing is saved until **Save**. A time it cannot read is
+    explained with a button that opens the form again as it was filled in.
+  - **Preview** posts privately what the next ping of the chosen events will look like, drawn as it
+    will be at the lead time and in the language of the server's posts.
+  - Anyone else sees what is set and the next ping, read-only. The pings are not set in `/settings`,
+    because their menus would take that message over Discord's limit of 40 components.
 - **Site**: the Reminders page of a server (managers), section **Event pings**
   (`web/src/pages/EventPings.tsx`, `GET`/`PUT /api/servers/{id}/calendar-pings`), the only
   place on the site since 2026-12-13: `…/reminders#event-pings` scrolls to it, and the
@@ -271,8 +281,8 @@ Where:
 
 How (`services/calendar_ping_service.py`):
 
-- The setting is one row per server in `calendar_ping_settings` (channel, lead, role id and
-  name, the chosen event slots, who set it). An event slot is the event's key, with the
+- The setting is one row per server in `calendar_ping_settings` (channel, lead, the role's id,
+  whom the pings mention: a role, `everyone` or `nobody`; the chosen event slots, who set it). An event slot is the event's key, with the
   phase for events with several phases (`<key>:<phase>`), so the choice survives from week
   to week.
 - **The pings are ordinary reminders.** `CalendarPingService.sync` is registered as a
@@ -303,20 +313,21 @@ How (`services/calendar_ping_service.py`):
   not post before that (the bot was down) is marked missed instead of posted; up to that
   moment it is posted however late it is. Starts that are already past are never written.
 - **Who may ping whom.** Saving checks, as for `/reminders`, that the manager may post in
-  the channel and that the bot can; the role (or `@everyone` when no role is picked) is
+  the channel and that the bot can; the role or `@everyone` is
   kept only when the manager may mention it there, otherwise the pings go without a mention
   and the panel says so. The role is stored by name and refreshed on every sync, so a
   renamed role keeps working.
-- A manager can cancel one ping in `/reminders` or on the site; it stays cancelled. Editing a
-  single ping is refused in both (on the site with `409 calendar_ping`): change the setting
-  instead. A repeat interval that an older bot let someone set on a ping is ignored.
+- A manager can cancel one ping in `/reminders` or on the site; it stays cancelled, and the next
+  ones go out as usual. A single ping cannot be edited (the panel has no button for it, the site
+  answers `409 calendar_ping`): change the setting instead. A repeat interval that an older bot let someone set on a ping is ignored.
 - **Turn off** keeps the channel, lead and role for next time and deletes the pings still
-  waiting. Sent and cancelled pings are deleted after 30 days.
+  waiting. The rows of sent and cancelled pings are deleted after 30 days.
 - Each reminder also stores what its post shows in `scheduled_reminders.calendar_details`
   (`{"tz": …, "events": [{slot, title, category, art, start, end, est, day}]}`), so the
   picture is drawn at send time without asking the calendar.
 - Migration `20261209130000` adds the table and the two columns; `20261210130000` adds
-  `calendar_ping_settings.bear_traps_json` and `scheduled_reminders.calendar_details`.
+  `calendar_ping_settings.bear_traps_json` and `scheduled_reminders.calendar_details`;
+  `20261228210000` adds `scheduled_reminders.post_message_id` and `delete_post_at`.
 
 Limits: two roles with the same name are ambiguous; events that kingshot.net does not publish
 cannot be picked; the menu holds 25 events (the chosen ones are always among them).
@@ -347,8 +358,8 @@ given in the question.
 - Event pings: `tests/test_calendar_ping_service.py` (planning, grouping, the feeder, no
   second ping after a restart or a cancel, no late ping, permissions),
   `tests/test_calendar_pings_panel.py` (the Discord panel, the Bear Trap form, Preview),
-  `tests/test_calendar_ping_post.py` (the post, the fallback without Attach Files, older pings
-  as text) and the `calendar_pings.save` cases in
+  `tests/test_calendar_ping_post.py` (the post in both languages, the fallback without Attach Files,
+  older pings as text, removing the post) and the `calendar_pings.save` cases in
   `tests/test_game_site_jobs.py` and `tests/test_api_game_data.py`. The ping cards were
   rendered and checked by eye. Pings have not been tried in a real Discord server.
 - `tests/test_card_text_sizes.py` (no card text under 9 pt) and
