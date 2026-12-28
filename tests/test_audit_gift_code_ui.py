@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from db.models import GiftCode, GiftCodeRedemption
 from handlers.gift_code_handler import GiftCodeHandler
+from handlers.gift_roster import PlayerSearchModal
 from services.gift_redemption_service import FailingPlayer
 from tests.test_gift_code_rosters import (
     BOT_ID,
@@ -19,6 +20,8 @@ from tests.test_gift_code_rosters import (
     db,  # noqa: F401  (pytest fixture)
     interaction,
     make_handler,
+    roster_button,
+    searched,
 )
 
 KINGDOM = 830
@@ -64,27 +67,28 @@ async def test_roster_toggle_is_acknowledged_before_the_database_write(db):  # n
     await register(handler, MEMBER, "401")
     opened = interaction(MANAGER, manage=True)
     await handler._handle_list_players_slash(opened)
-    view = opened.followup.sent[0]["view"]
+    view = searched(opened.followup.sent[0]["view"])
+    toggle = roster_button(view, "toggle:401")
 
     click = interaction(MEMBER)
     looked_up = record_ack_state(registry, "get_entry", click)
     written = record_ack_state(registry, "set_players_enabled", click)
-    await view.toggle_button.callback(click)
+    await toggle.callback(click)
 
     # A write slower than 3 s no longer fails the click (and leaves a stale label).
     assert looked_up == [True] and written == [True]
     assert click.response.deferred == {} and click.response.edits == []
     edited = click.edit_original_response.call_args.kwargs
-    assert edited["view"] is view and view.toggle_button.label == "Switch codes on"
+    assert edited["view"] is view and roster_button(view, "toggle:401").label == "Switch codes on"
     assert await registry.get_auto_redeem_targets() == []
 
     # A player removed meanwhile is reported privately after the acknowledgement,
     # and nothing is written for them.
     await registry.remove_player("401")
     gone = interaction(MEMBER)
-    await view.toggle_button.callback(gone)
+    await toggle.callback(gone)
     assert gone.response.deferred == {}
-    assert gone.followup.sent[0]["content"].startswith("This account is no longer on the gift-code list")
+    assert gone.followup.sent[0]["embed"].title == "This account is no longer here"
     assert gone.followup.sent[0]["ephemeral"] is True
     assert len(written) == 1 and gone.edit_original_response.call_count == 0
 
@@ -121,66 +125,39 @@ async def test_disable_failing_players_is_acknowledged_before_the_database_write
                                            error_code="INVALID_PLAYER_ID"))
     manager = interaction(MANAGER, manage=True)
     await handler._handle_list_players_slash(manager)
-    health = interaction(MANAGER, manage=True)
-    await manager.followup.sent[0]["view"].health_button.callback(health)
-    health_view = health.followup.sent[0]["view"]
-    assert [player.player_id for player in health_view.failing] == ["602"]
+    ask = interaction(MANAGER, manage=True)
+    await roster_button(manager.followup.sent[0]["view"], "off").callback(ask)
+    question = ask.response.sent[0]["view"]
+    assert question.player_ids == ["602"]
 
     click = interaction(MANAGER, manage=True)
     seen = record_ack_state(registry, "set_players_enabled", click)
-    await health_view.disable_button.callback(click)
+    await question.confirm_button.callback(click)
 
     assert seen == [True]
     assert click.response.deferred == {}
-    assert click.edit_original_response.call_args.kwargs["view"] is health_view
-    assert health_view.disable_button.disabled
-    done = click.followup.sent[0]["embed"]
-    assert done.title == "Codes switched off for 1 account"
-    assert done.description.startswith("Nobody was removed from the list")
+    assert click.edit_original_response.call_args.kwargs["embed"].title == "Codes are off for 1 account"
     assert [p.player_id for p in await registry.get_auto_redeem_targets()] == ["601"]
 
 
 @pytest.mark.asyncio
-async def test_loading_the_roster_health_is_acknowledged_first(db):  # noqa: F811
-    handler = kingdom_handler(db)
-    registry = handler._player_registry_service
-    await register(handler, MEMBER, "701")
-    manager = interaction(MANAGER, manage=True)
-    await handler._handle_list_players_slash(manager)
-    view = manager.followup.sent[0]["view"]
-
-    # The report reads the server's whole roster and its redemption history.
-    click = interaction(MANAGER, manage=True)
-    seen = record_ack_state(registry, "list_guild_roster", click)
-    await view.health_button.callback(click)
-
-    assert seen == [True]
-    assert click.response.deferred == {"thinking": True, "ephemeral": True}
-    assert click.followup.sent[0]["embed"] is not None and click.followup.sent[0]["ephemeral"] is True
-
-
-@pytest.mark.asyncio
-async def test_status_filter_answers_in_place_without_touching_the_database(db):  # noqa: F811
+async def test_a_search_answers_in_place_without_touching_the_database(db):  # noqa: F811
     handler = kingdom_handler(db)
     registry = handler._player_registry_service
     await register(handler, MEMBER, "501", "502")
-    await registry.set_players_enabled(["502"], False)
     opened = interaction(OPERATOR)
     await handler._handle_list_players_slash(opened)
     view = opened.followup.sent[0]["view"]
-
-    # Every filter works on the rows the view already holds; an operator gets no
-    # filter that would load other rows (the old "unassigned" list did, behind a deferral).
-    assert [option.value for option in view.status_select.options] == ["all", "enabled", "disabled"]
-    registry.list_kingdom_roster = AsyncMock(side_effect=AssertionError("a filter change reloaded the roster"))
+    # It works on the rows the message already holds.
+    registry.list_guild_roster = AsyncMock(side_effect=AssertionError("a search read the accounts again"))
 
     click = interaction(OPERATOR)
-    view.status_select._values = ["disabled"]
-    await view.status_select.callback(click)
+    modal = PlayerSearchModal(view)
+    modal.query._value = "502"
+    await modal.on_submit(click)
 
-    assert click.response.deferred is None and click.edit_original_response.call_count == 0
-    assert click.response.edits[0]["view"] is view
-    assert [entry.player_id for entry in view.filtered_players] == ["502"]
+    assert click.response.deferred == {} and click.edit_original_response.call_args.kwargs["view"] is view
+    assert [entry.player_id for entry in view.matches()] == ["502"]
 
 
 # --------------------------------------------------------- shutdown mid-command

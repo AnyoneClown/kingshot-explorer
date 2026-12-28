@@ -8,7 +8,7 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   browsers, and a private `/help` whose commands are clickable.
 - A gift-code panel with buttons: members add their Governor ID, manage their accounts,
   copy active codes and send in codes the bot has not found yet, without knowing any
-  command. `/gift` opens it privately; **Post the gift-code panel** in `/settings` posts it
+  command. `/gift` opens it privately, or the person's accounts once they have one; **Post the gift-code panel** in `/settings` posts it
   permanently in the server's gift-code channel.
 - Multi-server ready: per-server settings in `/settings` (the server's kingdom, the
   gift-code channel, daily event calendar, timezone, bot manager role) and one gift-code list
@@ -83,7 +83,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
 - Player info lookups with a hero card, plus KVK history, comparisons, the date and the
   likely opponents of the next KvK, and a KvK prep dossier.
 - Gift code polling and auto-redemption for registered players.
-- A searchable roster of the server's accounts for managers, with enabled/disabled filters.
+- A list of the server's accounts for managers: first the ones the game refuses and the ones
+  with codes off, then any other by a search.
 - Scout reports (top players with their heroes) and KvK history as picture cards,
   without controls.
 - Accounts added later get the codes that are still active.
@@ -122,17 +123,24 @@ Gift code support includes:
 - Members manage their own accounts in one place: **My accounts** on the panel lists
   them with the result of the three latest codes and has **Add my ID**,
   **Switch codes off** / **Switch codes on** and **Remove** (with confirmation).
+- A player whose alliance a manager imported did not add their account themselves. When they
+  type its ID into **Add my ID**, the bot answers with the account's name, whether its codes
+  are on and what came of the latest ones, and **My accounts** shows it to them from then on
+  (`account_viewers`): to look at only, with **Stop showing**. A person keeps the last three
+  such accounts, sees them only while they are in the account's server, and is not told who
+  added them. More than three listed IDs at once are a check of a list and are not kept.
 - Server rosters for managers. `/giftadmin roster` shows the accounts added in this
   server, whoever of its members added them. Two servers of the same kingdom have two
   rosters; the kingdom chosen in `/settings` plays no part. Bot owners can also open
   every account of a kingdom, from any server, with `/giftadmin roster kingdom:<n>`.
 - Who may remove or pause an account: the user who added it, the managers of the server
   it was added from, and bot owners (`services/server_roles.py`, the same rule on the
-  web site). Managers also get a **Roster health** report for their server: how many of
-  its players recent codes reached, and players whose redemptions keep failing
-  permanently, with a one-click **Disable these**.
-- An account is on the list once. Adding one that is already there says "already on this
-  server's list" or "already on another list", and nothing more about the other list.
+  web site). `/giftadmin roster` opens with the accounts whose redemptions keep failing
+  permanently (at least two of the last five codes, and none reached them) and can switch
+  the codes of all of them off after one question.
+- An account is on the list once. Adding one that another server (or nobody's) list has says
+  that it is already added somewhere else and gets codes if they are switched on there, and
+  nothing more: not whether they are.
   An account of another server is left exactly as it is: adding or importing
   it elsewhere neither renames it, nor refreshes it, nor switches it on.
 - Polling the upstream gift code source every minute.
@@ -426,19 +434,25 @@ The bot registers slash commands through handler modules in handlers/.
 
 Gift code related commands:
 
-- `/gift` (everyone) opens the gift-code panel privately with four buttons: **Add my ID**,
-  **My accounts**, **Active codes** and **Submit a code**. There are no subcommands.
+- `/gift` (everyone) opens **My accounts** privately for whoever has an account to see, with
+  **Add my ID**, **Active codes** and **Submit a code** below. Everybody else gets the
+  gift-code panel: the same three buttons and **My accounts**. There are no subcommands.
 - **My accounts** shows each of the person's accounts, from every server, with what came of
   the last three codes: received, not received with the reason, or no result yet. Up to
   four accounts have their own buttons to switch codes off or on and to remove the
   account; a longer list has one menu and one pair of buttons. It lists the first ten,
-  the menu holds 25, and **On the site** opens all of them.
+  the menu holds 25, and **Open on the site** opens all of them. The heading says how many of
+  the allowed accounts are used; at the limit **Add my ID** is off. The message works for ten
+  minutes after the last press, its bottom row for as long as the message is there.
+- **Add my ID** takes one ID or several with commas. When an ID is wrong, or could not be
+  checked, **Try again** opens the form with it filled in.
 - **Active codes** has each code once with its expiry, so it can be copied on a phone, and a
   link to the game's own page for redeeming.
 - The same panel is posted permanently in the server's gift-code channel with **Post the
   gift-code panel** in `/settings`, the one way to post it; its buttons keep working after
-  restarts. A panel posted before 2026-12-23 keeps its old text and its **Web site** link
-  until it is posted again.
+  restarts. A panel an older bot posted, or one whose server has changed its language since,
+  becomes today's when somebody presses one of its buttons (`refresh_panel` in
+  `handlers/gift_panel.py`).
 - `/giftadmin redeem gift_code:<code>` (managers; "Redeem a gift code for every account
   with codes on") hands the bot a code: a new one is
   checked and queued for every enabled account, a finished one is run again for the
@@ -450,10 +464,13 @@ Gift code related commands:
   IDs come from Jeabslist. For an alliance nobody has looked up there before they arrive over a
   few minutes: the import waits up to five, adds the members who have an ID and says how many had
   none yet. The progress is shown privately to the manager; the channel gets one line saying how
-  many accounts were added.
-- `/giftadmin roster` (managers) browses the accounts added in this server (bot owners
-  only: `kingdom:<n>` for every account of a kingdom, from any server): name/ID search, a
-  Codes on / Codes off filter, **Switch codes on / off**, **Remove**, **Roster health** and **Table on the site**.
+  many players get the codes from now on.
+- `/giftadmin roster` (managers) opens the accounts added in this server (bot owners
+  only: `kingdom:<n>` for every account of a kingdom, from any server) with the ones that need
+  attention: those the game refuses, with **Switch codes off for these**, and those with codes
+  off. **Find a player** searches by name or ID and shows each match with **Switch codes on /
+  off** and **Remove**; an empty search lists every account page by page. **All accounts** opens
+  the table on the site.
 
 Gift-code redemption normally uses each Governor ID's kingdom cached in the database.
 If Century Games rejects that player/kingdom pair after a transfer, the bot refreshes the
@@ -654,7 +671,7 @@ Gift codes are one handler, `GiftCodeHandler`, written as five modules in `handl
 | `gift_code_handler.py` | the commands, code polling and the automatic redemption runs (run by the worker) |
 | `gift_announcements.py` | the run summaries posted in the servers' channels |
 | `gift_members.py` | the `/gift` panel, "My accounts", active codes, entering a code |
-| `gift_roster.py` | adding accounts, `/giftadmin roster`, removing, pausing, roster health |
+| `gift_roster.py` | adding accounts, `/giftadmin roster`, removing, switching codes on and off |
 | `gift_alliances.py` | `/giftadmin import`: the alliance directory and the import |
 
 `gift_common.py` has their shared constants and `gift_panel.py` the panel's buttons.

@@ -233,10 +233,12 @@ async def test_the_gift_code_panel_and_its_form_speak_the_readers_language():
     assert embed.title == "Подарункові коди" and "Додайте свій ID правителя" in embed.description
     modal = AddPlayerModal(handler=None, locale=UK)
     assert modal.title == "Додати свій ID правителя"
-    # The form says once that the Governor ID is also called the player ID.
-    assert "ID гравця" in modal.player_ids.placeholder and modal.children[0].text == "ID правителя"
+    # Where the ID is stands under the label, where it stays while the ID is typed.
+    assert modal.player_ids.placeholder == "123456789 або кілька через кому"
+    assert modal.children[0].text == "ID правителя" and "торкніться свого аватара" in modal.children[0].description
     english = AddPlayerModal(handler=None, locale=EN)
-    assert "also called player ID" in english.player_ids.placeholder and english.children[0].text == "Governor ID"
+    assert english.player_ids.placeholder == "123456789, or several with commas"
+    assert english.children[0].text == "Governor ID" and "tap your avatar" in english.children[0].description
     labels = {item.label for item in GiftPanelView(handler=None, locale=UK).children}
     assert {"Додати свій ID", "Мої акаунти"} <= labels
     # The panel posted in a channel stays English.

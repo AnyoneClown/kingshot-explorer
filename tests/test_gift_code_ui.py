@@ -6,7 +6,7 @@ import pytest
 
 from handlers.gift_code_handler import GiftCodeHandler
 from handlers.gift_members import MyAccountsView
-from handlers.gift_roster import PlayerListPaginationView, PlayerSearchModal
+from handlers.gift_roster import PlayerSearchModal, RosterView
 
 
 def make_handler():
@@ -45,80 +45,103 @@ def player(index):
     )
 
 
-@pytest.mark.asyncio
-async def test_roster_pages_filters_and_searches():
+async def open_roster(entries, *, failing=(), **scope):
+    """The list of accounts a manager opens, with these accounts in it."""
     handler = make_handler()
-    view = PlayerListPaginationView(handler, [player(i) for i in range(24)], 123, guild_id=GUILD)
+    registry = handler._player_registry_service
+    registry.server_limit = None
+    registry.list_guild_roster.return_value = registry.list_kingdom_roster.return_value = entries
+    handler._redemption.build_roster_health = AsyncMock(return_value=SimpleNamespace(failing_players=list(failing)))
+    view = RosterView(handler, 123, **(scope or {"guild_id": GUILD}))
+    await view.load()
+    view.build()
+    return view
+
+
+def account_ids(view):
+    """The accounts that have buttons in the message now."""
+    prefix = "roster:toggle:"
+    return [custom_id.removeprefix(prefix) for custom_id in button_ids(view) if custom_id.startswith(prefix)]
+
+
+async def search(view, query):
     action = interaction()
-    assert view.page_count == 3
-    text = view.build_embed().description
-    assert text.startswith("Accounts: 24, codes are on for 12.\n\n")
-    # What is not known (the Town Center here) is left out, and so are codes that are on.
-    assert "**Player 0** `0`\nKingdom 830, added by <@7>\n**Player 1** `1` · codes off\n" in text
-    # The dead "View player" and the separate "Clear search" buttons are gone.
-    assert sorted(item.label for item in view.children if hasattr(item, "label")) == [
-        "Next", "Previous", "Remove", "Roster health", "Search", "Switch codes off", "Table on the site",
-    ]
-    link = next(item for item in view.children if getattr(item, "url", None))
-    assert link.url.endswith(f"/s/{GUILD}/players")
-    await view.next_button.callback(action)
-    assert view.build_embed().footer.text == "Page 2 of 3"
-    view.player_select._values = ["2"]
-    await view.player_select.callback(action)
-    assert view.selected_player.player_id == "12"
-    assert view.toggle_button.label == "Switch codes off" and not view.remove_button.disabled
-
-    view.status_select._values = ["disabled"]
-    await view.status_select.callback(action)
-    assert view.current_page == 0
-    assert len(view.filtered_players) == 12
-    assert all(not value.enabled for value in view.filtered_players)
-
+    action.edit_original_response = AsyncMock()
     modal = PlayerSearchModal(view)
-    modal.query._value = "PLAYER 21"
+    modal.query._value = query
     await modal.on_submit(action)
-    assert [value.player_id for value in view.filtered_players] == ["21"]
-    assert view.prev_button.disabled and view.next_button.disabled
-    found = view.build_embed()
-    assert "Found: 1 (“PLAYER 21”, codes off)" in found.description and not found.footer
+    action.edit_original_response.assert_awaited_once_with(view=view)
 
-    modal.query._value = "no-match"
-    await modal.on_submit(action)
-    assert view.player_select.disabled and view.toggle_button.disabled and view.remove_button.disabled
-    assert "No players match" in view.build_embed().description
-    # An empty search shows everyone again.
-    modal.query._value = ""
-    await modal.on_submit(action)
-    assert len(view.filtered_players) == 12
-    view.status_select._values = ["enabled"]
-    await view.status_select.callback(action)
-    view.query = "22"
-    view.refresh()
-    assert [value.player_id for value in view.filtered_players] == ["22"]
+
+@pytest.mark.asyncio
+async def test_roster_opens_with_what_needs_attention_and_searches_the_rest():
+    view = await open_roster([player(i) for i in range(24)])
+    text = accounts_text(view)
+    assert text.startswith(
+        "### Gift-code accounts of this server\n**24 accounts**, codes are on for 12.\n"
+        "**Codes are off, page 1 of 2**\nPlayer 1 `1`, added by <@7>\n"
+    )
+    assert "Player 2 " not in text  # its codes are on: nothing to do about it
+    assert button_ids(view) == ["roster:previous", "roster:next", "roster:find"]
+    link = next(item for item in view.walk_children() if getattr(item, "url", None))
+    assert link.label == "All accounts" and link.url.endswith(f"/s/{GUILD}/players")
+
+    action = interaction()
+    action.edit_original_response = AsyncMock()
+    await press_account_button(view, "roster:next", action)
+    assert "page 2 of 2**\nPlayer 7 `7`" in accounts_text(view)
+    assert account_button(view, "roster:next").disabled and not account_button(view, "roster:previous").disabled
+
+    # A match has its own two buttons, like an account of "My accounts".
+    await search(view, " PLAYER 21")
+    assert account_ids(view) == ["21"]
+    assert button_ids(view) == ["roster:toggle:21", "roster:remove:21", "roster:find", "roster:back"]
+    # What is not known (the Town Center here) is left out.
+    assert accounts_text(view).endswith(
+        "1 account for “PLAYER 21”.\n**Player 21**\n`21`, kingdom 830, added by <@7>\nCodes are off."
+    )
+
+    await search(view, "no-match")
+    assert account_ids(view) == [] and "No account matches “no-match”." in accounts_text(view)
+
+    # An empty search reaches every account, page by page, also for a manager who does not use the site.
+    await search(view, "")
+    listed = account_ids(view)
+    assert "All accounts: 24. Page 1 of 4." in accounts_text(view)
+    for _ in range(3):
+        await press_account_button(view, "roster:next", interaction())
+        listed += account_ids(view)
+    assert sorted(listed, key=int) == [str(i) for i in range(24)]
+    assert account_button(view, "roster:next").disabled
+
+    await press_account_button(view, "roster:back", interaction())
+    assert "**Codes are off, page 1 of 2**" in accounts_text(view) and account_ids(view) == []
 
 
 @pytest.mark.asyncio
 async def test_roster_remove_asks_first_and_redraws_the_roster_afterwards():
-    handler = make_handler()
     entries = [player(2), player(4)]
-    view = PlayerListPaginationView(handler, entries, 123, kingdom="830")
+    view = await open_roster(entries, kingdom="830")
+    registry = view.handler._player_registry_service
+    await search(view, "")
     view.message = SimpleNamespace(edit=AsyncMock())
-    handler._player_registry_service.remove_player.return_value = SimpleNamespace(removed=True)
+    registry.remove_player.return_value = SimpleNamespace(removed=True)
 
     click = interaction()
     click.original_response = AsyncMock()
-    await view.remove_button.callback(click)
+    await press_account_button(view, "roster:remove:2", click)
     prompt = click.response.send_message.call_args.kwargs
     assert prompt["ephemeral"] is True and "Remove" in prompt["embed"].title
-    handler._player_registry_service.remove_player.assert_not_awaited()  # nothing happens before the confirm
+    registry.remove_player.assert_not_awaited()  # nothing happens before the confirm
 
     confirm = interaction()
     confirm.edit_original_response = AsyncMock()
+    registry.list_kingdom_roster.return_value = [entries[1]]
     await prompt["view"].confirm_button.callback(confirm)
-    handler._player_registry_service.remove_player.assert_awaited_once_with("2")
+    registry.remove_player.assert_awaited_once_with("2")
     assert "removed" in confirm.edit_original_response.call_args.kwargs["embed"].title
-    assert [entry.player_id for entry in view.roster] == ["4"]
-    view.message.edit.assert_awaited_once()
+    assert account_ids(view) == ["4"]
+    view.message.edit.assert_awaited_once_with(view=view)
 
 
 def account(player_id, *, enabled=True, owner=123):
@@ -135,6 +158,7 @@ def accounts_handler(entries):
     handler._gift_code_service.get_available_gift_codes = AsyncMock(return_value={"success": True, "data": []})
     registry = handler._player_registry_service
     registry.list_owned_entries.return_value = entries
+    registry.list_viewed_entries.return_value = []
     registry.get_entry.side_effect = lambda player_id: next(
         (entry for entry in entries if entry.player_id == str(player_id)), None
     )
@@ -177,7 +201,7 @@ async def test_my_accounts_has_each_accounts_buttons_under_it():
     entries = [account(1), account(2, enabled=False)]
     handler = accounts_handler(entries)
     view = await open_accounts(handler)
-    assert button_ids(view) == ["mine:toggle:1", "mine:remove:1", "mine:toggle:2", "mine:remove:2", "mine:add"]
+    assert button_ids(view) == ["mine:toggle:1", "mine:remove:1", "mine:toggle:2", "mine:remove:2", "giftpanel:add"]
     assert account_button(view, "mine:toggle:1").label == "Switch codes off"
     assert account_button(view, "mine:toggle:2").label == "Switch codes on"
     link = next(item for item in view.walk_children() if getattr(item, "url", None))
@@ -215,10 +239,10 @@ async def test_my_accounts_groups_the_latest_codes_by_what_came_of_them():
     text = accounts_text(await open_accounts(handler))
     assert text == (
         "### My accounts\nResults of the last 5 codes.\n"
-        "**Player 1**\n`1` · Kingdom 830\nReceived: `NEW`, `MIDDLE`\n"
+        "**Player 1**\n`1`, kingdom 830\nReceived: `NEW`, `MIDDLE`\n"
         "Not received: `OLD` (Town Center level too low); `ODD`\nNo result yet: `OTHER`\n"
         # No code is on its way to an account whose codes are off.
-        "**Player 2**\n`2` · Kingdom 830\n"
+        "**Player 2**\n`2`, kingdom 830\n"
         "Codes are off. If you did not switch them off, check the Governor ID in the game."
     )
     text = accounts_text(await open_accounts(handler, discord.Locale.ukrainian))
@@ -236,7 +260,7 @@ async def test_a_long_list_of_accounts_shares_one_pair_of_buttons_within_discord
     ]
     view = await open_accounts(handler)
     assert view.total_children_count <= 40 and view.content_length() <= 4000
-    assert button_ids(view) == ["mine:toggle:1", "mine:remove:1", "mine:add"]
+    assert button_ids(view) == ["mine:toggle:1", "mine:remove:1", "giftpanel:add"]
     assert "The first 10 of 14. The site shows them all." in accounts_text(view)
 
     # The menu has every account, also the ones the message has no room for.
@@ -244,16 +268,16 @@ async def test_a_long_list_of_accounts_shares_one_pair_of_buttons_within_discord
     assert [option.value for option in menu.options] == [str(number) for number in range(1, 15)]
     menu._values = ["12"]
     await press_account_button(view, "mine:choose", interaction())
-    assert button_ids(view) == ["mine:toggle:12", "mine:remove:12", "mine:add"]
+    assert button_ids(view) == ["mine:toggle:12", "mine:remove:12", "giftpanel:add"]
     assert [option.value for option in account_button(view, "mine:choose").options if option.default] == ["12"]
 
 
 @pytest.mark.asyncio
 async def test_my_accounts_without_an_account_offers_to_add_one():
     view = await open_accounts(accounts_handler([]))
-    assert "Press **Add my ID**" in accounts_text(view) and button_ids(view) == ["mine:add"]
+    assert "press **Add my ID** to check" in accounts_text(view) and button_ids(view) == ["giftpanel:add"]
     action = interaction()
-    await press_account_button(view, "mine:add", action)
+    await press_account_button(view, "giftpanel:add", action)
     action.response.send_modal.assert_awaited_once()
 
 
@@ -272,7 +296,7 @@ async def test_my_accounts_refuses_someone_elses_account_and_reloads_after_a_rem
 
     handler._player_registry_service.list_owned_entries.return_value = [entries[1]]
     await view.reload()
-    assert button_ids(view) == ["mine:toggle:2", "mine:remove:2", "mine:add"]
+    assert button_ids(view) == ["mine:toggle:2", "mine:remove:2", "giftpanel:add"]
     view.message.edit.assert_awaited_once_with(view=view)
 
 
@@ -287,9 +311,10 @@ async def test_my_accounts_belongs_to_whoever_opened_it_and_expires_visibly():
     view.message = SimpleNamespace(edit=AsyncMock())
     await view.on_timeout()
     view.message.edit.assert_awaited_once_with(view=view)
-    buttons = [item for item in view.walk_children() if isinstance(item, discord.ui.Button)]
-    # The link to the site still works without the bot.
-    assert [button.disabled for button in buttons] == [button.url is None for button in buttons]
+    # What the registered panel answers after this message has expired stays, and so does the link.
+    assert {item.label: item.disabled for item in view.walk_children() if isinstance(item, discord.ui.Button)} == {
+        "Switch codes off": True, "Remove": True, "Add my ID": False, "Open on the site": False,
+    }
 
 
 @pytest.mark.asyncio
@@ -321,13 +346,13 @@ async def test_bulk_reports_cached_results_rate_limit_wait_and_persistence(monke
 
 @pytest.mark.asyncio
 async def test_expired_player_list_cannot_be_reopened_by_search_modal():
-    view = PlayerListPaginationView(make_handler(), [player(2)], 123)
+    view = await open_roster([player(2)])
     modal = PlayerSearchModal(view)
     view.stop()
     action = interaction()
     await modal.on_submit(action)
-    action.response.edit_message.assert_not_awaited()
-    assert "expired" in action.response.send_message.call_args.args[0]
+    action.response.defer.assert_not_awaited()
+    assert "expired" in action.response.send_message.call_args.kwargs["embed"].title
 
 
 @pytest.mark.asyncio

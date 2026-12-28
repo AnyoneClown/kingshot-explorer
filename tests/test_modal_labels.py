@@ -44,8 +44,8 @@ FORMS = {
     "gift_roster.PlayerSearchModal": (
         lambda locale: PlayerSearchModal(SimpleNamespace(locale=locale, query="")),
         lambda form: [form.query],
-        ["Player name or ID (empty shows everyone)"],
-        ["Ім'я або ID (порожнє поле показує всіх)"],
+        ["Player name or Governor ID"],
+        ["Ім'я гравця або ID правителя"],
     ),
     "guild_config_handler.ServerKingdomModal": (
         lambda locale: ServerKingdomModal(SimpleNamespace(locale=locale)),
