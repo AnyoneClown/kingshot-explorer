@@ -14,7 +14,7 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   gift-code channel, daily event calendar, timezone, bot manager role) and one gift-code list
   redeemed for all servers, of which each server sees and manages the accounts added in it.
 - Picture cards instead of walls of text: the event calendar, gift-code results, KvK
-  history, KvK comparison, the prep dossier's rankings, the scout report, the
+  history, KvK comparison, two kingdoms' top alliances and players, the scout report, the
   `/leaderboard` rankings and the
   reminders dashboard are drawn
   as images in one shared style (`services/card_drawing.py`) and attached to their embeds.
@@ -46,8 +46,9 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   ([alliance notices](docs/kingshot-data-api.md#alliance-notices)). This is the one feature
   that needs `KS_DATA_API_KEY`: without the key nothing is posted.
 - KvK news: with a channel picked in the same place, the bot posts the server's KvK as it
-  goes: the opponent after the draw with a comparison, the score and the top players after
-  each preparation day with each alliance's share, and the winner of the castle battle
+  goes, in the server's language: the opponent after the draw with a comparison, the score and
+  the top players after each preparation day, that the castle battle is on with who attacks
+  and who defends, and its winner
   ([KvK news](docs/game-data-api.md#kvk-news)).
 - Two-way chat translation without roles: a server manager picks the server's languages
   in `/settings` (up to three, for example English + Ukrainian), and every chat message
@@ -81,7 +82,7 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   (`REACTION_CHANCE`, `REACTION_COOLDOWN_SECONDS`, `REACTIONS_ENABLED`).
 - Event scheduling with a self-healing background scheduler, role pings and delivery tracking.
 - Player info lookups with a hero card, plus KVK history, comparisons, the date and the
-  likely opponents of the next KvK, and a KvK prep dossier.
+  likely opponents of the next KvK, and the top alliances and players of two kingdoms.
 - Gift code polling and auto-redemption for registered players.
 - A searchable roster of the server's accounts for managers, with enabled/disabled filters.
 - Scout reports (top players with their heroes) and KvK history as picture cards,
@@ -519,26 +520,32 @@ Additional commands are provided by translation, event, player info, KVK, and da
   unknown or cannot be drawn is shown by Governor ID, and an alliance without a name by its ID.
 - `/kvk [kingdom] [opponent]` is one command. With one kingdom it posts the history card: the
   castle and preparation records, the castle streak, the latest matches, ten at most (won,
-  lost, or a dash when the result is not known) and how many castles were taken and held.
-  Above it is the running, next or last KvK (up to 21 days after it ended): the sides, the battle time, both
-  kingdoms' preparation totals, the days won and lost, and the kingdom's first players of the
-  last day. These come from Jeabslist, and the worker keeps them for the servers' kingdoms
-  ([KvK details](docs/game-data-api.md#kvk-details)); without them one sentence tells the
-  last match. Between two KvKs a field **Next KvK** gives the expected draw, the start of the
-  preparation, the castle battle, the range of kingdoms the opponent comes from and the five
-  closest in strength. It is gone once the draw is due. A kingdom without recorded matches gets a
-  sentence and no picture. With an opponent the text says how often the two met, who won the
-  castle and the preparation, and how the last meeting ended, and the comparison card compares
-  their whole records by the share won: castle battles, preparation, castles captured and castles
-  defended. One button,
-  **Prep dossier**, posts a dossier for both kingdoms: the grade Jeabslist gives the kingdom,
-  the castles it took and lost in KvK with the last one that changed hands and who became king,
-  the KvK record with the last match, and the top alliances and players by power and kills
-  (pressed by someone else, the dossier comes privately). A part that failed says that it did not
-  load; results are cached for 10 minutes. For the server's own kingdom, the history and the
-  comparison carry a **KvK on the site** link to the server's KvK page (with the opponent filled
-  in for a comparison).
-- `/player`, `/kvk`, `/scout` and the prep dossier say what went wrong (a wrong kingdom
+  lost, or a dash when the result is not known) and how many castles were taken and held. The
+  title and the text above it are about what goes on now:
+  - an opponent is drawn: who it is, when the preparation starts and when the battle is;
+  - the preparation: its day, both kingdoms' points, who won which days, the kingdom's first
+    players of the last day, and when the battle is;
+  - the castle battle: who attacks, who defends and until when (nobody is called the attacker
+    before the game names the host), and the points of the preparation;
+  - between two KvKs: when the next opponent is drawn, the preparation and the battle after it, the
+    five kingdoms closest in strength, and how the last KvK ended. While the next one cannot be
+    foretold, the last KvK is the title.
+
+  These come from Jeabslist, and the worker keeps them for the servers' kingdoms
+  ([KvK details](docs/game-data-api.md#kvk-details)); without them one sentence tells the last
+  match. For a kingdom without recorded matches the title says so, over the empty card.
+
+  With an opponent the text says how often the two met, who won the castle and the preparation,
+  and how the last meeting ended, and the comparison card compares their whole records by the
+  share won: castle battles, preparation, castles captured and castles defended. While the option is typed, the opponent of
+  the running or next KvK is offered first ("K914, this KvK"). The button **Top alliances and
+  players** posts two cards for both kingdoms, the top alliances by power and the top players by
+  power and kills, with the castles each kingdom took and lost in KvK. It works for as long as its
+  message, also after a restart; pressed by someone else, it answers privately in their language. A
+  part that failed says that it did not load; results are cached for 10 minutes. For the server's
+  own kingdom, the history and the comparison carry an **Open on the site** link to the server's
+  KvK page (with the opponent filled in for a comparison).
+- `/player`, `/kvk` with its button, and `/scout` say what went wrong (a wrong kingdom
   number, a player not found, a source that is down) privately to whoever asked; only
   results are posted in the channel.
 - `kingdom` is optional in `/scout`, `/kvk`, `/leaderboard` and `/calendar`: left empty,
@@ -571,7 +578,7 @@ docker compose up -d translator-bot-local worker
   subcommands), `/kvk`, `/player`, `/scout`, `/leaderboard`, `/calendar`, `/reminders`,
   `/settings`, `/status`, `/help`.
 - `/kvk` draws a kingdom's history as a card and a comparison as a card with one row per
-  metric and the better side highlighted; the prep dossier draws top alliances, top
+  metric and the better side highlighted; the button under a comparison draws top alliances, top
   power and top kills of both kingdoms in two columns; `/scout` draws its
   report with the players' heroes (`services/scout_card_renderer.py`) and
   `/leaderboard` any ranking or event.
@@ -630,7 +637,7 @@ roles (the roles must be mentionable or the bot needs "Mention all roles"); othe
 ping `@everyone`.
 
 Interactive panels belong to the person who opened them; anyone else who presses a
-control on a public panel (`/calendar`, `/leaderboard`, `/reminders`, a KvK comparison)
+control on a public panel (`/calendar`, `/leaderboard`, `/reminders`)
 gets their own private copy of it in the same state instead of a refusal. Public browse
 panels stay active for 15 minutes; expired controls are disabled (a link to the site keeps
 working); rerun the command to open a fresh panel. Missing data is labeled unavailable,

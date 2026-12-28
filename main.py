@@ -660,6 +660,7 @@ class TranslatorBot:
             # Buttons of gift-code panels posted before this start work again.
             self.gift_code_handler.register_persistent_views()
             self.calendar_handler.register_persistent_views()
+            self.kvk_handler.refresh_pairs()
 
             # The reminders, the gift-code polling and runs, the daily calendar and the
             # update news run in the worker (worker.py), never here: one runner each.

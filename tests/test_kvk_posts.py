@@ -15,10 +15,20 @@ import discord
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, text, update
 
-from db.models import GuildConfiguration
-from handlers.kvk_posts import CARD_FILENAME, RETRY, TOP_WAIT, KvkPostHandler, _alliances_text, alliance_shares, fresh_news
+from db.models import GuildConfiguration, KvkSeason
+from handlers.kvk_posts import (
+    CARD_FILENAME,
+    RETRY,
+    TOP_WAIT,
+    KvkPostHandler,
+    _alliances_text,
+    alliance_shares,
+    day_news,
+    fresh_news,
+)
+from handlers.ui import EmbedColors
 from services.guild_configuration_service import GuildConfigurationService
 from services.kvk_tracker import KvkSeasonStore, Matchup, parse_board, parse_matchup, parse_prep
 from tests.test_kvk_tracker import (
@@ -38,12 +48,11 @@ from tests.test_kvk_tracker import (
 DRAWN, STARTS, BATTLE, BATTLE_OVER = (at("2026-11-29"), at("2026-11-30"), at("2026-12-05T10:00"), at("2026-12-05T22:00"))
 
 
-def side(kingdom, *, ok=True, grade="B"):
+def side(kingdom, *, ok=True):
     if not ok:
         failed = {"ok": False, "data": None, "error": "timed out"}
-        return {"grade": None, "alliances": failed, "top_power": failed, "kvk_history": failed}
+        return {"alliances": failed, "top_power": failed, "kvk_history": failed}
     return {
-        "grade": grade,
         "alliances": {"ok": True, "data": [{"abbr": f"A{kingdom}", "name": "First", "power": 9_000_000_000}]},
         "top_power": {
             "ok": True, "data": [{"rank": 1, "name": "Mila", "abbr": "KOR", "player_id": "1", "score": 500_000_000}],
@@ -89,13 +98,14 @@ class World:
         self.store = KvkSeasonStore(self.db)
         self.channels = {20: FakeChannel(20), 21: FakeChannel(21)}
         self.guild = SimpleNamespace(id=1, get_channel=self.channels.get)
+        self.guilds = [self.guild]
         self.dossiers = dossiers or FakeDossiers()
         self.now = DRAWN
         self.restart()
 
     def restart(self):
         self.handler = KvkPostHandler(
-            SimpleNamespace(guilds=[self.guild]), self.settings, self.store, self.dossiers, clock=lambda: self.now
+            SimpleNamespace(guilds=self.guilds), self.settings, self.store, self.dossiers, clock=lambda: self.now
         )
 
     async def choose(self, guild_id=1, **values):
@@ -184,13 +194,13 @@ async def test_the_opponent_is_posted_once_with_a_comparison():
         "They met once, in KvK #9: K830 won the castle battle, K914 won preparation.",
     ]
     assert [(field.name, field.value) for field in embed.fields] == [
-        (f"Kingdom {kingdom}", "Grade B on Jeabslist\nCastle 8-4, won the last 2\nPreparation 6-6")
+        (f"Kingdom {kingdom}", "Castle 8-4, won the last 2\nPreparation 6-6")
         for kingdom in (KINGDOM, OPPONENT)
     ]
     assert embed.image.url == f"attachment://{CARD_FILENAME}" and message["files"][0].filename == CARD_FILENAME
     assert message["allowed_mentions"].everyone is False
     [link] = message["view"].children
-    assert link.url.endswith("/s/1/kvk")
+    assert link.url.endswith("/s/1/kvk") and link.label == "Open on the site"
 
 
 @pytest.mark.asyncio
@@ -222,14 +232,14 @@ async def test_a_day_is_posted_when_its_score_and_its_top_are_final():
     assert await world.run(after=timedelta(minutes=5)) == 0
 
     embed = world.last
-    assert embed.title == "KvK day 2: K914 won"
+    # The day's score with its winner first, then who leads in words.
+    assert embed.title == "KvK day 2: K914 won, 1.43B to 559.87M"
     assert embed.description.splitlines() == [
-        "K830 **559.87M**, K914 **1.43B**",
-        "All days so far: K830 **2.69B**, K914 **7.62B**",
+        "K914 leads the preparation, **7.62B** to **2.69B**",
         "Days won: K830 0, K914 2",
     ]
     [alliances] = embed.fields
-    assert alliances.name == "K830 in the day's top 5, by alliance"
+    assert alliances.name == "K830's points by alliance, from the day's top 5"
     assert alliances.value.splitlines() == [
         "[AAO] **70M**, 2 players", "[KOR] **60M**, 1 player", "Alliance not known **5M**, 1 player",
     ]
@@ -244,8 +254,8 @@ async def test_a_top_that_never_gets_final_does_not_keep_the_day_back():
     await world.day_over(1, final=False)
     assert await world.run(day_end(1) + TOP_WAIT - timedelta(minutes=1)) == 0
     assert await world.run(after=timedelta(minutes=1)) == 1
-    # Of the first day there is no "so far".
-    assert world.last.description == "K830 **591.83M**, K914 **1.64B**"
+    # Of the first day the title says it all: there is nothing to add up.
+    assert world.last.title == "KvK day 1: K914 won, 1.64B to 591.83M" and world.last.description is None
 
 
 @pytest.mark.asyncio
@@ -263,7 +273,7 @@ async def test_a_channel_without_attach_files_gets_the_top_as_text():
     assert await world.run(day_end(1)) == 1
     assert world.sent[-1]["files"] == [] and world.last.image.url is None
     assert [(field.name, field.value.splitlines()[0]) for field in world.last.fields[1:]] == [
-        ("K830: top players of day 1", "[KOR] P2 · 60M"), ("K914: top players of day 1", "[XYZ] P1 · 90M"),
+        ("K830: top players of day 1", "[KOR] P2 **60M**"), ("K914: top players of day 1", "[XYZ] P1 **90M**"),
     ]
 
 
@@ -275,23 +285,140 @@ async def test_the_last_day_ends_the_preparation_and_the_battle_names_its_winner
     for day in range(1, 6):
         await world.day_over(day)
     assert await world.run(BATTLE) == 1  # not five posts: only the newest is news
-    assert world.last.title == "KvK day 5: K914 won"
+    assert world.last.title == "The castle battle is on: K914 attacks, K830 defends"
+    over = int(BATTLE_OVER.timestamp())
     assert world.last.description.splitlines() == [
-        "K830 **547.85M**, K914 **1.2B**",
-        "",
-        "Preparation: K830 **2.69B**, K914 **7.62B**",
-        "K914 won it, 5 of 5 days",
-        f"The castle battle is on until <t:{int(BATTLE_OVER.timestamp())}:f>",
+        f"It ends <t:{over}:f>, <t:{over}:R>",
+        "K914 won the preparation, 5 of 5 days: K830 **2.69B**, K914 **7.62B**",
+        "Day 5: K830 **547.85M**, K914 **1.2B**",
     ]
+    # The battle is the news: no list of alliances, the day's top stays as the picture.
+    assert world.last.fields == [] and world.last.image.url == f"attachment://{CARD_FILENAME}"
 
     assert await world.run(BATTLE_OVER) == 0  # the winner is not known yet
     await world.store.save_matchup(Matchup(kingdom=KINGDOM, season=SEASON, winner=KINGDOM, attack_side=OPPONENT))
     assert await world.run(after=timedelta(minutes=5)) == 1
     assert world.last.title == "KvK: K830 won the castle battle against K914"
-    assert world.last.description.splitlines()[:3] == [
-        "K830 defended its castle", "Preparation: K830 **2.69B**, K914 **7.62B**", "K914 won it, 5 of 5 days",
+    assert world.last.description.splitlines()[:2] == [
+        "K830 defended its castle", "K914 won the preparation, 5 of 5 days: K830 **2.69B**, K914 **7.62B**",
     ]
     assert await world.run(after=timedelta(days=3)) == 0 and len(world.sent) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_battle_post_does_not_wait_for_the_final_top_or_the_attacker():
+    world = World()
+    await world.choose()
+    await world.drawn()
+    await world.day_over(5, final=False)
+    # The host is not named yet: nobody is called the attacker.
+    async with world.db.session() as session:
+        await session.execute(update(KvkSeason).values(attack_side=None))
+    assert await world.run(BATTLE + timedelta(minutes=5)) == 1
+    assert world.last.title == "The castle battle is on: K830 against K914"
+    assert world.last.color == EmbedColors.HIGHLIGHT and world.sent[-1]["files"]
+    record = await world.store.newest(KINGDOM)
+    names = [name for name, _, _ in (await day_news(record, 5)).card_fields]
+    assert names[0] == "K830: top players of day 5, before the day ended"
+
+    # The attacker and the final top come later: the battle is not announced twice.
+    await world.day_over(5)
+    assert await world.run(after=timedelta(minutes=30)) == 0
+    world.restart()
+    assert await world.run() == 0 and len(world.sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("news", ["day4", "day5"])
+async def test_what_was_posted_before_an_update_of_the_bot_is_not_posted_again(news):
+    """The marker is ``kingdom:season:news``; servers have it from the posts of the release before."""
+    world = World()
+    await world.choose(kvk_post_last=f"830:24:{news}")
+    await world.drawn()
+    for day in range(1, 6):
+        await world.day_over(day)
+    moment = BATTLE if news == "day5" else day_end(4)
+    assert await world.run(moment) == 0 and world.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_level_day_and_a_level_preparation_are_said_in_words():
+    world = World()
+    await world.drawn()
+    await world.day_over(2)
+    record = await world.store.newest(KINGDOM)
+    even = {"points": 500_000_000, "opponentPoints": 500_000_000, "leader": None}
+    days = [{"day": 1, **even}, {"day": 2, **even}]
+    record = replace(record, prep={**even, "days": days}, boards={})
+
+    english, ukrainian = await day_news(record, 2), await day_news(record, 2, "uk")
+    assert (english.title, english.lines) == (
+        "KvK day 2: a draw, 500M each", ["The preparation is level, **500M** each", "Days won: K830 0, K914 0"],
+    )
+    assert (ukrainian.title, ukrainian.lines) == (
+        "День 2 KvK: нічия, по 500M", ["У підготовці порівну, по **500M**", "Виграні дні: K830 0, K914 0"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_each_server_gets_the_news_in_its_language():
+    met = {"season_id": 9, "castleResult": "win", "prepResult": "loss"}
+    world = World(FakeDossiers(recent=[met], match_count=1))
+    other = SimpleNamespace(id=2, get_channel=world.channels.get)
+    world.guilds.append(other)
+    await world.choose(translation_languages="en,uk")
+    await world.choose(guild_id=2, kvk_post_channel_id=21, translation_languages="uk,pl")
+    await world.drawn()
+
+    # One comparison is asked for, whatever the number of languages.
+    assert await world.run(DRAWN) == 2 and len(world.dossiers.asked) == 1
+    assert world.last.title == "KvK: K830 against K914"
+    ukrainian = world.channels[21].sent
+    embed = ukrainian[-1]["embed"]
+    starts, battle, over = (int(moment.timestamp()) for moment in (STARTS, BATTLE, BATTLE_OVER))
+    assert embed.title == "KvK: K830 проти K914"
+    assert embed.description.splitlines() == [
+        f"Підготовка починається <t:{starts}:f>, <t:{starts}:R>",
+        f"Битва за замок <t:{battle}:f>",
+        "",
+        "Вони зустрічалися один раз, у KvK #9: K830 виграло битву за замок, K914 виграло підготовку.",
+    ]
+    assert (embed.fields[0].name, embed.fields[0].value) == (
+        "Королівство 830", "Битви за замок 8-4, останні 2 виграно\nПідготовка 6-6",
+    )
+    assert ukrainian[-1]["view"].children[0].label == "Відкрити на сайті"
+
+    await world.day_over(1)
+    await world.day_over(2)
+    assert await world.run(day_end(2)) == 2
+    embed = ukrainian[-1]["embed"]
+    assert embed.title == "День 2 KvK: виграло K914, 1.43B проти 559.87M"
+    assert embed.description.splitlines() == [
+        "У підготовці веде K914, **7.62B** проти **2.69B**", "Виграні дні: K830 0, K914 2",
+    ]
+    assert embed.fields[0].name == "Очки K830 за альянсами, з топ-5 дня"
+    assert embed.fields[0].value.splitlines() == [
+        "[AAO] **70M**, 2 гравці", "[KOR] **60M**, 1 гравець", "Альянс невідомий **5M**, 1 гравець",
+    ]
+
+    for day in (3, 4, 5):
+        await world.day_over(day)
+    assert await world.run(BATTLE) == 2
+    embed = ukrainian[-1]["embed"]
+    assert embed.title == "Триває битва за замок: K914 атакує, K830 захищається"
+    assert embed.description.splitlines() == [
+        f"Закінчиться <t:{over}:f>, <t:{over}:R>",
+        "K914 виграло підготовку, 5 з 5 днів: K830 **2.69B**, K914 **7.62B**",
+        "День 5: K830 **547.85M**, K914 **1.2B**",
+    ]
+
+    await world.store.save_matchup(Matchup(kingdom=KINGDOM, season=SEASON, winner=OPPONENT))
+    assert await world.run(BATTLE_OVER) == 2
+    embed = ukrainian[-1]["embed"]
+    assert embed.title == "KvK: K914 виграло битву за замок проти K830"
+    lines = embed.description.splitlines()
+    assert lines[0] == "K914 атакувало й узяло замок" and lines[-1].startswith("Жеребкування наступного суперника: приблизно <t:")
+    assert world.last.title == "KvK: K914 won the castle battle against K830"
 
 
 @pytest.mark.asyncio
@@ -340,12 +467,13 @@ async def test_news_that_were_not_sent_are_given_back_and_sent_later():
 
 
 def test_small_alliances_are_added_up():
-    board = {"entries": [{"kingdom": KINGDOM, "score": 10 * n, "tag": f"T{n}"} for n in range(1, 8)]}
+    board = {"entries": [{"kingdom": KINGDOM, "score": 10 * n, "tag": f"T{n}"} for n in range(3, 8)]}
     board["entries"] += [{"kingdom": OPPONENT, "score": 999, "tag": "XYZ"}, {"kingdom": KINGDOM, "score": None, "tag": "T7"}]
     assert alliance_shares(KINGDOM, board)[:2] == [("T7", 70, 2), ("T6", 60, 1)]
-    assert _alliances_text(KINGDOM, board).splitlines()[-2:] == ["[T3] **30**, 1 player", "2 other alliances **30**, 2 players"]
+    assert _alliances_text(KINGDOM, board).splitlines()[-2:] == ["[T5] **50**, 1 player", "2 other alliances **70**, 2 players"]
+    assert _alliances_text(KINGDOM, board, "uk").splitlines()[-1] == "Ще 2 альянси **70**, 2 гравці"
     board["entries"].pop(0)
-    assert _alliances_text(KINGDOM, board).splitlines()[-1] == "[T2] **20**, 1 player"
+    assert _alliances_text(KINGDOM, board).splitlines()[-1] == "[T4] **40**, 1 player"
 
 
 def test_the_migration_adds_the_columns_once_and_takes_them_away(tmp_path):

@@ -128,7 +128,9 @@ COMMAND_TEXTS_UK: dict[str, str] = {
     ),
     "How many top players to show, 1 to 10. Leave empty for 5": "Скільки найкращих гравців показати, від 1 до 10. Типово 5",
     # /kvk
-    "KvK history of a kingdom, or a comparison of two kingdoms": "Історія KvK королівства або порівняння двох королівств",
+    "KvK: the one running now, the next one and past results; add an opponent to compare": (
+        "KvK: поточний, наступний і минулі результати; додайте суперника, щоб порівняти"
+    ),
     "A second kingdom: compares the two instead of showing the history": (
         "Друге королівство: замість історії порівняти обидва"
     ),

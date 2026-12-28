@@ -2,7 +2,7 @@
 
 Per kingdom (cached together for ``CACHE_TTL_SECONDS``), from three reads of the Jeabslist API:
 
-- the kingdom itself (``get_kingdom``): its grade, the strongest alliances, the first players by power;
+- the kingdom itself (``get_kingdom``): its strongest alliances and the first players by power;
 - its top players by kills (ranking 4);
 - its KvK record (``get_kvk_record``): the castles it took and lost, and who became king the
   last time one changed hands. This is history: nobody can say who holds a castle now;
@@ -169,7 +169,6 @@ class KvKDossierService:
         return {
             "kid": kid,
             "fetched_at": int(time.time()),
-            "grade": found.get("grade"),
             "castle": castle,
             "alliances": section_ok(found["alliances"]) if overview["ok"] else overview,
             "top_power": section_ok(found["top_power"]) if overview["ok"] else overview,
@@ -188,7 +187,7 @@ class KvKDossierService:
         return (payload, None) if isinstance(payload, dict) else ({}, _ERROR_LABELS["BAD_ANSWER"])
 
     async def _load_overview(self, kid: int) -> dict[str, Any]:
-        """The kingdom's grade, its strongest alliances and its first players by power."""
+        """The kingdom's strongest alliances and its first players by power."""
         payload, error = await self._read("get_kingdom", kid)
         if error:
             return section_error(error)
@@ -211,7 +210,7 @@ class KvKDossierService:
             }
             for rank, player in enumerate(_rows(payload.get("top_players"))[: self.TOP_LIMIT], 1)
         ]
-        return section_ok({"grade": _text(payload.get("grade")), "alliances": alliances, "top_power": players})
+        return section_ok({"alliances": alliances, "top_power": players})
 
     async def _load_kills(self, kid: int) -> dict[str, Any]:
         payload, error = await self._read("get_kingdom_board", KILL_COUNT_BOARD, kid)

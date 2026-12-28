@@ -7,7 +7,7 @@ from services.kvk_dossier_service import KvKDossierService
 
 # Kingdom 830 as Jeabslist answered on 2026-12-23, shortened.
 KINGDOM_830 = {
-    "kid": 830, "tracked_players": 2084, "grade": "C", "grade_score": 49.4,
+    "kid": 830, "tracked_players": 2084,
     "top_players": [
         {"id": "125276803", "name": "Chii", "power": 821099488, "town_hall_level": 70, "alliance_abbr": "KOR"},
         {"id": "117248174", "name": "어신짱", "power": 802722734, "town_hall_level": 70, "alliance_abbr": "KOR"},
@@ -133,7 +133,7 @@ def test_dossier_assembles_both_kingdoms_and_head_to_head():
     dossier = asyncio.run(service.build_dossier(830, 831))
 
     a = dossier["kingdom_a"]
-    assert (a["kid"], dossier["kingdom_b"]["kid"], a["grade"]) == (830, 831, "C")
+    assert (a["kid"], dossier["kingdom_b"]["kid"]) == (830, 831)
     assert a["top_power"]["data"][0] == {
         "rank": 1, "name": "Chii", "abbr": "KOR", "player_id": "125276803", "score": 821099488,
     }
@@ -199,9 +199,8 @@ def test_partial_failures_become_unavailable_sections_and_retry_sooner():
     intel = asyncio.run(service.get_kingdom_intel(830))
 
     assert intel["castle"] == {"ok": False, "data": None, "error": "API error"}
-    # One read gives both rankings and the grade.
+    # One read gives both rankings.
     assert intel["alliances"] == intel["top_power"] == {"ok": False, "data": None, "error": "unexpected error"}
-    assert intel["grade"] is None
     assert intel["kvk_history"]["ok"] is False
     assert intel["top_kills"]["ok"]
     clock.now += service.PARTIAL_CACHE_TTL_SECONDS - 1
@@ -230,18 +229,13 @@ def test_a_kingdom_the_api_does_not_know_is_empty_and_not_a_failure():
     unknown = failure(404, "NOT_FOUND")
     intel = intel_of(99999, kingdom=unknown, board=unknown, record=unknown)
     assert intel["alliances"]["data"] == intel["top_power"]["data"] == intel["top_kills"]["data"] == []
-    assert intel["castle"]["data"] == {"taken": None, "lost": None, "last": None} and intel["grade"] is None
+    assert intel["castle"]["data"] == {"taken": None, "lost": None, "last": None}
 
 
 def test_a_ranking_never_read_is_not_an_empty_one():
     empty = {"kingdom_id": 830, "board_type": 4, "count": 0, "entries": []}
     assert intel_of(board={**empty, "fetched_at": None})["top_kills"]["error"] == "not collected yet"
     assert intel_of(board={**empty, "fetched_at": "2026-12-23T20:05:52Z"})["top_kills"]["data"] == []
-
-
-def test_a_kingdom_without_a_grade_has_none():
-    ungraded = {name: value for name, value in KINGDOM_830.items() if not name.startswith("grade")}
-    assert intel_of(kingdom=ungraded)["grade"] is None
 
 
 def test_without_an_api_the_kingshot_net_history_still_loads():

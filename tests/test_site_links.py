@@ -8,7 +8,7 @@ import pytest
 
 from handlers.calendar_handler import build_digest_view
 from handlers.gift_announcements import announcement_view
-from handlers.kvk_handler import KVKCompareView, KVKHandler
+from handlers.kvk_handler import KVKHandler, comparison_view
 from handlers.leaderboard_handler import LeaderboardHandler, LeaderboardView
 from handlers.ui import OwnedView, site_button
 from services.leaderboard_service import BOARDS_BY_TYPE
@@ -90,10 +90,11 @@ async def test_the_leaderboard_links_to_the_site_only_for_what_the_site_shows():
 
 @pytest.mark.asyncio
 async def test_the_kvk_comparison_links_to_the_servers_kvk_page():
-    view = KVKCompareView(object(), 830, 831, 1, f"/s/{GUILD}/kvk?vs=831")
+    view = comparison_view(830, 831, 1, f"/s/{GUILD}/kvk?vs=831")
 
-    assert links(view) == {"KvK on the site": f"{SITE}/s/{GUILD}/kvk?vs=831"}
-    assert [item.label for item in view.children] == ["Prep dossier", "KvK on the site"]
+    assert links(view) == {"Open on the site": f"{SITE}/s/{GUILD}/kvk?vs=831"}
+    # The other button keeps working after a restart, so the whole view may stay for good.
+    assert view.children[0].item.label == "Top alliances and players" and view.is_persistent()
 
 
 @pytest.mark.asyncio
