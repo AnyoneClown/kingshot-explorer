@@ -27,6 +27,7 @@ import discord
 from config.logging_config import describe_error
 from handlers.i18n import tr
 from handlers.language_names import language_name
+from handlers.permissions import RefusesBanned
 from handlers.setup_prompts import bot_can_post
 from handlers.ui import EmbedColors, failure_embed, fit_messages, problem_embed, send_nonce
 from services.alliance_notice_originals import KEEP_DAYS, AllianceNoticeOriginals, NoticeOriginal
@@ -125,6 +126,7 @@ def notice_embeds(
 
 
 class OriginalNoticeButton(
+    RefusesBanned,
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"notice:original:(?P<key>[0-9]{1,20}:[0-9]{1,20}:[0-9a-f]{16})",
 ):

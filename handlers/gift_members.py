@@ -27,7 +27,7 @@ from handlers.gift_panel import (
     remove_panel,
 )
 from handlers.i18n import locale_of, is_ukrainian, plural, plural_uk, tr, tr_count
-from handlers.permissions import interaction_guild_id, send_denied
+from handlers.permissions import interaction_guild_id, reject_banned, send_denied
 from handlers.ui import (
     EmbedColors,
     OwnedLayout,
@@ -495,10 +495,7 @@ class GiftMembersMixin:
 
     async def _reject_banned(self, interaction: discord.Interaction) -> bool:
         """Buttons bypass the command tree's ban check, so panels repeat it; True when rejected."""
-        if not self._access.is_banned(interaction.user.id):
-            return False
-        await send_denied(interaction, tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом."))
-        return True
+        return await reject_banned(interaction, self._access)
 
     async def _handle_gift(self, interaction: discord.Interaction) -> None:
         """``/gift``: the member's accounts, or the gift-code panel for whoever has none yet."""

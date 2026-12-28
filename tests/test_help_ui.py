@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -8,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from handlers import kingdom_default
+from handlers.calendar_handler import CalendarTabButton
 from handlers.help_handler import COMMANDS, MANAGER_COMMANDS, HelpHandler
 from handlers.ui import OwnedView
 from services.guild_configuration_service import GuildSettings
@@ -340,6 +342,74 @@ async def test_a_server_that_adds_the_bot_is_welcomed_with_the_setup(app, monkey
     assert [item.label for item in channel.send.await_args.kwargs["view"].children] == ["Set up", "Add my ID"]
     # A command that finds no kingdom offers a manager the same form.
     assert kingdom_default._setup is app.server_setup
+
+
+@pytest.mark.asyncio
+async def test_every_button_that_outlives_a_restart_refuses_a_banned_person(app, monkeypatch):
+    monkeypatch.setattr(CalendarTabButton, "handler", None)  # Put back afterwards.
+    app.gift_code_handler.register_persistent_views()
+    app.calendar_handler.register_persistent_views()
+    app.server_setup.register_persistent_views(app.bot)
+    app.access_policy._banned_user_ids = {66}
+    store, button = app.bot._connection._view_store, discord.ComponentType.button.value
+    pressed = [
+        "translation:read:uk:1500000000000000001", "notice:original:830:7:0123456789abcdef", "kvk:tops:830:914:66",
+        "calendar:week:830", "giftpanel:add", "giftpanel:mine", "giftpanel:codes", "giftpanel:submit", "setup:open",
+    ]
+    # A new button of that kind belongs in the list above.
+    fixed = {custom_id for _, custom_id in store._views[None]}
+    assert fixed <= set(pressed) and len(store._dynamic_items) == len(set(pressed) - fixed)
+    callbacks = []
+    for item in store._dynamic_items.values():
+        monkeypatch.setattr(item, "callback", AsyncMock(side_effect=lambda _press, item=item: callbacks.append(item)))
+
+    async def press(custom_id, user_id):
+        row = discord.components.ActionRow(
+            {"type": 1, "components": [{"type": button, "style": 2, "label": "x", "custom_id": custom_id}]}
+        )
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=user_id), client=app.bot, locale=discord.Locale.ukrainian, guild_id=55,
+            guild=SimpleNamespace(id=55), data={"custom_id": custom_id, "component_type": button}, extras={},
+            message=SimpleNamespace(id=5, flags=discord.MessageFlags(), components=[row]),
+            response=SimpleNamespace(
+                is_done=Mock(return_value=False), send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()
+            ),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        store.dispatch_view(button, custom_id, interaction)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return interaction.response
+
+    for custom_id in pressed:
+        response = await press(custom_id, 66)
+        said = response.send_message.await_args.kwargs
+        assert said["embed"].description == "Ви не можете користуватися цим ботом." and said["ephemeral"] is True
+        response.defer.assert_not_awaited()
+        response.send_modal.assert_not_awaited()
+    assert callbacks == []
+    # Anybody else gets through.
+    for custom_id in pressed[:4]:
+        assert not (await press(custom_id, 67)).send_message.await_count
+    assert len(callbacks) == 4
+
+
+@pytest.mark.asyncio
+async def test_a_banned_person_is_told_so_by_a_command_and_gets_no_suggestions(app):
+    app.access_policy._banned_user_ids = {66}
+    kinds = discord.InteractionType
+    for kind, user_id, may in (
+        (kinds.application_command, 66, False), (kinds.application_command, 67, True),
+        (kinds.autocomplete, 66, False), (kinds.autocomplete, 67, True),
+    ):
+        interaction = SimpleNamespace(
+            type=kind, user=SimpleNamespace(id=user_id), locale="en-US", guild_id=55, command=None,
+            response=SimpleNamespace(is_done=Mock(return_value=False), send_message=AsyncMock()),
+        )
+        assert await app.bot.tree.interaction_check(interaction) is may
+        # Discord takes no message as the answer to a request for suggestions.
+        told = not may and kind is kinds.application_command
+        assert interaction.response.send_message.await_count == told
 
 
 @pytest.mark.asyncio

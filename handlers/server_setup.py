@@ -25,7 +25,7 @@ import discord
 from handlers.gift_channel import Panel, move_panel
 from handlers.gift_panel import PANEL_ADD_ID, panel_buttons
 from handlers.i18n import locale_of, tr
-from handlers.permissions import interaction_guild_id, send_denied
+from handlers.permissions import interaction_guild_id, reject_banned
 from handlers.settings_texts import allowed, language_name, outcome_notes, problem_text, works_line
 from handlers.setup_prompts import missing_permissions
 from handlers.ui import EmbedColors, OwnedView, failure_embed, problem_embed, send_ui_error
@@ -361,10 +361,7 @@ class ServerSetup:
         return interaction_guild_id(interaction) is not None and await self._access.can_manage(interaction)
 
     async def _may_manage(self, interaction: discord.Interaction) -> bool:
-        if self._access.is_banned(interaction.user.id):
-            await send_denied(
-                interaction, tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом.")
-            )
+        if await reject_banned(interaction, self._access):
             return False
         return await self._access.require_manager(interaction, "set up the bot", "налаштувати бота")
 

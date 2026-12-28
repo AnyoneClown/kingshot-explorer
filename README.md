@@ -739,7 +739,7 @@ the active codes for accounts added just now.
   `TRANSLATION_LOG_RETENTION_DAYS` (default 30).
 - `/settings` can turn contextual AI replies on or off for a server: the bot answers mentions and
   replies, and joins the chat by itself only when `RANDOM_REPLY_CHANCE` is above 0.
-- Banned Discord users (`BANNED_PLAYERS`) are ignored by slash commands, translation and AI replies.
+- Banned Discord users (`BANNED_PLAYERS`) are ignored by slash commands, buttons, translation and AI replies.
 
 With `ANTHROPIC_API_KEY` set, translation uses `ANTHROPIC_MODEL` (default
 `claude-haiku-5-5`) and replies to mentions use `ANTHROPIC_CHAT_MODEL` (default

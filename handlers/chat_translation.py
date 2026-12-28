@@ -21,6 +21,7 @@ from typing import Any
 import discord
 
 from config.logging_config import describe_error
+from handlers.permissions import RefusesBanned
 from handlers.setup_prompts import bot_can_reply
 from handlers.translation_text import (
     CHUNK_LIMIT,
@@ -51,6 +52,7 @@ GAVE_UP = "⏳"
 
 
 class ReadTranslationButton(
+    RefusesBanned,
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"translation:read:(?P<language>[A-Za-z-]{2,6}):(?P<message>[0-9]{15,20})",
 ):

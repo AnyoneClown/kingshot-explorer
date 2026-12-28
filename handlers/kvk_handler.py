@@ -39,7 +39,7 @@ from handlers.kvk_text import (
     shown_name,
     stamp,
 )
-from handlers.permissions import interaction_guild_id
+from handlers.permissions import RefusesBanned, interaction_guild_id
 from handlers.ui import (
     EmbedColors,
     card_files,
@@ -86,6 +86,7 @@ def _again_in_a_minute(interaction) -> str:
 
 
 class KvkTopsButton(
+    RefusesBanned,
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"kvk:tops:(?P<first>[0-9]{1,5}):(?P<second>[0-9]{1,5}):(?P<caller>[0-9]{1,20})",
 ):

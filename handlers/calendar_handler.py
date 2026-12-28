@@ -29,7 +29,7 @@ from discord.ext import commands, tasks
 from handlers.calendar_pings import open_ping_panel
 from handlers.i18n import locale_of, tr
 from handlers.kingdom_default import defer_for_kingdom, server_kingdom
-from handlers.permissions import AccessPolicy, interaction_guild_id, send_denied
+from handlers.permissions import AccessPolicy, RefusesBanned, interaction_guild_id, reject_banned
 from handlers.setup_prompts import bot_can_attach
 from handlers.ui import (
     EmbedColors,
@@ -651,14 +651,11 @@ def calendar_error_embed(error: Exception, kingdom: int, locale=None) -> discord
     return build(*_error_words(error, kingdom, locale))
 
 
-def _banned(interaction) -> str:
-    return tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом.")
-
-
 # ----------------------------------------------------------------------- views
 
 
 class CalendarTabButton(
+    RefusesBanned,
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"calendar:(?P<tab>today|week|next):(?P<kingdom>[0-9]{1,5})",
 ):
@@ -899,9 +896,6 @@ class CalendarHandler:
 
     async def send_private_panel(self, interaction: discord.Interaction, kingdom: int, tab: str = TAB_TODAY) -> None:
         """Open a private copy of the calendar for whoever pressed a button."""
-        if self._access.is_banned(interaction.user.id):
-            await send_denied(interaction, _banned(interaction))
-            return
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
             calendar = await self.service.get_calendar(kingdom)
@@ -917,8 +911,7 @@ class CalendarHandler:
 
     async def open_pings(self, interaction: discord.Interaction) -> None:
         """**Event pings**: the server's pings before calendar events."""
-        if self._access.is_banned(interaction.user.id):
-            await send_denied(interaction, _banned(interaction))
+        if await reject_banned(interaction, self._access):
             return
         try:
             await open_ping_panel(
