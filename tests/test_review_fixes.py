@@ -16,6 +16,7 @@ from handlers.guild_config_handler import GuildConfigView
 from handlers.permissions import AccessPolicy
 from handlers.status_handler import StatusHandler
 from handlers.translation_handler import TranslationHandler, language_for_locale
+from handlers.translation_text import CHUNK_LIMIT, MAX_CHUNKS, quoted_chunks
 from services.guild_configuration_service import GuildConfigurationService, GuildSettings
 from services.translation_service import has_translatable_text, looks_clearly_english
 from services.usage_stats_service import UsageStatsService
@@ -159,56 +160,18 @@ def test_auto_translation_treats_question_marks_and_prices_as_chat_but_skips_bot
 
 
 def test_long_quoted_translations_are_split_without_dropping_lines():
-    handler, _ = make_handler()
-    text = "\n".join(f"linea {index:03d}" for index in range(400))
-    chunks = handler._quoted_chunks(text)
-    assert all(len(chunk) <= 2000 for chunk in chunks) and len(chunks) <= handler.MAX_TRANSLATION_MESSAGES
+    text = "\n".join(f"linea {index:03d}" for index in range(500))
+    chunks = quoted_chunks(text)
+    assert all(len(chunk) <= CHUNK_LIMIT for chunk in chunks) and len(chunks) == MAX_CHUNKS
     lines = [line for chunk in chunks for line in chunk.splitlines()]
     assert all(line.startswith("> ") for line in lines)
     # Every line of the first two messages is complete and in order: nothing was cut out mid-list.
     kept = [line[2:] for line in lines if line.startswith("> linea")]
     assert kept[: len(kept) - 1] == [f"linea {index:03d}" for index in range(len(kept) - 1)]
-    assert handler._quoted_chunks("hola") == ["> hola"]
+    assert quoted_chunks("hola") == ["> hola"]
 
 
-def test_translate_message_command_answers_privately_in_the_callers_language():
-    async def check():
-        translation = FakeTranslation({"text": "Привіт, ралі о 20:00"})
-        handler, tracking = make_handler(translation)
-        message = SimpleNamespace(
-            content="Hello, rally at 20:00", jump_url="https://discord.com/channels/1/2/3",
-            author=SimpleNamespace(display_name="Leader"), channel=SimpleNamespace(id=789),
-        )
-        interaction = SimpleNamespace(
-            locale=discord.Locale.ukrainian,
-            user=SimpleNamespace(id=10, name="user", discriminator="0", display_name="User"),
-            guild=SimpleNamespace(id=456), channel=SimpleNamespace(id=789),
-            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
-            followup=SimpleNamespace(send=AsyncMock()),
-        )
-        await handler._handle_translate_message_menu(interaction, message)
-
-        assert translation.calls == [("Hello, rally at 20:00", "Ukrainian")]
-        interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
-        sent = interaction.followup.send.call_args.kwargs
-        # The frame around the translation is Ukrainian too, not only the translation.
-        assert sent["ephemeral"] is True and sent["embed"].title == "Переклад українською"
-        assert "> Привіт, ралі о 20:00" in sent["embed"].description
-        assert sent["embed"].footer.text == "Повідомлення від Leader · Це бачите лише ви"
-        assert sent["view"].children[0].url == message.jump_url
-        assert sent["view"].children[0].label == "Оригінал повідомлення"
-        assert tracking.calls[0]["translation_type"] == "context_menu"
-        assert tracking.calls[0]["target_language"] == "Ukrainian"
-
-        # Nothing to translate: answered at once, without a model call.
-        empty = SimpleNamespace(content="😀 123", jump_url=None, author=None, channel=None)
-        interaction.response.send_message.reset_mock()
-        await handler._handle_translate_message_menu(interaction, empty)
-        assert interaction.response.send_message.call_args.kwargs["ephemeral"] is True
-        assert interaction.response.send_message.call_args.kwargs["embed"].title == "Нічого перекладати"
-        assert len(translation.calls) == 1
-
-    asyncio.run(check())
+def test_the_translate_command_goes_by_the_language_of_the_discord_app():
     assert language_for_locale(discord.Locale.american_english) == "English"
     assert language_for_locale("xx-unknown") == "English" and language_for_locale(None) == "English"
     # Russian is not a language the bot offers: such a client reads translations in English.
@@ -226,8 +189,8 @@ def test_translate_message_command_is_registered_as_a_context_menu():
 def test_long_model_language_names_do_not_lose_the_translation_log_row():
     handler, tracking = make_handler()
     author = SimpleNamespace(id=1, name="u", discriminator="0", display_name="U")
-    asyncio.run(handler._track_translation(
-        author, original_text="a", translated_text="b", target_language="en",
+    asyncio.run(handler._track_translations(
+        author, original_text="a", translations=[("en", "b")],
         source_language="Indonesian (informal, mixed with Javanese slang and English loanwords)",
         translation_type="auto", guild=None, channel=SimpleNamespace(id=1),
     ))
@@ -273,6 +236,7 @@ def test_system_messages_are_not_chat():
     async def check():
         bot = SimpleNamespace(user=SimpleNamespace(id=42), command_prefix="!", events={})
         bot.event = lambda fn: bot.events.setdefault(fn.__name__, fn)
+        bot.add_listener = lambda fn, name: bot.events.setdefault(name, fn)
         bot.process_commands = AsyncMock()
         handler = TranslationHandler(FakeTranslation(), SimpleNamespace(), bot)
         handler._handle_auto_translation = AsyncMock()
@@ -293,10 +257,11 @@ def test_system_messages_are_not_chat():
     asyncio.run(check())
 
 
-def test_a_chat_answer_does_not_wait_for_the_translation_of_the_same_message():
+def test_a_remark_of_the_bot_does_not_wait_for_the_translation_of_the_same_message():
     async def check():
         bot = SimpleNamespace(user=SimpleNamespace(id=42), command_prefix="!", events={})
         bot.event = lambda fn: bot.events.setdefault(fn.__name__, fn)
+        bot.add_listener = lambda fn, name: bot.events.setdefault(name, fn)
         bot.process_commands = AsyncMock()
         handler = TranslationHandler(FakeTranslation(), SimpleNamespace(), bot)
         order = []
@@ -307,14 +272,14 @@ def test_a_chat_answer_does_not_wait_for_the_translation_of_the_same_message():
             await translation_may_finish.wait()
             order.append("translation done")
 
-        async def chat(message):
+        async def chat(message, **_):
             order.append("chat done")
             translation_may_finish.set()
 
         handler._handle_auto_translation = slow_translation
         handler._handle_contextual_chat = chat
         handler.register_events()
-        message = FakeMessage("<@42> коли ведмідь?")
+        message = FakeMessage("коли ведмідь?")
         message.is_system = lambda: False
 
         await asyncio.wait_for(bot.events["on_message"](message), timeout=1)
@@ -326,7 +291,7 @@ def test_a_chat_answer_does_not_wait_for_the_translation_of_the_same_message():
         async def broken_translation(message):
             raise RuntimeError("translation broke")
 
-        async def late_chat(message):
+        async def late_chat(message, **_):
             await asyncio.sleep(0)
             finished.append("chat")
 

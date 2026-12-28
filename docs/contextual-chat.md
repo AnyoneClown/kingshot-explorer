@@ -19,7 +19,8 @@ bot's own messages. A reply to a **translation** the bot posted is not one: it i
 the member whose message was translated, so the bot stays out unless the text itself
 mentions it. Translations are also left out of the chat history the model reads (the
 original is there), and nothing is asked of a model in a channel where the bot may not
-reply. Direct mentions and replies to the bot normally allow two generation
+reply. When somebody replies to a translation and does mention the bot, the model is shown
+the member's words with the translation, under the member's name. Direct mentions and replies to the bot normally allow two generation
 attempts:
 
 1. Use the configured model settings, including thinking mode
@@ -30,18 +31,32 @@ attempts:
 When server-scoped tools are available, a direct mention first tries the tool loop;
 if it is rejected by the API, fails, or produces no usable reply, the two plain
 attempts above follow. The tool loop is limited to 40 seconds, so a direct mention
-is answered (or gets the fallback) within about 100 seconds at worst. Only a
+is answered (or told that there is no answer) within about 100 seconds at worst. Only a
 rejection that mentions tool calling switches tools off for ten minutes; a
 request-specific 400 or a temporary provider error does not.
 
 At most two model requests run at once. A direct mention waits up to 30 seconds for
-a free slot and then gets the fallback; the random-reply yes/no check is limited to
+a free slot and is then told that there is no answer; the random-reply yes/no check is limited to
 15 seconds. Random candidates do not use up the author's per-user cooldown slot, and
 the channel's random-reply cooldown starts before generation, so two candidates
 arriving together produce at most one random reply.
 
+**A question soon after another one** (`CHAT_USER_COOLDOWN_SECONDS`, 10 by default) waits
+until the pause is over, with the typing indicator on, and is then answered. The model reads the chat up
+to that moment, so it knows its answer to the first question. One question of a member waits
+in a channel: a newer one takes its place, and the older one is translated like any other
+message.
+
+**The answer is translated too.** A question to the bot gets no translation of its own.
+Instead the answer has its translations below it, in the same message, for every language of
+the server it is not written in (`> 🇬🇧 …`, one more request to the translation model). It
+does not wait longer than 10 seconds for them. If there is no answer in words, the question is
+translated after all. In the history the model sees its answers without the translations.
+
+Command names in an answer (`/gift`) become links that open the command.
+
 Per-server AI replies are opt-in. If the server settings cannot be loaded, they are
-treated as off.
+treated as off. Where they are off a mention is ordinary chat: the bot stays silent.
 
 The retry override applies to that invocation only. It preserves other configured
 chat-template options and does not mutate the shared client's defaults. Thinking
@@ -54,12 +69,17 @@ Existing recovery of plain-text answers and truncated JSON is retained. Partial
 answers from interrupted streams are discarded before retrying. Cancellation
 propagates without retrying.
 
-If all permitted attempts fail, the bot sends:
+If all permitted attempts fail, the service returns an empty reply with `is_fallback`, and the
+handler answers in the language of the question (in the server's language when the question
+has no words):
 
-> I couldn't generate a reply just now. Please try again in a moment.
+> I can't answer right now. Ask me again in a minute.
 
-The fallback obeys the configured response character limit. Random chat candidates
-use one attempt and remain silent on failures or when the model declines to reply.
+> Зараз не можу відповісти. Спитайте ще раз за хвилину.
+
+The same sentence follows an unexpected error. It is not posted beside a card. An emoji
+Discord does not let the bot put under the question is written as the reply. Random chat
+candidates use one attempt and remain silent on failures or when the model declines to reply.
 Internal reasoning is never substituted for a final answer.
 
 ## Diagnostics
@@ -174,8 +194,7 @@ above were carried over; the completion ceiling is now 4,096 tokens. Parallel to
 calls are enabled on the tool loop, and the random-reply yes/no check disables
 thinking like translation and RAG. `finish_reason` and
 `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`) are read from the
-stream chunks when the provider sends them. Direct mentions also have a per-user
-cooldown (`CHAT_USER_COOLDOWN_SECONDS`) and at most two concurrent model requests.
+stream chunks when the provider sends them. At most two model requests run at once.
 Verified with `tests/test_chatbot_service.py` (retry with thinking disabled, retry
 after a stream error, fallback after two failures, single attempt for random
 replies, cancellation, shared request IDs).

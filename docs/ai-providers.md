@@ -114,6 +114,42 @@ What changed against the earlier prompts, and why:
 - `Reasoning: low.` was removed from the yes/no check: it was a setting of the retired
   gpt-oss model.
 
+## Chat translation
+
+`handlers/chat_translation.py` decides when a translation is posted and what happens to it
+later, `handlers/translation_text.py` how it looks. Only typed or forwarded text is read.
+
+- **One post for a run.** The translations of what a member writes in a row are posted
+  together, 3 seconds after the last message, at most 8 after the first, or when somebody
+  else writes. The model is asked as soon as a message arrives. The posts of a channel keep
+  the order of its messages.
+- **A reply only when it is needed.** The post stands right under the messages it translates;
+  when something was written in between, it replies to the last of them.
+- **How it looks.** Every line starts with `>`. The flag of the language is in the line when
+  the post has more than one language. Links get no second preview.
+- **Long messages.** When a translation is longer than 600 characters, the post has about the
+  first 200 of each language and a button per language that opens the whole text privately. The
+  button carries the message and the language, so it works after a restart; the text comes from the
+  translation cache, or from the model again. A run that does not fit into one post is split between
+  its messages.
+- **Deleted and edited messages.** The last 500 translated messages are remembered. When one is
+  deleted, also in bulk, its part of the post goes, or the whole post. When one is edited, only its
+  part is translated again, 2 seconds after the last edit; if that fails, the old translation is
+  removed, since a wrong time is worse than none. What `!en` and `!t` posted is deleted with
+  the original too. The memory is lost on restart, and older posts then stay as they are.
+- **What is left out.** Channels a manager left out in `/settings` and their threads, emoji, links
+  and commands of other bots, and words every player knows ("ok", "thanks", "gm": `_UNIVERSAL_WORDS`).
+  A message with any other word is translated.
+- **Many messages at once.** Three requests run at a time and the rest wait. A message that waited
+  60 seconds gets the reaction ⏳ instead of a translation. When the model fails, chat translation
+  is silent.
+- **By hand.** **Apps → Translate** (5 uses in 30 seconds) and a reply with `!en` or `!t <language>`
+  also read the title, text and fields of embeds, and work in channels that are left out. The
+  commands answer the translated message; what they say about a mistake is deleted after
+  15 seconds, and is in both languages where the server's languages include Ukrainian.
+
+Questions to the bot are different: see [contextual-chat.md](contextual-chat.md).
+
 ## Pictures in chat
 
 When the bot answers a mention or a reply (not a random reply), it looks at pictures
@@ -142,7 +178,8 @@ from the conversation: image attachments, GIFs, and PNG, APNG or GIF stickers.
 - **Privacy:** a picture is sent to the AI provider only as part of answering a mention
   in a server that has AI replies switched on; nothing is stored by the bot.
 - **Not covered:** videos, audio, Lottie stickers, custom emoji, and text inside pictures
-  for chat translation (translation still reads message text only). A random-reply
+  for translation (**Apps → Translate** on a screenshot says so, and points to a mention of
+  the bot where AI replies are on). A random-reply
   candidate is told that a picture was posted but does not see it.
 
 ## Tools that do what a command does
@@ -178,8 +215,8 @@ Decisions:
 - **Errors post nothing.** An unknown player, a member who is not a manager or a time
   in the past comes back to the model as an error it explains.
 - Where the bot may not attach files, a card goes out without its picture. If Discord
-  refuses a card all the same, the text is still sent. A card next to the "I couldn't generate a reply" fallback is sent
-  without that sentence.
+  refuses a card all the same, the text is still sent. When the model fails after a card was
+  prepared, the card is sent without the sentence about the failure.
 - A tool result longer than 9,000 characters loses the last entries of its longest lists
   and is marked `truncated`; it is never cut in the middle.
 - `show_player_profile` may take 30 seconds and `show_event_calendar` 25 (other tools
@@ -230,11 +267,11 @@ prompt tells it to stay out of announcements, arguments, bad news and sensitive 
 Limits: one such reaction per channel in `REACTION_COOLDOWN_SECONDS` (default 120); a
 candidate that gets no reaction does not use up the pause. Messages without words,
 commands for other bots and messages from bots are never candidates. Reactions to a
-mention are not limited beyond the per-user reply cooldown.
+mention are not limited beyond the per-user pause between questions.
 
 Only an emoji from the list in `services/chat_reactions.py` (20 standard ones) is ever
 sent to Discord; anything else a model proposes is dropped. Without the Add Reactions
-permission the bot logs it and carries on.
+permission a reaction to a mention is written as a reply, and any other is only logged.
 
 Not covered: custom server emoji, and reacting to a picture (the small model is told
 that a picture was posted but does not see it).

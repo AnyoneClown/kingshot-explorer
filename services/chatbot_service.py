@@ -56,7 +56,8 @@ class ChatReply(str):
     """Reply text plus metadata the handler can use (reply language, fallback marker).
 
     ``reaction`` is an emoji to put under the message being answered. The text is
-    empty when the reaction is the whole answer.
+    empty when the reaction is the whole answer, and with ``is_fallback``, which says that
+    every attempt failed: the handler then says so in the language of the question.
     """
 
     language: str | None
@@ -121,9 +122,6 @@ _FINAL_ANSWER_NUDGE = "(No more lookups are available. Reply now using the infor
 class ChatbotService(IChatbotService):
     """Service responsible for contextual chat replies."""
 
-    # Sent to direct mentions when both generation attempts fail (see docs/contextual-chat.md).
-    UNAVAILABLE_REPLY = "I couldn't generate a reply just now. Please try again in a moment."
-    _FORCED_REPLY_FALLBACK = UNAVAILABLE_REPLY
     # Direct mentions: first attempt as configured, retries with thinking disabled.
     # Empty/unusable answers and unknown errors get 2 attempts; temporary provider
     # errors (timeouts, connection errors, 429, 5xx) get up to 4 with 2/4/8 s backoff;
@@ -606,9 +604,7 @@ class ChatbotService(IChatbotService):
             if not force_reply:
                 return None
             logger.warning("Sending chat fallback reply (request_id=%s, category=model busy)", request_id)
-            return ChatReply(
-                truncate_cleanly(self.UNAVAILABLE_REPLY, self._max_chat_response_chars), is_fallback=True
-            )
+            return ChatReply("", is_fallback=True)
         try:
             try:
                 if not force_reply:
@@ -656,9 +652,7 @@ class ChatbotService(IChatbotService):
                             "Tool-calling chat failed (request_id=%s), using plain reply: %s", request_id, exc
                         )
                         tool_text = ""
-                    reply = self._finalize_reply(
-                        tool_text, force_reply=True, allow_fallback=False, allow_reaction=allow_reaction
-                    )
+                    reply = self._finalize_reply(tool_text, force_reply=True, allow_reaction=allow_reaction)
                     if reply is not None:
                         used_tool_model = True
                         return self._log_ready(reply, force_reply, used_tool_model, request_id)
@@ -703,7 +697,6 @@ class ChatbotService(IChatbotService):
                         reply = self._finalize_reply(
                             response_text,
                             force_reply=force_reply,
-                            allow_fallback=False,
                             allow_reaction=allow_reaction and force_reply,
                         )
                         if reply is not None:
@@ -737,7 +730,7 @@ class ChatbotService(IChatbotService):
         if not force_reply:
             return None
         logger.warning("Sending chat fallback reply (request_id=%s, category=%s)", request_id, failure)
-        return ChatReply(truncate_cleanly(self.UNAVAILABLE_REPLY, self._max_chat_response_chars), is_fallback=True)
+        return ChatReply("", is_fallback=True)
 
     @staticmethod
     def _provider_status(exc: BaseException) -> int | None:
@@ -777,28 +770,20 @@ class ChatbotService(IChatbotService):
         response_text: str,
         *,
         force_reply: bool,
-        allow_fallback: bool = True,
         allow_reaction: bool = False,
     ) -> ChatReply | None:
         """Parse a model answer; ``None`` means no usable reply (or a declined random reply).
 
-        With ``allow_fallback`` a forced reply with no usable content becomes the
-        fallback text; the generation loop disables it to retry instead. With
-        ``allow_reaction`` an emoji in ``"reaction"`` is kept, and is a complete
+        With ``allow_reaction`` an emoji in ``"reaction"`` is kept, and is a complete
         answer when ``"reply"`` is empty.
         """
-        fallback = (
-            ChatReply(truncate_cleanly(self._FORCED_REPLY_FALLBACK, self._max_chat_response_chars), is_fallback=True)
-            if force_reply and allow_fallback
-            else None
-        )
         payload = self._extract_json_payload(response_text)
         if not payload:
             if force_reply:
                 plain_reply = self._extract_plain_reply(response_text)
                 if plain_reply:
                     return ChatReply(truncate_cleanly(plain_reply, self._max_chat_response_chars))
-                return fallback
+                return None
             logger.debug("Contextual reply skipped: model response did not contain a JSON payload")
             return None
 
@@ -810,7 +795,7 @@ class ChatbotService(IChatbotService):
         reply = payload.get("reply")
         reply = reply.strip() if isinstance(reply, str) else ""
         if not reply:
-            return ChatReply("", reaction=reaction) if reaction else fallback
+            return ChatReply("", reaction=reaction) if reaction else None
 
         language = payload.get("language")
         language = language.strip()[:40] if isinstance(language, str) and language.strip() else None

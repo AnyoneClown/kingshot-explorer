@@ -905,7 +905,7 @@ not mapped to Ukrainian: the site is written in English and Ukrainian only.
 on 2026-12-13): Ukrainian when `interaction.locale` is Ukrainian, English otherwise
 (`handlers/i18n.py`, `tr`). That covers private (ephemeral) replies, forms, `/help`,
 error and permission messages, `/status`, the private `/gift` panel and "My accounts", the add and
-code replies and the **Translate** frame. What a channel sees stays English: panels posted
+code replies and what **Translate** says. What a channel sees stays English: panels posted
 in a channel, picture cards, gift-code announcements, reminders and calendar posts. Bot news is
 translated into the server's chat languages by its own path; a Ukrainian note names a button in
 Ukrainian with the English name after it (`UKRAINIAN_NAMES` in `handlers/update_news_handler.py`). A

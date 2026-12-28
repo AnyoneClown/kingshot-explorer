@@ -11,13 +11,12 @@ from discord.ext import commands
 from handlers.translation_handler import TranslationHandler
 from tests.redis_helpers import fake_redis
 from tests.test_translation_handler_auto import (
-    FakeChannel,
     FakeChatbot,
-    FakeContext,
     FakeMessage,
     FakeTranslation,
     make_handler,
 )
+from tests.test_translation_by_hand import Command, Press, written
 
 BOT_ROLE_ID = 999
 
@@ -54,40 +53,28 @@ def test_translate_command_without_a_language_explains_usage():
     command = bot.get_command("t")
     assert command.has_error_handler()
 
-    ctx = SimpleNamespace(clean_prefix="!", reply=AsyncMock())
+    ctx = Command(clean_prefix="?")
     error = commands.MissingRequiredArgument(command.clean_params["target_language"])
     asyncio.run(handler._handle_command_error(ctx, error))
 
-    embed = ctx.reply.call_args.kwargs["embed"]
-    assert embed.title == "Language required"
-    assert "`!t <language>`" in embed.description
+    assert ctx.answers == [("Reply to a message with `?en` or `?t Spanish`.", 15)]
 
 
 def test_forwarded_messages_are_translated_from_their_snapshot():
     async def check():
         translation = FakeTranslation({"text": "Hello everyone"})
         handler, _ = make_handler(translation)
-        forwarded = SimpleNamespace(
-            content="", message_snapshots=[SimpleNamespace(content="Hola a todos")],
-            jump_url=None, author=None, channel=SimpleNamespace(id=789),
-        )
-        interaction = SimpleNamespace(
-            locale=discord.Locale.american_english,
-            user=SimpleNamespace(id=10, name="user", discriminator="0", display_name="User"),
-            guild=SimpleNamespace(id=456), channel=SimpleNamespace(id=789),
-            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
-            followup=SimpleNamespace(send=AsyncMock()),
-        )
-        await handler._handle_translate_message_menu(interaction, forwarded)
+        forwarded = written("", message_snapshots=[SimpleNamespace(content="Hola a todos")])
+        press = Press("en-US")
+        await handler._handle_translate_message_menu(press, forwarded)
         assert translation.calls == [("Hola a todos", "English")]
-        assert interaction.followup.send.call_args.kwargs["embed"].title == "Translated to English"
+        assert press.texts == ["-# Leader\n> Hello everyone"]
 
         # !t replying to a forwarded message reads the same text.
-        ctx = FakeContext("")
-        ctx.channel = FakeChannel(referenced=forwarded)
+        ctx = Command(forwarded)
         await handler._handle_translate_to_language(ctx, "English")
         assert translation.calls[-1] == ("Hola a todos", "English")
-        assert ctx.replies[0]["embed"].title == "Translated to English"
+        assert forwarded.replies[0]["content"] == "> Hello everyone"
 
     asyncio.run(check())
 
@@ -108,7 +95,7 @@ async def test_commands_with_their_own_error_handler_get_a_single_reply():
     try:
         command = app.bot.get_command("t")
         ctx = SimpleNamespace(
-            command=command, author="user", clean_prefix="!", reply=AsyncMock(), send=AsyncMock()
+            command=command, author="user", guild=None, clean_prefix="!", reply=AsyncMock(), send=AsyncMock()
         )
         error = commands.MissingRequiredArgument(command.clean_params["target_language"])
         # What Command.dispatch_error does: the command's own handler, then the global event.
@@ -116,7 +103,7 @@ async def test_commands_with_their_own_error_handler_get_a_single_reply():
         await app.bot.on_command_error(ctx, error)
 
         assert ctx.reply.await_count == 1
-        assert ctx.reply.call_args.kwargs["embed"].title == "Language required"
+        assert ctx.reply.call_args.args == ("Reply to a message with `!en` or `!t Spanish`.",)
         ctx.send.assert_not_awaited()
     finally:
         await app.bot.close()
