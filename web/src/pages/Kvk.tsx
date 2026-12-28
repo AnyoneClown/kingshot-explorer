@@ -16,7 +16,6 @@ import { LOCALE, t } from "../i18n";
 import { useScope } from "../me";
 import "./kvk.css";
 
-const pct = (value: number): string => `${Math.round(value)}%`;
 
 // History dates are game days (YYYY-MM-DD, UTC); Ukrainian dates lose the trailing " р.".
 const dayFormat = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
@@ -711,47 +710,32 @@ function Record({ record }: { record: KvkRecord }) {
 }
 
 /**
- * The comparison's rows: each category the bot scores (services/kvk_service.py
- * compare_kingdoms), in the order of its card, so the marked rows add up to the score above
- * them. A rate is shown only for a kingdom with a decided battle; head-to-head wins come from
- * their meetings.
+ * The comparison's rows, the same four as on the bot's card (services/kvk_card_renderer.py
+ * comparison_metrics). They are compared by the share won: a kingdom with more KvKs behind it
+ * is not ahead by that alone. A share is null when there is nothing to divide by.
  */
-interface Metric {
-  key: string;
-  label: string;
-  hint?: string;
-  value: (comparison: KvkComparison, side: "a" | "b") => number | null;
-  format: (value: number) => string;
+interface Result {
+  text: string;
+  share: number | null;
 }
 
-const field =
-  (key: keyof KvkRecord) =>
-  (comparison: KvkComparison, side: "a" | "b"): number | null => {
-    const value = Number((side === "a" ? comparison.kingdomA : comparison.kingdomB)[key]);
-    return Number.isFinite(value) ? value : null;
-  };
+const known = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
 
-const rate =
-  (key: "winRate" | "prepWinRate", wins: "wins" | "prepWins", losses: "losses" | "prepLosses") =>
-  (comparison: KvkComparison, side: "a" | "b"): number | null => {
-    const record = side === "a" ? comparison.kingdomA : comparison.kingdomB;
-    return record[wins] + record[losses] > 0 ? record[key] : null;
-  };
+const wonAndLost = (won: number, lost: number): Result | null =>
+  known(won) && known(lost) ? { text: `${num(won)}–${num(lost)}`, share: won + lost > 0 ? won / (won + lost) : null } : null;
 
-const METRICS: Metric[] = [
-  { key: "winRate", label: t("Castle battle win rate", "Частка виграних битв за замок"), value: rate("winRate", "wins", "losses"), format: pct },
-  { key: "wins", label: t("Castle battles won", "Виграні битви за замок"), value: field("wins"), format: num },
-  { key: "losses", label: t("Castle battles lost", "Програні битви за замок"), hint: t("fewer is better", "що менше, то краще"), value: field("losses"), format: num },
-  { key: "prepWinRate", label: t("Preparation win rate", "Частка виграних підготовок"), value: rate("prepWinRate", "prepWins", "prepLosses"), format: pct },
-  { key: "prepWins", label: t("Preparations won", "Виграні підготовки"), value: field("prepWins"), format: num },
-  { key: "castleCaptures", label: t("Castles taken", "Захоплені замки"), value: field("castleCaptures"), format: num },
-  { key: "defensesHeld", label: t("Castles held", "Утримані замки"), value: field("defensesHeld"), format: num },
-  {
-    key: "headToHeadWins",
-    label: t("Wins against each other", "Перемоги одне над одним"),
-    value: (comparison, side) => (comparison.headToHead.available ? (side === "a" ? comparison.headToHead.winsA : comparison.headToHead.winsB) : null),
-    format: num,
-  },
+const partOf = (count: number, whole: number): Result | null => {
+  if (!known(count)) return null;
+  return known(whole) && whole > 0
+    ? { text: t(`${num(count)} of ${num(whole)}`, `${num(count)} з ${num(whole)}`), share: count / whole }
+    : { text: num(count), share: null };
+};
+
+const METRICS: { key: string; label: string; result: (record: KvkRecord) => Result | null }[] = [
+  { key: "castle", label: t("Castle battles", "Битви за замок"), result: (record) => wonAndLost(record.wins, record.losses) },
+  { key: "prep", label: t("Preparation", "Підготовка"), result: (record) => wonAndLost(record.prepWins, record.prepLosses) },
+  { key: "captured", label: t("Castles captured", "Захоплені замки"), result: (record) => partOf(record.castleCaptures, record.attacks) },
+  { key: "defended", label: t("Castles defended", "Утримані замки"), result: (record) => partOf(record.defensesHeld, record.defenses) },
 ];
 
 function Compare({
@@ -858,55 +842,41 @@ function Compare({
 function Comparison({ comparison }: { comparison: KvkComparison }) {
   const a = comparison.kingdomA;
   const b = comparison.kingdomB;
-  const score = (kingdom: number) => comparison.score[String(kingdom)] ?? 0;
   const head = comparison.headToHead;
-  // Scored by the bot; a tie counts for neither, so the two scores may add up to less.
-  const categories = Object.keys(comparison.advantages).length;
-  const cell = (side: "a" | "b", metric: Metric) => {
-    const leads = comparison.advantages[metric.key] === (side === "a" ? a : b).kingdom;
-    const value = metric.value(comparison, side);
+  const column = (record: KvkRecord) => (
+    <th scope="col" className="num">
+      #{record.kingdom}
+      <span className="dim">{t(`${num(record.matchCount)} KvK${record.matchCount === 1 ? "" : "s"}`, `${num(record.matchCount)} KvK`)}</span>
+    </th>
+  );
+  const cell = (own: Result | null, other: Result | null) => {
+    const leads = own?.share != null && other?.share != null && own.share > other.share;
     return (
       <td className={leads ? "num lead" : "num"}>
         {leads && <span className="visually-hidden">{t("better: ", "краще: ")}</span>}
-        {value == null ? <span className="dim">–</span> : metric.format(value)}
+        {own ? own.text : <span className="dim">–</span>}
       </td>
     );
   };
   return (
     <>
-      <p className="kvk-compare-score">
-        <span>#{a.kingdom}</span>
-        <strong>
-          {num(score(a.kingdom))} : {num(score(b.kingdom))}
-        </strong>
-        <span>#{b.kingdom}</span>
-      </p>
-      <p className="kvk-note">
-        {t(`Categories each kingdom leads, out of ${categories}.`, `У скількох категоріях із ${categories} веде кожне королівство.`)}
-      </p>
+      <p className="kvk-note">{t("The dot marks the larger share won.", "Крапкою позначено більшу частку перемог.")}</p>
       <table className="kvk-tape">
         <thead>
           <tr>
             <th scope="col">
               <span className="visually-hidden">{t("Category", "Категорія")}</span>
             </th>
-            <th scope="col" className="num">#{a.kingdom}</th>
-            <th scope="col" className="num">#{b.kingdom}</th>
+            {column(a)}
+            {column(b)}
           </tr>
         </thead>
         <tbody>
-          <tr>
-            <th scope="row">{t("KvKs played", "Зіграні KvK")}</th>
-            <td className="num">{num(a.matchCount)}</td>
-            <td className="num">{num(b.matchCount)}</td>
-          </tr>
-          {METRICS.map((metric) => (
-            <tr key={metric.key}>
-              <th scope="row">
-                {metric.label} {metric.hint && <span className="dim">{metric.hint}</span>}
-              </th>
-              {cell("a", metric)}
-              {cell("b", metric)}
+          {METRICS.map(({ key, label, result }) => (
+            <tr key={key}>
+              <th scope="row">{label}</th>
+              {cell(result(a), result(b))}
+              {cell(result(b), result(a))}
             </tr>
           ))}
         </tbody>

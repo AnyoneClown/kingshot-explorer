@@ -592,29 +592,6 @@
   margin-top: 0;
 }
 
-.kvk-page .kvk-compare-score {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 16px;
-  margin-top: 8px;
-  font: var(--heading) 28px/1.15 var(--font-ui);
-}
-
-.kvk-page .kvk-compare-score strong {
-  font-size: var(--text-figure);
-  font-weight: inherit;
-  font-variant-numeric: tabular-nums;
-}
-
-.kvk-page .kvk-compare-score span:last-child {
-  color: var(--muted);
-}
-
-.kvk-page .kvk-compare-score + .kvk-note {
-  margin-top: 2px;
-}
-
 /* A long category goes on to a second line: on a phone the numbers must stay in view. */
 .kvk-page .kvk-tape tbody th {
   height: auto;
@@ -638,9 +615,10 @@
   padding: 0 0 0 28px;
 }
 
-.kvk-page .kvk-tape tbody th .dim {
-  margin-left: 4px;
+.kvk-page .kvk-tape thead th .dim {
+  display: block;
   font-size: 14px;
+  font-weight: 400;
 }
 
 .kvk-page .kvk-tape tbody th {
@@ -651,6 +629,7 @@
 }
 
 .kvk-page .kvk-tape thead th:not(:first-child) {
+  padding-bottom: 6px;
   color: var(--text);
   font-size: 15px;
   font-weight: 700;

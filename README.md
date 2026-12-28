@@ -18,8 +18,8 @@ A Discord bot focused on translation, scheduling, player lookup, KVK tracking, a
   `/leaderboard` rankings and the
   reminders dashboard are drawn
   as images in one shared style (`services/card_drawing.py`) and attached to their embeds.
-  No card text is smaller than 9 pt, so it reads on a phone without zooming in; a line
-  that does not fit is left out rather than shrunk. When a card cannot be drawn or
+  Text on them is large enough to read on a phone without zooming in; a line that does
+  not fit is cut or left out rather than shrunk. When a card cannot be drawn or
   attached, the same information is posted as text.
 - Kingdom event calendar from kingshot.net as picture cards with the event artwork:
   `/calendar` shows what is running today, what is next, and a timeline of this week and
@@ -166,8 +166,9 @@ Gift code support includes:
   who enter a known code are told the bot already has it.
 - The post about a code has the code as copyable text with its expiry, and one sentence
   that says how many of the server's accounts have the reward. The same post is updated
-  while the run goes on. A result card (picture) under it counts received / already had
-  it / rejected / invalid ID / skipped, and splits them per kingdom when there are two or
+  while the run goes on. A result card (picture) under it says how many of the accounts have
+  the reward, how many got it now or had it already, how many the game has not answered for
+  yet and how many it refused, and splits the first number per kingdom when there are two or
   more (the five largest; the rest folded into one row). **Add an account** leads to the
   site's "My accounts" and, in a server, **All results** to that code's page in the
   server's part of the site. Where the bot lacks **Attach Files**, or the
@@ -293,11 +294,11 @@ and/or `GIFT_PROXY_LIST_URL` (a downloadable `ip:port:user:pass` list such as We
 read again every hour). The bot's own address is always used as well. See
 [docs/gift-codes.md](docs/gift-codes.md#gift-code-proxies).
 
-`BOT_THEME` (`christmas`) is the look of the picture cards and embeds: `christmas` puts
-snow, a string of lights, baubles and candy stripes on every card and switches embeds to
-holly green, berry red, gold and frost blue, with pine (`0x3E7D63`) as the neutral accent
-so it shows in Discord's light theme too; `classic` is the everyday dark look. It is
-read once, when the bot starts.
+The picture cards and embeds wear a Christmas look from 1 December to 7 January (UTC) and the
+everyday dark one for the rest of the year, without a restart. `BOT_THEME` fixes one of them:
+`christmas` hangs a string of lights over the cards, with a little snow in the header, and
+switches embeds to holly green, berry red, gold and frost blue, with pine (`0x3E7D63`) as the
+neutral accent so it shows in Discord's light theme too; `classic` is the everyday look.
 
 `TRANSLATOR_ROLE` (`Translator`) is a leftover of role-based translation. It is read only
 to carry a server over: a server that has not chosen its languages yet gets English
@@ -486,18 +487,19 @@ Additional commands are provided by translation, event, player info, KVK, and da
 - `/player` takes a Governor ID and shows the player's alliance and kingdom, power and kills,
   Town Center and VIP levels, the stages of the Mystic Trial with the place when it is in the
   kingdom's top 100, and the Governor ID, above a picture of their heroes (portraits, stars,
-  levels, gear). The heroes are the last ones Jeabslist has stored, and the message says of which
-  day. What is hidden or unknown is left out. The governor gear row is drawn when the bot has a
+  levels, weapons, and gear with its quality, enhancement and mastery). The heroes are the last
+  ones Jeabslist has stored, and the message says of which day. What is hidden or unknown is left
+  out. The governor gear row is drawn when the bot has a
   picture of at least one item worn, which it has for the lowest levels only; the other slots
   are silhouettes. When Jeabslist is unavailable the bot says so instead of reporting the
   player as not found.
 - `/scout [kingdom] [top]` posts the top Mystic Trial players of a kingdom as picture cards:
   rank, alliance tag and name, Town Center level, power and trial stages, and under each
-  player the five heroes Jeabslist has stored, with level and stars, the exclusive weapon with
-  its level and the hero gear with its enhancement and mastery levels. The message says how old
-  the oldest of them is. `top` is 1 to 10 players and 5 when left empty; a picture holds five
-  players at most, so a top 10 is two pictures in one message. It has no controls; `/player` opens a profile and
-  `/leaderboard` the full ranking. Town Center, power and the heroes come from one profile
+  player the five heroes Jeabslist has stored, with stars, the exclusive weapon with its level
+  and the hero gear with its quality and enhancement level. The message says how old
+  the oldest of them is. `top` is 1 to 10 players and 5 when left empty; a picture holds three
+  players at most, so a top 5 is two pictures in one message. It has no controls; `/player` opens a
+  profile and `/leaderboard` the full ranking. Town Center, power and the heroes come from one profile
   request per player (started together, 8 seconds at most). When one does not load, the power is
   the ranking's, and a player without heroes says so. Governor gear is not shown.
 - `/leaderboard` shows a kingdom's rankings as a picture card: Personal Power, Kill Count,
@@ -516,9 +518,9 @@ Additional commands are provided by translation, event, player info, KVK, and da
   tower offset and Town Center levels above 30 as Truegold levels (`TG8`). A player whose name is
   unknown or cannot be drawn is shown by Governor ID, and an alliance without a name by its ID.
 - `/kvk [kingdom] [opponent]` is one command. With one kingdom it posts the history card: the
-  castle and preparation records, the castle streak, the last eight matches (W, L, or a dot
-  when the result is not known) and how many castles were taken and held. Above it is the
-  running, next or last KvK (up to 21 days after it ended): the sides, the battle time, both
+  castle and preparation records, the castle streak, the latest matches, ten at most (won,
+  lost, or a dash when the result is not known) and how many castles were taken and held.
+  Above it is the running, next or last KvK (up to 21 days after it ended): the sides, the battle time, both
   kingdoms' preparation totals, the days won and lost, and the kingdom's first players of the
   last day. These come from Jeabslist, and the worker keeps them for the servers' kingdoms
   ([KvK details](docs/game-data-api.md#kvk-details)); without them one sentence tells the
@@ -527,7 +529,8 @@ Additional commands are provided by translation, event, player info, KVK, and da
   closest in strength. It is gone once the draw is due. A kingdom without recorded matches gets a
   sentence and no picture. With an opponent the text says how often the two met, who won the
   castle and the preparation, and how the last meeting ended, and the comparison card compares
-  their whole records: castle battles, preparation, castles taken and castles held. One button,
+  their whole records by the share won: castle battles, preparation, castles captured and castles
+  defended. One button,
   **Prep dossier**, posts a dossier for both kingdoms: the grade Jeabslist gives the kingdom,
   the castles it took and lost in KvK with the last one that changed hands and who became king,
   the KvK record with the last match, and the top alliances and players by power and kills

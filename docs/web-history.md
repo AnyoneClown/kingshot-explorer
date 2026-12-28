@@ -10,7 +10,7 @@ Taken with the owner before the audit's findings were implemented:
 | # | Decision | Why |
 |---|---|---|
 | 1 | "My accounts": a member of a server adds with **Add to {server}** (that server's `players?add=1`); **Add without a server** is secondary, only while the public sign-up is open, with its conditions in one line | The public sign-up's accounts get codes last and must pass its checks; a member's accounts belong with their server |
-| 2 | KvK comparison: `kvk_service`'s score is not changed; the page shows the two missing rows | The score was right, the page showed six of its eight categories |
+| 2 | *Replaced on 2026-12-28, see below.* KvK comparison: `kvk_service`'s score is not changed; the page shows the two missing rows | The score was right, the page showed six of its eight categories |
 | 3 | The bot is bilingual for what one person sees (`interaction.locale`); command descriptions through `app_commands.Translator`; what a channel sees stays English | The site already speaks Ukrainian and the bot did not; a channel message cannot follow each reader's language, and the cards are drawn for English text |
 | 4 | One glossary for the site and the bot ([The site and the bot in two languages](web.md#the-site-and-the-bot-in-two-languages)) | The same thing had several names (player ID, castle level, operators) |
 | 5 | "Already had it" is its own neutral outcome, counted per account with the best outcome per code | It is how the bot's result card counts; the site showed a code everyone had as failing |
@@ -46,8 +46,21 @@ the audit's findings were implemented; the owner has not gone through them one b
 | 12 | `/giftadmin import` takes the alliance first; the kingdom is optional | The server's kingdom is nearly always the one meant |
 
 Decisions 6 to 9 changed the bot's pictures without the owner's approval. The owner rejected
-them, and the pictures are back as they were before 2026-12-23
-([event-calendar.md, "Pictures"](event-calendar.md#pictures)).
+them, and the pictures went back to what they were before 2026-12-23.
+
+## Decisions about the pictures (2026-12-28)
+
+The owner looked at the current and the proposed version of every picture and chose. What they
+show now: [event-calendar.md, "Pictures"](event-calendar.md#pictures).
+
+| # | Decision | Why |
+|---|---|---|
+| 1 | The KvK comparison is four rows, on the bot's card and on the site: castle battles, preparation, castles captured, castles defended, compared by the share won. No score of categories led | Five of the eight categories were the same castle results, so a few more battles won read as "ahead on 8 of 8" |
+| 2 | Hero gear has the color of its quality; past level 100 it is red and counts from zero (159 is a red 59) | It is how the game shows it |
+| 3 | A picture names the last day of an event and has no countdown | A picture is not redrawn after it is posted |
+| 4 | Snow only in the header band, the lights only on a message's first picture, stripes only for estimated dates | Snow and candy stripes on the data made it harder to read |
+| 5 | The Christmas look lasts from 1 December to 7 January and changes by itself | Nobody has to remember to change a setting |
+| 6 | `/scout` has three players to a picture | Five made the numbers too small for a phone |
 
 ## History
 
