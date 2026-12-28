@@ -577,11 +577,11 @@ class RegisteredPlayerRepository:
         return int(result.scalar_one())
 
     async def list_owned(self, added_by_user_id: int) -> list[RegisteredPlayer]:
-        """The profiles one Discord user added."""
+        """The profiles one Discord user added, the first one first: ``/player`` opens it when left empty."""
         result = await self._session.execute(
             select(RegisteredPlayer)
             .where(RegisteredPlayer.added_by_user_id == added_by_user_id)
-            .order_by(RegisteredPlayer.player_id)
+            .order_by(RegisteredPlayer.created_at, RegisteredPlayer.player_id)
         )
         return list(result.scalars().all())
 

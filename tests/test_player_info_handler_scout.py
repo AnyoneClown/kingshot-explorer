@@ -420,7 +420,7 @@ def test_scout_text_fallback_lists_the_same_columns(monkeypatch):
         assert embed.description.split("\n") == [
             "Top 2 of the Mystic Trial.",
             "**1. [AQM] Mila\\_\\***",
-            "Town Center TG1, power 1.5M, 2,846 stages",
+            "Town Center TG1, power 1.50M, 2,846 stages",
             "**2. Bare**",
             "12 stages",
         ]
