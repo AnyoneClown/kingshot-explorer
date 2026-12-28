@@ -34,6 +34,9 @@ MAX_TEXT_CHARS = 900
 MAX_PENDING = 3
 # With a server's three languages, still within Discord's 10 embeds of one message.
 MAX_PICTURES = 4
+# Notes up to this one are over, also for a server that never got them: it had no channel for
+# them, and now that its gift-code channel is the default it must not be told old news there.
+CLOSED_THROUGH = "2026-12-next-kvk-and-events"
 
 _ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -109,13 +112,15 @@ def pending_notes(notes: Sequence[UpdateNote], last_id: str | None, limit: int =
 
     A server without a marker is new to update news and gets the newest note only. A
     marker that is no longer in the file (the note was withdrawn) means nothing is
-    pending: guessing would post old news again.
+    pending: guessing would post old news again. Notes up to CLOSED_THROUGH are never pending.
     """
-    if not notes:
-        return []
-    if last_id is None:
-        return [notes[-1]]
     ids = [note.id for note in notes]
-    if last_id not in ids:
+    if last_id is None:
+        start = len(notes) - 1
+    elif last_id in ids:
+        start = ids.index(last_id) + 1
+    else:
         return []
-    return list(notes[ids.index(last_id) + 1 :])[-limit:]
+    if CLOSED_THROUGH in ids:
+        start = max(start, ids.index(CLOSED_THROUGH) + 1)
+    return list(notes[max(start, 0) :])[-limit:]
