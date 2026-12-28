@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 import pytest
@@ -320,7 +320,7 @@ async def test_a_command_that_fails_says_what_happened_and_what_to_do(app, error
     for answered in (False, True):
         interaction = SimpleNamespace(
             command=SimpleNamespace(qualified_name="kvk"), user=SimpleNamespace(id=7), guild_id=55, locale=locale,
-            response=SimpleNamespace(is_done=lambda: answered, send_message=AsyncMock()),
+            response=SimpleNamespace(is_done=Mock(return_value=answered), send_message=AsyncMock()),
             followup=SimpleNamespace(send=AsyncMock()),
         )
         await app.bot.tree.on_error(interaction, error)

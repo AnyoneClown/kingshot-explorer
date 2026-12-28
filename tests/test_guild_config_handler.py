@@ -233,6 +233,12 @@ async def test_without_a_kingdom_the_setup_form_is_the_one_colored_button(locale
     view = await opened(None, FakeSettings(kingdom_id=795), locale=locale)
     assert label not in buttons(view)
 
+    # The bot news go to the general channel by themselves: the server is not set up by that.
+    guild = fake_guild(NEWS)
+    guild.system_channel = guild.get_channel(NEWS)
+    view = await opened(None, FakeSettings(), guild=guild, locale=locale)
+    assert sentence in text_of(view) and f"<#{NEWS}>" in text_of(view)
+
 
 @pytest.mark.asyncio
 async def test_the_setup_form_redraws_the_panel_it_was_opened_from():

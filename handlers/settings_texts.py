@@ -302,7 +302,8 @@ def summary_lines(settings: Any, found: Sequence[Place], locale=None) -> list[st
         tr(locale, f"**Kingdom {kingdom}**", f"**Королівство {kingdom}**")
         if kingdom
         else tr(locale, "The bot does not know your kingdom yet.", "Бот ще не знає вашого королівства.")
-        if found
+        # The bot news have a channel by themselves: that is no start yet.
+        if getattr(settings, "gift_code_channel_id", None) or getattr(settings, "calendar_channel_id", None)
         else tr(
             locale,
             "The bot needs your kingdom and a channel to start.",
