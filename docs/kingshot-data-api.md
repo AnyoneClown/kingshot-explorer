@@ -496,15 +496,22 @@ When the worker calls:
 What is posted:
 
 - One embed per language of the server, in the server's order. A language the notice is
-  written in shows the original; when it is in none of them, the original comes last under
-  `Original · <language>`. A server without chat translation gets English. A notice with
+  written in shows the original. A server without chat translation gets English. A notice with
   nothing to translate (an emoji) is posted as it is.
+- When the original is in none of the languages, the button **Original (Korean)** under the
+  post shows it to whoever presses it. The worker stores the text in
+  `alliance_notice_originals` before it posts, and the bot reads it by the key in the button's
+  `custom_id` (`notice:original:<alliance>:<time>:<digest>`), so the button also works after a
+  restart. If the text cannot be stored, the original is the last embed of the post instead.
+- The line under the text and the button are in English, or in Ukrainian for a server that
+  reads Ukrainian and not English.
 - The text is a player's, so its Markdown is escaped and nothing in it can ping.
 - An empty notice is not posted. The same words published again are a new notice.
 
 What is kept: four columns of `guild_configurations` (migration `20261223120000`), the
 alliance's id and name, the channel, and `alliance_notice_last`, the time and a digest of the
-notice posted last. Decisions:
+notice posted last. An original in `alliance_notice_originals` is deleted 60 days after the
+last post with it; its button then says that it is no longer kept. Decisions:
 
 - The marker is claimed in the database before posting and given back when the post fails, as
   for the update news, so two workers cannot post the same notice and a restart does not
@@ -526,6 +533,7 @@ Known limits:
   offers all of the kingdom's 100 strongest that have a name. The list comes from Jeabslist
   ([game-data-api.md](game-data-api.md#alliances-and-the-import)) and the notice from this API,
   under the same alliance ID.
+- An original older than 60 days is deleted when the next one is stored, not at a fixed time.
 - Without `KS_DATA_API_KEY` no notice is posted. `/settings` and the site do not say so: only
   the worker's log does.
 - An alliance that was disbanded or moved to another kingdom answers 404. The worker writes
@@ -536,7 +544,8 @@ restarts, failed reads, translations and posts, a closed channel, the menus, the
 and the migration (`tests/test_alliance_notices.py`, `tests/test_guild_config_handler.py`,
 `tests/test_server_settings.py`, `web/tests/pages.test.tsx`). A read-only run
 against the real API and NVIDIA read the notice of `[KOR] Serendipity` in kingdom 830 and
-translated it into English and Ukrainian in 2 s. Not verified: a post in a real Discord server.
+translated it into English and Ukrainian in 2 s. The button (2026-12-28) is covered by mocked
+tests only, the press after a restart included. Not verified: a post in a real Discord server.
 
 ## Client Etiquette
 

@@ -21,6 +21,7 @@ from openai import AsyncOpenAI
 from config import BotConfig
 from config.logging_config import describe_error, setup_logging
 from db import init_db
+from handlers.alliance_notices import OriginalNoticeButton
 from handlers.calendar_handler import CalendarHandler
 from handlers.event_handler import EventHandler
 from handlers.gift_code_handler import GiftCodeHandler
@@ -1005,6 +1006,8 @@ class TranslatorBot:
         self.guild_config_handler.register_commands()
         self.status_handler.register_commands()
         self.help_handler.register_commands()
+        # Under the alliance notices, which the worker posts; the bot answers the press.
+        self.bot.add_dynamic_items(OriginalNoticeButton)
         logger.info("All command handlers registered")
 
     def run(self):
