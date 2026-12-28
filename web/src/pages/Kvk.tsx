@@ -258,16 +258,18 @@ function Latest({ record, kingdom, timeZone }: { record: KvkRecord; kingdom: num
   }
   const match = record.history[0];
   if (!match) return null;
+  // kingshot.net may list a KvK before its castle battle: until that day is over it is not the last one.
+  const ahead = match.castle !== "win" && match.castle !== "loss" && match.date != null && Date.parse(match.date) + DAY_MS > now;
   return (
     <section className="kvk-match" aria-labelledby="kvk-latest">
       <div className="kvk-duel">
         <Scoreboard
-          heading={t("Last KvK", "Останній KvK")}
+          heading={ahead ? t("This KvK", "Цей KvK") : t("Last KvK", "Останній KvK")}
           when={match.date ? t(`Castle battle on ${gameDay(match.date)}.`, `Битва за замок ${gameDay(match.date)}.`) : null}
           kingdom={kingdom}
           opponent={match.opponent}
           attacking={match.side === "attacker" ? true : match.side === "defender" ? false : null}
-          past
+          past={!ahead}
           verdict={castleVerdict(match.castle === "win" ? kingdom : match.castle === "loss" ? match.opponent : null, kingdom, castleNote(match))}
         />
         {match.prepPoints != null && match.opponentPrepPoints != null && (

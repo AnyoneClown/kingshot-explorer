@@ -85,6 +85,20 @@ test("without details of the newest KvK the scoreboard is made from the history"
   expect(await dayRows()).toEqual(["7BPreparationwon5B"]);
 });
 
+test("a KvK the history lists before its castle battle is not called the last one", async () => {
+  const listed = (days: number) => ({ season: 24, title: "KvK", date: inDays(days).slice(0, 10), opponent: 812, side: "defender", prep: "unknown", castle: "unknown", castleCaptured: false, prepPoints: null, opponentPrepPoints: null });
+  for (const [days, heading, board] of [
+    [3, "This KvK", "#795we defendNo result yetcastle battle#812they attack"],
+    [0, "This KvK", "#795we defendNo result yetcastle battle#812they attack"],
+    [-1, "Last KvK", "#795we defendedNo result yetcastle battle#812they attacked"],
+  ] as const) {
+    const { container } = openKvk(null, { history: [listed(days)] });
+    await screen.findByRole("heading", { name: heading });
+    expect(container.querySelector(".kvk-board")!.textContent).toBe(board);
+    cleanup();
+  }
+});
+
 /** The Rankings page over one ranking; `accounts` are the visitor's own. */
 const openRankings = (address: string, ranking: object, accounts: object[] = []) =>
   site(address, (path) => {

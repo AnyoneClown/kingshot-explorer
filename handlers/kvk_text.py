@@ -79,13 +79,14 @@ def preparation_line(record: KvkRecord, locale=None) -> str:
 
 def is_ahead(match: dict[str, Any], now: datetime | None = None) -> bool:
     """Whether a match from kingshot.net is the KvK that is drawn or running: the site may list it
-    before its end. It has no result, and the day of its castle battle is not over."""
-    if {match.get("castleResult"), match.get("prepResult")} & {"win", "loss"}:
+    before its end. Its castle battle has no winner, and the day of that battle is not over. The
+    preparation may have one: it ends as the battle starts."""
+    if match.get("castleResult") in {"win", "loss"}:
         return False
     try:
         day = date.fromisoformat(str(match.get("season_date"))[:10])
     except ValueError:
-        return True
+        return match.get("prepResult") not in {"win", "loss"}
     return day >= (now or datetime.now(UTC)).date()
 
 
@@ -110,6 +111,10 @@ def direct_matchups(
         return tr(locale, "Their direct matches did not load.", "Їхні попередні зустрічі не завантажилися.")
     matches = h2h.get("matches") or []
     if matches and is_ahead(matches[0], now):
+        # Its preparation may be decided and counted already.
+        counted = {"win": "prepWins", "loss": "prepLosses"}.get(matches[0].get("prepResult"))
+        if counted and summary.get(counted):
+            summary = {**summary, counted: summary[counted] - 1}
         matches, count = matches[1:], count - 1
     if not count:
         return tr(locale, "They have not met in a KvK yet.", "У KvK вони ще не зустрічалися.")

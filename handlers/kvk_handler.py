@@ -752,10 +752,15 @@ class KVKHandler:
         return f"#{season if season is not None else '?'} {against} K{opponent if opponent is not None else '?'}"
 
     def _ahead(self, match: dict[str, Any], locale=None) -> str:
-        """``KvK #22 against K1012, castle battle on 2 Jan 2027``: a match that ``is_ahead``."""
+        """``KvK #22 against K1012, castle battle on 2 Jan 2027``, on the day of the battle also
+        ``, preparation won``: a match that ``is_ahead``."""
+        told = [f"KvK {self._match_name(match, locale)}"]
         day = _day(match.get("season_date"), locale)
-        when = tr(locale, f"castle battle on {day}", f"битва за замок {day}") if day else self._results(match, locale)
-        return f"KvK {self._match_name(match, locale)}, {when}"
+        if day:
+            told.append(tr(locale, f"castle battle on {day}", f"битва за замок {day}"))
+        if not day or match.get("prepResult") in {"win", "loss"}:
+            told.append(self._results(match, locale))
+        return ", ".join(told)
 
     @staticmethod
     def _results(match: dict[str, Any], locale=None) -> str:
@@ -825,7 +830,8 @@ class KVKHandler:
         when the next one is, else how the last one ended, else the history.
 
         With ``pictures`` the record and the last matches are on the attached card, without it
-        they follow as text. A kept forecast may be older than the draw: a drawn KvK wins over it.
+        they follow as text. A kept forecast may be older than the draw: a drawn KvK wins over it,
+        also one that only kingshot.net lists so far.
         """
         now = datetime.now(UTC)
         history = stats.get("history") or []
@@ -835,9 +841,12 @@ class KVKHandler:
         last_kvk = None
         if phase in UNDER_WAY:
             title, lines = self._running_kvk(kingdom_number, details, now)
+        elif ahead is not None and phase in {None, "ended"}:
+            # Without its details, or with those of the KvK before it.
+            title, lines = f"KvK history of kingdom {kingdom_number}", [f"{self._ahead(ahead)}."]
         elif forecast is not None:
             title, lines = f"Next KvK of kingdom {kingdom_number}", self._forecast_lines(forecast)
-            last_kvk = self._last_kvk(kingdom_number, details, played)
+            last_kvk = self._last_kvk(kingdom_number, details, history)
         elif details is not None:
             title, lines = self._finished_kvk(kingdom_number, details, now)
         elif stats.get("matchCount") is None:
@@ -846,11 +855,8 @@ class KVKHandler:
             title, lines = f"Kingdom {kingdom_number} has no recorded KvK matches yet", []
         else:
             title = f"KvK history of kingdom {kingdom_number}"
-            if ahead is not None:
-                lines = [f"{self._ahead(ahead)}."]
-            else:
-                # Without the card the last match is the first of the list below.
-                lines = [self._build_latest_match_summary(history[0])] if pictures else []
+            # Without the card the last match is the first of the list below.
+            lines = [self._build_latest_match_summary(history[0])] if pictures else []
         embed = discord.Embed(title=title, description="\n".join(lines) or None, color=EmbedColors.INFO)
         if last_kvk is not None:
             embed.add_field(name=last_kvk[0], value=last_kvk[1], inline=False)
