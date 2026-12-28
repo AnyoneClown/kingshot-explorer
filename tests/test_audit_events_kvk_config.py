@@ -120,7 +120,7 @@ def test_reminder_bookkeeping_locks_rows_it_checks_before_writing():
 
 
 def test_help_checks_manager_access_once_per_request():
-    """Each manager lookup may take up to 2 s on a slow database; two would miss the 3 s deadline."""
+    """Each manager lookup may take up to 2 s on a slow database."""
     access = SimpleNamespace(can_manage=AsyncMock(return_value=False), is_super_admin=lambda user_id: False)
     handler = HelpHandler(make_bot(local=True), access_policy=access)
 
@@ -128,7 +128,7 @@ def test_help_checks_manager_access_once_per_request():
         request = help_interaction(2)
         await handler._handle_help(request)
         assert access.can_manage.await_count == 1
-        sent = request.response.send_message.call_args.kwargs
+        sent = request.followup.send.call_args.kwargs
         assert sent["ephemeral"] is True
         # Manager commands are left out for a member.
         assert all("managers" not in field.name for field in sent["embed"].fields)

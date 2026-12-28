@@ -459,7 +459,7 @@ def test_a_finished_setup_reads_as_plain_settings():
         "**Daily event calendar**",
         "Posted every day at 08:00 UTC.",
         "**News & notices**",
-        "Bot news: the server's general channel",
+        "Bot news: <#444>, by default",
         "Alliance notices: off",
         "KvK news: off",
         # Event pings have no control here, so the settings say where they are.

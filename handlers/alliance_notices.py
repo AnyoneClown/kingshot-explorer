@@ -2,9 +2,11 @@
 
 A manager picks one alliance of the server's kingdom and a channel in ``/settings``. The
 worker reads that alliance's current notice from the old KingShot Data API, the only one
-that has it (services/alliance_notice_source.py; one read, no membership in the alliance needed) and posts each new one: once in every language the
-server's chat is translated between, and the original when it is in none of them. The
-game's API gives only the current notice, so one that was replaced between two readings
+that has it (services/alliance_notice_source.py; one read, no membership in the alliance
+needed) and posts each new one, once in every language the server's chat is translated
+between. When the original is in none of them, a button under the post shows it privately:
+the worker keeps the text (services/alliance_notice_originals.py), the bot answers the press.
+The game's API gives only the current notice, so one that was replaced between two readings
 is never seen.
 """
 
@@ -15,7 +17,7 @@ import hashlib
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -23,13 +25,16 @@ import aiohttp
 import discord
 
 from config.logging_config import describe_error
+from handlers.i18n import tr
+from handlers.language_names import language_name
 from handlers.setup_prompts import bot_can_post
-from handlers.ui import EmbedColors, fit_messages, send_nonce
+from handlers.ui import EmbedColors, failure_embed, fit_messages, problem_embed, send_nonce
+from services.alliance_notice_originals import KEEP_DAYS, AllianceNoticeOriginals, NoticeOriginal
 from services.alliance_notice_source import DataUnavailable
 from services.alliances import alliance_label
 from services.guild_configuration_service import GuildSettings
 from services.text_utils import positive_int
-from services.translation_languages import ENGLISH, Language, languages_from_setting, same_language
+from services.translation_languages import ENGLISH, Language, languages_from_setting, post_locale, same_language
 from services.translation_service import TranslationError
 
 logger = logging.getLogger(__name__)
@@ -78,21 +83,97 @@ def parse_notice(data: Any, aid: int) -> AllianceNotice | None:
     )
 
 
-def notice_embeds(notice: AllianceNotice, versions: Sequence[tuple[str, str]], author: str | None) -> list[discord.Embed]:
-    """One embed per version (heading, text). The text is a player's: it is shown as typed."""
+@dataclass(frozen=True)
+class NoticeTexts:
+    """What a server gets of a notice."""
+
+    versions: tuple[tuple[str, str], ...]  # (heading, text), in the order they are shown
+    # The original, when it is not among them.
+    hidden: NoticeOriginal | None = None
+
+
+def original_label(language: str | None, locale: Any = None) -> str:
+    """"Original (Korean)", or "Original" when its language is not known."""
+    name = language_name(language, locale).split(" (")[0][:40]  # "Chinese (Simplified)" has its own
+    return tr(locale, "Original", "Оригінал") + (f" ({name})" if name else "")
+
+
+def shown_as_typed(text: str) -> str:
+    """A player's text for an embed, without the formatting its characters would mean."""
+    return discord.utils.escape_markdown(text)[:EMBED_TEXT_CHARS]
+
+
+def notice_embeds(
+    notice: AllianceNotice, versions: Sequence[tuple[str, str]], author: str | None, locale: Any = None
+) -> list[discord.Embed]:
+    """One embed per version (heading, text); ``locale`` is the language of the line under them."""
     embeds = [
         discord.Embed(
-            title=heading if len(versions) > 1 else None,
-            description=discord.utils.escape_markdown(text)[:EMBED_TEXT_CHARS],
-            color=EmbedColors.INFO,
+            title=heading if len(versions) > 1 else None, description=shown_as_typed(text), color=EmbedColors.INFO
         )
         for heading, text in versions
     ]
-    embeds[0].set_author(name=f"📢 {notice.alliance} · alliance notice"[:EMBED_AUTHOR_CHARS])
-    embeds[-1].set_footer(text=f"Written in the game by {author}" if author else "Written in the game")
+    embeds[0].set_author(name=notice.alliance[:EMBED_AUTHOR_CHARS])
+    embeds[-1].set_footer(
+        text=tr(locale, f"Written in the game by {author}", f"Написано в грі, автор {author}")
+        if author
+        else tr(locale, "Written in the game", "Написано в грі")
+    )
     if notice.written_at:
         embeds[-1].timestamp = datetime.fromtimestamp(notice.written_at, UTC)
     return embeds
+
+
+class OriginalNoticeButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"notice:original:(?P<key>[0-9]{1,20}:[0-9]{1,20}:[0-9a-f]{16})",
+):
+    """Shows whoever presses it the notice as it was written. The worker posts it, the bot
+    answers: the key of the text travels in the ``custom_id``, so posts from before a restart
+    work too (``main.py`` registers the class)."""
+
+    originals = AllianceNoticeOriginals()
+
+    def __init__(self, key: str, label: str = "Original"):
+        super().__init__(
+            discord.ui.Button(
+                label=label, style=discord.ButtonStyle.secondary, custom_id=f"notice:original:{key}"
+            )
+        )
+        self.key = key
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        del interaction, item
+        return cls(match["key"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            original = await self.originals.get(self.key)
+        except Exception:
+            logger.exception("Could not load the original of an alliance notice")
+            embed = failure_embed(
+                tr(interaction, "Couldn't load the original", "Не вдалося завантажити оригінал"),
+                tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+            )
+        else:
+            if original is None:
+                embed = problem_embed(
+                    tr(interaction, "The original is no longer kept", "Оригінал уже не зберігається"),
+                    tr(
+                        interaction,
+                        f"It can be opened for {KEEP_DAYS} days after the post.",
+                        f"Його можна відкрити протягом {KEEP_DAYS} днів після публікації.",
+                    ),
+                )
+            else:
+                embed = discord.Embed(
+                    title=original_label(original.language, interaction),
+                    description=shown_as_typed(original.text),
+                    color=EmbedColors.INFO,
+                )
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 class AllianceNoticeHandler:
@@ -105,12 +186,14 @@ class AllianceNoticeHandler:
         notice_source,
         translation_service=None,
         *,
+        originals: AllianceNoticeOriginals | None = None,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._client = client
         self._guild_config_service = guild_configuration_service
         self._data = notice_source
         self._translation_service = translation_service
+        self._originals = originals or AllianceNoticeOriginals()
         self._clock = clock
         # (kingdom, alliance) -> its notice as last read, and when it is read again.
         self._notices: dict[tuple[int, int], AllianceNotice] = {}
@@ -203,18 +286,26 @@ class AllianceNoticeHandler:
             logger.info("The channel for alliance notices in guild %s is closed to the bot", guild.id)
             return False
         languages = languages_from_setting(settings.translation_languages) or (ENGLISH,)
-        versions = await self._versions(guild.id, notice, languages)
-        if versions is None:
+        texts = await self._texts(guild.id, notice, languages)
+        if texts is None:
             return False
-        messages = fit_messages(notice_embeds(notice, versions, await self._author(notice)))
+        locale = post_locale(settings)
+        key = f"{settings.alliance_notice_aid}:{notice.marker}"
+        texts = await self._keep_original(key, texts, locale)
+        messages = fit_messages(notice_embeds(notice, texts.versions, await self._author(notice), locale))
         # Claimed before posting, as the update news is: another worker must not post it too.
         seen = settings.alliance_notice_last
         if not await self._guild_config_service.claim_alliance_notice(guild.id, seen, notice.marker):
             return False
         try:
             for part, embeds in enumerate(messages):
+                extra = {}
+                if texts.hidden is not None and part == len(messages) - 1:
+                    view = discord.ui.View(timeout=None)
+                    view.add_item(OriginalNoticeButton(key, original_label(texts.hidden.language, locale)))
+                    extra["view"] = view
                 nonce = send_nonce("notice", guild.id, channel.id, notice.marker, part)
-                await channel.send(embeds=embeds, allowed_mentions=NO_MENTIONS, nonce=nonce)
+                await channel.send(embeds=embeds, allowed_mentions=NO_MENTIONS, nonce=nonce, **extra)
         except BaseException as error:
             # Give it back, also when the worker is being stopped.
             await self._guild_config_service.claim_alliance_notice(guild.id, notice.marker, seen)
@@ -226,14 +317,12 @@ class AllianceNoticeHandler:
         logger.info("Posted a notice of %s in guild %s", notice.alliance, guild.id)
         return True
 
-    async def _versions(
-        self, guild_id: int, notice: AllianceNotice, languages: Sequence[Language]
-    ) -> list[tuple[str, str]] | None:
-        """(heading, text) for each language of the server, then the original if it is in none
-        of them. None: it could not be translated now and is tried again."""
-        original = [("Original", notice.text)]
+    async def _texts(self, guild_id: int, notice: AllianceNotice, languages: Sequence[Language]) -> NoticeTexts | None:
+        """The notice in each language of the server, or as it was written when there is
+        nothing to translate. None: it could not be translated now and is tried again."""
+        untranslated = NoticeTexts((("", notice.text),))  # alone it needs no heading
         if self._translation_service is None:
-            return original
+            return untranslated
         try:
             answer = await self._translation_service.translate_to_languages(
                 notice.text, [language.name for language in languages]
@@ -243,9 +332,9 @@ class AllianceNoticeHandler:
             failures = failures + 1 if marker == notice.marker else 1
             self._untranslated[guild_id] = (notice.marker, failures)
             logger.warning("Could not translate an alliance notice for guild %s: %s", guild_id, describe_error(error))
-            return original if failures >= TRANSLATION_TRIES else None
+            return untranslated if failures >= TRANSLATION_TRIES else None
         if answer is None:  # nothing to translate in it: only emoji, for example
-            return original
+            return untranslated
         written_in = str(answer.get("language") or "")
         translations = answer.get("translations") or {}
         versions = []
@@ -256,9 +345,21 @@ class AllianceNoticeHandler:
                 text, original_shown = notice.text, True
             if text is not None:
                 versions.append((f"{language.flag} {language.native}", text))
-        if not original_shown:
-            versions.append((f"Original · {written_in}" if written_in else "Original", notice.text))
-        return versions
+        if not versions:
+            return untranslated
+        return NoticeTexts(tuple(versions), None if original_shown else NoticeOriginal(notice.text, written_in or None))
+
+    async def _keep_original(self, key: str, texts: NoticeTexts, locale: str) -> NoticeTexts:
+        """Store the original for the button. When that fails it is shown in the post instead."""
+        if texts.hidden is None:
+            return texts
+        try:
+            await self._originals.save(key, texts.hidden)
+        except Exception:
+            logger.warning("Could not keep the original of an alliance notice; it is posted with it", exc_info=True)
+            shown = (original_label(texts.hidden.language, locale), texts.hidden.text)
+            return replace(texts, versions=(*texts.versions, shown), hidden=None)
+        return texts
 
     async def _author(self, notice: AllianceNotice) -> str | None:
         """The name of the R4 or R5 who wrote it; the notice is posted without one if it is not known."""

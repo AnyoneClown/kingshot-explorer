@@ -4,21 +4,33 @@ The Data API, Discord and the translator are fakes; the settings are real, on SQ
 
 import asyncio
 import importlib.util
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import aiohttp
 import discord
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, select, text, update
 
-from db.models import GuildConfiguration
-from handlers.alliance_notices import NOTICE_SECONDS, RETRY_SECONDS, AllianceNoticeHandler, parse_notice
+from db.models import AllianceNoticeOriginal, GuildConfiguration
+from handlers.alliance_notices import (
+    NOTICE_SECONDS,
+    RETRY_SECONDS,
+    AllianceNoticeHandler,
+    OriginalNoticeButton,
+    original_label,
+    parse_notice,
+)
+from handlers.language_names import language_list, language_name
+from handlers.ui import EmbedColors
+from services.alliance_notice_originals import KEEP_DAYS, AllianceNoticeOriginals, NoticeOriginal
 from services.guild_configuration_service import GuildConfigurationService
 from services.alliance_notice_source import DataUnavailable
+from services.translation_languages import SERVER_LANGUAGES
 from services.translation_service import TranslationUnavailableError
 from tests.sqlite_helpers import SqliteDb
 
@@ -82,6 +94,8 @@ class World:
     def __init__(self, *, api=None, translator=None):
         self.db = SqliteDb()
         GuildConfiguration.__table__.create(self.db.engine)
+        AllianceNoticeOriginal.__table__.create(self.db.engine)
+        self.originals = AllianceNoticeOriginals(self.db)
         self.settings = GuildConfigurationService(db_manager=self.db)
         self.channels = {20: FakeChannel(20), 21: FakeChannel(21)}
         self.guild = SimpleNamespace(id=1, get_channel=self.channels.get)
@@ -91,7 +105,8 @@ class World:
 
     def make_handler(self):
         return AllianceNoticeHandler(
-            SimpleNamespace(guilds=[self.guild]), self.settings, self.api, self.translator, clock=lambda: self.now
+            SimpleNamespace(guilds=[self.guild]), self.settings, self.api, self.translator,
+            originals=self.originals, clock=lambda: self.now,
         )
 
     async def choose(self, guild_id=1, **values):
@@ -122,7 +137,7 @@ def test_an_answer_about_another_alliance_is_no_notice():
 
 
 @pytest.mark.asyncio
-async def test_a_notice_is_posted_once_in_the_servers_languages_with_the_original_last():
+async def test_a_notice_is_posted_once_in_the_servers_languages_with_the_original_behind_a_button():
     world = World()
     await world.choose()
 
@@ -132,14 +147,17 @@ async def test_a_notice_is_posted_once_in_the_servers_languages_with_the_origina
     assert await world.run(after=NOTICE_SECONDS) == 0 and len(world.api.reads) == 2
 
     [message] = world.sent
-    english, ukrainian, original = message["embeds"]
-    assert english.author.name == "📢 [KOR] Serendipity · alliance notice"
-    assert [embed.title for embed in message["embeds"]] == ["🇬🇧 English", "🇺🇦 Українська", "Original · Korean"]
+    english, ukrainian = message["embeds"]
+    assert english.author.name == "[KOR] Serendipity"
+    assert [embed.title for embed in message["embeds"]] == ["🇬🇧 English", "🇺🇦 Українська"]
     # A player's text is shown as typed, and pings nobody.
-    assert english.description == f"English: \\*{KOREAN}\\*" and original.description == KOREAN
+    assert english.description == f"English: \\*{KOREAN}\\*"
     assert message["allowed_mentions"].everyone is False
-    assert original.footer.text == "Written in the game by BongBong"
-    assert original.timestamp == datetime.fromtimestamp(WRITTEN, UTC) and english.timestamp is None
+    assert ukrainian.footer.text == "Written in the game by BongBong"
+    assert ukrainian.timestamp == datetime.fromtimestamp(WRITTEN, UTC) and english.timestamp is None
+    [button] = message["view"].children
+    assert (button.item.label, button.item.style) == ("Original (Korean)", discord.ButtonStyle.secondary)
+    assert await world.originals.get(button.key) == NoticeOriginal(KOREAN, "Korean")
 
     # A restarted worker knows it from the database; a new notice is posted.
     world.handler = world.make_handler()
@@ -154,7 +172,10 @@ async def test_a_notice_in_one_of_the_servers_languages_is_not_repeated_as_the_o
     await world.choose()
     await world.run()
     assert [(embed.title, embed.description) for embed in world.sent[0]["embeds"]][0] == ("🇬🇧 English", "Bear at 13:30")
-    assert len(world.sent[0]["embeds"]) == 2
+    # Nothing is behind a button then, and nothing is kept for one.
+    assert len(world.sent[0]["embeds"]) == 2 and "view" not in world.sent[0]
+    with world.db.engine.connect() as connection:
+        assert connection.execute(select(AllianceNoticeOriginal.key)).all() == []
 
     # One language, and it is the notice's own: no heading is needed.
     alone = World(translator=FakeTranslator(language="English"), api=FakeApi(answer("Bear at 13:30")))
@@ -206,6 +227,138 @@ async def test_a_notice_that_cannot_be_translated_is_posted_as_written_after_thr
 
     [embed] = world.sent[0]["embeds"]
     assert embed.description == KOREAN and len(world.translator.asked) == 3
+    assert embed.title is None and "view" not in world.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_a_ukrainian_server_reads_everything_around_the_notice_in_ukrainian():
+    world = World()
+    await world.choose(translation_languages="uk")
+    await world.run()
+
+    [message] = world.sent
+    [embed] = message["embeds"]
+    assert embed.title is None and embed.footer.text == "Написано в грі, автор BongBong"
+    assert message["view"].children[0].item.label == "Оригінал (корейською)"
+
+    unknown = World(translator=FakeTranslator(language=""))
+    unknown.api.author = None
+    await unknown.choose(translation_languages="uk")
+    await unknown.run()
+    assert unknown.sent[0]["embeds"][0].footer.text == "Написано в грі"
+    assert unknown.sent[0]["view"].children[0].item.label == "Оригінал"
+
+
+@pytest.mark.asyncio
+async def test_an_original_that_cannot_be_kept_is_shown_in_the_post():
+    world = World()
+    world.originals.save = AsyncMock(side_effect=RuntimeError("no database"))
+    await world.choose()
+    assert await world.run() == 1
+
+    [message] = world.sent
+    assert [embed.title for embed in message["embeds"]] == ["🇬🇧 English", "🇺🇦 Українська", "Original (Korean)"]
+    assert message["embeds"][-1].description == KOREAN and "view" not in message
+
+
+@pytest.mark.asyncio
+async def test_a_long_notice_has_its_button_under_the_last_message():
+    world = World(api=FakeApi(answer("가" * 4000)))
+    await world.choose(translation_languages="en,uk,de")
+    assert await world.run() == 1
+    assert len(world.sent) == 3 and ["view" in message for message in world.sent] == [False, False, True]
+
+
+@pytest.mark.asyncio
+async def test_originals_are_kept_for_a_while_after_the_last_post():
+    world = World()
+    start = datetime.now(UTC)
+
+    def age(key, days):
+        with world.db.engine.begin() as connection:
+            connection.execute(
+                update(AllianceNoticeOriginal)
+                .where(AllianceNoticeOriginal.key == key)
+                .values(created_at=start - timedelta(days=days))
+            )
+
+    for key in ("1:1:old", "1:1:again"):
+        await world.originals.save(key, NoticeOriginal("text", None))
+        age(key, KEEP_DAYS - 1)
+    # Another server follows the alliance now and gets the same notice.
+    await world.originals.save("1:1:again", NoticeOriginal("text", None))
+    age("1:1:old", KEEP_DAYS + 1)
+    await world.originals.save("1:1:new", NoticeOriginal("text", "x" * 100))
+
+    assert await world.originals.get("1:1:old") is None
+    assert await world.originals.get("1:1:again") == NoticeOriginal("text", None)
+    assert (await world.originals.get("1:1:new")).language == "x" * 64
+
+
+class Press:
+    """Somebody presses a button of a message; what the bot answers."""
+
+    def __init__(self, locale=discord.Locale.american_english):
+        self.locale = locale
+        self.response = SimpleNamespace(defer=AsyncMock())
+        self.followup = SimpleNamespace(send=AsyncMock())
+
+    @property
+    def embed(self):
+        assert self.response.defer.await_args.kwargs == {"ephemeral": True, "thinking": True}
+        assert self.followup.send.await_args.kwargs["ephemeral"] is True
+        return self.followup.send.await_args.kwargs["embed"]
+
+
+@pytest.mark.asyncio
+async def test_the_button_shows_the_original_privately_also_after_a_restart(monkeypatch):
+    world = World(api=FakeApi(answer("*공지*")))
+    await world.choose()
+    await world.run()
+    custom_id = world.sent[0]["view"].children[0].item.custom_id
+    assert len(custom_id) <= 100
+
+    # The bot knows only the custom_id: it did not post the message, and may have restarted.
+    monkeypatch.setattr(OriginalNoticeButton, "originals", world.originals)
+    match = OriginalNoticeButton.__discord_ui_compiled_template__.fullmatch(custom_id)
+
+    async def press(**kwargs):
+        interaction = Press(**kwargs)
+        button = await OriginalNoticeButton.from_custom_id(interaction, None, match)
+        await button.callback(interaction)
+        return interaction.embed
+
+    shown = await press()
+    assert (shown.title, shown.description) == ("Original (Korean)", "\\*공지\\*")
+    assert (await press(locale=discord.Locale.ukrainian)).title == "Оригінал (корейською)"
+
+    with world.db.engine.begin() as connection:
+        connection.execute(text("DELETE FROM alliance_notice_originals"))
+    gone = await press()
+    assert gone.title == "The original is no longer kept" and gone.color == EmbedColors.WARNING
+    assert (await press(locale=discord.Locale.ukrainian)).description == (
+        "Його можна відкрити протягом 60 днів після публікації."
+    )
+
+    monkeypatch.setattr(world.originals, "get", AsyncMock(side_effect=RuntimeError("no database")))
+    failed = await press()
+    assert (failed.description, failed.color) == ("Try again in a minute.", EmbedColors.ERROR)
+
+
+def test_languages_are_named_in_the_readers_language():
+    # Every language a server can pick has a Ukrainian name.
+    assert all(language_name(language.name, "uk") not in ("", language.name) for language in SERVER_LANGUAGES)
+    assert [language_name(name, "uk") for name in ("ko", "Brazilian Portuguese", "Mandarin Chinese", "Klingon", None)] == [
+        "корейською", "португальською", "китайською", "", "",
+    ]
+    assert [language_name(name) for name in ("ko", "Brazilian Portuguese", " ", None)] == [
+        "Korean", "Brazilian Portuguese", "", "",
+    ]
+    assert original_label("Chinese (Simplified)") == "Original (Chinese)"
+    assert original_label("Klingon", "uk") == "Оригінал" and original_label("Klingon") == "Original (Klingon)"
+    assert language_list(["English", "Ukrainian", "Korean"]) == "English, Ukrainian and Korean"
+    assert language_list(["English", "Ukrainian", "Korean"], "uk") == "англійською, українською та корейською"
+    assert language_list(["English"], "uk") == "англійською"
 
 
 @pytest.mark.asyncio

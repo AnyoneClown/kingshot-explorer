@@ -3,12 +3,14 @@ import asyncio
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import aiohttp
 import discord
 import pytest
 
 from db.models import GuildConfiguration
+from handlers import command_mentions
 from handlers.update_news_handler import (
     NEWS_FOOTER,
     NEWS_FOOTER_UK,
@@ -17,6 +19,7 @@ from handlers.update_news_handler import (
     describe_destination,
     general_channel,
     keeps_code_spans,
+    news_channel,
     with_ukrainian_names,
 )
 from services import update_news
@@ -38,8 +41,9 @@ def test_the_bundled_news_file_is_valid_and_has_something_to_say():
     assert update_news.load_update_news() == notes
 
 
-# The newest entry written before the rules for length: older entries are left as posted.
-LAST_LONG_ENTRY = "2026-12-alliance-notices"
+# An entry is up to three lines, one per command, each at most two lines of a phone: a server
+# reads it once per language. Older entries are left as posted.
+MAX_LINES, MAX_LINE_CHARS = 3, 100
 # A name in backticks that is a command, a prefix command or something typed, not a label.
 _TYPED = re.compile(r"[/!].*")
 
@@ -47,10 +51,14 @@ _TYPED = re.compile(r"[/!].*")
 def broken_rules(note: UpdateNote) -> list[str]:
     """What an entry has against the rules at the top of assets/update_news.toml."""
     problems = []
-    if len(note.text) > 400:
-        problems.append(f"{note.id}: the text has {len(note.text)} characters, up to 400 are allowed")
-    if len(re.split(r"\n\s*\n", note.text.strip())) > 2:
-        problems.append(f"{note.id}: more than 2 paragraphs")
+    lines = [line for line in note.text.splitlines() if line.strip()]
+    if len(lines) > MAX_LINES:
+        problems.append(f"{note.id}: {len(lines)} lines, up to {MAX_LINES} are allowed")
+    problems += [
+        f"{note.id}: a line of {len(line)} characters, up to {MAX_LINE_CHARS} are allowed"
+        for line in lines
+        if len(line) > MAX_LINE_CHARS
+    ]
     for word in ("Claude", "Anthropic", "NVIDIA", "Nemotron", "GPT", "Gemini"):
         if word.lower() in f"{note.title} {note.text}".lower():
             problems.append(f"{note.id}: names a model ({word})")
@@ -63,13 +71,13 @@ def broken_rules(note: UpdateNote) -> list[str]:
 def test_new_entries_are_short_and_name_buttons_people_can_find():
     notes = parse_update_news(update_news.UPDATE_NEWS_PATH.read_text(encoding="utf-8"))
     ids = [note.id for note in notes]
-    new = notes[ids.index(LAST_LONG_ENTRY) + 1 :]
+    new = notes[ids.index(update_news.CLOSED_THROUGH) + 1 :]
     assert [problem for note in new for problem in broken_rules(note)] == []
 
     # The rules themselves catch what they are for.
-    fine = "Notices are posted here.\n\nIn `/settings`, open `News & notices`."
+    fine = "`/kvk`: when the next KvK is drawn.\n`/calendar`: your group for the next transfer.\n`Event pings`: Bear Traps."
     assert broken_rules(UpdateNote("fine", "T", fine)) == []
-    assert len(broken_rules(UpdateNote("long", "T", "one\n\ntwo\n\n" + "x" * 400))) == 2
+    assert len(broken_rules(UpdateNote("long", "T", "one\n\ntwo\nthree\n" + "x" * 101))) == 2
     assert "has no Ukrainian name" in broken_rules(UpdateNote("name", "T", "Press `Do it`."))[0]
     assert "names a model" in broken_rules(UpdateNote("model", "T", "Claude answers now."))[0]
 
@@ -87,10 +95,10 @@ def test_the_ukrainian_names_are_what_the_panels_show():
 
 
 def test_a_ukrainian_note_gives_both_names_of_a_button():
-    both = "«Новини й оголошення» (`News & notices`)"
-    assert with_ukrainian_names("У `/settings` натисніть `News & notices`.") == f"У `/settings` натисніть {both}."
+    both = "«Сповіщення про події» (`Event pings`)"
+    assert with_ukrainian_names("У `/reminders` натисніть `Event pings`.") == f"У `/reminders` натисніть {both}."
     # The model may have put quotes around the name already.
-    assert with_ukrainian_names("Натисніть «`News & notices`».") == f"Натисніть {both}."
+    assert with_ukrainian_names("Натисніть «`Event pings`».") == f"Натисніть {both}."
     assert with_ukrainian_names("Напишіть `!en` або `Something else`.") == "Напишіть `!en` або `Something else`."
 
 
@@ -167,6 +175,24 @@ def test_pending_notes_are_what_comes_after_the_servers_marker():
     # A marker that was withdrawn from the file: nothing, rather than old news again.
     assert pending_notes(NOTES, "gone") == []
     assert pending_notes((), None) == []
+
+
+def test_the_notes_of_before_the_gift_code_channel_became_the_default_are_never_posted_again():
+    """A server that had no channel for them must not get old news in its gift-code channel."""
+    notes = parse_update_news(update_news.UPDATE_NEWS_PATH.read_text(encoding="utf-8"))
+    ids = [note.id for note in notes]
+    later = ids[ids.index(update_news.CLOSED_THROUGH) + 1 :]
+
+    for seen in (None, *ids):
+        assert set(note.id for note in pending_notes(notes, seen)) <= set(later)
+        # A deploy leaves nothing behind either: the next note is the first one it gets.
+        news = UpdateNote("next", "T", "x")
+        assert pending_notes((*notes, news), seen)[-1] == news
+
+    closed = notes[: ids.index(update_news.CLOSED_THROUGH) + 1]
+    gifts, service = FakeChannel(40, "codes"), FakeSettingsService(gift_code_channel_id=40)
+    assert post(FakeGuild(text_channels=[gifts]), service, notes=closed) == 0
+    assert gifts.sent == [] and marker(service) == update_news.CLOSED_THROUGH
 
 
 # ----------------------------------------------------------------- the marker
@@ -335,6 +361,63 @@ def test_a_chosen_channel_wins_and_is_never_replaced_by_the_general_one():
     service = FakeSettingsService(update_news_last_id="note-4", update_news_channel_id=99)
     assert post(FakeGuild(system_channel=general), service) == 0
     assert general.sent == [] and marker(service) == "note-4"
+
+
+def test_without_a_choice_the_gift_code_channel_comes_before_the_general_one():
+    general, gifts = FakeChannel(10), FakeChannel(40, "codes")
+    guild = FakeGuild(system_channel=general, text_channels=[gifts])
+    service = FakeSettingsService(update_news_last_id="note-4", gift_code_channel_id=40)
+    assert post(guild, service) == 1
+    assert len(gifts.sent) == 1 and general.sent == []
+
+    settings = SimpleNamespace(gift_code_channel_id=40)
+    assert describe_destination(guild, settings) == "<#40>, by default"
+    # A choice still wins, and a gift-code channel that is gone or closed gives way.
+    settings.update_news_channel_id = 10
+    assert news_channel(guild, settings) is general
+    for channels in ([], [FakeChannel(40, "codes", closed=True)]):
+        settings = SimpleNamespace(gift_code_channel_id=40)
+        assert news_channel(FakeGuild(system_channel=general, text_channels=channels), settings) is general
+
+
+def command(name, command_id, *subcommands):
+    """A command as Discord's API describes it."""
+    options = [{"type": 1, "name": name, "description": "x"} for name in subcommands]
+    return {"id": str(command_id), "application_id": "1", "name": name, "description": "x", "type": 1, "options": options}
+
+
+def test_commands_are_links_in_every_language_also_in_the_worker():
+    text = "`/kvk`: the next draw\n`/giftadmin roster`, `/giftadmin`, `/kvk 830`, `/gone` and `!en`"
+    general = FakeChannel(10)
+    http = SimpleNamespace(get_global_commands=AsyncMock(
+        return_value=[command("kvk", 7), command("giftadmin", 8, "roster", "import"), command("settings", 9)]
+    ))
+    # The worker's client: it can ask Discord, but has no command tree and synced nothing.
+    client = SimpleNamespace(
+        guilds=[FakeGuild(system_channel=general)], http=http, application_id=1, _connection=None
+    )
+    service = FakeSettingsService(translation_languages="en,uk")
+    translator = FakeTranslator()
+    handler = UpdateNewsHandler(client, service, translator, notes=(UpdateNote("n", "T", text),))
+
+    assert asyncio.run(handler.post_pending()) == 1
+
+    # Only what Discord opens: not a group by itself, a command with a value, or an unknown one.
+    linked = "</kvk:7>: the next draw\n</giftadmin roster:8>, `/giftadmin`, `/kvk 830`, `/gone` and `!en`"
+    ((english, ukrainian),) = general.sent
+    assert english.description == linked and ukrainian.description == f"<Ukrainian> {linked}"
+    # The translator gets the names, which it keeps, not the links.
+    assert translator.calls[1][0] == text
+    assert ukrainian.footer.text == NEWS_FOOTER_UK
+
+
+def test_news_goes_out_with_plain_names_when_discord_does_not_tell_the_ids():
+    general = FakeChannel(10)
+    http = SimpleNamespace(get_global_commands=AsyncMock(side_effect=RuntimeError("no")))
+    client = SimpleNamespace(guilds=[FakeGuild(system_channel=general)], http=http, application_id=1)
+    handler = UpdateNewsHandler(client, FakeSettingsService(), notes=NOTES)
+    assert asyncio.run(handler.post_pending()) == 1
+    assert general.sent[0][0].description == "Text 5 with `/settings`" and not command_mentions.known()
 
 
 def test_without_a_system_channel_a_channel_called_general_is_used_or_nothing():
@@ -580,3 +663,6 @@ def test_settings_say_where_the_news_goes():
     assert describe_destination(guild, settings(update_news_enabled=False, update_news_channel_id=20)) == "off"
     assert describe_destination(FakeGuild(), settings()) == "nowhere, no channel is picked"
     assert describe_destination(guild, settings(), "uk") == "<#10>, за замовчуванням"
+    # The server is not in the bot's cache.
+    assert describe_destination(None, settings()) == "the server's general channel"
+    assert describe_destination(None, settings(gift_code_channel_id=40)) == "<#40>, by default"

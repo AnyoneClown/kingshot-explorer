@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -90,7 +91,7 @@ def test_command_tree_counts_and_logs_commands_but_not_autocomplete(caplog):
 
 def test_only_bot_owners_see_usage_and_scheduler_errors_in_the_status():
     async def check():
-        usage = SimpleNamespace(top_commands=AsyncMock(return_value=[("player", 12), ("gift codes", 3)]))
+        usage = SimpleNamespace(top_commands=AsyncMock(return_value=[("player", 12), ("gift codes", 3), ("Translate", 2)]))
         health = SchedulerHealth(
             running=True, last_run_at=datetime.now(UTC), last_success_at=datetime.now(UTC),
             last_error="Could not load due reminders: password authentication failed for host db.internal",
@@ -124,11 +125,16 @@ def test_only_bot_owners_see_usage_and_scheduler_errors_in_the_status():
         assert member.args == ("Everything works.",) and "embed" not in member.kwargs
         usage.top_commands.assert_not_awaited()
 
-        operator = {field.name: field.value for field in (await run(1)).kwargs["embed"].fields}
-        assert "Sent 4 · Failed 1" in operator["Scheduler"]
-        assert "password authentication failed" in operator["Scheduler"]
-        assert operator["Most used commands in 30 days, all servers"] == "`/player` 12 · `/gift codes` 3"
-        usage.top_commands.assert_awaited_with(30, guild_id=None, limit=8)
+        # An error of a scheduler that has worked since then is only in the log.
+        [operator] = (await run(1)).args
+        assert "password authentication failed" not in operator
+        assert "Most used in 30 days: /player 12, /gift codes 3, Translate 2." in operator
+        usage.top_commands.assert_awaited_with(30, guild_id=None, limit=3)
+
+        health = replace(health, last_success_at=datetime.now(UTC) - timedelta(minutes=6))
+        [operator] = (await run(1)).args
+        assert "password authentication failed" in operator
+        assert (await run(2)).args == ("Not working right now: reminders and event pings.",)
 
     asyncio.run(check())
 

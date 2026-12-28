@@ -15,7 +15,10 @@ def interaction(user_id=1, *, guild=True):
     return SimpleNamespace(
         user=SimpleNamespace(id=user_id),
         guild=SimpleNamespace(id=10) if guild else None,
-        response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), edit_message=AsyncMock()),
+        response=SimpleNamespace(
+            send_message=AsyncMock(), send_modal=AsyncMock(), edit_message=AsyncMock(), defer=AsyncMock()
+        ),
+        followup=SimpleNamespace(send=AsyncMock()),
         original_response=AsyncMock(),
     )
 
@@ -78,7 +81,11 @@ def test_help_lists_only_registered_commands_and_keeps_manager_commands_for_mana
     handler = HelpHandler(make_bot(local=True), {1})
     member = handler.build_embed(in_guild=True, is_manager=False)
     assert "`/gift`" in member.description and "settings" not in member.description
-    assert list(fields(member)) == ["Translation"] and "`!en`" in fields(member)["Translation"]
+    # What a server switches on is not named without its settings.
+    assert fields(member) == {
+        "Chat": "To translate a message only for you, hold it → **Apps → Translate**. "
+        "For everyone, reply to it with `!en` or `!t Polish`."
+    }
     manager = fields(handler.build_embed(in_guild=True, is_manager=True))["For server managers"]
     assert "`/settings`" in manager and "`/giftadmin import`" in manager and "`/giftadmin redeem`" in manager
     assert "giftadmin roster" not in manager  # not registered on this bot
@@ -93,12 +100,34 @@ def test_help_hides_server_only_commands_in_direct_messages():
 def test_help_fits_a_phone_screen_in_both_languages():
     """One line per command on a phone, where about 45 characters fit; a mention is a little narrower."""
     handler = HelpHandler(make_bot(local=True), {1})
+    everything_on = SimpleNamespace(use_random_replies=True, translation_languages="en,uk,ko")
     for locale in (discord.Locale.american_english, discord.Locale.ukrainian):
-        embed = handler.build_embed(in_guild=True, is_manager=True, locale=locale)
+        embed = handler.build_embed(in_guild=True, is_manager=True, locale=locale, settings=everything_on)
         assert len(embed) < 1200 and embed.footer.text is None
     for name, (english, ukrainian) in (*COMMANDS, *MANAGER_COMMANDS):
         assert english and ukrainian and english != ukrainian
         assert max(len(f"/{name} {text}") for text in (english, ukrainian)) <= 48, name
+
+
+def test_the_chat_field_names_only_what_is_on_in_this_server():
+    def chat(handler=HelpHandler(make_bot(), {1}), locale=None, **settings):
+        embed = handler.build_embed(
+            in_guild=True, is_manager=False, locale=locale, settings=SimpleNamespace(**settings)
+        )
+        return fields(embed).get("Чат" if locale == "uk" else "Chat")
+
+    assert chat(use_random_replies=False, translation_languages=None) is None
+    assert chat(use_random_replies=True) == "Mention the bot to ask about the game, a player or a screenshot."
+    assert chat(HelpHandler(make_bot(), {1}, sees_pictures=False), use_random_replies=True) == (
+        "Mention the bot to ask about the game or a player."
+    )
+    assert chat(translation_languages="en") == "Messages are translated into English."
+    assert chat(translation_languages="en,uk,ko") == "Messages are translated between English, Ukrainian and Korean."
+    assert chat(locale="uk", use_random_replies=True, translation_languages="en,uk") == (
+        "Згадайте бота, щоб спитати про гру, гравця чи скриншот.\n"
+        "Повідомлення перекладаються між англійською та українською."
+    )
+    assert chat(locale="uk", translation_languages="uk") == "Повідомлення перекладаються українською."
 
 
 def test_commands_are_clickable_mentions_once_their_ids_are_known():
@@ -119,34 +148,42 @@ def test_commands_are_clickable_mentions_once_their_ids_are_known():
 async def test_help_is_one_private_message_with_a_link_to_the_site(monkeypatch):
     monkeypatch.delenv("WEB_PUBLIC_URL", raising=False)
     bot = make_bot(local=True)
-    handler = HelpHandler(bot, {1})
+    settings = SimpleNamespace(get_settings=AsyncMock(return_value=SimpleNamespace(use_random_replies=True)))
+    handler = HelpHandler(bot, {1}, guild_configuration_service=settings)
     handler.register_commands()
     ctx = interaction(2)
     await bot.tree.get_command("help").callback(ctx)
-    sent = ctx.response.send_message.call_args.kwargs
-    assert sent["ephemeral"] is True
+    ctx.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    sent = ctx.followup.send.call_args.kwargs
+    assert sent["ephemeral"] is True and "Mention the bot" in fields(sent["embed"])["Chat"]
     (link,) = sent["view"].children
     assert (link.label, link.url) == ("Open the site", "https://kingshot.anyoneclown.com")
     assert "For server managers" not in fields(sent["embed"])
 
+    # Help is shown without the server's settings too.
+    settings.get_settings.side_effect = RuntimeError("no database")
     ctx = interaction(1)
     await bot.tree.get_command("help").callback(ctx)
-    assert "For server managers" in fields(ctx.response.send_message.call_args.kwargs["embed"])
+    shown = fields(ctx.followup.send.call_args.kwargs["embed"])
+    assert "For server managers" in shown and "Mention the bot" not in shown["Chat"]
 
 
 @pytest.mark.asyncio
 async def test_help_loads_command_ids_itself_when_the_sync_did_not_and_survives_a_failure():
-    bot = make_bot()
+    listing = AsyncMock(side_effect=RuntimeError("discord is down"))
+    bot = SimpleNamespace(application_id=1, http=SimpleNamespace(get_global_commands=listing), _connection=None)
     handler = HelpHandler(bot, {1})
-    bot.tree.fetch_commands = AsyncMock(side_effect=RuntimeError("discord is down"))
     await handler.ensure_command_ids()
     assert handler.mention("player") == "`/player`"
     # A failed lookup is not repeated on every /help.
     await handler.ensure_command_ids()
-    assert bot.tree.fetch_commands.await_count == 1
+    assert listing.await_count == 1
 
+    listing.side_effect = None
+    listing.return_value = [
+        {"id": "5", "application_id": "1", "name": "player", "description": "x", "type": 1, "options": []}
+    ]
     handler = HelpHandler(bot, {1})
-    bot.tree.fetch_commands = AsyncMock(return_value=[SimpleNamespace(name="player", id=5)])
     await handler.ensure_command_ids()
     assert handler.mention("player") == "</player:5>"
 
@@ -239,8 +276,8 @@ def test_help_answers_in_ukrainian_for_a_ukrainian_discord_client():
     assert embed.title == "Що вміє цей бот"
     assert "`/gift` бот активує коди за вас" in embed.description
     shown = fields(embed)
-    assert list(shown) == ["Переклад", "Менеджерам сервера"]
-    assert "Застосунки → Перекласти" in shown["Переклад"]
+    assert list(shown) == ["Чат", "Менеджерам сервера"]
+    assert "Застосунки → Перекласти" in shown["Чат"]
     # Every other language reads English.
     assert handler.build_embed(in_guild=True, is_manager=True, locale="de").title == "What this bot does"
 

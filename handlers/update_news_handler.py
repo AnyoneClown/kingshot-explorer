@@ -2,8 +2,8 @@
 
 What there is to say comes from ``services.update_news``. Once the bot is ready, each
 server gets the notes it has not seen yet, in the channel its managers chose in
-``/settings`` (the server's general channel when they chose none), written in the
-server's chat languages. A server that switched update news off is caught up
+``/settings`` (when they chose none: the gift-code channel, else the general one), written
+in the server's chat languages. A server that switched update news off is caught up
 silently, so switching it back on never replays old notes.
 """
 
@@ -19,6 +19,7 @@ import aiohttp
 import discord
 
 from config.logging_config import describe_error
+from handlers import command_mentions
 from handlers.i18n import UKRAINIAN, tr
 from handlers.setup_prompts import bot_can_post
 from handlers.ui import EmbedColors, fit_messages, send_nonce
@@ -45,7 +46,6 @@ NEWS_FOOTER_UK = "Менеджери можуть змінити канал аб
 # (tests/test_update_news.py checks that they are what the panels show). A note names them
 # in English and in backticks; the Ukrainian version puts the Ukrainian name in front.
 UKRAINIAN_NAMES = {
-    "News & notices": "Новини й оголошення",
     "Bot news": "Новини бота",
     "Alliance notices": "Оголошення альянсу",
     "Post the gift-code panel": "Опублікувати панель кодів",
@@ -68,10 +68,8 @@ _CODE_SPAN = re.compile(r"`[^`\n]+`")
 
 
 def general_channel(guild):
-    """Where a server reads news when its managers chose no channel.
-
-    Discord's own system channel first, then a text channel called "general"; None
-    when the bot can post in neither. Never a guess at some other channel.
+    """The server's general channel: Discord's own system channel, else a text channel
+    called "general"; None when the bot can post in neither. Never a guess at another one.
     """
     candidates = [getattr(guild, "system_channel", None)]
     candidates += [
@@ -82,17 +80,23 @@ def general_channel(guild):
     return next((channel for channel in candidates if channel is not None and bot_can_post(channel)), None)
 
 
+def _open_channel(guild, channel_id: int | None):
+    """A saved channel, or None when it is gone or closed to the bot."""
+    channel = guild.get_channel(channel_id) if channel_id else None
+    return channel if channel is not None and bot_can_post(channel) else None
+
+
 def news_channel(guild, settings):
     """The channel update news goes to in ``guild`` now, or None when there is nowhere to post.
 
-    A chosen channel that is gone or closed to the bot is not replaced by the general
-    channel: the managers moved the news away from there on purpose.
+    When the managers chose none it is the gift-code channel, where people expect the bot,
+    and the general one only in a server without it. A chosen channel that is gone or closed
+    to the bot is not replaced: the managers moved the news away from there on purpose.
     """
     chosen = getattr(settings, "update_news_channel_id", None)
-    if not chosen:
-        return general_channel(guild)
-    channel = guild.get_channel(chosen)
-    return channel if channel is not None and bot_can_post(channel) else None
+    if chosen:
+        return _open_channel(guild, chosen)
+    return _open_channel(guild, getattr(settings, "gift_code_channel_id", None)) or general_channel(guild)
 
 
 def describe_destination(guild, settings, locale=None) -> str:
@@ -103,11 +107,15 @@ def describe_destination(guild, settings, locale=None) -> str:
     if chosen:
         return f"<#{chosen}>"
     if guild is None:
-        return tr(locale, "the server's general channel", "загальний канал сервера")
-    channel = general_channel(guild)
-    if channel is None:
-        return tr(locale, "nowhere, no channel is picked", "ніде, канал не обрано")
-    return tr(locale, f"<#{channel.id}>, by default", f"<#{channel.id}>, за замовчуванням")
+        # Which channels are open to the bot is not known here.
+        default = getattr(settings, "gift_code_channel_id", None)
+        if not default:
+            return tr(locale, "the server's general channel", "загальний канал сервера")
+    else:
+        default = getattr(news_channel(guild, settings), "id", None)
+        if default is None:
+            return tr(locale, "nowhere, no channel is picked", "ніде, канал не обрано")
+    return tr(locale, f"<#{default}>, by default", f"<#{default}>, за замовчуванням")
 
 
 def keeps_code_spans(original: str, translated: str) -> bool:
@@ -116,8 +124,8 @@ def keeps_code_spans(original: str, translated: str) -> bool:
 
 
 def with_ukrainian_names(text: str) -> str:
-    """``«Новини й оголошення» (`News & notices`)`` for each `News & notices` of a Ukrainian
-    text: a manager's panel is in the language of their own Discord, so both names are given."""
+    """``«Сповіщення про події» (`Event pings`)`` for each `Event pings` of a Ukrainian text:
+    a manager's panel is in the language of their own Discord, so both names are given."""
 
     def both(match: re.Match[str]) -> str:
         ukrainian = UKRAINIAN_NAMES.get(match[1])
@@ -229,6 +237,8 @@ class UpdateNewsHandler:
             logger.info("No channel for update news in guild %s", guild.id)
             return 0
         languages = languages_from_setting(getattr(settings, "translation_languages", None)) or (ENGLISH,)
+        # The worker has no commands of its own: it asks Discord which IDs they have.
+        await command_mentions.load(self._bot)
         # Translated before the claim: it takes a while, and a bot stopped meanwhile would
         # leave the notes marked as posted.
         written = [(note, await self._messages(note, languages)) for note in pending]
@@ -272,6 +282,8 @@ class UpdateNewsHandler:
             if len(versions) > 1:
                 # The flag is how a reader finds their own language in the post.
                 title = f"{language.flag} {title}"
+            # Only now: a translator would not keep the IDs, but it keeps a name in backticks.
+            text = command_mentions.link_names(text)
             embed = discord.Embed(
                 title=title[:EMBED_TITLE_CHARS], description=text[:EMBED_TEXT_CHARS], color=EmbedColors.INFO
             )

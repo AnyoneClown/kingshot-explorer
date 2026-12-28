@@ -21,6 +21,7 @@ from openai import AsyncOpenAI
 from config import BotConfig
 from config.logging_config import describe_error, setup_logging
 from db import init_db
+from handlers.alliance_notices import OriginalNoticeButton
 from handlers.calendar_handler import CalendarHandler
 from handlers.event_handler import EventHandler
 from handlers.gift_code_handler import GiftCodeHandler
@@ -580,11 +581,15 @@ class TranslatorBot:
             usage_stats_service=self.usage_stats_service,
             llm_usage=self.llm_usage,
             claude_health=self.claude_health,
+            guild_configuration_service=self.guild_configuration_service,
+            ping_service=self.calendar_ping_service,
         )
         self.help_handler = HelpHandler(
             self.bot,
             admin_user_ids=config.admin_user_ids,
             access_policy=self.access_policy,
+            guild_configuration_service=self.guild_configuration_service,
+            sees_pictures=self.chat_image_loader is not None,
         )
 
         # Shutdown runs in reverse registration order: these stop background work
@@ -1006,6 +1011,8 @@ class TranslatorBot:
         self.guild_config_handler.register_commands()
         self.status_handler.register_commands()
         self.help_handler.register_commands()
+        # Under the alliance notices, which the worker posts; the bot answers the press.
+        self.bot.add_dynamic_items(OriginalNoticeButton)
         logger.info("All command handlers registered")
 
     def run(self):

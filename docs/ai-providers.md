@@ -59,11 +59,10 @@ Server-side refusal fallback (`fallbacks`, a beta of the Messages API) is not us
 declined message is rare here and already has a fallback, and the beta would add a
 second response shape to the tool loop.
 
-`/status` shows the bot owners an **AI Models** field: whether Claude is answering or
-paused (with the reason and the remaining time), the configured models, and per model
-the requests, tokens and, for Claude, an estimated cost since the bot started. The
-estimate uses list prices from `_CLAUDE_PRICES`; the Console's Cost page is the source
-of truth.
+`/status` tells the bot owners whether Claude is answering or paused (with the reason and
+the remaining time), how many requests the models had since the bot started, and Claude's
+estimated cost. The estimate uses list prices from `_CLAUDE_PRICES`; the Console's Cost page
+is the source of truth.
 
 ## Claude request settings
 
@@ -254,16 +253,14 @@ is lost on restart.
 which caches tools and system prompt together for 5 minutes. A direct reply with tools
 also sets top-level `cache_control`, so the second and third request of one reply read
 the conversation written by the first. Cached input costs a tenth (on Sonnet 5.5 a
-twentieth) of normal input; `Claude chat summary` log lines and `/status` show
-`cache_read_tokens`.
+twentieth) of normal input; the `Claude chat summary` log lines show `cache_read_tokens`.
 
 Limits of this: the translation system prompt (about 430 tokens) is below the 512-token
 cache minimum, so translation requests are not cached; at Haiku prices that is about
 $0.05 per thousand translations. A chat entry lives 5 minutes after its last use, and a
 chat reply without a lookup pays the 25% write surcharge on its conversation without a
-later reader. Check `cache_read_tokens` in
-`/status` after a few days; if it stays near zero for the chat model, remove the
-top-level `cache_control` in `_converse`.
+later reader. Check `cache_read_tokens` in the log after a few days; if it stays near zero,
+remove the top-level `cache_control` in `_converse`.
 
 ## Checking a key, a model or a prompt
 
