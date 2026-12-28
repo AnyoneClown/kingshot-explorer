@@ -218,6 +218,7 @@ class GiftAnnouncementsMixin:
             return await asyncio.to_thread(
                 gift_card_renderer.render_redemption_card,
                 stats,
+                final=final,
                 title=title,
                 accent=accent,
                 expires_at=expires_at if isinstance(expires_at, datetime) else None,

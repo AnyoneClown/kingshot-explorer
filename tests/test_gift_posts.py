@@ -136,6 +136,24 @@ async def test_the_buttons_and_the_words_of_the_picture_stay_when_the_post_is_ed
 
 
 @pytest.mark.asyncio
+async def test_the_picture_waits_for_an_answer_only_while_the_bot_tries(db, gift_cards, monkeypatch):  # noqa: F811
+    channel = announcing_channel(777, GUILD)
+    handler = make(db, responses={2: OUTAGE}, guild_settings=[gift_server(GUILD, 777)], channels={777: channel})
+    await register(handler, GUILD, MEMBER, "1", "2")
+    add_code(db, 1, "XMAS")
+    await handler._process_pending_codes()
+    assert channel.sent[0]["embed"].description.endswith("has not answered for 1 yet, the bot keeps trying.")
+    assert gift_cards[-1].final is False
+
+    monkeypatch.setattr(handler, "MAX_AUTO_STUCK_SECONDS", 0.0)
+    handler._auto_retry_after.clear()
+    await handler._process_pending_codes()
+    edited = channel.posted.edit.await_args.kwargs["embed"]
+    assert edited.description.endswith("The game never answered for 1.")
+    assert gift_cards[-1].final is True and gift_cards[-1].stats.counts["unanswered"] == 1
+
+
+@pytest.mark.asyncio
 async def test_a_legacy_channel_follows_the_languages_of_its_server(db, monkeypatch, gift_cards):  # noqa: F811
     monkeypatch.setattr("discord.TextChannel", Channel)
     ukrainian, nowhere = Channel(555, OTHER_GUILD), Channel(556, guild_id=None)
