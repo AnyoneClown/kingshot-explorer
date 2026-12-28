@@ -1,7 +1,7 @@
 """The gift-code panel: buttons members can use without knowing any command.
 
 A manager posts it permanently in the server's gift-code channel (**Post the gift-code
-panel** in ``/settings``), and ``/gift`` opens the same panel privately for whoever runs it.
+panel** in ``/settings``), and ``/gift`` opens the same panel privately for whoever has no account yet.
 
 The view is persistent (no timeout, fixed ``custom_id`` values), so the buttons of a
 panel posted weeks ago keep working after restarts once ``bot.add_view`` has
@@ -10,10 +10,14 @@ registered it.
 The posted panel is read by everyone, so it is in the server's language
 (``services.translation_languages.post_locale``). The copy ``/gift`` opens is for one person
 and follows their Discord language, and so do the forms its buttons open (``handlers.i18n``).
+
+A panel posted by an older bot becomes today's when somebody presses one of its buttons
+(``refresh_panel``).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Iterable
 from typing import Any
@@ -22,6 +26,7 @@ import discord
 
 from handlers.i18n import plural, plural_uk, tr
 from handlers.ui import EmbedColors, send_ui_error
+from services.translation_languages import post_locale
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +34,10 @@ PANEL_ADD_ID = "giftpanel:add"
 PANEL_MINE_ID = "giftpanel:mine"
 PANEL_CODES_ID = "giftpanel:codes"
 PANEL_SUBMIT_ID = "giftpanel:submit"
+# What a panel is called in both languages; until 2026-12-23 a present stood before it.
+PANEL_TITLES = frozenset({"Gift codes", "Подарункові коди", "🎁 Gift codes", "🎁 Подарункові коди"})
+# Discord's limit is 4000; an ID has nine digits, so this is about fifty of them.
+MAX_TYPED_IDS = 600
 
 
 def build_panel_embed(max_self_registered: int, locale=None) -> discord.Embed:
@@ -123,30 +132,112 @@ async def remove_panel(guild: Any, settings: Any) -> None:
         logger.debug("Could not delete the previous gift-code panel", exc_info=True)
 
 
+def is_posted_panel(message: Any) -> bool:
+    """Whether ``message`` is a panel in a channel, of today or of an older bot.
+
+    A new code's post and the welcome carry the panel's buttons as well, but not its title,
+    and the copy ``/gift`` opens is private.
+    """
+    embeds = getattr(message, "embeds", None)
+    if not embeds or getattr(getattr(message, "flags", None), "ephemeral", False):
+        return False
+    return embeds[0].title in PANEL_TITLES
+
+
+def _panel_shown(message: Any) -> tuple:
+    """The text and the buttons of a posted panel, to compare with ``_panel_wanted``."""
+    rows = [
+        [
+            (getattr(button, "custom_id", None), button.label, button.style.value, button.emoji is not None)
+            for button in getattr(row, "children", ())
+        ]
+        for row in message.components
+    ]
+    return _panel_text(message.embeds[0]), rows
+
+
+def _panel_wanted(embed: discord.Embed, view: discord.ui.View) -> tuple:
+    rows = [
+        [
+            (button.get("custom_id"), button.get("label"), button["style"], "emoji" in button)
+            for button in row["components"]
+        ]
+        for row in view.to_components()
+    ]
+    return _panel_text(embed), rows
+
+
+def _panel_text(embed: discord.Embed) -> tuple:
+    return embed.title, embed.description, embed.footer.text, [(field.name, field.value) for field in embed.fields]
+
+
+# The panels being brought up to date, by message ID: the event loop itself does not keep a task alive.
+_refreshing: dict[int, asyncio.Task] = {}
+
+
+def refresh_panel(handler, interaction: discord.Interaction) -> None:
+    """Give the posted panel whose button was pressed today's text and buttons, if it has older ones.
+
+    Called once the press is answered, and it runs on its own: the answer neither waits for
+    it nor fails with it.
+    """
+    message, guild_id = getattr(interaction, "message", None), getattr(interaction, "guild_id", None)
+    if guild_id is None or not is_posted_panel(message) or message.id in _refreshing:
+        return
+    author_id = getattr(message.author, "id", None)
+    if author_id != getattr(getattr(interaction.client, "user", None), "id", None):
+        return
+    task = asyncio.create_task(_bring_up_to_date(handler, guild_id, message), name=f"gift-panel-{message.id}")
+    _refreshing[message.id] = task
+    task.add_done_callback(lambda _: _refreshing.pop(message.id, None))
+
+
+async def _bring_up_to_date(handler, guild_id: int, message: Any) -> None:
+    service = handler._guild_configuration_service
+    try:
+        settings = await service.get_or_create_for_guild(guild_id)
+        locale = post_locale(settings)
+        embed, view = build_panel_embed(handler._max_self_registered, locale), GiftPanelView(handler, locale=locale)
+        if _panel_shown(message) != _panel_wanted(embed, view):
+            await message.edit(embed=embed, view=view)
+            logger.info("Brought the gift-code panel %s of guild %s up to date", message.id, guild_id)
+        if getattr(settings, "gift_panel_message_id", None) is None:
+            # Posted before the bot kept its place: the next panel can now replace it.
+            await service.update_for_guild(
+                guild_id, gift_panel_channel_id=message.channel.id, gift_panel_message_id=message.id
+            )
+    except Exception:
+        logger.warning("Could not bring the gift-code panel of guild %s up to date", guild_id, exc_info=True)
+
+
 class AddPlayerModal(discord.ui.Modal, title="Add my Governor ID"):
-    def __init__(self, handler, after=None, locale=None):
+    """The form for Governor IDs. ``typed`` is what a refused form had in it ("Try again")."""
+
+    def __init__(self, handler, after=None, locale=None, typed: str = ""):
         super().__init__(timeout=300, title=tr(locale, "Add my Governor ID", "Додати свій ID правителя"))
         self._handler = handler
-        # Awaited after the IDs were handled, so the panel that opened the form can redraw.
+        # Awaited by the handler once the reply is sent, so the panel that opened the form can redraw.
         self._after = after
         self.player_ids = discord.ui.TextInput(
-            placeholder=tr(
-                locale,
-                "For example 123456789 (also called player ID). Several: separate with commas.",
-                "Наприклад, 123456789 (його ще називають ID гравця). Кілька ID розділіть комами.",
-            ),
+            placeholder=tr(locale, "123456789, or several with commas", "123456789 або кілька через кому"),
+            default=typed[:MAX_TYPED_IDS] or None,
             min_length=1,
-            max_length=600,
+            max_length=MAX_TYPED_IDS,
         )
-        self.add_item(discord.ui.Label(text=tr(locale, "Governor ID", "ID правителя"), component=self.player_ids))
+        self.add_item(
+            discord.ui.Label(
+                text=tr(locale, "Governor ID", "ID правителя"),
+                description=tr(
+                    locale,
+                    "In the game, tap your avatar: the ID is under your name.",
+                    "У грі торкніться свого аватара: ID під вашим ім'ям.",
+                ),
+                component=self.player_ids,
+            )
+        )
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        # Opened from "My accounts", the form redraws that message: no need to offer it again.
-        await self._handler._handle_add_player_slash(
-            interaction, str(self.player_ids.value), offer_accounts=self._after is None
-        )
-        if self._after is not None:
-            await self._after()
+        await self._handler._handle_add_player_slash(interaction, str(self.player_ids.value), after=self._after)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         await send_ui_error(interaction, error)
@@ -178,9 +269,9 @@ class GiftPanelView(discord.ui.View):
     """Buttons under the panel message; everyone may press them.
 
     Two rows of two, because a phone fits no more than two in a line. Adding an ID is what
-    the panel is for, so it alone has a color. ``locale`` labels the buttons of the private
-    copy ``/gift`` opens; the routing by ``custom_id`` does not depend on the labels or
-    rows, so panels posted with an older layout keep working.
+    the panel is for, so it alone has a color. ``locale`` labels the buttons; the routing by
+    ``custom_id`` does not depend on the labels or rows, so panels posted with an older layout
+    keep working, and so do the panel's buttons under other messages (``panel_buttons``).
     """
 
     def __init__(self, handler, locale=None):
@@ -200,15 +291,19 @@ class GiftPanelView(discord.ui.View):
     @discord.ui.button(label="Add my ID", style=discord.ButtonStyle.primary, custom_id=PANEL_ADD_ID, row=0)
     async def add_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(AddPlayerModal(self._handler, locale=interaction))
+        refresh_panel(self._handler, interaction)
 
     @discord.ui.button(label="My accounts", style=discord.ButtonStyle.secondary, custom_id=PANEL_MINE_ID, row=0)
     async def mine_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._handler._handle_my_accounts(interaction)
+        refresh_panel(self._handler, interaction)
 
     @discord.ui.button(label="Active codes", style=discord.ButtonStyle.secondary, custom_id=PANEL_CODES_ID, row=1)
     async def codes_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self._handler._handle_active_codes(interaction)
+        refresh_panel(self._handler, interaction)
 
     @discord.ui.button(label="Submit a code", style=discord.ButtonStyle.secondary, custom_id=PANEL_SUBMIT_ID, row=1)
     async def submit_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(SubmitCodeModal(self._handler, locale=interaction))
+        refresh_panel(self._handler, interaction)

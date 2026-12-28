@@ -40,11 +40,13 @@ A role belongs to a visitor *in a server*: the same person can manage one server
 member of another. The rule for the gift-code list (decided with the owner, 2026-12-06):
 
 - An account is seen in the server it was added from (`registered_players.added_in_guild_id`).
-  It is on the list once; adding it from a second server says only "already on another list".
+  It is on the list once; adding it from a second server says only that it is on a list already.
 - A **member** sees the server's accounts and adds, removes and switches the ones they
   added. A **manager** does that for every account of the server. Nobody but an owner sees
-  or changes another server's accounts. There is no kingdom-wide roster any more, in the
-  bot or on the site.
+  or changes another server's accounts. In Discord, a member who types the ID of an account
+  somebody else added in their server gets its name and results, and "My accounts" there shows
+  it from then on, view only; on the site "My accounts" has only what the visitor added.
+  There is no kingdom-wide roster any more, in the bot or on the site.
 - An account with no server (added before servers were recorded: 715 of 1,122 on
   2026-12-06) stays without one. An owner sees and manages it; whoever added it still sees
   it among their own accounts. Nothing was backfilled: most of them are of one kingdom
@@ -1600,9 +1602,8 @@ From the UI/UX overhaul (2026-12-13):
 - A manager can still run a rejected code again in Discord (`/giftadmin redeem`), and a
   direct `POST …/codes/{code}/rerun` is not refused: the game is asked once more. The site
   itself offers no button for it.
-- Gift-code panels posted before this release keep their **Web site** link to `/me/players`
-  until a manager posts the panel again (**Post the gift-code panel** in `/settings`); new
-  ones open `/s/{server}/players`.
+- A gift-code panel posted by an older bot keeps its **Web site** link until somebody presses
+  one of its other buttons: the bot then edits it into today's panel, which has no link.
 - Public picture cards (rankings, KvK, the calendar) carry no link to the site: a link in an
   embed footer is not clickable, and the cards are shared by everyone in the channel.
 - **What stays English in the bot's private replies:** free-text reasons that come from

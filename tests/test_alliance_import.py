@@ -206,7 +206,9 @@ def test_an_alliance_with_all_its_governor_ids_is_one_request():
     assert interaction.edits[-1]["content"] is None and embed.footer.text is None
     # Only one public line, without names or IDs.
     (note,) = interaction.followup.messages
-    assert note["content"] == "2 accounts of **FateKillsAll** are now on this server's gift-code list."
+    assert note["content"] == (
+        "**2 players of FateKillsAll** now get every gift code by themselves. The rewards come to the in-game mail."
+    )
     assert "ephemeral" not in note and "123456789" not in note["content"]
 
 
@@ -345,11 +347,11 @@ def test_accounts_on_this_servers_list_are_counted_and_switched_on_again():
 
     interaction = command(build_handler(GameData(alliance(*members)), FakeRegistry(p123456789={})))
     assert interaction.shown_embed.title == "Added 1 account"
-    assert fields(interaction) == [("Already on this server's list: 1", "Nothing changed for them.")]
+    assert fields(interaction) == [("Already added in this server: 1", "Nothing changed for them.")]
 
     interaction = command(build_handler(GameData(alliance(members[0])), FakeRegistry(p123456789={"enabled": False})))
     assert interaction.shown_embed.title == "Nobody new to add"
-    assert fields(interaction) == [("Already on this server's list: 1", "Codes are switched on again for 1 of them.")]
+    assert fields(interaction) == [("Already added in this server: 1", "Codes are switched on again for 1 of them.")]
 
 
 def test_no_more_is_said_of_an_account_on_another_servers_list():
@@ -358,7 +360,9 @@ def test_no_more_is_said_of_an_account_on_another_servers_list():
     interaction = command(build_handler(GameData(alliance(member("123456789", "Governor"))), registry))
 
     ((name, value),) = fields(interaction)
-    assert name == "Already on another list: 1" and "managed where they were added" in value
+    # Whether its codes are on is not this server's to know, so the text does not claim that they are.
+    assert name == "Already added somewhere else: 1"
+    assert value == "They get gift codes if they are switched on there."
     assert "123456789" not in value and "Governor" not in value
 
 

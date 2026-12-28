@@ -46,8 +46,8 @@ FORMS = {
     "gift_roster.PlayerSearchModal": (
         lambda locale: PlayerSearchModal(SimpleNamespace(locale=locale, query="")),
         lambda form: [form.query],
-        ["Player name or ID (empty shows everyone)"],
-        ["Ім'я або ID (порожнє поле показує всіх)"],
+        ["Player name or Governor ID"],
+        ["Ім'я гравця або ID правителя"],
     ),
     # The kingdom alone; with its menus the form is checked in tests/test_server_setup.py.
     "server_setup.SetupForm": (

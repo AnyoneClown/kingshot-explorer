@@ -15,10 +15,28 @@ from collections.abc import Sequence
 import discord
 
 from handlers.command_mentions import mention
-from handlers.gift_panel import AddPlayerModal, GiftPanelView, build_panel_embed, pin_panel, remove_panel
-from handlers.i18n import locale_of, is_ukrainian, plural_uk, tr, tr_count
+from handlers.gift_panel import (
+    PANEL_ADD_ID,
+    PANEL_CODES_ID,
+    PANEL_SUBMIT_ID,
+    AddPlayerModal,
+    GiftPanelView,
+    SubmitCodeModal,
+    build_panel_embed,
+    pin_panel,
+    remove_panel,
+)
+from handlers.i18n import locale_of, is_ukrainian, plural, plural_uk, tr, tr_count
 from handlers.permissions import interaction_guild_id, send_denied
-from handlers.ui import EmbedColors, OwnedLayout, failure_embed, problem_embed, site_button
+from handlers.ui import (
+    EmbedColors,
+    OwnedLayout,
+    edit_panel_message,
+    failure_embed,
+    open_on_site,
+    problem_embed,
+    site_button,
+)
 from services.gift_redemption_service import (
     ALREADY_REDEEMED_ERROR_CODES,
     JOB_AUTO,
@@ -32,7 +50,6 @@ from services.gift_redemption_service import (
 )
 from services.gift_code_service import MANAGER_RERUN_INTERVAL_SECONDS
 from services.kingshot_api import HOSTNAME as GIFT_CODE_SITE
-from services.leaderboard_service import town_center_name
 from services.public_signup import is_public_account
 from services.translation_languages import post_locale
 from handlers.gift_common import (
@@ -89,8 +106,48 @@ class CodeRerun:
         return max(1, round(self.run_seconds / 60))
 
 
-class MyAccountsView(OwnedLayout):
-    """A member's own accounts in one private message: add one, switch its codes off or on, remove it.
+class AccountsLayout(OwnedLayout):
+    """A private message with accounts, each with its own two buttons under its text.
+
+    The controls are made once and put in place again at every drawing, so a press that
+    arrives while the message is being redrawn still finds its control.
+    """
+
+    PANEL_TIMEOUT_SECONDS = 600.0
+
+    def __init__(self, handler: "GiftCodeHandler", author_id: int, locale=None):
+        super().__init__(author_id, timeout=self.PANEL_TIMEOUT_SECONDS, locale=locale)
+        self.handler = handler
+        # By custom_id.
+        self._controls: dict[str, Any] = {}
+
+    def _button(
+        self, custom_id: str, label: str, pressed, style: discord.ButtonStyle = discord.ButtonStyle.secondary
+    ) -> discord.ui.Button:
+        button = self._controls.get(custom_id)
+        if button is None:
+            button = self._controls[custom_id] = discord.ui.Button(custom_id=custom_id)
+        button.label, button.style, button.callback = label, style, pressed
+        return button
+
+    def _account_row(self, prefix: str, entry: Any, toggle, remove) -> discord.ui.ActionRow:
+        """The two buttons of one account. Both grey: Remove asks first, and that question has the red one."""
+        return discord.ui.ActionRow(
+            self._button(
+                f"{prefix}:toggle:{entry.player_id}",
+                tr(self.locale, "Switch codes off", "Вимкнути коди") if entry.enabled
+                else tr(self.locale, "Switch codes on", "Увімкнути коди"),
+                toggle,
+            ),
+            self._button(f"{prefix}:remove:{entry.player_id}", tr(self.locale, "Remove", "Вилучити"), remove),
+        )
+
+
+class MyAccountsView(AccountsLayout):
+    """A member's accounts in one private message: add one, switch its codes off or on, remove it.
+
+    Below the member's own accounts are those somebody else added that the member asked about
+    with **Add my ID**: to look at only, each with a button that takes it out of this message.
 
     A layout instead of an embed with buttons under it: with the few accounts most members
     have, each one has its own two buttons right under its text, so nothing has to be
@@ -98,25 +155,43 @@ class MyAccountsView(OwnedLayout):
     components in a message). The message is made this way from its first sending, because
     Discord cannot turn an embed message into a layout or back.
 
-    The buttons and the menu are made once and put in place again at every drawing, so a
-    press that arrives while the message is being redrawn still finds its control.
+    The bottom row's buttons have the custom ids of the gift-code panel's: once this message
+    has expired, or the bot was restarted, the registered panel answers them.
 
-    ``locale`` is the member's Discord language (``handlers.i18n``).
+    ``menu``: opened with ``/gift``, so the bottom also has the panel's other two buttons.
+    Opened from a panel, they are right there in the channel.
     """
 
     # Up to this many accounts have buttons of their own.
     OWN_BUTTONS_LIMIT = 4
     # Discord allows 25 options in a menu.
     MENU_LIMIT = 25
-    PANEL_TIMEOUT_SECONDS = 600.0
 
-    def __init__(self, handler: "GiftCodeHandler", author_id: int, entries: Sequence[Any], locale=None):
-        super().__init__(author_id, timeout=self.PANEL_TIMEOUT_SECONDS, locale=locale)
-        self.handler = handler
-        self.entries = list(entries)
+    def __init__(self, handler: "GiftCodeHandler", interaction: discord.Interaction, *, menu: bool = False):
+        super().__init__(handler, interaction.user.id, locale=locale_of(interaction))
+        self.guild_id = interaction_guild_id(interaction)
+        self.menu = menu
+        # The member's own accounts, and the ones somebody else added.
+        self.entries: list[Any] = []
+        self.viewed: list[Any] = []
+        # How many accounts the member may add; None for a server manager, who has no such limit.
+        self.limit: int | None = None
         self.selected_id: str | None = None
-        # By custom_id.
-        self._controls: dict[str, Any] = {}
+
+    async def load(self) -> None:
+        """Read the member's accounts from the database."""
+        registry = self.handler._player_registry_service
+        self.entries = list(await registry.list_owned_entries(self.author_id))
+        viewed = await registry.list_viewed_entries(self.author_id)
+        self.viewed = [entry for entry in viewed if self._may_view(entry)][: self.handler.MY_ACCOUNTS_VIEWED]
+
+    def _may_view(self, entry: Any) -> bool:
+        """The members of an account's server may see its name and results, and nobody else."""
+        guild_id = getattr(entry, "added_in_guild_id", None)
+        if guild_id is None or guild_id == self.guild_id:
+            return guild_id is not None
+        guild = self.handler._bot.get_guild(guild_id)
+        return guild is not None and guild.get_member(self.author_id) is not None
 
     @property
     def selected(self) -> Any:
@@ -125,13 +200,14 @@ class MyAccountsView(OwnedLayout):
         return next((entry for entry in entries if str(entry.player_id) == self.selected_id), entries[0])
 
     async def build(self) -> "MyAccountsView":
-        """Lay the message out from ``entries`` and their latest results."""
-        codes, texts = await self.handler._my_account_texts(self.entries, locale=self.locale)
+        """Lay the message out from the accounts and their latest results."""
+        listed = self.entries[: self.handler.MY_ACCOUNTS_LISTED - len(self.viewed)]
+        codes, texts = await self.handler._my_account_texts(listed, self.viewed, locale=self.locale)
         self.clear_items()
         panel = discord.ui.Container(accent_colour=EmbedColors.INFO)
-        panel.add_item(discord.ui.TextDisplay(self._heading(codes=codes, listed=len(texts))))
+        panel.add_item(discord.ui.TextDisplay(self._heading(codes=codes, listed=len(listed))))
         own_buttons = len(self.entries) <= self.OWN_BUTTONS_LIMIT
-        for entry, text in zip(self.entries, texts):
+        for entry, text in zip(listed, texts):
             panel.add_item(discord.ui.Separator())
             panel.add_item(discord.ui.TextDisplay(text))
             if own_buttons:
@@ -140,58 +216,104 @@ class MyAccountsView(OwnedLayout):
             panel.add_item(discord.ui.Separator())
             panel.add_item(discord.ui.ActionRow(self._account_menu()))
             panel.add_item(self._account_buttons(self.selected))
+        for entry, text in zip(self.viewed, texts[len(listed):]):
+            panel.add_item(discord.ui.Separator())
+            panel.add_item(discord.ui.Section(discord.ui.TextDisplay(text), accessory=self._hide_button(entry)))
         self.add_item(panel)
-        self.add_item(
-            discord.ui.ActionRow(
-                self._button(
-                    "mine:add",
-                    tr(self.locale, "Add my ID", "Додати свій ID"),
-                    discord.ButtonStyle.success,
-                    self._add,
-                ),
-                site_button(tr(self.locale, "On the site", "На сайті"), "/me/players"),
-            )
-        )
+        self._add_bottom_rows()
         return self
 
+    def _add_bottom_rows(self) -> None:
+        add = self._button(
+            PANEL_ADD_ID, tr(self.locale, "Add my ID", "Додати свій ID"), self._add, discord.ButtonStyle.primary
+        )
+        # With a limit of none the form still tells whether an account somebody else added gets codes.
+        add.disabled = bool(self.limit) and len(self.entries) >= self.limit
+        site = site_button(open_on_site(self.locale), "/me/players")
+        if not self.menu:
+            self.add_item(discord.ui.ActionRow(add, site))
+            return
+        # Two in a row at most, as on the panel: a phone has no room for a third.
+        self.add_item(
+            discord.ui.ActionRow(
+                add,
+                self._button(
+                    PANEL_CODES_ID,
+                    tr(self.locale, "Active codes", "Активні коди"),
+                    self.handler._handle_active_codes,
+                ),
+            )
+        )
+        self.add_item(
+            discord.ui.ActionRow(
+                self._button(PANEL_SUBMIT_ID, tr(self.locale, "Submit a code", "Надіслати код"), self._submit),
+                site,
+            )
+        )
+
     def _heading(self, *, codes: int, listed: int) -> str:
-        """The title and what is shown: ``listed`` accounts with their latest ``codes`` codes."""
-        lines = [f"### {tr(self.locale, 'My accounts', 'Мої акаунти')}"]
-        if not self.entries:
-            lines.append(
-                tr(
-                    self.locale,
-                    "No accounts here yet. Press **Add my ID**, and the bot redeems gift codes for you: the ones "
-                    "active now and every new one.",
-                    "Тут ще немає акаунтів. Натисніть **Додати свій ID**, і бот активуватиме для вас подарункові "
-                    "коди: чинні зараз і кожен новий.",
-                )
+        """The title, how many accounts there may be, and how many of the ``listed`` codes are shown."""
+        locale, own = self.locale, len(self.entries)
+        title = f"### {tr(locale, 'My accounts', 'Мої акаунти')}"
+        results = ""
+        if codes and (own or self.viewed):
+            results = tr(
+                locale,
+                f"Results of the last {codes} codes." if codes != 1 else "Result of the last code.",
+                f"Результати останніх {codes} кодів." if codes != 1 else "Результат останнього коду.",
             )
-        if listed < len(self.entries):
-            # Members see the rest of their accounts on the site; the roster is the managers'.
-            lines.append(
-                tr(
-                    self.locale,
-                    f"The first {listed} of {len(self.entries)}. The site shows them all.",
-                    f"Перші {listed} з {len(self.entries)}. На сайті є всі.",
-                )
+        if not own and self.viewed:
+            text = tr(locale, "You have not added an account yet.", "Ви ще не додали жодного акаунта.")
+            return f"{title}\n{text} {results}".rstrip()
+        if not own:
+            return title + "\n" + tr(
+                locale,
+                "You have not added an account yet. If a manager imported your alliance, you may already get codes: "
+                "press **Add my ID** to check.",
+                "Ви ще не додали жодного акаунта. Якщо менеджер імпортував ваш альянс, коди вже можуть надходити: "
+                "натисніть **Додати свій ID**, щоб перевірити.",
             )
-        if codes and self.entries:
+        lines = [title]
+        if self.limit:
+            of_limit = tr(
+                locale,
+                f"{own} of {plural(self.limit, 'account')}.",
+                f"{own} з {plural_uk(self.limit, 'акаунта', 'акаунтів', 'акаунтів')}.",
+            )
+            if own < self.limit:
+                lines.append(f"{of_limit} {results}".rstrip())
+            elif own == self.limit:
+                lines.append(
+                    f"{of_limit} "
+                    + tr(
+                        locale,
+                        "To add another, remove one or ask a server manager.",
+                        "Щоб додати інший, вилучіть один або зверніться до менеджера сервера.",
+                    )
+                )
+            else:
+                # Accounts added as a manager, or before the limit was lowered.
+                lines.append(
+                    tr(
+                        locale,
+                        f"{plural(own, 'account')}, and the limit is {self.limit}. "
+                        "To add another, ask a server manager.",
+                        f"{plural_uk(own, 'акаунт', 'акаунти', 'акаунтів')}, а ліміт {self.limit}. "
+                        "Щоб додати ще один, зверніться до менеджера сервера.",
+                    )
+                )
+        elif results:
+            lines.append(results)
+        if listed < own:
+            # The rest is on the site; the server's whole list is the managers'.
             lines.append(
                 tr(
-                    self.locale,
-                    f"Results of the last {codes} codes." if codes != 1 else "Result of the last code.",
-                    f"Результати останніх {codes} кодів." if codes != 1 else "Результат останнього коду.",
+                    locale,
+                    f"The first {listed} of {own}. The site shows them all.",
+                    f"Перші {listed} з {own}. На сайті є всі.",
                 )
             )
         return "\n".join(lines)
-
-    def _button(self, custom_id: str, label: str, style: discord.ButtonStyle, pressed) -> discord.ui.Button:
-        button = self._controls.get(custom_id)
-        if button is None:
-            button = self._controls[custom_id] = discord.ui.Button(custom_id=custom_id)
-        button.label, button.style, button.callback = label, style, pressed
-        return button
 
     def _account_buttons(self, entry: Any) -> discord.ui.ActionRow:
         async def toggle(interaction: discord.Interaction) -> None:
@@ -200,17 +322,20 @@ class MyAccountsView(OwnedLayout):
         async def remove(interaction: discord.Interaction) -> None:
             await self.handler._request_remove(interaction, entry, on_removed=self.reload)
 
-        grey, green = discord.ButtonStyle.secondary, discord.ButtonStyle.success
-        return discord.ui.ActionRow(
-            self._button(
-                f"mine:toggle:{entry.player_id}",
-                tr(self.locale, "Switch codes off", "Вимкнути коди") if entry.enabled
-                else tr(self.locale, "Switch codes on", "Увімкнути коди"),
-                grey if entry.enabled else green,
-                toggle,
-            ),
-            # Grey: the red button is in the question that follows.
-            self._button(f"mine:remove:{entry.player_id}", tr(self.locale, "Remove", "Вилучити"), grey, remove),
+        return self._account_row("mine", entry, toggle, remove)
+
+    def _hide_button(self, entry: Any) -> discord.ui.Button:
+        async def hide(interaction: discord.Interaction) -> None:
+            # Acknowledge before the database write (Discord's 3-second deadline).
+            await interaction.response.defer()
+            await self.handler._player_registry_service.forget_viewer(self.author_id, str(entry.player_id))
+            await self.load()
+            self.message = await interaction.edit_original_response(view=await self.build())
+
+        return self._button(
+            f"mine:hide:{entry.player_id}",
+            tr(self.locale, "Stop showing", "Не показувати"),
+            hide,
         )
 
     def _account_menu(self) -> discord.ui.Select:
@@ -242,15 +367,29 @@ class MyAccountsView(OwnedLayout):
     async def _add(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(AddPlayerModal(self.handler, after=self.reload, locale=interaction))
 
+    async def _submit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(SubmitCodeModal(self.handler, locale=interaction))
+
     async def reload(self) -> None:
         """Read the accounts again and redraw (after an account was added or removed)."""
-        self.entries = list(await self.handler._player_registry_service.list_owned_entries(self.author_id))
         if self.message is None or self.is_finished():
             return
+        await self.load()
         try:
             await self.message.edit(view=await self.build())
         except discord.HTTPException:
             logger.debug("Could not redraw the accounts panel", exc_info=True)
+
+    async def on_timeout(self) -> None:
+        """Disable what only this message answers; the bottom row stays, the panel answers it."""
+        for custom_id, control in self._controls.items():
+            if custom_id.startswith("mine:"):
+                control.disabled = True
+        if self.message is not None:
+            try:
+                await edit_panel_message(self.message, view=self)
+            except discord.HTTPException:
+                logger.debug("Could not disable expired controls", exc_info=True)
 
 
 class GiftMembersMixin:
@@ -266,7 +405,10 @@ class GiftMembersMixin:
     # How often a server manager may run a finished code again (operators: any time).
     MANAGER_RERUN_INTERVAL_SECONDS = MANAGER_RERUN_INTERVAL_SECONDS
     MY_ACCOUNTS_CODES = 3
+    # Own accounts and the ones somebody else added together.
     MY_ACCOUNTS_LISTED = 10
+    # Accounts somebody else added that one person can look at.
+    MY_ACCOUNTS_VIEWED = 3
     # Discord allows 4000 characters in all texts of a layout: ten accounts and the heading fit.
     MY_ACCOUNT_TEXT_LIMIT = 370
 
@@ -276,21 +418,21 @@ class GiftMembersMixin:
         """Privately list the codes that work right now, as copyable lines."""
         await interaction.response.defer(thinking=True, ephemeral=True)
 
+        async def reply_unavailable() -> None:
+            await interaction.followup.send(
+                embed=failure_embed(
+                    tr(interaction, "Could not load the gift codes", "Не вдалося завантажити коди"),
+                    tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
+                ),
+                ephemeral=True,
+            )
+
         try:
             response = await self._gift_code_service.get_available_gift_codes()
 
             if not response.get("success"):
                 logger.warning("The list of gift codes is unavailable: %s", response.get("message"))
-                await interaction.followup.send(
-                    embed=self._build_status_embed(
-                        title=tr(interaction, "Could not load the gift codes", "Не вдалося завантажити коди"),
-                        description=tr(
-                            interaction, "Try again in a few minutes.", "Спробуйте ще раз за кілька хвилин."
-                        ),
-                        color=EmbedColors.ERROR,
-                    ),
-                    ephemeral=True,
-                )
+                await reply_unavailable()
                 return
 
             codes = [code for code in response.get("data", []) if isinstance(code, dict) and code.get("code")]
@@ -323,14 +465,7 @@ class GiftMembersMixin:
 
         except Exception as e:
             logger.error(f"Error listing gift codes: {e}", exc_info=True)
-            await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title=tr(interaction, "Could not load the gift codes", "Не вдалося завантажити коди"),
-                    description=tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
-                    color=EmbedColors.ERROR,
-                ),
-                ephemeral=True,
-            )
+            await reply_unavailable()
 
     @staticmethod
     def _active_codes_text(codes: Sequence[dict], locale=None) -> str:
@@ -347,11 +482,11 @@ class GiftMembersMixin:
                 expiry = tr(locale, f"expires <t:{stamp}:R>", f"діє до <t:{stamp}:d>")
             except (KeyError, ValueError, TypeError, AttributeError):
                 pass
-            lines.append(f"`{str(code['code']).replace('`', '')[:100]}` · {expiry}")
+            lines.append(f"`{str(code['code']).replace('`', '')[:100]}`, {expiry}")
         note = tr(
             locale,
-            "Accounts on the gift-code list get these automatically.",
-            "Акаунти зі списку подарункових кодів отримують їх автоматично.",
+            "If you added your ID, you get these by themselves.",
+            "Якщо ви додали свій ID, вони надійдуть самі.",
         )
         # Discord allows 2000 characters in a message.
         return f"{bounded_join(lines, limit=1800, locale=locale)}\n\n{note}"
@@ -366,13 +501,20 @@ class GiftMembersMixin:
         return True
 
     async def _handle_gift(self, interaction: discord.Interaction) -> None:
-        """``/gift``: the gift-code panel, shown privately to whoever asked."""
+        """``/gift``: the member's accounts, or the gift-code panel for whoever has none yet."""
         guild_id = interaction_guild_id(interaction)
         if guild_id is None:
             await send_denied(interaction, tr(interaction, "Use /gift in a server.", "Скористайтеся /gift на сервері."))
             return
-        # Private, so it is in the member's language; the posted panel stays English.
-        await interaction.response.send_message(
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        try:
+            if await self._send_my_accounts(interaction, menu=True):
+                return
+        except Exception:
+            # The panel's buttons need nothing from the database until one is pressed.
+            logger.exception("Could not open the accounts of user %s with /gift", interaction.user.id)
+        # Private, so it is in the member's language; the posted panel is in the server's.
+        await interaction.followup.send(
             embed=build_panel_embed(self._max_self_registered, interaction),
             view=GiftPanelView(self, locale=interaction),
             ephemeral=True,
@@ -411,37 +553,44 @@ class GiftMembersMixin:
     # ------------------------------------------------------------ my accounts
 
     async def _handle_my_accounts(self, interaction: discord.Interaction) -> None:
-        """The caller's own accounts with their latest results and the controls to manage them."""
+        """The caller's accounts with their latest results and the controls to manage them."""
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
-            entries = await self._player_registry_service.list_owned_entries(interaction.user.id)
-            view = await MyAccountsView(self, interaction.user.id, entries, locale=locale_of(interaction)).build()
+            await self._send_my_accounts(interaction)
         except Exception:
             logger.exception("Could not show the accounts of user %s", interaction.user.id)
             await interaction.followup.send(
-                embed=self._build_status_embed(
-                    title=tr(interaction, "Could not load your accounts", "Не вдалося завантажити ваші акаунти"),
-                    description=tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
-                    color=EmbedColors.ERROR,
+                embed=failure_embed(
+                    tr(interaction, "Could not load your accounts", "Не вдалося завантажити ваші акаунти"),
+                    tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                 ),
                 ephemeral=True,
             )
-            return
-        view.message = await interaction.followup.send(view=view, ephemeral=True, wait=True)
 
-    async def _my_account_texts(self, entries: Sequence[Any], *, locale=None) -> tuple[int, list[str]]:
-        """What "My accounts" says about each account; also how many of the latest codes it covers.
+    async def _send_my_accounts(self, interaction: discord.Interaction, *, menu: bool = False) -> bool:
+        """Answer with "My accounts"; with ``menu`` (``/gift``) only somebody who has an account to see.
 
-        The codes are grouped by what came of them, and only what needs attention is said
-        besides: that an account's codes are off, or paused by the bot owners.
+        Returns whether it was sent.
         """
-        shown = list(entries)[: self.MY_ACCOUNTS_LISTED]
-        if not shown:
-            return 0, []
+        view = MyAccountsView(self, interaction, menu=menu)
+        await view.load()
+        if menu and not view.entries and not view.viewed:
+            return False
+        view.limit = None if await self._access.can_manage(interaction) else self._max_self_registered
+        await view.build()
+        view.message = await interaction.followup.send(view=view, ephemeral=True, wait=True)
+        return True
+
+    async def _account_results(self, entries: Sequence[Any], *, locale=None) -> tuple[int, dict[str, list[str]]]:
+        """What came of the latest codes for each account, as lines of text by its ID; also how
+        many codes that covers.
+
+        The codes are grouped by what came of them.
+        """
         codes = [
             str(code.code) for code in await self._gift_code_service.get_recent_gift_codes(self.MY_ACCOUNTS_CODES)
         ]
-        rows = await self._gift_code_service.get_redemption_rows(codes, [str(entry.player_id) for entry in shown])
+        rows = await self._gift_code_service.get_redemption_rows(codes, [str(entry.player_id) for entry in entries])
         received: set[tuple[str, str]] = set()
         refused: dict[tuple[str, str], str] = {}
         hints = ACCOUNT_ERROR_HINTS_UK if is_ukrainian(locale) else ACCOUNT_ERROR_HINTS
@@ -452,16 +601,10 @@ class GiftMembersMixin:
                 received.add(key)
             else:
                 refused[key] = hints.get(str(row.error_code or ""), "")
-        public_paused = await self._public_codes_paused(shown)
-        texts = []
-        for entry in shown:
+        results: dict[str, list[str]] = {}
+        for entry in entries:
             player_id = str(entry.player_id)
-            name = str(entry.player_name or tr(locale, "No name", "Без імені"))[:60]
-            about = f"`{player_id}`"
-            if entry.kingdom:
-                kingdom = discord.utils.escape_markdown(str(entry.kingdom))[:20]
-                about += tr(locale, f" · Kingdom {kingdom}", f" · Королівство {kingdom}")
-            lines = [f"**{discord.utils.escape_markdown(name)}**", about]
+            lines = results[player_id] = []
             got = [f"`{code[:40]}`" for code in codes if (code, player_id) in received]
             missed: dict[str, list[str]] = {}
             for code in codes:
@@ -479,6 +622,31 @@ class GiftMembersMixin:
                 lines.append(tr(locale, "Not received: ", "Не отримано: ") + "; ".join(reasons))
             if waiting and entry.enabled:
                 lines.append(tr(locale, "No result yet: ", "Ще немає результату: ") + ", ".join(waiting))
+        return len(codes), results
+
+    async def _my_account_texts(
+        self, entries: Sequence[Any], viewed: Sequence[Any] = (), *, locale=None
+    ) -> tuple[int, list[str]]:
+        """What "My accounts" says about the member's own accounts, then about those somebody else
+        added; also how many of the latest codes it covers.
+
+        Besides the results only what needs attention is said: that an account's codes are off,
+        or paused by the bot owners, and whom to ask about an account of somebody else.
+        """
+        shown = [*entries, *viewed]
+        if not shown:
+            return 0, []
+        codes, results = await self._account_results(shown, locale=locale)
+        public_paused = await self._public_codes_paused(shown)
+        texts = []
+        for index, entry in enumerate(shown):
+            own = index < len(entries)
+            name = str(entry.player_name or tr(locale, "No name", "Без імені"))[:60]
+            about = f"`{entry.player_id}`"
+            if entry.kingdom:
+                kingdom = discord.utils.escape_markdown(str(entry.kingdom))[:20]
+                about += tr(locale, f", kingdom {kingdom}", f", королівство {kingdom}")
+            lines = [f"**{discord.utils.escape_markdown(name)}**", about, *results[str(entry.player_id)]]
             if not entry.enabled:
                 lines.append(
                     tr(
@@ -486,13 +654,27 @@ class GiftMembersMixin:
                         "Codes are off. If you did not switch them off, check the Governor ID in the game.",
                         "Коди вимкнено. Якщо їх вимкнули не ви, перевірте ID правителя в грі.",
                     )
+                    if own else tr(
+                        locale,
+                        "Codes are off. Somebody else added this account: ask a server manager to switch them on.",
+                        "Коди вимкнено. Цей акаунт додали не ви: попросіть менеджера сервера їх увімкнути.",
+                    )
                 )
-            elif public_paused and is_public_account(entry):
-                lines.append(
-                    tr(locale, "Codes are paused by the bot owners.", "Коди призупинили власники бота.")
-                )
+            else:
+                if public_paused and is_public_account(entry):
+                    lines.append(
+                        tr(locale, "Codes are paused by the bot owners.", "Коди призупинили власники бота.")
+                    )
+                if not own:
+                    lines.append(
+                        tr(
+                            locale,
+                            "Somebody else added this account, so only a server manager can change it.",
+                            "Цей акаунт додали не ви, тож змінити його може лише менеджер сервера.",
+                        )
+                    )
             texts.append(bounded_join(lines, limit=self.MY_ACCOUNT_TEXT_LIMIT, locale=locale))
-        return len(codes), texts
+        return codes, texts
 
     async def _public_codes_paused(self, entries: Sequence[Any]) -> bool:
         """Whether the owners have paused the public sign-up's codes, for a list that has such accounts."""
@@ -511,15 +693,8 @@ class GiftMembersMixin:
         # Acknowledge before the database write (Discord's 3-second deadline).
         await interaction.response.defer()
         if await self._player_registry_service.get_entry(entry.player_id) is None:
+            await self._say_account_is_gone(interaction, entry)
             await view.reload()
-            await interaction.followup.send(
-                tr(
-                    interaction,
-                    "This account is no longer on the gift-code list.",
-                    "Цього акаунта вже немає в списку подарункових кодів.",
-                ),
-                ephemeral=True,
-            )
             return
         new_state = not entry.enabled
         await self._player_registry_service.set_players_enabled([entry.player_id], new_state)
@@ -527,7 +702,8 @@ class GiftMembersMixin:
         if new_state:
             # A resumed account gets the codes that are active right now.
             await self._catch_up_new_accounts()
-        await interaction.edit_original_response(view=await view.build())
+        # The message is edited later with this press's token, which lasts longer than the one before.
+        view.message = await interaction.edit_original_response(view=await view.build())
 
     # ------------------------------------------------------------ enter a code
 
@@ -1207,33 +1383,3 @@ class GiftMembersMixin:
         if attempted >= self.MEASURED_SPEED_MIN_PLAYERS:
             return int(now + remaining * max(0.0, now - started_at) / attempted)
         return int(now + self._redemption.estimate_seconds(remaining))
-
-    # --------------------------------------------------------------- rosters
-
-    def _build_player_lines(self, players: Sequence[Any], locale=None) -> list[str]:
-        """Two lines per account of the roster: who it is, then where it plays and who added it.
-
-        What the bot does not know is left out, and so are codes that are on: only an
-        account that gets none stands out.
-        """
-        lines = []
-        for player in players:
-            name = discord.utils.escape_markdown(
-                str(player.player_name or tr(locale, "No name", "Без імені"))[:80]
-            )
-            line = f"**{name}** `{player.player_id}`"
-            if not player.enabled:
-                line += tr(locale, " · codes off", " · коди вимк.")
-            lines.append(line)
-            kingdom = getattr(player, "kingdom", None)
-            castle = town_center_name(getattr(player, "castle_level", None))
-            owner = getattr(player, "added_by_user_id", None)
-            details = [
-                tr(locale, f"kingdom {kingdom}", f"королівство {kingdom}") if kingdom else "",
-                tr(locale, f"Town Center {castle}", f"Ратуша {castle}") if castle else "",
-                tr(locale, f"added by <@{owner}>", f"додав <@{owner}>") if owner else "",
-            ]
-            about = ", ".join(detail for detail in details if detail)
-            if about:
-                lines.append(about[0].upper() + about[1:])
-        return lines

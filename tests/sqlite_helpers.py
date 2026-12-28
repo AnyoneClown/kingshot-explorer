@@ -6,6 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from db.models import (
+    AccountViewer,
     Base,
     CalendarPingSetting,
     CommandUsageDaily,
@@ -62,6 +63,7 @@ class SqliteDb:
                 User.__table__,
                 TranslationLog.__table__,
                 RegisteredPlayer.__table__,
+                AccountViewer.__table__,
                 GiftCode.__table__,
                 GiftCodeRedemption.__table__,
                 GiftCodeAnnouncement.__table__,

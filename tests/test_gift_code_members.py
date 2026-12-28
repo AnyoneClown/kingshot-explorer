@@ -509,9 +509,10 @@ async def test_my_accounts_lists_own_accounts_of_every_kingdom_with_recent_resul
     assert action.followup.sent[0]["ephemeral"] is True
     text = accounts_text(action.followup.sent[0]["view"])
     assert text == (
-        "### My accounts\nResults of the last 2 codes.\n"
-        "**Gov 601**\n`601` · Kingdom 830\nReceived: `NEW`, `OLD`\n"
-        "**Gov 602**\n`602` · Kingdom 795\nNot received: `OLD` (kingdom does not match)\n"
+        # Both places a member has are taken; the button that would be refused is off.
+        "### My accounts\n2 of 2 accounts. To add another, remove one or ask a server manager.\n"
+        "**Gov 601**\n`601`, kingdom 830\nReceived: `NEW`, `OLD`\n"
+        "**Gov 602**\n`602`, kingdom 795\nNot received: `OLD` (kingdom does not match)\n"
         "Codes are off. If you did not switch them off, check the Governor ID in the game."
     )
 
@@ -522,7 +523,7 @@ async def test_my_accounts_lists_own_accounts_of_every_kingdom_with_recent_resul
 
     newcomer = interaction(OTHER_MEMBER)
     await handler._handle_my_accounts(newcomer)
-    assert "No accounts here yet" in accounts_text(newcomer.followup.sent[0]["view"])
+    assert "You have not added an account yet." in accounts_text(newcomer.followup.sent[0]["view"])
 
 
 @pytest.mark.asyncio
@@ -569,11 +570,12 @@ async def test_panel_buttons_open_the_member_workflows_and_refuse_banned_users(d
 
 
 @pytest.mark.asyncio
-async def test_gift_command_opens_the_same_panel_privately(db):  # noqa: F811
+async def test_gift_command_opens_the_panel_privately_for_whoever_has_no_account(db):  # noqa: F811
     handler = make_handler(db)
     action = interaction(MEMBER)
     await handler._handle_gift(action)
-    panel = action.response.sent[0]
+    assert action.response.deferred["ephemeral"] is True
+    panel = action.followup.sent[0]
     assert panel["ephemeral"] is True and panel["embed"].title == "Gift codes"
     assert isinstance(panel["view"], GiftPanelView)
     assert action.channel.sent == []  # nothing is posted in the channel
@@ -595,7 +597,7 @@ async def test_active_codes_are_one_private_copyable_list(db):  # noqa: F811
         assert action.response.deferred["ephemeral"] is True and reply["ephemeral"] is True
         # In the text of the message, each code once: a phone does not copy the text of an embed.
         assert "embed" not in reply
-        assert reply["content"].startswith("`ALPHA` · expires <t:4070908800:R>\n`BETA` · expiry not stated\n\n")
+        assert reply["content"].startswith("`ALPHA`, expires <t:4070908800:R>\n`BETA`, expiry not stated\n\n")
         # Managers enter a code to run it again; the only button leads to the game's own page.
         (link,) = reply["view"].children
         assert link.url == "https://kingshot-giftcode.centurygame.com"
@@ -611,7 +613,7 @@ def test_active_codes_fit_one_message_and_read_well_in_ukrainian(db):  # noqa: F
     codes = [{"code": f"CODE{number}", "expiresAt": "2099-01-01T00:00:00Z"} for number in range(200)]
     text = handler._active_codes_text(codes, discord.Locale.ukrainian)
     # "до" takes a date: with Discord's relative time it read "діє до через 8 днів".
-    assert text.startswith("`CODE0` · діє до <t:4070908800:d>\n") and ":R>" not in text
+    assert text.startswith("`CODE0`, діє до <t:4070908800:d>\n") and ":R>" not in text
     assert len(text) <= 2000 and "…і ще " in text
 
 

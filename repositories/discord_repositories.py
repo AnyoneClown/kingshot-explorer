@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from db.models import (
+    AccountViewer,
     CommandUsageDaily,
     GiftCode,
     GiftCodeAnnouncement,
@@ -1049,6 +1050,53 @@ class GiftCodeAnnouncementRepository:
             delete(GiftCodeAnnouncement).where(GiftCodeAnnouncement.created_at < cutoff)
         )
         return int(result.rowcount or 0)
+
+
+class AccountViewerRepository:
+    """Accounts somebody else added that a member looks at in "My accounts" (``account_viewers``)."""
+
+    def __init__(self, session: AsyncSession):
+        self._session = session
+
+    async def list_players(self, user_id: int) -> list[RegisteredPlayer]:
+        """The profiles this member looks at, the one they asked about last at the end.
+
+        Without those that left the list, and those the member added themselves since.
+        """
+        result = await self._session.execute(
+            select(RegisteredPlayer)
+            .join(AccountViewer, AccountViewer.player_id == RegisteredPlayer.player_id)
+            .where(AccountViewer.discord_user_id == user_id, RegisteredPlayer.added_by_user_id != user_id)
+            .order_by(AccountViewer.created_at, RegisteredPlayer.player_id)
+        )
+        return list(result.scalars().all())
+
+    async def remember(self, user_id: int, player_ids: Sequence[str], *, keep: int) -> None:
+        """Note that a member asked about these accounts; only their ``keep`` latest stay."""
+        now = datetime.now(UTC)
+        result = await self._session.execute(
+            select(AccountViewer)
+            .where(AccountViewer.discord_user_id == user_id)
+            .order_by(AccountViewer.created_at.desc(), AccountViewer.player_id)
+        )
+        known = {row.player_id: row for row in result.scalars().all()}
+        wanted = _unique(str(player_id) for player_id in player_ids)[:keep]
+        for player_id in wanted:
+            row = known.pop(player_id, None)
+            if row is None:
+                self._session.add(AccountViewer(discord_user_id=user_id, player_id=player_id, created_at=now))
+            else:
+                row.created_at = now
+        for row in list(known.values())[keep - len(wanted):]:
+            await self._session.delete(row)
+        await self._session.flush()
+
+    async def forget(self, user_id: int, player_id: str) -> None:
+        await self._session.execute(
+            delete(AccountViewer).where(
+                AccountViewer.discord_user_id == user_id, AccountViewer.player_id == str(player_id)
+            )
+        )
 
 
 class GiftCodeRerunRepository:
