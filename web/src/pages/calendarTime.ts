@@ -45,7 +45,7 @@ const PHASES: Record<string, string> = {
   "pre-transfer": t("Pre-transfer", "Перед переселенням"),
   invitational: t("By invitation", "За запрошенням"),
   open: t("Open transfer", "Вільне переселення"),
-  countdown: t("Not started yet", "Ще не почалося"),
+  countdown: t("Not started yet", "Ще попереду"),
 };
 
 /** The KvK or the transfer: which one, and when its next step comes, in a few words. */

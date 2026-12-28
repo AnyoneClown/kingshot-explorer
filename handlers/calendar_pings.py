@@ -22,7 +22,7 @@ import discord
 
 from handlers.calendar_ping_post import build_post, parse_details
 from handlers.command_mentions import mention
-from handlers.form_again import FORM_TIMEOUT_SECONDS, offer_form_again
+from handlers.form_again import FORM_TIMEOUT_SECONDS, FormAgainView, offer_form_again
 from handlers.i18n import locale_of, plural_uk, tr
 from handlers.permissions import AccessPolicy, interaction_guild_id
 from handlers.reminder_texts import mentioned, ping_problem, ping_warning
@@ -109,7 +109,7 @@ def bear_trap_lines(traps: Iterable[BearTrap], now: datetime, locale=None) -> st
     days = BEAR_TRAP_EVERY.days
     clocks = joined.join(f"{trap.start.astimezone(UTC):%H:%M}" for trap in traps)
     if len(traps) == 1:
-        clocks = tr(locale, f"Trap {traps[0].trap} at {clocks}", f"Пастка {traps[0].trap} о {clocks}")
+        clocks = tr(locale, f"{traps[0].title} at {clocks}", f"{traps[0].title} о {clocks}")
     every = tr(locale, f"every {days} days", f"кожні {plural_uk(days, 'день', 'дні', 'днів')}")
     openings = joined.join(f"<t:{int(trap.next_start(now).timestamp())}:f>" for trap in traps)
     return f"{clocks} UTC, {every}\n" + tr(locale, f"Next: {openings}", f"Наступні: {openings}" if len(traps) > 1 else f"Наступна: {openings}")
@@ -132,11 +132,8 @@ def _no_next_ping(locale, *, calendar_missing: bool) -> str:
             "The calendar did not load, so the next ping is not known.",
             "Календар не завантажився, тож наступне сповіщення невідоме.",
         )
-    return tr(
-        locale,
-        "None of the chosen events starts in the next two weeks.",
-        "Найближчі два тижні жодна з обраних подій не починається.",
-    )
+    # About the pings, not the events: one may start soon whose ping went out or was cancelled.
+    return tr(locale, "No pings in the next two weeks.", "Найближчі два тижні сповіщень не буде.")
 
 
 def _calendar_missing(settings: PingSettings, calendar: KingdomCalendar | None) -> bool:
@@ -204,7 +201,8 @@ class BearTrapModal(discord.ui.Modal, title="Bear Trap times"):
     def __init__(self, view: CalendarPingView, typed: dict[int, str] | None = None):
         super().__init__(timeout=FORM_TIMEOUT_SECONDS, title=tr(view.locale, "Bear Trap times", "Час Bear Trap"))
         self.view = view
-        self.reopened = typed is not None
+        # The problem this form was opened again from.
+        self.reopened: FormAgainView | None = None
         now = view.service.now()
         self.tomorrow = now.astimezone(UTC) + timedelta(days=1)
         if typed is None:
@@ -521,8 +519,8 @@ class CalendarPingView(OwnedLayout):
         if saved is not None and saved.enabled and saved.mentions_nobody and saved.role_id == self.role_id is not None:
             heading += "\n" + tr(
                 locale,
-                "Now nobody is mentioned: who saved this may not mention that role there.",
-                "Зараз нікого не згадано: хто це зберіг, не може згадувати там цю роль.",
+                "Nobody is mentioned now: whoever saved this may not mention that role there.",
+                "Зараз нікого не згадано: той, хто це зберіг, не може згадувати там цю роль.",
             )
         return heading
 
@@ -558,14 +556,15 @@ class CalendarPingView(OwnedLayout):
             )
         )
 
-    async def show(self, interaction: discord.Interaction, *, from_problem: bool = False) -> None:
+    async def show(self, interaction: discord.Interaction, *, from_problem: FormAgainView | None = None) -> None:
         """Redraw the panel. ``from_problem``: the press came from a form that was opened again
         from its problem, whose message is done with."""
         if not interaction.response.is_done():
             await interaction.response.defer()
         await self.build()
-        if from_problem:
+        if from_problem is not None:
             await interaction.delete_original_response()
+            from_problem.stop()
             if self.message is not None:
                 await edit_panel_message(self.message, view=self)
         else:

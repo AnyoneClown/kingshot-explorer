@@ -634,7 +634,7 @@ const REPEATS = ["0", "1", "7", "14"];
 
 const NOBODY = "";
 const EVERYONE = "everyone";
-/** Whom the edited reminder mentions, when no single choice says it: several roles, or a deleted one. */
+/** Whom the edited reminder mentions, when no choice says it: several roles, a deleted one, or one of a bot or the boosters. */
 const AS_NOW = "as-now";
 
 /** What the mention menu starts on. */
@@ -644,7 +644,7 @@ function mentionOf(editing: ServerReminder | null, roles: RoleRow[]): string {
   const name = editing.roles[0].replace(/^@/, "");
   if (name === "everyone") return EVERYONE;
   const named = roles.filter((role) => role.name === name);
-  return named.length === 1 ? named[0].id : AS_NOW;
+  return named.length === 1 && !named[0].managed ? named[0].id : AS_NOW;
 }
 
 function ReminderForm({ open, editing, zone, channels, roles, onOpen, onClose, onDiscard, onTouched, onSaved, onChanged }: FormProps) {
@@ -973,7 +973,7 @@ function Warnings({ result }: { result: ReminderResult }) {
     <ul className="outcome">
       {dropped && (
         <li>
-          <Tag tone="warn">{t(`Without ${result.droppedPings.map(mentionLabel).join(", ") || "@everyone"}`, `Без згадки ${result.droppedPings.map(mentionLabel).join(", ") || "@everyone"}`)}</Tag>
+          <Tag tone="warn">{t("Not mentioned", "Не згадано")}: {result.droppedPings.map(mentionLabel).join(", ") || "@everyone"}</Tag>
           <p>{t("You may not use this mention in this channel.", "У вас немає права на таку згадку в цьому каналі.")}</p>
         </li>
       )}

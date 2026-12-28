@@ -11,7 +11,7 @@ from discord.ext import commands, tasks
 
 from handlers.command_mentions import mention
 from handlers.confirm_view import ConfirmView
-from handlers.form_again import FORM_TIMEOUT_SECONDS, answer_form, offer_form_again
+from handlers.form_again import FORM_TIMEOUT_SECONDS, FormAgainView, answer_form, offer_form_again
 from handlers.i18n import locale_of, tr
 from handlers.permissions import AccessPolicy
 from handlers.reminder_texts import (
@@ -211,7 +211,8 @@ class EventForm(discord.ui.Modal):
         # The /reminders panel this form was opened from; it is redrawn after saving.
         self.panel = panel
         self.locale = locale_of(locale)
-        self.reopened = typed is not None
+        # The problem this form was opened again from (``FormAgainView``).
+        self.reopened: FormAgainView | None = None
         zone = ZoneInfo(time_zone)
         # How the form shows the stored time: sent back unchanged, it keeps the stored moment.
         self.stored_when = event.event_time.astimezone(zone).strftime("%Y-%m-%d %H:%M") if event else None
@@ -685,7 +686,8 @@ class EventListView(OwnedView):
 
     def embed(self, *, with_card: bool = True) -> discord.Embed:
         """The selected reminder: its whole text, when it comes, whom it mentions and what went
-        wrong. ``with_card``: the picture beside it already says how often it repeats."""
+        wrong. ``with_card``: the picture beside it already says how often it repeats, except
+        for one that went wrong, where it says ``problem`` in that place."""
         if not self.events:
             return self.empty_embed()
         locale = self.locale
@@ -712,7 +714,7 @@ class EventListView(OwnedView):
             title, text = split_title(event.message)
             if len(text) > PANEL_TEXT_LIMIT:
                 text = text[: PANEL_TEXT_LIMIT - 1] + "…"
-            repeat = "" if with_card else repeat_words(event.repeat_every_days, locale)
+            repeat = "" if with_card and not event.last_error else repeat_words(event.repeat_every_days, locale)
             facts = [
                 tr(locale, "Next time: ", "Наступний раз: ")
                 + ", ".join(part for part in (f"{moment}:F>", repeat, whom) if part)
@@ -1076,7 +1078,7 @@ class EventHandler:
         time_zone: str = DEFAULT_TIME_ZONE,
         *,
         panel: EventListView | None = None,
-        reopened: bool = False,
+        reopened: FormAgainView | None = None,
     ):
         """The reminder as its channel will read it, and under it when it comes and what to know."""
         guild = getattr(interaction, "guild", None)

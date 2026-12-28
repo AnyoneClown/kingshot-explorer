@@ -105,14 +105,14 @@ async def test_a_server_that_had_the_bot_before_is_told_what_is_on():
     setup, _ = make_setup(FakeSettings(**values))
     await setup.send_welcome(guild)
     (text,), sent = guild.get_channel(GAME_CODES).send.call_args
-    assert text == f"Kingdom 795. New codes come to <#{GAME_CODES}>, the day's events to <#{EVENTS}>."
+    assert text == f"Kingdom 795. New codes come to <#{GAME_CODES}>, the event calendar to <#{EVENTS}>."
     assert labels(sent["view"]) == [("Add my ID", discord.ButtonStyle.primary)]
 
     guild = fake_guild(GAME_CODES, EVENTS)
     setup, _ = make_setup(FakeSettings(**values, translation_languages="uk"))
     await setup.send_welcome(guild)
     (text,), sent = guild.get_channel(GAME_CODES).send.call_args
-    assert text == f"Королівство 795. Нові коди приходять у <#{GAME_CODES}>, події дня в <#{EVENTS}>."
+    assert text == f"Королівство 795. Нові коди приходять у <#{GAME_CODES}>, календар подій у <#{EVENTS}>."
     assert labels(sent["view"]) == [("Додати свій ID", discord.ButtonStyle.primary)]
 
     # Its channels are gone: nothing works any more, so it is asked to set up again.
@@ -241,7 +241,7 @@ async def test_one_form_sets_the_server_up_and_the_welcome_becomes_one_line():
     # The panel and the calendar are there at once, as a visible check.
     assert setup._gift.posted == [GAME_CODES] and calendar.posted == [GUILD]
     changed = pressed.message.edit.call_args.kwargs
-    assert changed["content"] == f"Kingdom 777. New codes and the day's events come to <#{GAME_CODES}>."
+    assert changed["content"] == f"Kingdom 777. New codes and the event calendar come to <#{GAME_CODES}>."
     assert labels(changed["view"]) == [("Add my ID", discord.ButtonStyle.primary)]
     # Answered within Discord's 3 seconds, and the private receipt is gone again.
     assert submitted.answers == [("defer", {"thinking": True, "ephemeral": True}), ("delete", {})]
@@ -253,7 +253,7 @@ async def test_a_server_that_chats_in_ukrainian_reads_the_result_in_ukrainian():
     pressed, form = await open_form(make_setup()[0], guild)
     await send(form, guild, languages=("uk",))
     changed = pressed.message.edit.call_args.kwargs
-    assert changed["content"] == f"Королівство 777. Нові коди й події дня приходять у <#{GAME_CODES}>."
+    assert changed["content"] == f"Королівство 777. Нові коди й календар подій приходять у <#{GAME_CODES}>."
     assert labels(changed["view"])[0][0] == "Додати свій ID"
 
 
@@ -331,7 +331,7 @@ async def test_what_did_not_work_after_saving_is_said_privately():
     pressed, form = await open_form(setup, guild)
     pressed.message.edit = AsyncMock(side_effect=http_error(discord.NotFound, 404))
     submitted = await send(form, guild)
-    assert submitted.last("edit")["content"].startswith("Saved. Kingdom 777. New codes and the day's events come to")
+    assert submitted.last("edit")["content"].startswith("Saved. Kingdom 777. New codes and the event calendar come to")
 
 
 @pytest.mark.asyncio

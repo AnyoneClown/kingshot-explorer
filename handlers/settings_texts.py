@@ -262,19 +262,19 @@ def works_line(settings: Any, locale=None) -> str:
     if gift and gift == calendar:
         rest = tr(
             locale,
-            f"New codes and the day's events come to <#{gift}>.",
-            f"Нові коди й події дня приходять у <#{gift}>.",
+            f"New codes and the event calendar come to <#{gift}>.",
+            f"Нові коди й календар подій приходять у <#{gift}>.",
         )
     elif gift and calendar:
         rest = tr(
             locale,
-            f"New codes come to <#{gift}>, the day's events to <#{calendar}>.",
-            f"Нові коди приходять у <#{gift}>, події дня в <#{calendar}>.",
+            f"New codes come to <#{gift}>, the event calendar to <#{calendar}>.",
+            f"Нові коди приходять у <#{gift}>, календар подій у <#{calendar}>.",
         )
     elif gift:
         rest = tr(locale, f"New codes come to <#{gift}>.", f"Нові коди приходять у <#{gift}>.")
     elif calendar:
-        rest = tr(locale, f"The day's events come to <#{calendar}>.", f"Події дня приходять у <#{calendar}>.")
+        rest = tr(locale, f"The event calendar comes to <#{calendar}>.", f"Календар подій приходить у <#{calendar}>.")
     else:
         return first
     return f"{first} {rest}"
@@ -362,7 +362,7 @@ def outcome_notes(outcome: SettingsOutcome, locale=None) -> list[str]:
 # Messages the shared settings code (``services.server_settings``, the calendar) writes in
 # English for the site and the bot alike, said again in Ukrainian for the settings panel.
 _SERVICE_MESSAGES_UK = (
-    (re.compile(r"^Posted (?:today's|the) calendar in (<#\d+>)\.$"), r"Календар опубліковано в \1."),
+    (re.compile(r"^Posted the calendar in (<#\d+>)\.$"), r"Календар опубліковано в \1."),
     (
         re.compile(r"^kingshot\.net is not answering, so kingdom (\d+) could not be checked\. It is saved anyway\.$"),
         r"kingshot.net не відповідає, тож королівство \1 не вдалося перевірити. Його все одно збережено.",
@@ -375,7 +375,7 @@ _SERVICE_MESSAGES_UK = (
         re.compile(r"^Pick both a calendar channel and a kingdom to start the daily post\.$"),
         "Оберіть і канал календаря, і королівство, щоб почалася щоденна публікація.",
     ),
-    # Why a post failed (``CalendarHandler._send_digest``).
+    # Why a post failed (``CalendarHandler._send_post``).
     *(
         (
             re.compile(rf"^Could not post the calendar: {reason}$"),

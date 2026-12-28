@@ -516,7 +516,7 @@ Additional commands are provided by translation, event, player info, KVK, and da
 - When the bot joins a server it posts two sentences and **Set up** (managers only; it works
   after a restart too) in the server's system channel, or the first one where it may write.
   The button opens one form: the kingdom, one channel for the codes and the events, and the chat languages. It is saved with
-  the same checks as `/settings`; the gift-code panel and today's calendar appear in the channel
+  the same checks as `/settings`; the gift-code panel and this week's calendar appear in the channel
   at once, and the welcome turns into one line that says what is on. A wrong kingdom keeps the
   form as it was filled in. In a server that is set up already (the bot was added again) the
   welcome is that one line from the start (`handlers/server_setup.py`).

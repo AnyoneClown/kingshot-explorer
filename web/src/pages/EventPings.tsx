@@ -70,13 +70,16 @@ function warningText(warning: { code: string; message: string }): string {
 const EVERYONE = "everyone";
 const NOBODY = "nobody";
 
-/** The server's roles as choices of a menu: not @everyone, which stands above them, nor the bots' own. */
-export function RoleOptions({ roles }: { roles: RoleRow[] }) {
+/**
+ * The server's roles as choices of a menu: not @everyone, which stands above them, nor those of bots
+ * and boosters. `saved` is there in any case: without it the menu would show another choice as the saved one.
+ */
+export function RoleOptions({ roles, saved }: { roles: RoleRow[]; saved?: string | null }) {
   const scope = useScope();
   return (
     <>
       {roles
-        .filter((role) => !role.managed && role.id !== scope.server?.id && role.name !== "@everyone")
+        .filter((role) => (!role.managed || role.id === saved) && role.id !== scope.server?.id && role.name !== "@everyone")
         .map((role) => (
           <option key={role.id} value={role.id}>
             @{role.name}
@@ -363,7 +366,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                   error={gone.role ? t("This role is not in the server any more. Pick another one, or @everyone.", "Цієї ролі вже немає на сервері. Оберіть іншу або @everyone.") : undefined}
                   warning={
                     unheard && !gone.role
-                      ? t("Now nobody is mentioned: who saved this may not mention that role there.", "Зараз нікого не згадано: хто це зберіг, не може згадувати там цю роль.")
+                      ? t("Nobody is mentioned now: whoever saved this may not mention that role there.", "Зараз нікого не згадано: той, хто це зберіг, не може згадувати там цю роль.")
                       : undefined
                   }
                   onChange={(event) => change((current) => ({ ...current, mention: event.target.value }))}
@@ -371,7 +374,7 @@ export function EventPings({ onChanged, onReady }: { onChanged: () => void; onRe
                   <option value={NOBODY}>{t("Nobody", "Нікого")}</option>
                   <option value={EVERYONE}>@everyone</option>
                   {gone.role && <option value={form.mention}>{t("A role that was deleted", "Роль, яку видалили")}</option>}
-                  <RoleOptions roles={data.roles} />
+                  <RoleOptions roles={data.roles} saved={data.roleId} />
                 </SelectField>
               </div>
             </PingPart>

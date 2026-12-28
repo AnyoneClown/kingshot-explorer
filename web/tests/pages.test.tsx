@@ -180,6 +180,30 @@ test("an offset is shown and typed as people write it", async () => {
   expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+test("a new calendar channel says whether this week's events are in it", async () => {
+  const saved = settings(830);
+  const answer = (channelId: string, posted: boolean) => ({
+    id: channelId, kind: "settings.update", status: "done", error: null, message: null, progress: null,
+    result: {
+      saved: true, problems: [], changed: ["calendarChannelId"], settings: { ...saved.settings, calendarChannelId: channelId }, panelPosted: false, warnings: [],
+      calendar: { posted, message: posted ? "Posted the calendar in <#11>." : "Could not post the calendar: x" },
+    },
+  });
+  let next = answer("11", true);
+  settingsPage(saved, () => next);
+  await waitFor(() => expect(select("Daily event calendar").value).toBe(""));
+  fireEvent.change(select("Daily event calendar"), { target: { value: "11" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("The calendar is posted");
+  screen.getByText("The bot posted this week's events in #new-channel.");
+
+  next = answer("10", false);
+  fireEvent.change(select("Daily event calendar"), { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("The calendar is not posted yet");
+  screen.getByText(/^The bot could not post this week's events in #old-channel just now\./);
+});
+
 test("a new gift-code channel says whether the panel is in it", async () => {
   const saved = settings(830);
   const answer = (panelPosted: boolean) => ({
@@ -247,7 +271,15 @@ test("event pings mention @everyone, a role or nobody, and what is saved is show
     await waitFor(() => expect(select("Mention").selectedOptions[0]?.textContent).toBe(shown));
   }
   // The role is chosen, but whoever saved it may not mention it there.
-  screen.getByText(/Now nobody is mentioned/);
+  screen.getByText(/^Nobody is mentioned now: whoever saved this/);
+  expect([...select("Mention").options].map((option) => option.textContent)).toEqual(["Nobody", "@everyone", "@Officers"]);
+  cleanup();
+  // A bot's role is not offered, but once it is saved the menu must not say "Nobody".
+  saved({ roleId: "556", pings: ["556"] });
+  await waitFor(() => expect(select("Mention").selectedOptions[0]?.textContent).toBe("@Some Bot"));
+  fireEvent.change(select("Mention"), { target: { value: "nobody" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save pings" }));
+  await waitFor(() => expect(asked.find((request) => request.method === "PUT")?.body).toMatchObject({ roleId: null, nobody: true }));
 });
 
 test("the events to ping are listed by category, and a pick can be saved or thrown away", async () => {

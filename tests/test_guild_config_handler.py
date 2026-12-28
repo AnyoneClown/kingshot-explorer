@@ -253,7 +253,7 @@ async def test_the_setup_form_redraws_the_panel_it_was_opened_from():
     shown = text_of(view.message.edits[-1]["view"])
     # The bot news follow the gift codes until somebody picks a channel for them.
     assert "**Kingdom 777**" in shown and f"Gift codes, calendar and bot news in <#{GAME_CODES}>." in shown
-    assert f"-# Saved. Posted today's calendar in <#{EVENTS}>." in shown
+    assert f"-# Saved. Posted the calendar in <#{EVENTS}>." in shown
     # Nothing is left to say, so the private receipt goes away.
     assert submitted.kinds() == ["defer", "delete"]
 
@@ -501,7 +501,7 @@ async def test_picking_a_calendar_channel_with_a_kingdom_saves_and_posts():
     assert calendar.posted == [GUILD]
     at = int(datetime.now(UTC).replace(hour=8, minute=0, second=0, microsecond=0).timestamp())
     assert block(view, "Daily event calendar") == [
-        f"Posted every day at <t:{at}:t>.", f"-# Saved. Posted today's calendar in <#{EVENTS}>.",
+        f"Posted every day at <t:{at}:t>.", f"-# Saved. Posted the calendar in <#{EVENTS}>.",
     ]
 
     calendar.post_result = (False, "Could not post the calendar: Discord rejected the message (400).")
@@ -902,6 +902,11 @@ async def test_the_manager_role_needs_manage_server_and_says_what_its_members_ca
 
 
 # ----------------------------------------------------------------- shared messages
+
+
+def test_a_posted_calendar_is_said_in_ukrainian():
+    message = f"Posted the calendar in <#{EVENTS}>."  # CalendarHandler.post_now
+    assert service_message("uk", message) == f"Календар опубліковано в <#{EVENTS}>."
 
 
 @pytest.mark.parametrize(

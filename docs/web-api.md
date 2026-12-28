@@ -525,7 +525,7 @@ SettingsResult {
   changed: string[],                 // names of the fields that changed; [] when the form changed nothing
   settings: SettingsValues,          // the settings as they are now: put them in the form
   warnings: { code: string, message: string, field: string | null }[],
-  calendar: { posted: boolean, message: string | null } | null,  // today's calendar, after a new kingdom or calendar channel
+  calendar: { posted: boolean, message: string | null } | null,  // the calendar's post, after a new kingdom or calendar channel
   panelPosted: boolean | null        // whether the gift-code panel is in the new gift-code channel; null when it did not change or was cleared
 }
 ```

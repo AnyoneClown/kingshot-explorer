@@ -39,7 +39,7 @@ class FakeCalendar:
 
     def __init__(self, verify_error=None, post_result=None, pings=None):
         self.verify_error = verify_error
-        self.post_result = post_result or (True, f"Posted today's calendar in <#{EVENTS}>.")
+        self.post_result = post_result or (True, f"Posted the calendar in <#{EVENTS}>.")
         self.verified, self.posted = [], []
         self.ping_service = SimpleNamespace(get=AsyncMock(return_value=pings))
         self.open_pings = AsyncMock()

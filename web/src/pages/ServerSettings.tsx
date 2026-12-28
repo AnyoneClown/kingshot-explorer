@@ -655,13 +655,13 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
       )}
       {result.calendar && (
         <div className={result.calendar.posted ? "outcome-group" : "outcome-group warn"}>
-          <strong>{result.calendar.posted ? t("Today's calendar is posted", "Сьогоднішній календар опубліковано") : t("Today's calendar is not posted yet", "Сьогоднішній календар ще не опубліковано")}</strong>
+          <strong>{result.calendar.posted ? t("The calendar is posted", "Календар опубліковано") : t("The calendar is not posted yet", "Календар ще не опубліковано")}</strong>
           <p>
             {result.calendar.posted
-              ? t(`The bot posted today's events in ${channelName(result.settings.calendarChannelId)}.`, `Бот опублікував сьогоднішні події в ${channelName(result.settings.calendarChannelId)}.`)
+              ? t(`The bot posted this week's events in ${channelName(result.settings.calendarChannelId)}.`, `Бот опублікував події цього тижня в ${channelName(result.settings.calendarChannelId)}.`)
               : t(
-                  `The bot could not post today's events in ${channelName(result.settings.calendarChannelId)} just now.`,
-                  `Бот не зміг щойно опублікувати сьогоднішні події в ${channelName(result.settings.calendarChannelId)}.`,
+                  `The bot could not post this week's events in ${channelName(result.settings.calendarChannelId)} just now.`,
+                  `Бот не зміг щойно опублікувати події цього тижня в ${channelName(result.settings.calendarChannelId)}.`,
                 )}
             {!result.calendar.posted && result.calendar.message && <> {t("The bot says:", "Бот каже:")} <q lang="en">{result.calendar.message}</q></>}
           </p>
