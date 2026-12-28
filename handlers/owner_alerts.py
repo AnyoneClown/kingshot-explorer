@@ -219,18 +219,18 @@ class OwnerChecks:
         reason = str(result.get("error_message") or code or "no answer")[:300]
         if code == "DAILY_LIMIT":
             title = "Today's requests for game data are used up"
-            text = f"{commands} do not work until the limit of the Jeabslist plan starts again."
+            text = f"{commands} do not work until the plan's daily limit starts again."
             solved = "Game data can be read again"
         elif code in {"MISSING_API_KEY", "AUTH_ERROR", "PREMIUM_REQUIRED", "FORBIDDEN"}:
-            title = "Jeabslist refuses the bot's token"
+            title = "The game data API refuses the bot's token"
             text = (
                 f"{commands} do not work. It answers: `{reason}`. "
                 "Check the subscription on jeabslist.com and `JEABSLIST_API_TOKEN` on the server."
             )
-            solved = "Jeabslist accepts the bot's token again"
+            solved = "The game data API accepts the bot's token again"
         else:
             title = "The game data API is down"
-            text = f"{commands} may not work. Jeabslist answers: `{reason}`. Only its owner can fix it."
+            text = f"{commands} may not work. It answers: `{reason}`. Only its owner can fix it."
             solved = "The game data API answers again"
         return [Problem("data-api", title, text, solved, timedelta(hours=1))]
 

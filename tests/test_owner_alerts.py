@@ -178,7 +178,7 @@ async def test_the_api_check_gives_the_apis_own_reason_and_the_code_check_only_o
 
     # A used-up day and a refused token are not an outage: each says what to do about it.
     for code, words in {
-        "DAILY_LIMIT": "until the limit of the Jeabslist plan starts again",
+        "DAILY_LIMIT": "until the plan's daily limit starts again",
         "AUTH_ERROR": "`JEABSLIST_API_TOKEN`",
         "PREMIUM_REQUIRED": "Check the subscription",
     }.items():
