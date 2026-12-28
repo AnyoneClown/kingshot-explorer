@@ -89,9 +89,9 @@ def test_a_title_no_font_can_draw_is_named(texts):
 def test_long_lists_show_a_window_around_the_selected_reminder():
     rows = [row(index) for index in range(20)]
 
-    card = opened(render_reminders_card(rows, NOW, selected=15))
+    card = opened(render_reminders_card(rows, NOW, selected=19))
 
-    assert card.height == height(fixed_height() + renderer.MAX_ROWS * renderer.ROW_HEIGHT + 22)
+    assert card.height == height(fixed_height() + renderer.MAX_ROWS * renderer.ROW_HEIGHT + 22 + 6)
     assert list(visible_rows(20, 0)) == list(range(8))
     assert list(visible_rows(20, 15)) == list(range(11, 19))
     assert list(visible_rows(20, 19)) == list(range(12, 20))
@@ -99,6 +99,21 @@ def test_long_lists_show_a_window_around_the_selected_reminder():
     # A selection outside the list is clamped instead of failing.
     assert opened(render_reminders_card(rows, NOW, selected=99)).height == card.height
     assert opened(render_reminders_card(rows[:1], NOW, selected=-5)).height == height(fixed_height() + renderer.ROW_HEIGHT + 6)
+
+
+@pytest.mark.parametrize(
+    ("selected", "counts", "extra"),
+    [
+        (0, ["and 12 more"], 22),
+        (15, ["11 earlier", "and 1 more"], 22 + 22),
+        (19, ["12 earlier"], 22 + 6),
+    ],
+)
+def test_what_a_long_list_leaves_out_is_counted_before_it_and_after_it(texts, selected, counts, extra):
+    card = opened(render_reminders_card([row(index) for index in range(20)], NOW, selected=selected))
+
+    assert [text for text in texts if text.endswith((" earlier", " more"))] == counts
+    assert card.height == height(fixed_height() + renderer.MAX_ROWS * renderer.ROW_HEIGHT + extra)
 
 
 def test_a_card_needs_a_reminder():

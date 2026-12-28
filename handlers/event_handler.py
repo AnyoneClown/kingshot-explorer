@@ -42,7 +42,7 @@ from services.event_scheduler_service import (
     PostedPing,
     ScheduledEvent,
 )
-from handlers.calendar_ping_post import build_post, parse_details
+from handlers.calendar_ping_post import ArtworkLoader, build_post, parse_details
 from handlers.calendar_pings import PINGS_BUTTON_ID
 from services.calendar_ping_service import post_removal_time
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
@@ -944,8 +944,11 @@ class EventHandler:
         admin_user_ids: set[int] | None = None,
         access_policy: AccessPolicy | None = None,
         guild_configuration_service=None,
+        load_artwork: ArtworkLoader | None = None,
     ):
         self._scheduler_service, self._bot = scheduler_service, bot
+        # Pictures of events that are not bundled with the bot, for the event pings.
+        self._load_artwork = load_artwork
         # Opens **Event pings** (``CalendarHandler.open_pings``) from the reminders panel;
         # None: the bot has no event pings, and the panel no button for them.
         self.open_pings_panel = None
@@ -1571,7 +1574,7 @@ class EventHandler:
         """Post a calendar ping with its picture (``handlers/calendar_ping_post.py``): (its
         message, a warning if any)."""
         mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
-        post = await build_post(details, mentions, locale=locale)
+        post = await build_post(details, mentions, locale=locale, load_artwork=self._load_artwork)
         warnings = []
         file = post.file()
         if file is None:
