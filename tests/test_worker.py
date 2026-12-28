@@ -143,7 +143,7 @@ class FakeRuns:
 
     async def check_new_code(self, code, *, guild_id, requester_id, channel_id=None):
         self.calls.append(("check", code, guild_id, requester_id, channel_id))
-        return {"status": CHECK_ACCEPTED, "ownReceived": True, "targets": 9, "here": 3}
+        return {"status": CHECK_ACCEPTED, "ownReceived": True, "targets": 9}
 
     async def request_rerun(self, code, guild_id, *, is_operator):
         self.calls.append(("rerun", code, guild_id, is_operator))
@@ -171,7 +171,7 @@ async def test_the_bot_asks_the_worker_and_gets_the_same_answers_its_own_runs_ga
     checked = await answering(
         queue, runs, remote.check_code("WINTER", guild_id=GUILD, requester_id=MEMBER, channel_id=55)
     )
-    assert checked == {"status": CHECK_ACCEPTED, "ownReceived": True, "targets": 9, "here": 3}
+    assert checked == {"status": CHECK_ACCEPTED, "ownReceived": True, "targets": 9}
     rerun = await answering(queue, runs, remote.rerun("WINTER", GUILD, is_operator=False))
     # The worker's own estimate comes along: the bot does not know the worker's proxies.
     assert rerun == CodeRerun(RERUN_QUEUED, missing=4, total=10, run_seconds=150.0)

@@ -67,7 +67,7 @@ RESULT_LABELS = {
     STATUS_SUCCESS: ("Received", "Отримали"),
     STATUS_ALREADY_REDEEMED: ("Already had it", "Уже мали"),
     STATUS_API_REJECTED: ("Rejected", "Гра відмовила"),
-    STATUS_INVALID_ID: ("Invalid ID", "Хибний ID"),
+    STATUS_INVALID_ID: ("Invalid ID", "Неправильний ID"),
     STATUS_SKIPPED: ("Skipped", "Пропущено"),
 }
 

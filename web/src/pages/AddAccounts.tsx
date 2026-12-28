@@ -537,7 +537,7 @@ export function Added({ people, children }: { people: { playerId: string; name: 
 
 /** When the accounts just added get their codes. */
 export const codesNote = (catchingUp: boolean): string =>
-  catchingUp ? t("The codes valid now are being redeemed.", "Чинні коди вже активуються.") : t("New codes will be redeemed by themselves.", "Нові коди активуватимуться самі.");
+  catchingUp ? t("The codes valid now are being redeemed.", "Чинні коди вже активуються.") : t("The bot will redeem new codes automatically.", "Нові коди активуватимуться самі.");
 
 /** Accounts another list has: one of another server, or one of none. Nothing more is told about them. */
 export function Elsewhere({ ids, isPublic = false }: { ids: string[]; isPublic?: boolean }) {

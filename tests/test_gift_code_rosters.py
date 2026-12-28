@@ -279,7 +279,7 @@ async def test_member_self_registration_cap_and_lookup_results(db):
     view = action.followup.sent[0]["view"]
     handler._handle_my_accounts = AsyncMock()
     retry, mine = view.children
-    assert retry.label == "Try again" and view.retry == "102, abc"
+    assert retry.label == "Try again" and view.retry == "102,abc"
     assert mine.label == "My accounts" and view.author_id == MEMBER and view.message is not None
     await mine.callback(action)
     handler._handle_my_accounts.assert_awaited_once_with(action)
@@ -841,7 +841,7 @@ async def test_a_manager_runs_a_known_code_again_for_the_accounts_without_it(db,
     operator = interaction(OPERATOR)
     await handler._handle_enter_code(operator, "CODE")
     assert operator.followup.sent[0]["embed"].description.startswith(
-        "1 of 4 accounts on the gift-code list does not have `CODE` yet. The bot is redeeming it for that account, "
+        "1 of 4 accounts of all servers does not have `CODE` yet. The bot is redeeming it for that account, "
     )
     await handler._process_pending_codes()
     assert handler._gift_code_service.calls[2:] == [(802, "CODE")]

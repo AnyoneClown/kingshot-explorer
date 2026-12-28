@@ -923,7 +923,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         why = tr(
             locale,
             f"The game refused {them} on the latest codes: the Governor ID is wrong or the player changed kingdom.",
-            f"На останніх кодах гра {them_uk} відмовила: ID правителя хибний або гравець змінив королівство.",
+            f"На останніх кодах гра {them_uk} відмовила: ID правителя неправильний або гравець змінив королівство.",
         )
         stopped = plural_uk(
             count, "акаунт більше не отримує", "акаунти більше не отримують", "акаунтів більше не отримують"
@@ -940,7 +940,7 @@ class GiftCodeHandler(GiftAnnouncementsMixin, GiftMembersMixin, GiftAlliancesMix
         return tr(
             locale,
             "In **My accounts**, remove a wrong ID and add the right one, or switch the codes on again.",
-            "У розділі **Мої акаунти** приберіть хибний ID і додайте правильний або знову увімкніть коди.",
+            "У розділі **Мої акаунти** вилучіть неправильний ID і додайте правильний або знову увімкніть коди.",
         )
 
     async def _notify_disabled_accounts(

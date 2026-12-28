@@ -111,7 +111,7 @@ async def test_an_imported_player_learns_that_the_codes_come_and_sees_the_accoun
     reply = await add_id(handler, "601")
     assert reply["embed"].title == "Gov 601 already gets gift codes"
     assert reply["embed"].description == (
-        "This account is on this server's list, so the codes come by themselves.\n"
+        "This account is on this server's list, so the codes come automatically.\n"
         "Received: `WINTER1220`\nNo result yet: `KINGSHOTXMAS`"
     )
     assert [item.label for item in reply["view"].children] == ["My accounts"]
@@ -208,7 +208,7 @@ async def test_results_or_a_note_that_cannot_be_read_or_kept_do_not_cost_the_ans
 
     reply = await add_id(handler, "601")
     assert reply["embed"].title == "Gov 601 already gets gift codes"
-    assert reply["embed"].description == "This account is on this server's list, so the codes come by themselves."
+    assert reply["embed"].description == "This account is on this server's list, so the codes come automatically."
 
 
 @pytest.mark.asyncio
@@ -241,7 +241,9 @@ async def test_where_members_cannot_add_accounts_they_can_still_ask_about_one(db
 
     assert (await add_id(handler, "601"))["embed"].title == "Gov 601 already gets gift codes"
     refused = await add_id(handler, "602")
-    assert refused["embed"].title == "Members cannot add accounts on this bot"
+    assert refused["embed"].title == "Members cannot add accounts in this bot"
+    ukrainian = await add_id(handler, "602", locale=UK)
+    assert ukrainian["embed"].title == "У цьому боті учасники не додають акаунти самі"
     assert refused["embed"].description == "`602`\nAsk a server manager to add your Governor ID."
     assert "view" not in refused
     assert await handler._player_registry_service.get_entry("602") is None
@@ -340,9 +342,52 @@ async def test_the_form_opens_again_after_a_failure_and_after_nothing_was_typed(
 async def test_ids_over_the_number_of_one_form_are_offered_next_only_when_there_is_room(db):  # noqa: F811
     typed = " ".join(str(number) for number in range(1000, 1052))
     handler = make_handler(db)
-    assert (await add_id(handler, typed, MANAGER, manage=True))["view"].retry == "1050, 1051"
+    assert (await add_id(handler, typed, MANAGER, manage=True))["view"].retry == "1050,1051"
     full = await add_id(handler, typed.replace("10", "20"))
     assert field(full["embed"], "Over your limit") and full["view"].retry is None
+
+
+@pytest.mark.asyncio
+async def test_a_full_form_comes_back_whole_when_the_player_search_did_not_answer(db):  # noqa: F811
+    ids = [str(123456000 + number) for number in range(60)]
+    info = FakePlayerInfo(unreadable=ids)
+    handler = make_handler(db, info=info)
+    reply = await add_id(handler, ",".join(ids), MANAGER, manage=True)
+
+    action = press(MANAGER, manage=True)
+    await reply["view"].retry_button.callback(action)
+    typed = action.response.send_modal.await_args.args[0].player_ids.default
+    assert typed.split(",") == ids
+
+    # The search answers again: these accounts are added, and nobody else's.
+    info.unreadable.clear()
+    rest = await add_id(handler, typed, MANAGER, manage=True)
+    await add_id(handler, rest["view"].retry, MANAGER, manage=True)
+    added = await handler._player_registry_service.list_guild_roster(GUILD)
+    assert sorted(entry.player_id for entry in added) == ids
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_became_somebody_elses_cannot_be_switched_from_an_old_message(db):  # noqa: F811
+    handler = make_handler(db)
+    registry = handler._player_registry_service
+    await register(handler, GUILD, MEMBER, "501", "502")
+    view = await my_accounts(handler)
+    view.message = SimpleNamespace(edit=AsyncMock())
+    button = account_button(view, "mine:toggle:501")
+    await registry.remove_player("501")
+    await register(handler, OTHER_GUILD, OTHER_MEMBER, "501")
+
+    click = press()
+    await button.callback(click)
+
+    (refusal,) = click.followup.sent
+    assert refusal["ephemeral"] is True and refusal["embed"].title == "Not allowed"
+    entry = await registry.get_entry("501")
+    assert entry.enabled and entry.added_by_user_id == OTHER_MEMBER
+    # The message no longer has the account.
+    view.message.edit.assert_awaited_once_with(view=view)
+    assert "501" not in accounts_text(view) and "502" in accounts_text(view)
 
 
 @pytest.mark.asyncio
@@ -371,8 +416,11 @@ async def test_the_form_opened_from_my_accounts_redraws_it_also_after_a_second_t
 
 @pytest.mark.asyncio
 async def test_what_is_typed_fits_the_form_when_it_is_put_back():
-    form = AddPlayerModal(handler=None, typed="9" * 700)
-    assert len(form.player_ids.default) == form.player_ids.max_length == 600
+    ids = [str(123456000 + number) for number in range(80)]
+    form = AddPlayerModal(handler=None, typed=",".join(ids))
+    # Never a part of an ID: that is somebody else's ID.
+    assert form.player_ids.default.split(",") == ids[:60]
+    assert len(form.player_ids.default) <= form.player_ids.max_length == 600
     label = form.to_dict()["components"][0]
     assert label["description"] == "In the game, tap your avatar: the ID is under your name."
     assert len(label["description"]) <= 100 and len(form.player_ids.placeholder) <= 100
@@ -804,7 +852,9 @@ async def test_the_import_goes_on_once_the_kingdom_is_given(db, monkeypatch):  #
 async def test_the_public_note_of_an_import_of_one_player():
     action = press(MANAGER, manage=True)
     await GiftAlliancesMixin._announce_import(action, 1, "Knights of *Rain*")
-    assert action.followup.sent[0]["content"].startswith("**1 player of Knights of \\*Rain\\*** now gets every gift code")
+    assert action.followup.sent[0]["content"].startswith(
+        "The bot now redeems every new gift code for **1 player of Knights of \\*Rain\\***. "
+    )
 
 
 def test_an_id_that_is_listed_is_the_whole_answer_only_when_nothing_else_was_typed():

@@ -485,7 +485,7 @@ class GiftMembersMixin:
             lines.append(f"`{str(code['code']).replace('`', '')[:100]}`, {expiry}")
         note = tr(
             locale,
-            "If you added your ID, you get these by themselves.",
+            "If you added your ID, the bot redeems these for you.",
             "Якщо ви додали свій ID, вони надійдуть самі.",
         )
         # Discord allows 2000 characters in a message.
@@ -692,8 +692,14 @@ class GiftMembersMixin:
             return
         # Acknowledge before the database write (Discord's 3-second deadline).
         await interaction.response.defer()
-        if await self._player_registry_service.get_entry(entry.player_id) is None:
+        current = await self._player_registry_service.get_entry(entry.player_id)
+        if current is None:
             await self._say_account_is_gone(interaction, entry)
+            await view.reload()
+            return
+        # The account as it is now: somebody else may have added it again meanwhile.
+        if not await self._may_manage_entry(interaction, current):
+            await send_denied(interaction, self._toggle_denied(interaction))
             await view.reload()
             return
         new_state = not entry.enabled
@@ -943,7 +949,6 @@ class GiftMembersMixin:
         """Tell the member what the check of their code found (``check_new_code``)."""
         safe_code = gift_code.replace("`", "")
         status = check.get("status")
-        accounts = ("account", "accounts"), ("акаунт", "акаунти", "акаунтів")
         if status == CHECK_BUSY:
             await reply(self._busy_embed(gift_code, auto=bool(check.get("auto")), locale=interaction))
         elif status == CHECK_RESTARTING:
@@ -983,34 +988,31 @@ class GiftMembersMixin:
             )
             await reply(self._unconfirmed_embed(safe_code, int(check.get("tried") or 0), interaction), view=view)
         elif status == CHECK_ACCEPTED:
-            own_note = (
-                tr(interaction, " Your account already received it.", " Ваш акаунт уже його отримав.")
-                if check.get("ownReceived") else ""
+            channel_id = await self._gift_channel_id(guild_id) if check.get("waitingHere", True) else None
+            place = (
+                tr(interaction, f", the result will be in <#{channel_id}>", f", результат буде в <#{channel_id}>")
+                if channel_id else ""
             )
-            # A server is told about its own accounts only; the list as a whole is the operators'.
-            if self._access.is_super_admin(interaction.user.id):
-                targets = int(check.get("targets") or 0)
-                reach = tr(
+            if check.get("ownReceived"):
+                text = tr(
                     interaction,
-                    f"for {tr_count(interaction, targets, *accounts)}",
-                    f"для {plural_uk(targets, 'акаунта', 'акаунтів', 'акаунтів')}",
+                    f"Your account already has the reward from `{safe_code}`.",
+                    f"Ваш акаунт уже отримав нагороду за `{safe_code}`.",
                 )
+                if int(check.get("targets") or 0) > 1:
+                    text += tr(
+                        interaction, f" The other accounts are next{place}.", f" Решта акаунтів на черзі{place}."
+                    )
             else:
-                here = tr_count(interaction, int(check.get("here") or 0), *accounts)
-                reach = tr(
+                text = tr(
                     interaction,
-                    f"for everyone on the gift-code list, including {here} of this server",
-                    f"для всіх у списку подарункових кодів, зокрема {here} цього сервера",
+                    f"The bot is redeeming `{safe_code}` for all accounts now{place}.",
+                    f"Бот уже активує `{safe_code}` для всіх акаунтів{place}.",
                 )
             await reply(
                 self._build_status_embed(
-                    title=tr(interaction, "Code accepted, thank you", "Код прийнято, дякуємо"),
-                    description=tr(
-                        interaction,
-                        f"`{safe_code}` works.{own_note} The bot is redeeming it {reach}. ",
-                        f"`{safe_code}` діє.{own_note} Бот активує його {reach}. ",
-                    )
-                    + (await self._summary_place(guild_id, interaction) if check.get("waitingHere", True) else ""),
+                    title=tr(interaction, "The code works, thank you", "Код діє, дякуємо"),
+                    description=text,
                     color=EmbedColors.SUCCESS,
                 )
             )
@@ -1099,7 +1101,6 @@ class GiftMembersMixin:
             "status": CHECK_ACCEPTED,
             "ownReceived": str(probe_player.player_id) in owned_ids and result.get("status_category") == STATUS_SUCCESS,
             "targets": len(targets),
-            "here": sum(1 for player in targets if getattr(player, "added_in_guild_id", None) == guild_id),
             # Whether the run has anyone left to ask about here: without one it posts no summary.
             "waitingHere": any(
                 getattr(player, "added_in_guild_id", None) == guild_id
@@ -1180,9 +1181,11 @@ class GiftMembersMixin:
         """
         missing, total = rerun.missing, rerun.total
         whose = (
-            tr(locale, "on the gift-code list", "у списку подарункових кодів") if everyone
+            tr(locale, "of all servers", "усіх серверів") if everyone
             else tr(locale, "of this server", "цього сервера")
         )
+        # "of all servers" goes with a number, not with "no account" or "the one account".
+        here = "" if everyone else f" {whose}"
         # "8 of 63 accounts": the server's own ones need no word about whose they are.
         some = tr(
             locale,
@@ -1195,9 +1198,10 @@ class GiftMembersMixin:
                 tr(locale, "No accounts to redeem for", "Немає для кого активувати"),
                 tr(
                     locale,
-                    f"No account {whose} has codes on. Add Governor IDs with **Add my ID** in {mention('gift')}.",
-                    f"Жоден акаунт {whose} не має увімкнених кодів. Додайте ID правителя кнопкою "
-                    f"**Додати свій ID** у {mention('gift')}.",
+                    f"No account{here} has codes on. Add Governor IDs with "
+                    f"**Add my ID** in {mention('gift')}.",
+                    f"Жоден акаунт{here} не має увімкнених кодів. Додайте ID правителя "
+                    f"кнопкою **Додати свій ID** у {mention('gift')}.",
                 ),
             )
         if rerun.status == RERUN_NOT_NEEDED:
@@ -1206,7 +1210,7 @@ class GiftMembersMixin:
                 description=tr(
                     locale,
                     f"All {total} accounts {whose} with codes on have `{safe_code}`."
-                    if total != 1 else f"The one account {whose} with codes on has `{safe_code}`.",
+                    if total != 1 else f"The one account{here} with codes on has `{safe_code}`.",
                     f"Усі акаунти {whose} з увімкненими кодами ({total}) мають `{safe_code}`.",
                 ),
                 color=EmbedColors.SUCCESS,

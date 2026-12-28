@@ -605,7 +605,8 @@ class GiftRosterMixin:
                 wrong += enrollment.ignored
             await reply(
                 embed,
-                retry=", ".join(wrong) or None,
+                # Without spaces: what came from the form fits it again.
+                retry=",".join(wrong) or None,
                 accounts=after is None and bool(
                     enrollment.added or listed or (enrollment.over_limit and not enrollment.self_registration_off)
                 ),
@@ -706,12 +707,12 @@ class GiftRosterMixin:
             text = (
                 tr(
                     locale,
-                    "You have already added this account, so the codes come by themselves.",
+                    "You have already added this account, so the codes come automatically.",
                     "Ви вже додали цей акаунт, тож коди надходять самі.",
                 )
                 if own else tr(
                     locale,
-                    "This account is on this server's list, so the codes come by themselves.",
+                    "This account is on this server's list, so the codes come automatically.",
                     "Цей акаунт уже є на сервері, тож коди надходять самі.",
                 )
             )
@@ -862,7 +863,7 @@ class GiftRosterMixin:
             EmbedColors.INFO,
         )
         if enrollment.self_registration_off:
-            title = ("Members cannot add accounts on this bot", "На цьому боті учасники не додають акаунти самі")
+            title = ("Members cannot add accounts in this bot", "У цьому боті учасники не додають акаунти самі")
             hint = tr(
                 locale,
                 "Ask a server manager to add your Governor ID.",

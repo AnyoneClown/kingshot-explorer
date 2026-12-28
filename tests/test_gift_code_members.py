@@ -400,10 +400,9 @@ async def test_a_member_submitted_code_is_checked_with_their_account_and_queued(
 
     assert action.response.deferred["ephemeral"] is True
     embed = action.followup.sent[0]["embed"]
-    assert embed.title == "Code accepted, thank you"
-    assert "Your account already received it" in embed.description
-    # The member is told how many of this server's accounts the run covers, not the list's size.
-    assert "everyone on the gift-code list, including 1 account of this server" in embed.description
+    assert embed.title == "The code works, thank you"
+    # This server has no gift-code channel, so no place for the result is named.
+    assert embed.description == "Your account already has the reward from `FOUND2026`. The other accounts are next."
     # The member's own account was the test account, and its result is stored for the run.
     assert handler._gift_code_service.calls == [(702, "FOUND2026")]
     assert pending_codes(db) == ["FOUND2026"] and started == [True]
@@ -476,7 +475,7 @@ async def test_rejected_unverifiable_and_rate_limited_submissions_are_not_queued
     handler._submit_cooldowns.clear()
     vip = interaction(MEMBER)
     await handler._handle_enter_code(vip, "VIPONLY")
-    assert vip.followup.sent[0]["embed"].title == "Code accepted, thank you"
+    assert vip.followup.sent[0]["embed"].title == "The code works, thank you"
     assert pending_codes(db) == ["VIPONLY"]
     assert handler._jobs.active_jobs() == []
 
@@ -597,7 +596,10 @@ async def test_active_codes_are_one_private_copyable_list(db):  # noqa: F811
         assert action.response.deferred["ephemeral"] is True and reply["ephemeral"] is True
         # In the text of the message, each code once: a phone does not copy the text of an embed.
         assert "embed" not in reply
-        assert reply["content"].startswith("`ALPHA`, expires <t:4070908800:R>\n`BETA`, expiry not stated\n\n")
+        assert reply["content"] == (
+            "`ALPHA`, expires <t:4070908800:R>\n`BETA`, expiry not stated\n\n"
+            "If you added your ID, the bot redeems these for you."
+        )
         # Managers enter a code to run it again; the only button leads to the game's own page.
         (link,) = reply["view"].children
         assert link.url == "https://kingshot-giftcode.centurygame.com"
@@ -627,7 +629,8 @@ async def test_an_entered_code_is_checked_with_up_to_three_accounts(db):  # noqa
     # Two test accounts are broken; the third proves the code.
     action = interaction(MEMBER)
     await handler._handle_enter_code(action, "TRIPLE")
-    assert action.followup.sent[0]["embed"].title == "Code accepted, thank you"
+    assert action.followup.sent[0]["embed"].title == "The code works, thank you"
+    assert action.followup.sent[0]["embed"].description == "The bot is redeeming `TRIPLE` for all accounts now."
     assert handler._gift_code_service.calls == [(741, "TRIPLE"), (742, "TRIPLE"), (743, "TRIPLE")]
     assert pending_codes(db) == ["TRIPLE"]
 

@@ -22,7 +22,7 @@ test("the result of adding is one list, what needs doing first, and only the res
     if (path.endsWith("/players") && method === "POST")
       return job({
         added: [added(1001)], alreadyHere: ["1002"], alreadyElsewhere: ["1003"], overLimit: [], overServerLimit: [], notFound: ["1004"], unchecked: ["1005", "1006"], invalid: [], ignored: [],
-        ownedAfter: null, maxOwned: null, serverLimit: 100, selfRegistrationOff: false, catchingUp: true,
+        ownedAfter: null, maxOwned: null, serverLimit: 100, selfRegistrationOff: false, catchingUp: false,
       });
     if (path.includes("/players")) return players(path, 1);
   });
@@ -38,6 +38,7 @@ test("the result of adding is one list, what needs doing first, and only the res
     ["Player1001ID 1001, kingdom 830", "Added"],
     ["1002", "Already on the list"],
   ]);
+  within(dialog()).getByText("The bot will redeem new codes automatically.");
   press("Try the other 2");
   expect((screen.getByLabelText("Governor ID (player ID)") as HTMLTextAreaElement).value.split(/\s+/)).toEqual(["1005", "1006"]);
 });

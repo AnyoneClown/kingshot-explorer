@@ -218,9 +218,12 @@ class AddPlayerModal(discord.ui.Modal, title="Add my Governor ID"):
         self._handler = handler
         # Awaited by the handler once the reply is sent, so the panel that opened the form can redraw.
         self._after = after
+        if len(typed) > MAX_TYPED_IDS:
+            # Whole IDs only: a part of one is somebody else's ID.
+            typed = typed[:MAX_TYPED_IDS + 1].rpartition(",")[0]
         self.player_ids = discord.ui.TextInput(
             placeholder=tr(locale, "123456789, or several with commas", "123456789 або кілька через кому"),
-            default=typed[:MAX_TYPED_IDS] or None,
+            default=typed or None,
             min_length=1,
             max_length=MAX_TYPED_IDS,
         )
