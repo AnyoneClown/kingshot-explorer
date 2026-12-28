@@ -28,7 +28,8 @@ TOWER_BAND = 10_000
 TOWN_CENTER_MAX_PLAIN_LEVEL = 30
 TRUEGOLD_STEP = 5
 
-COULD_NOT_LOAD = "The ranking could not be loaded. Try again in a moment."
+# Why a board could not be shown (``BoardSnapshot.error``); whoever shows it finds the words.
+COULD_NOT_LOAD, NOT_COLLECTED, UNKNOWN_KINGDOM = "could_not_load", "not_collected", "unknown_kingdom"
 
 
 @dataclass(frozen=True)
@@ -135,8 +136,9 @@ class BoardEntry:
 class BoardSnapshot:
     """A board of one kingdom as it was read.
 
-    ``error`` is a sentence for people when it could not be read. ``empty`` is no error: the
-    board exists and has no rows now, as a seasonal one between its seasons.
+    ``error`` says why there is nothing to show: ``could_not_load``, ``not_collected`` (the source
+    has never read this board) or ``unknown_kingdom``. ``empty`` is no error: the board exists and
+    has no rows now, as a seasonal one between its seasons.
     """
 
     board: Board
@@ -184,6 +186,20 @@ class LeaderboardService:
         # Someone who gives up waiting does not take the answer from the others.
         return await asyncio.shield(fetching)
 
+    def known_players(self, kingdom: int) -> list[BoardEntry]:
+        """The named players of the kingdom's rankings in memory, each once, the first places first.
+
+        A ranking past its time counts too: the Governor ID of a player never changes.
+        """
+        known: dict[str, BoardEntry] = {}
+        # The last read ranking first: it has the newest name of a player.
+        for (_, ranked_kingdom), (_, snapshot) in reversed(self._boards.items()):
+            if ranked_kingdom == kingdom:
+                for entry in snapshot.entries:
+                    if entry.player_id and entry.name:
+                        known.setdefault(entry.player_id, entry)
+        return sorted(known.values(), key=lambda entry: entry.rank)
+
     async def _fetch_and_keep(self, key: tuple[int, int], board: Board, kingdom: int) -> BoardSnapshot:
         snapshot = await self._fetch(board, kingdom)
         # An empty board and an unknown kingdom are answers too; only a failed read is tried again.
@@ -212,7 +228,7 @@ class LeaderboardService:
             # A 404 is about the kingdom, unless it says that the source dropped this board.
             if result.get("error_code") == "NOT_FOUND" and message != "unknown_board_type":
                 snapshot.unknown_kingdom = True
-                snapshot.error = f"There is no data about kingdom {kingdom}. Check the kingdom number."
+                snapshot.error = UNKNOWN_KINGDOM
             else:
                 snapshot.error = COULD_NOT_LOAD
             return snapshot
@@ -229,7 +245,7 @@ class LeaderboardService:
         if not snapshot.entries:
             if snapshot.fetched_at is None and not board.alliance:
                 # No rows and no time of reading: the source has never read this board.
-                snapshot.error = "This ranking has not been collected yet. Try again later."
+                snapshot.error = NOT_COLLECTED
             else:
                 snapshot.empty = True
         return snapshot

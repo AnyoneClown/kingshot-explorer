@@ -295,6 +295,10 @@ Discord menu holds 25 entries, and 27 and 28, which are empty outside their seas
   `fetched_at` is an empty ranking, without one it was never collected.
 - A 404 means that the kingdom is not known, except `unknown_board_type`.
 - An answer is kept 30 minutes in the bot, and the site's copy an hour.
+- Rows carry the Governor ID and the name, so the rankings in memory also find a player by name for
+  `/player` (`known_players`, `EventBoardsService.kept_boards`), whatever their age. No request is
+  made for it: a name that no opened ranking has is not found, and there is no search over a whole
+  kingdom.
 
 **Events.** `services/event_boards_service.py` reads `/kingdoms/{kid}/events` (`get_kingdom_events`)
 once per kingdom for all events and keeps the top 100 of those that run or ended lately.
@@ -350,7 +354,7 @@ they still load, and each photo is downloaded once more when its new address com
 | Gift codes | 1 per account whose kingdom is missing or was refused | the kingdom, in the database |
 | Alliance list and import | 1 and 1; up to 16 for an alliance never read before | the list 10 minutes |
 | Rankings | 1 per ranking and kingdom | 30 minutes, on the site an hour |
-| Rankings of events | 1 per kingdom, for all its events | an hour in the bot, 3 hours on the site; a failure 5 minutes |
+| Rankings of events (the menu and the suggestions of `/leaderboard`) | 1 per kingdom, for all its events | an hour in the bot, 3 hours on the site; a failure 5 minutes |
 | KvK details | see [the table above](#kvk-details); none on opening `/kvk` for a followed kingdom | in the database |
 | KvK details of another kingdom | 1 or 2 | 10 minutes |
 | Top alliances and players, under a `/kvk` comparison | 3 per kingdom | 10 minutes |

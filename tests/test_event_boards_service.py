@@ -278,6 +278,16 @@ async def test_whoever_stops_waiting_leaves_the_read_to_the_others():
 
 
 @pytest.mark.asyncio
+async def test_what_is_in_memory_is_given_without_asking_the_api():
+    api, clock = Api(), Clock()
+    service = EventBoardsService(api, clock=clock)
+    assert service.kept_boards(830) == () and api.calls == []
+    found = await service.get_boards(830)
+    clock.now += timedelta(hours=5)
+    assert service.kept_boards(830) == found.boards and api.calls == [830]
+
+
+@pytest.mark.asyncio
 async def test_a_read_that_hangs_ends_as_a_failure():
     api = Api()
     api.gate = asyncio.Event()

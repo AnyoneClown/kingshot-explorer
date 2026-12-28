@@ -144,12 +144,12 @@ async def test_a_player_card_needs_one_request_and_records_the_lookup_by_governo
     embed = interaction.followup.send.await_args.kwargs["embed"]
     assert embed.title == "Moonberry" and embed.thumbnail.url == PHOTO
     assert embed.description.split("\n") == [
-        "[AQM] Aquarium · Kingdom 7",
-        "Power **940,162** · Kills 41,299,084",
+        "[AQM] Aquarium, kingdom 7",
+        "Power **940.16K**, kills 41.3M",
         "Town Center TG5",
         "Mystic Trial 1,810 stages",
         "Governor ID `277720981`",
-        "The heroes of this player have not been collected yet.",
+        "No heroes on record for this player yet.",
     ]
     recorded = tracking.track_player_lookup.await_args.kwargs
     assert recorded["success"] is True and recorded["player_id"] == "277720981"
@@ -171,9 +171,9 @@ async def test_numbers_that_are_not_known_are_not_written_over_the_stored_ones()
 @pytest.mark.parametrize("result, title, recorded", [
     (NOT_FOUND, "Player not found", True),
     ({"success": False, "status_code": 503, "error_code": "GATEWAY_ERROR", "error_message": "busy"},
-     "Player lookup unavailable", False),
+     "The profile did not load", False),
     ({"success": False, "status_code": 401, "error_code": "AUTH_ERROR", "error_message": "bad token"},
-     "Player lookup unavailable", False),
+     "The profile did not load", False),
 ])
 async def test_a_failed_lookup_is_said_privately_and_only_an_unknown_player_is_recorded(result, title, recorded):
     handler, interaction, api, tracking = _player_command(result)

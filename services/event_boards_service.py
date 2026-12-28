@@ -166,6 +166,11 @@ class EventBoardsService:
         done, _ = await asyncio.wait([reading], timeout=wait)
         return reading.result() if done else EventBoards(kingdom, error=UNAVAILABLE)
 
+    def kept_boards(self, kingdom: int) -> tuple[EventBoard, ...]:
+        """The rankings in memory, however old, without asking the API."""
+        kept = self._kept.get(kingdom)
+        return kept[1].boards if kept is not None else ()
+
     async def _read_and_keep(self, kingdom: int) -> EventBoards:
         found = await self._read(kingdom)
         self._kept.pop(kingdom, None)

@@ -65,15 +65,11 @@ async def test_the_leaderboard_links_to_the_site_only_for_what_the_site_shows():
         guild_id=GUILD,
         server_kingdom=830,
     )
-    assert links(own) == {
-        "This board on the site": f"{SITE}/s/{GUILD}/rankings?board=3"
-    }
+    assert links(own) == {"Open on the site": f"{SITE}/s/{GUILD}/rankings?board=3"}
     # The link follows the board, and there is one at a time.
     own.board = BOARDS_BY_TYPE[1]
     own._update_controls()
-    assert links(own) == {
-        "This board on the site": f"{SITE}/s/{GUILD}/rankings?board=1"
-    }
+    assert links(own) == {"Open on the site": f"{SITE}/s/{GUILD}/rankings?board=1"}
     # The site shows the server's own kingdom: another kingdom's board has no page there.
     other = LeaderboardView(
         handler,

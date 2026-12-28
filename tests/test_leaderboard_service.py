@@ -8,6 +8,9 @@ import pytest
 from services.leaderboard_service import (
     BOARDS,
     BOARDS_BY_TYPE,
+    COULD_NOT_LOAD,
+    NOT_COLLECTED,
+    UNKNOWN_KINGDOM,
     LeaderboardService,
     town_center_label,
     town_center_name,
@@ -171,7 +174,7 @@ async def test_a_board_that_could_not_be_read_is_no_empty_board_and_is_asked_for
 
     snapshot = await service.get_board(BOARDS_BY_TYPE[3], 830)
 
-    assert "could not be loaded" in snapshot.error
+    assert snapshot.error == COULD_NOT_LOAD
     assert not snapshot.empty and not snapshot.unknown_kingdom and not snapshot.entries
     assert (await service.get_board(BOARDS_BY_TYPE[3], 830)).entries[0].name == "Top"
 
@@ -185,7 +188,7 @@ async def test_a_kingdom_that_does_not_exist_is_said_and_not_asked_for_twice(boa
     snapshot = await service.get_board(BOARDS_BY_TYPE[board_type], 99999)
 
     assert snapshot.unknown_kingdom and not snapshot.empty
-    assert snapshot.error == "There is no data about kingdom 99999. Check the kingdom number."
+    assert snapshot.error == UNKNOWN_KINGDOM
     assert await service.get_board(BOARDS_BY_TYPE[board_type], 99999) is snapshot
     unknown.assert_awaited_once()
 
@@ -201,7 +204,7 @@ async def test_an_empty_board_is_an_answer_and_one_that_was_never_read_is_not(ne
     assert await service.get_board(BOARDS_BY_TYPE[21], 830) is between_seasons
 
     never_read = await service.get_board(BOARDS_BY_TYPE[22], 830)
-    assert not never_read.empty and "not been collected" in never_read.error
+    assert not never_read.empty and never_read.error == NOT_COLLECTED
     assert (await service.get_board(BOARDS_BY_TYPE[22], 830)).empty
 
     # The list of alliances carries no time of reading: without rows it is empty.
@@ -243,9 +246,32 @@ async def test_a_board_that_does_not_come_is_reported_and_not_kept():
     service.BOARD_SECONDS = 0.01
 
     snapshot = await service.get_board(BOARDS_BY_TYPE[3], 830)
-    assert "could not be loaded" in snapshot.error
+    assert snapshot.error == COULD_NOT_LOAD
     data.get_kingdom_board = AsyncMock(return_value=ok([player(1, "5", 10, "Top")]))
     assert (await service.get_board(BOARDS_BY_TYPE[3], 830)).entries
+
+
+@pytest.mark.asyncio
+async def test_the_players_of_the_rankings_in_memory_are_known_by_name_without_a_request():
+    now = [0.0]
+    data = data_service(get_kingdom_board=AsyncMock(side_effect=[
+        ok([player(1, "5", 10, "Old name", "KOR"), player(2, "6", 9, "Second"), player(3, "", 8, "No ID"), player(4, "7", 7)]),
+        ok([player(3, "5", 4, "New name", "KOR"), player(4, "8", 3, "Мила")]),
+        ok([player(1, "9", 1, "Elsewhere")]),
+        failed(503, "GATEWAY_ERROR", "busy"),
+    ]))  # fmt: skip
+    service = LeaderboardService(data, clock=lambda: now[0])
+    assert service.known_players(830) == []
+    for board, kingdom in ((3, 830), (4, 830), (3, 795), (5, 830)):
+        await service.get_board(BOARDS_BY_TYPE[board], kingdom)
+    # A Governor ID stays right long after the ranking is too old to be shown.
+    now[0] = service.CACHE_SECONDS * 5
+
+    known = service.known_players(830)
+
+    # Each once, under the newest name; a row without an ID or a name leads nowhere.
+    assert [(entry.player_id, entry.name) for entry in known] == [("6", "Second"), ("5", "New name"), ("8", "Мила")]
+    assert data.get_kingdom_board.await_count == 4
 
 
 @pytest.mark.asyncio

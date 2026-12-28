@@ -119,7 +119,7 @@ COMMAND_TEXTS_UK: dict[str, str] = {
     ),
     # /player, /scout
     "Player profile: power, kills, Mystic Trial and heroes": "Профіль гравця: сила, убивства, Mystic Trial і герої",
-    "Governor ID, from the in-game profile": "ID правителя з профілю в грі",
+    "Name or Governor ID. Leave empty to see yourself": "Ім'я або ID правителя. Залиште порожнім, щоб побачити себе",
     "Top Mystic Trial players of a kingdom: power, heroes and their gear": (
         "Найкращі гравці Mystic Trial королівства: сила, герої та їхнє спорядження"
     ),
@@ -134,11 +134,13 @@ COMMAND_TEXTS_UK: dict[str, str] = {
     "A second kingdom: compares the two instead of showing the history": (
         "Друге королівство: замість історії порівняти обидва"
     ),
-    # /leaderboard; the event towers and trials keep the game's own names, as on the site
-    "Rankings of a kingdom: power, kills, alliances, gear, trials": (
-        "Рейтинги королівства: сила, убивства, альянси, спорядження, випробування"
+    # /leaderboard, whose suggestions and menus take the names of the rankings from here; the event
+    # towers and trials keep the game's own names, as on the site
+    "Rankings of a kingdom: power, kills, alliances, gear, trials, events": (
+        "Рейтинги королівства: сила, убивства, альянси, спорядження, випробування, події"
     ),
-    "Which ranking to show. Personal Power when left empty": "Який рейтинг показати. Типово особиста сила",
+    "A ranking or an event. Personal Power when left empty": "Рейтинг або подія. Типово особиста сила",
+    "Special event": "Особлива подія",
     "Personal Power": "Особиста сила",
     "Kill Count": "Убивства",
     "Alliance Power": "Сила альянсу",
