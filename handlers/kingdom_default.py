@@ -14,11 +14,22 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
+from handlers.command_mentions import mention
 from handlers.i18n import tr
 from handlers.permissions import interaction_guild_id
-from handlers.ui import EmbedColors, build_status_embed
+from handlers.server_setup import ServerSetup, ask_for_kingdom
+from handlers.ui import EmbedColors, build_status_embed, problem_embed
 
 logger = logging.getLogger(__name__)
+
+# How the commands below ask a manager for the kingdom; the bot sets it once at startup.
+_setup: ServerSetup | None = None
+
+
+def use_setup(setup: ServerSetup | None) -> None:
+    """Let ``answer_no_kingdom`` offer managers the form that sets the kingdom."""
+    global _setup
+    _setup = setup
 
 
 async def server_kingdom(guild_configuration_service, guild_id: int | None) -> int | None:
@@ -86,8 +97,10 @@ def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool)
     hint = (
         tr(
             interaction,
-            f" A server manager can set this server's kingdom in `/settings`, then `/{command}` works without a number.",
-            f" Менеджер сервера може вибрати королівство сервера в `/settings`, і тоді `/{command}` працює без номера.",
+            f" A server manager can set this server's kingdom in {mention('settings')}, "
+            f"then {mention(command)} works without a number.",
+            f" Менеджер сервера може вказати королівство сервера в {mention('settings')}, "
+            f"і тоді {mention(command)} працює без номера.",
         )
         if in_guild
         else ""
@@ -104,20 +117,30 @@ def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool)
 
 
 # Runs the command again for the kingdom that was just set: ``await rerun(interaction, kingdom)``
-# with the interaction of the submitted form, not answered yet.
+# with the interaction of the submitted form. It has a private receipt, like a command after
+# ``defer(thinking=True, ephemeral=True)``; a command that defers itself may still do so.
 Rerun = Callable[[discord.Interaction, int], Awaitable[None]]
 
 
 async def answer_no_kingdom(interaction: discord.Interaction, *, command: str, rerun: Rerun | None = None) -> None:
     """Say privately that ``/command`` needs a kingdom, in place of the private receipt.
 
-    ``interaction`` is already deferred, privately.
+    A manager gets a button that sets the server's kingdom and then runs the command with
+    ``rerun``; everyone else is told how to name one. ``interaction`` is already deferred,
+    privately.
     """
-    del rerun
+    if _setup is not None and await _setup.may_set_kingdom(interaction):
+        await ask_for_kingdom(_setup, interaction, rerun)
+        return
     await interaction.edit_original_response(
-        embed=which_kingdom_embed(
-            interaction, f"`/{command} kingdom:830`", command, interaction_guild_id(interaction) is not None
-        ),
+        embed=problem_embed(
+            tr(interaction, "Which kingdom?", "Яке королівство?"),
+            tr(
+                interaction,
+                f"Add the kingdom number, for example `/{command} kingdom:830`.",
+                f"Додайте номер королівства, наприклад `/{command} kingdom:830`.",
+            ),
+        )
     )
 
 

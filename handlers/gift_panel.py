@@ -62,6 +62,15 @@ def build_panel_embed(max_self_registered: int, locale=None) -> discord.Embed:
     return embed
 
 
+class _PanelButton(discord.ui.Button):
+    """A button of the panel under another message."""
+
+    def is_dispatchable(self) -> bool:
+        """No: discord.py must not keep this copy, which has no callback, with the sent message.
+        It would answer the press itself, with silence, before the panel gets to it."""
+        return False
+
+
 def panel_buttons(locale=None, ids: Iterable[str] = (PANEL_ADD_ID, PANEL_MINE_ID)) -> list[discord.ui.Button]:
     """The panel's own buttons for another message (a new code's post, the welcome).
 
@@ -76,7 +85,7 @@ def panel_buttons(locale=None, ids: Iterable[str] = (PANEL_ADD_ID, PANEL_MINE_ID
         PANEL_SUBMIT_ID: tr(locale, "Submit a code", "Надіслати код"),
     }
     return [
-        discord.ui.Button(
+        _PanelButton(
             label=labels[custom_id],
             style=discord.ButtonStyle.primary if custom_id == PANEL_ADD_ID else discord.ButtonStyle.secondary,
             custom_id=custom_id,

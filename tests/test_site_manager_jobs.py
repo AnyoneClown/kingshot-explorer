@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, UTC
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import discord
 import fakeredis
 import pytest
 from sqlalchemy import select
@@ -88,9 +89,26 @@ class Channel:
         self.id, self.guild, self.name = channel_id, guild, f"channel-{channel_id}"
         self.type = SimpleNamespace(name=kind)
         self.by_member = by_member or {}
+        self.sent, self.deleted = [], []
 
     def permissions_for(self, member):
         return self.by_member.get(member.id, permissions())
+
+    async def send(self, **message):
+        if not self.by_member.get(BOT, permissions()).send_messages:
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
+        self.sent.append(message)
+        return SimpleNamespace(id=self.id * 10, channel=self)
+
+    async def pins(self):
+        for message in ():
+            yield message
+
+    def get_partial_message(self, message_id):
+        async def delete():
+            self.deleted.append(message_id)
+
+        return SimpleNamespace(delete=delete)
 
 
 def role(role_id, name, *, managed=False, mentionable=True, default=False):
@@ -316,7 +334,7 @@ async def test_a_settings_form_is_saved_through_the_bots_own_service_with_what_f
     done = await world.ask(UPDATE_SETTINGS, ADMIN, {"changes": {
         "kingdom": KINGDOM, "gift_code_channel_id": GIFTS, "calendar_channel_id": CALENDAR,
         "update_news_channel_id": GIFTS, "translation_languages": ["uk", "en"], "time_zone": "europe/kyiv",
-        "manager_role_id": STEWARD_ROLE, "ai_replies": True,
+        "manager_role_id": STEWARD_ROLE, "ai_replies": True, "translation_skip_channel_ids": [GIFTS],
     }})
 
     assert done.status == DONE
@@ -324,15 +342,18 @@ async def test_a_settings_form_is_saved_through_the_bots_own_service_with_what_f
     assert result.saved is True and result.problems == [] and result.warnings == []
     assert sorted(result.changed) == [
         "aiReplies", "calendarChannelId", "giftCodeChannelId", "kingdom", "managerRoleId", "timeZone",
-        "translationLanguages", "updateNewsChannelId",
+        "translationLanguages", "translationSkipChannelIds", "updateNewsChannelId",
     ]
     assert result.settings.model_dump() == {
         "kingdom": KINGDOM, "gift_code_channel_id": str(GIFTS), "calendar_channel_id": str(CALENDAR),
         "update_news_channel_id": str(GIFTS), "update_news_enabled": True, "translation_languages": ["en", "uk"],
         "time_zone": "Europe/Kyiv", "manager_role_id": str(STEWARD_ROLE), "ai_replies": True,
         "alliance_notice_aid": None, "alliance_notice_name": None, "alliance_notice_channel_id": None,
-        "kvk_post_channel_id": None,
+        "kvk_post_channel_id": None, "translation_skip_channel_ids": [str(GIFTS)],
     }
+    # The gift-code panel is in the new gift-code channel, and the bot remembers it.
+    assert result.panel_posted is True and len(world.guild.get_channel(GIFTS).sent) == 1
+    assert (await world.settings.get_or_create_for_guild(GUILD)).gift_panel_channel_id == GIFTS
     # Today's calendar is posted once the daily post has a kingdom and a channel, as after /settings.
     assert result.calendar.model_dump() == {"posted": True, "message": "Today's calendar is posted."}
     assert world.calendar.posted == [GUILD]
@@ -361,7 +382,7 @@ async def test_a_form_with_one_wrong_field_saves_nothing_and_names_each_problem(
         "gift_code_channel_id": OTHER_CHANNEL,  # a channel of another server
         "calendar_channel_id": VOICE,  # not a text channel
         "translation_languages": ["en", "xx"],
-        "time_zone": "GMT+2",
+        "time_zone": "Atlantis",
         "manager_role_id": BOT_ROLE,
     }})
 
@@ -445,14 +466,17 @@ async def test_a_kingdom_is_checked_with_the_event_calendar_as_in_discord(world)
 @pytest.mark.asyncio
 async def test_channels_can_be_cleared_and_a_channel_the_bot_cannot_post_in_is_saved_with_a_warning(world):
     await world.settings.update_for_guild(GUILD, update_news_enabled=False)
-    world.guild.get_channel(LOCKED).by_member[BOT] = permissions(embed_links=False)
+    world.guild.get_channel(LOCKED).by_member[BOT] = permissions(send_messages=False)
 
     saved = SettingsResult.model_validate((await world.ask(UPDATE_SETTINGS, ADMIN, {"changes": {
         "gift_code_channel_id": LOCKED, "update_news_channel_id": GIFTS,
     }})).result)
 
     assert saved.saved is True
+    # One warning, not a second one about the panel that could not go there.
     assert [(warning.code, warning.field) for warning in saved.warnings] == [("bot_cannot_post", "giftCodeChannelId")]
+    assert saved.warnings[0].message == f"I can't post in #channel-{LOCKED}. Allow me Send Messages there."
+    assert saved.panel_posted is False
     # Picking a channel for the update news is asking for the news.
     assert saved.settings.update_news_enabled is True and "updateNewsEnabled" in saved.changed
 
@@ -465,6 +489,16 @@ async def test_channels_can_be_cleared_and_a_channel_the_bot_cannot_post_in_is_s
     assert (off.settings.gift_code_channel_id, off.settings.update_news_channel_id, off.settings.update_news_enabled) == (
         None, None, False,
     )
+    # The bot news had a channel; an empty menu switches them off without another word.
+    async def change(**changes):
+        return SettingsResult.model_validate((await world.ask(UPDATE_SETTINGS, ADMIN, {"changes": changes})).result)
+
+    on = await change(gift_code_channel_id=GIFTS, update_news_channel_id=GIFTS)
+    assert on.settings.update_news_enabled is True and on.panel_posted is True
+    cleared = await change(gift_code_channel_id=None, update_news_channel_id=None)
+    assert (cleared.settings.update_news_enabled, cleared.panel_posted, cleared.warnings) == (False, None, [])
+    # The panel went away with its channel.
+    assert world.guild.get_channel(GIFTS).deleted == [GIFTS * 10]
     # A server that never chose languages and a form that sends none are the same picture.
     assert "translationLanguages" not in off.changed
 

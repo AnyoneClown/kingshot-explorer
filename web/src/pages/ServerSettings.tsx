@@ -5,7 +5,7 @@ import { Link } from "react-router";
 
 import type { AllianceList, ChannelRow, ServerSettings, SettingName, SettingsProblem, SettingsResult, SettingsValues } from "../types";
 import { ApiError, send, useApi } from "../api";
-import { Failure, Loading } from "../components/bits";
+import { CloseIcon, Failure, Loading } from "../components/bits";
 import { Button, Checkbox, SelectField, TextField, useBottomBarSpace } from "../components/ui";
 import { allianceName, channelLabel, num, plural } from "../format";
 import { LOCALE, t } from "../i18n";
@@ -24,9 +24,25 @@ interface Form {
   allianceNoticeChannelId: string;
   kvkPostChannelId: string;
   translationLanguages: string[];
+  translationSkipChannelIds: string[];
+  /** As it is shown: a fixed offset is "UTC+2", not the database's Etc/GMT-2. */
   timeZone: string;
   managerRoleId: string;
   aiReplies: boolean;
+}
+
+/** The tz database counts offsets the other way round: its Etc/GMT-2 is two hours ahead of UTC. */
+const turned = (sign: string): string => (sign === "-" ? "+" : "-");
+
+/** A stored zone as people write it. */
+const shownZone = (name: string): string => name.replace(/^Etc\/GMT([+-])([1-9]\d?)$/, (_all, sign: string, hours: string) => `UTC${turned(sign)}${hours}`);
+
+/** The zone meant by what is typed: "UTC+2", "GMT+2" and "+2" are two hours ahead. */
+function meantZone(typed: string): string {
+  const offset = /^(?:utc|gmt)?\s*([+\-−–])0?(\d{1,2})(?::00)?$/i.exec(typed.trim());
+  if (!offset) return typed.trim();
+  const [, sign = "+", hours = "0"] = offset;
+  return Number(hours) === 0 ? "UTC" : `Etc/GMT${turned(sign === "+" ? "+" : "-")}${Number(hours)}`;
 }
 
 const toForm = (settings: SettingsValues): Form => ({
@@ -39,7 +55,8 @@ const toForm = (settings: SettingsValues): Form => ({
   allianceNoticeChannelId: settings.allianceNoticeChannelId ?? "",
   kvkPostChannelId: settings.kvkPostChannelId ?? "",
   translationLanguages: settings.translationLanguages,
-  timeZone: settings.timeZone,
+  translationSkipChannelIds: settings.translationSkipChannelIds,
+  timeZone: shownZone(settings.timeZone),
   managerRoleId: settings.managerRoleId ?? "",
   aiReplies: settings.aiReplies,
 });
@@ -49,17 +66,28 @@ const FIELD_LABELS: Record<SettingName, string> = {
   giftCodeChannelId: t("gift-code channel", "канал подарункових кодів"),
   calendarChannelId: t("calendar channel", "канал календаря"),
   updateNewsChannelId: t("bot news channel", "канал новин бота"),
-  updateNewsEnabled: t("bot news", "новини бота"),
+  // One choice in the form: a channel is on, an empty field is off.
+  updateNewsEnabled: t("bot news channel", "канал новин бота"),
   allianceNoticeAid: t("alliance for notices", "альянс для оголошень"),
   allianceNoticeChannelId: t("alliance notice channel", "канал оголошень альянсу"),
   kvkPostChannelId: t("KvK news channel", "канал новин KvK"),
   translationLanguages: t("translation languages", "мови перекладу"),
+  translationSkipChannelIds: t("channels without translation", "канали без перекладу"),
   timeZone: t("time zone", "часовий пояс"),
   managerRoleId: t("manager role", "роль менеджера"),
   aiReplies: t("AI replies", "відповіді ШІ"),
 };
 
 const fieldLabel = (name: string): string => FIELD_LABELS[name as SettingName] ?? name;
+const fieldLabels = (names: string[]): string[] => [...new Set(names.map(fieldLabel))];
+
+/** The most channels the bot leaves untranslated (services/server_settings.py). */
+const MAX_SKIP_CHANNELS = 25;
+
+const UNKNOWN_ZONE = t(
+  "Choose a time zone from the list, for example Europe/Kyiv, or type an offset, such as UTC+2.",
+  "Оберіть часовий пояс зі списку, наприклад Europe/Kyiv, або введіть зсув, наприклад UTC+2.",
+);
 
 /** A wrong value, in the page's language. A code the page doesn't know keeps the bot's sentence. */
 function problemText(problem: SettingsProblem, max: number): string {
@@ -98,11 +126,10 @@ function problemText(problem: SettingsProblem, max: number): string {
       const most = plural(max, ["language", "languages"], ["мову", "мови", "мов"]);
       return t(`Choose at most ${most}.`, `Оберіть щонайбільше ${most}.`);
     }
+    case "too_many_channels":
+      return t(`Choose at most ${MAX_SKIP_CHANNELS} channels.`, `Оберіть щонайбільше ${MAX_SKIP_CHANNELS} каналів.`);
     case "unknown_time_zone":
-      return t(
-        "Choose a time zone from the list, for example Europe/Kyiv. An offset like GMT+2 is not accepted: it would ignore summer time.",
-        "Оберіть часовий пояс зі списку, наприклад Europe/Kyiv. Зсув на кшталт GMT+2 не приймається: він не врахував би літній час.",
-      );
+      return UNKNOWN_ZONE;
     case "manager_role_denied":
       return t(
         "Only someone with Discord's Manage Server permission can change the manager role.",
@@ -119,11 +146,6 @@ function problemText(problem: SettingsProblem, max: number): string {
       return problem.message;
   }
 }
-
-const UNKNOWN_ZONE = t(
-  "Choose a time zone from the list, for example Europe/Kyiv: start typing a city and pick its name.",
-  "Оберіть часовий пояс зі списку, наприклад Europe/Kyiv: почніть вводити місто й оберіть його назву.",
-);
 
 /** What the form would change, and what is wrong with it before anyone is asked. */
 function planOf(
@@ -153,21 +175,21 @@ function planOf(
     const value = form[name] || null;
     if (value !== saved[name]) changes[name] = value;
   }
-  // Choosing a news channel switches the news on unless the form says otherwise: say it.
+  // The channel alone does not say whether the news are on: the default one is no choice either.
   if (form.updateNewsEnabled !== saved.updateNewsEnabled || "updateNewsChannelId" in changes) changes.updateNewsEnabled = form.updateNewsEnabled;
   if (form.translationLanguages.join(",") !== saved.translationLanguages.join(",")) changes.translationLanguages = form.translationLanguages;
+  const skipped = (ids: string[]) => [...ids].sort().join(",");
+  if (skipped(form.translationSkipChannelIds) !== skipped(saved.translationSkipChannelIds)) changes.translationSkipChannelIds = form.translationSkipChannelIds;
 
-  const zone = form.timeZone.trim();
+  const zone = meantZone(form.timeZone);
   if (zone === "") local.timeZone = t("Choose a time zone from the list.", "Оберіть часовий пояс зі списку.");
-  // A name the bot doesn't know ("Kyiv", "GMT+2") is caught here, not after a round trip.
+  // A name the bot doesn't know ("Kyiv") is caught here, not after a round trip.
   // The saved zone stays acceptable even if the list no longer has it.
   else if (zone !== saved.timeZone && !timeZones.includes(zone)) local.timeZone = UNKNOWN_ZONE;
   else if (zone !== saved.timeZone) changes.timeZone = zone;
 
   if (canChangeManagerRole && (form.managerRoleId || null) !== saved.managerRoleId) changes.managerRoleId = form.managerRoleId || null;
   if (form.aiReplies !== saved.aiReplies) changes.aiReplies = form.aiReplies;
-  // The news switch alone, unchanged, is not a change.
-  if (Object.keys(changes).length === 1 && "updateNewsEnabled" in changes && form.updateNewsEnabled === saved.updateNewsEnabled) delete changes.updateNewsEnabled;
   return { changes, local };
 }
 
@@ -240,9 +262,8 @@ export function ServerSettingsPage() {
   }, [refusal]);
 
   const plan = useMemo(() => (form && saved && data ? planOf(form, saved, data.canChangeManagerRole, data.timeZones) : null), [form, saved, data]);
-  // The news switch travels with the news channel; it counts as a change only when it differs.
-  const changed =
-    plan && form && saved ? (Object.keys(plan.changes) as SettingName[]).filter((name) => name !== "updateNewsEnabled" || form.updateNewsEnabled !== saved.updateNewsEnabled) : [];
+  // By their names: the news channel and its switch are one change.
+  const changed = plan ? fieldLabels(Object.keys(plan.changes)) : [];
   useUnsavedChanges(changed.length > 0);
   // The save bar sticks to the foot of the window while there is something to save or say;
   // toasts rise above it then (useBottomBarSpace) instead of covering Save and Discard.
@@ -324,7 +345,10 @@ export function ServerSettingsPage() {
     if (kingdomNumber(value) !== typedKingdom) set("allianceNoticeAid", kingdomNumber(value) === saved.kingdom ? (saved.allianceNoticeAid ?? "") : "");
   };
   const role = data.roles.find((entry) => entry.id === (saved.managerRoleId ?? ""));
-  const zoneKnown = data.timeZones.includes(form.timeZone.trim());
+  // The news go somewhere before a channel is chosen (handlers/update_news_handler.py): say where.
+  const giftChannel = data.channels.find((entry) => entry.id === form.giftCodeChannelId);
+  const newsDefault = giftChannel && postable(giftChannel) && giftChannel.botCanPost !== false ? giftChannel.id : GENERAL;
+  const newsValue = form.updateNewsEnabled ? form.updateNewsChannelId || newsDefault : "";
 
   return (
     <main className="page settings-page">
@@ -404,21 +428,15 @@ export function ServerSettingsPage() {
             />
             <ChannelSelect
               label={t("Bot news", "Новини бота")}
-              none={t("The server's general channel", "Загальний канал сервера")}
+              none={t("No channel: no bot news", "Без каналу: новин бота не буде")}
+              general={newsDefault === GENERAL && saved.updateNewsEnabled && saved.updateNewsChannelId === null}
               channels={data.channels}
-              value={form.updateNewsChannelId}
+              value={newsValue}
               onChange={(value) => {
-                set("updateNewsChannelId", value);
-                // As in Discord: choosing a channel switches the news on.
-                if (value) set("updateNewsEnabled", true);
+                set("updateNewsChannelId", value === GENERAL ? "" : value);
+                set("updateNewsEnabled", value !== "");
               }}
               error={whyNot.updateNewsChannelId}
-            />
-            <Checkbox
-              label={t("Post bot news in this server", "Публікувати новини бота на цьому сервері")}
-              hint={whyNot.updateNewsEnabled}
-              checked={form.updateNewsEnabled}
-              onChange={(on) => set("updateNewsEnabled", on)}
             />
           </Panel>
 
@@ -460,10 +478,18 @@ export function ServerSettingsPage() {
               onChange={(value) => set("translationLanguages", value)}
               error={whyNot.translationLanguages}
             />
+            {form.translationLanguages.length > 0 && (
+              <SkipChannels
+                channels={data.channels}
+                value={form.translationSkipChannelIds}
+                onChange={(value) => set("translationSkipChannelIds", value)}
+                error={whyNot.translationSkipChannelIds}
+              />
+            )}
           </Panel>
 
           <Panel title={t("Time zone", "Часовий пояс")} text={t("Reminders and the calendar follow it.", "За ним ідуть нагадування і календар.")}>
-            <TimeZone zones={data.timeZones} value={form.timeZone} onChange={(value) => set("timeZone", value)} error={whyNot.timeZone} known={zoneKnown} />
+            <TimeZone zones={data.timeZones} value={form.timeZone} onChange={(value) => set("timeZone", value)} error={whyNot.timeZone} />
           </Panel>
 
           <Panel
@@ -529,7 +555,7 @@ export function ServerSettingsPage() {
             ) : changed.length > 0 ? (
               <span>
                 <strong>{plural(changed.length, ["change", "changes"], ["зміну", "зміни", "змін"])}</strong> {t("not saved yet:", "ще не збережено:")}{" "}
-                {changed.map(fieldLabel).join(", ")}
+                {changed.join(", ")}
               </span>
             ) : (
               <span className="dim">{t("Everything is saved.", "Усе збережено.")}</span>
@@ -580,7 +606,7 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
       </div>
     );
   }
-  if (edited && result.warnings.length === 0 && !result.calendar) return null;
+  if (edited && result.warnings.length === 0 && !result.calendar && !result.panelPosted) return null;
   return (
     <div className="outcome">
       {!edited && (
@@ -588,14 +614,14 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
           <strong>{result.changed.length > 0 ? t("Saved", "Збережено") : t("Nothing needed saving", "Зберігати було нічого")}</strong>
           <p>
             {result.changed.length > 0
-              ? t(`Changed: ${result.changed.map(fieldLabel).join(", ")}. The bot is using the new settings already.`, `Змінено: ${result.changed.map(fieldLabel).join(", ")}. Бот уже користується новими налаштуваннями.`)
+              ? t(`Changed: ${fieldLabels(result.changed).join(", ")}. The bot is using the new settings already.`, `Змінено: ${fieldLabels(result.changed).join(", ")}. Бот уже користується новими налаштуваннями.`)
               : t("The settings already were as in the form.", "Налаштування вже були такими, як у формі.")}
           </p>
         </div>
       )}
       {result.warnings.map((warning) => (
         <div className="outcome-group warn" key={`${warning.code}:${warning.field ?? ""}`}>
-          <strong>{warning.code === "bot_cannot_post" ? t("The bot can't post in a chosen channel", "Бот не може писати в обраному каналі") : warning.code === "kingdom_unchecked" ? t("The kingdom was not checked", "Королівство не перевірено") : warning.code === "alliance_notice_off" ? t("Alliance notices are off", "Оголошення альянсу вимкнено") : t("Worth a look", "Варто глянути")}</strong>
+          <strong>{warning.code === "bot_cannot_post" ? t("The bot can't post in a chosen channel", "Бот не може писати в обраному каналі") : warning.code === "kingdom_unchecked" ? t("The kingdom was not checked", "Королівство не перевірено") : warning.code === "alliance_notice_off" ? t("Alliance notices are off", "Оголошення альянсу вимкнено") : warning.code === "panel_not_posted" ? t("The gift-code panel is not posted", "Панель подарункових кодів не опубліковано") : t("Worth a look", "Варто глянути")}</strong>
           <p>
             {warning.code === "bot_cannot_post"
               ? t(
@@ -612,10 +638,21 @@ function Saved({ result, edited, channelName }: { result: SettingsResult; edited
                       "The alliance was in the old kingdom. Choose one of the new kingdom under Alliance notices.",
                       "Альянс був зі старого королівства. Оберіть альянс нового королівства в розділі «Оголошення альянсу».",
                     )
-                  : warning.message}
+                  : warning.code === "panel_not_posted"
+                    ? t(
+                        "The gift-code channel is saved, but the bot could not post the panel there. In Discord, open /settings, Channels, and post it from there.",
+                        "Канал подарункових кодів збережено, але бот не зміг опублікувати в ньому панель. У Discord відкрийте /settings, «Канали», і опублікуйте її звідти.",
+                      )
+                    : warning.message}
           </p>
         </div>
       ))}
+      {result.panelPosted && (
+        <div className="outcome-group">
+          <strong>{t("The gift-code panel is posted", "Панель подарункових кодів опубліковано")}</strong>
+          <p>{t(`It is in ${channelName(result.settings.giftCodeChannelId)}: players add their IDs there.`, `Вона в ${channelName(result.settings.giftCodeChannelId)}: гравці додають там свої ID.`)}</p>
+        </div>
+      )}
       {result.calendar && (
         <div className={result.calendar.posted ? "outcome-group" : "outcome-group warn"}>
           <strong>{result.calendar.posted ? t("Today's calendar is posted", "Сьогоднішній календар опубліковано") : t("Today's calendar is not posted yet", "Сьогоднішній календар ще не опубліковано")}</strong>
@@ -641,11 +678,16 @@ interface ChannelSelectProps {
   more?: ReactNode;
   /** What "no channel" means for this setting. */
   none: string;
+  /** Offers the server's general channel, which only the bot can name. */
+  general?: boolean;
   channels: ChannelRow[];
   value: string;
   onChange: (value: string) => void;
   error?: string;
 }
+
+/** The value of "the server's general channel" in a list of channels. */
+const GENERAL = "general";
 
 const postable = (channel: ChannelRow): boolean => channel.kind === "text" || channel.kind === "news";
 
@@ -680,7 +722,7 @@ export function ChannelOptions({ channels }: { channels: ChannelRow[] }) {
   );
 }
 
-function ChannelSelect({ label, hint, more, none, channels, value, onChange, error }: ChannelSelectProps) {
+function ChannelSelect({ label, hint, more, none, general = false, channels, value, onChange, error }: ChannelSelectProps) {
   const chosen = channels.find((channel) => channel.id === value);
   const field = (
     <SelectField
@@ -699,8 +741,9 @@ function ChannelSelect({ label, hint, more, none, channels, value, onChange, err
       onChange={(event) => onChange(event.target.value)}
     >
       <option value="">{none}</option>
+      {general && <option value={GENERAL}>{t("The server's general channel", "Загальний канал сервера")}</option>}
       <ChannelOptions channels={channels} />
-      {value && (!chosen || !postable(chosen)) && <option value={value}>{chosen ? channelLabel(chosen.name, chosen.kind) : t(`Channel ${value} (not in the server any more)`, `Канал ${value} (його вже немає на сервері)`)}</option>}
+      {value && value !== GENERAL && (!chosen || !postable(chosen)) && <option value={value}>{chosen ? channelLabel(chosen.name, chosen.kind) : t(`Channel ${value} (not in the server any more)`, `Канал ${value} (його вже немає на сервері)`)}</option>}
     </SelectField>
   );
   if (!more) return field;
@@ -862,6 +905,51 @@ function Languages({ languages, max, value, onChange, error }: LanguagesProps) {
   );
 }
 
+interface SkipChannelsProps {
+  channels: ChannelRow[];
+  value: string[];
+  onChange: (value: string[]) => void;
+  error?: string;
+}
+
+/** The channels whose chat stays as it is written: added from a list, taken away one by one. */
+function SkipChannels({ channels, value, onChange, error }: SkipChannelsProps) {
+  const full = value.length >= MAX_SKIP_CHANNELS;
+  const nameOf = (id: string): string => {
+    const channel = channels.find((entry) => entry.id === id);
+    return channel ? channelLabel(channel.name, channel.kind) : t("a deleted channel", "видалений канал");
+  };
+  return (
+    <div className="form-field">
+      <SelectField
+        label={t("Channels without translation", "Канали без перекладу")}
+        hint={full ? t(`${MAX_SKIP_CHANNELS} channels at most.`, `Щонайбільше ${MAX_SKIP_CHANNELS} каналів.`) : undefined}
+        error={error}
+        value=""
+        disabled={full}
+        onChange={(event) => event.target.value && onChange([...value, event.target.value])}
+      >
+        <option value="">{t("Add a channel", "Додати канал")}</option>
+        <ChannelOptions channels={channels.filter((channel) => !value.includes(channel.id))} />
+      </SelectField>
+      <div className="zone-picks">
+        {value.map((id) => (
+          <button
+            type="button"
+            className="zone-pick skipped"
+            key={id}
+            aria-label={t(`Translate ${nameOf(id)} again`, `Знову перекладати ${nameOf(id)}`)}
+            onClick={() => onChange(value.filter((entry) => entry !== id))}
+          >
+            {nameOf(id)}
+            <CloseIcon />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function clockIn(zone: string): string | null {
   try {
     return new Intl.DateTimeFormat(LOCALE, { timeZone: zone, hour: "2-digit", minute: "2-digit", weekday: "short" }).format(new Date());
@@ -887,9 +975,10 @@ function ownZone(zones: string[]): string | null {
   }
 }
 
-function TimeZone({ zones, value, onChange, error, known }: { zones: string[]; value: string; onChange: (value: string) => void; error?: string; known: boolean }) {
+function TimeZone({ zones, value, onChange, error }: { zones: string[]; value: string; onChange: (value: string) => void; error?: string }) {
   const list = useId();
-  const now = known ? clockIn(value.trim()) : null;
+  const zone = meantZone(value);
+  const now = zones.includes(zone) ? clockIn(zone) : null;
   // While the visitor types, a half-typed name is not an error yet: the hint says what to do.
   const [typing, setTyping] = useState(false);
   const mine = ownZone(zones);
@@ -911,7 +1000,7 @@ function TimeZone({ zones, value, onChange, error, known }: { zones: string[]; v
         hint={
           now
             ? t(`It is ${now} there now.`, `Зараз там ${now}.`)
-            : t("Start typing a city, for example Kyiv or Warsaw, and choose a name from the list.", "Почніть вводити місто, наприклад Kyiv чи Warsaw, і оберіть назву зі списку.")
+            : t("Start typing a city, for example Kyiv or Warsaw, and choose a name from the list, or type an offset, such as UTC+2.", "Почніть вводити місто, наприклад Kyiv чи Warsaw, і оберіть назву зі списку або введіть зсув, наприклад UTC+2.")
         }
       />
       <datalist id={list}>

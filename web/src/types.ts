@@ -411,13 +411,14 @@ export interface SettingsValues {
   kingdom: number | null;
   giftCodeChannelId: string | null; // where code summaries and the gift-code panel go
   calendarChannelId: string | null; // the daily event calendar; needs a kingdom
-  updateNewsChannelId: string | null; // null: the server's general channel
+  updateNewsChannelId: string | null; // null: the gift-code channel, or the server's general one
   updateNewsEnabled: boolean;
   allianceNoticeAid: string | null; // the alliance whose in-game notice is posted; of the server's kingdom
   allianceNoticeName: string | null; // "[TAG] Name" when it was picked; read only
   allianceNoticeChannelId: string | null; // nothing is posted without both
   kvkPostChannelId: string | null; // where the news of the kingdom's KvK is posted
   translationLanguages: string[]; // language codes, at most maxLanguages; []: translation is off
+  translationSkipChannelIds: string[]; // channels whose chat is not translated, at most 25
   timeZone: string; // IANA name; reminder times are entered in it
   managerRoleId: string | null; // null: only members with Manage Server manage the bot
   aiReplies: boolean;
@@ -460,6 +461,7 @@ export interface SettingsResult {
   settings: SettingsValues; // the settings as they are now
   warnings: { code: string; message: string; field: string | null }[];
   calendar: { posted: boolean; message: string | null } | null;
+  panelPosted: boolean | null; // is the gift-code panel in the new gift-code channel; null: it did not change
 }
 
 // --- a server's managers: reminders ---------------------------------------------------------

@@ -144,17 +144,25 @@ _ID_SETTINGS = (
     "alliance_notice_aid", "alliance_notice_channel_id", "kvk_post_channel_id",
 )
 # Settings that are not taken away, only changed: null is the same as not sent.
-_VALUE_SETTINGS = ("update_news_enabled", "translation_languages", "time_zone", "ai_replies")
+_VALUE_SETTINGS = (
+    "update_news_enabled", "translation_languages", "translation_skip_channel_ids", "time_zone", "ai_replies",
+)
 
 
 def _requested_settings(body: SettingsChange) -> dict:
     """The fields a settings form sent, as ``services.server_settings`` names and takes them."""
+
+    def number(value: str) -> int:
+        parsed = queries.parse_id(value)
+        return _NO_SUCH_ID if parsed is None else parsed
+
     requested = {}
     for name in body.model_fields_set:
         value = getattr(body, name)
         if name in _ID_SETTINGS and value is not None:
-            number = queries.parse_id(value)
-            value = _NO_SUCH_ID if number is None else number
+            value = number(value)
+        if name == "translation_skip_channel_ids" and value is not None:
+            value = [number(channel_id) for channel_id in value]
         if value is None and name in _VALUE_SETTINGS:
             continue
         requested[name] = value

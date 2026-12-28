@@ -434,9 +434,9 @@ def test_scout_uses_the_servers_kingdom_and_asks_privately_when_there_is_none():
         interaction.edit_original_response.assert_awaited_once_with(content="Scout report ready.")
         interaction.delete_original_response.assert_awaited_once()
 
-        for handler, guild_id, hinted in (
-            (PlayerInfoHandler(object(), object(), object(), service, guild_configuration_service=_settings(None)), 10, True),
-            (PlayerInfoHandler(object(), object(), object(), service), None, False),
+        for handler, guild_id in (
+            (PlayerInfoHandler(object(), object(), object(), service, guild_configuration_service=_settings(None)), 10),
+            (PlayerInfoHandler(object(), object(), object(), service), None),
         ):
             service.get_kingdom_board.reset_mock()
             asked = _scout_interaction(guild_id=guild_id)
@@ -444,7 +444,7 @@ def test_scout_uses_the_servers_kingdom_and_asks_privately_when_there_is_none():
             asked.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
             embed = asked.edit_original_response.call_args.kwargs["embed"]
             assert embed.title == "Which kingdom?" and "`/scout kingdom:830`" in embed.description
-            assert ("`/settings`" in embed.description) is hinted
+            assert "/settings" not in embed.description
             asked.followup.send.assert_not_awaited()
             service.get_kingdom_board.assert_not_awaited()
 

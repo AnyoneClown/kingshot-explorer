@@ -168,7 +168,7 @@ async def test_the_settings_page_gets_the_settings_and_this_servers_choices(site
         "kingdom": 830, "giftCodeChannelId": str(A_CHANNEL), "calendarChannelId": None, "updateNewsChannelId": None,
         "updateNewsEnabled": True, "translationLanguages": ["en", "uk"], "timeZone": "Europe/Kyiv",
         "allianceNoticeAid": None, "allianceNoticeName": None, "allianceNoticeChannelId": None,
-        "kvkPostChannelId": None,
+        "kvkPostChannelId": None, "translationSkipChannelIds": [],
         "managerRoleId": str(A_ROLE), "aiReplies": False,
     }
     assert [(row["id"], row["name"], row["kind"], row["botCanPost"]) for row in page["channels"]] == [
@@ -211,6 +211,7 @@ async def test_a_settings_form_goes_to_the_bot_as_it_was_sent(site):
         "updateNewsChannelId": None, "updateNewsEnabled": False, "translationLanguages": ["de"],
         "timeZone": "america/new_york", "aiReplies": True,
         "allianceNoticeAid": "84000001", "allianceNoticeChannelId": str(A_NEWS), "kvkPostChannelId": str(A_NEWS),
+        "translationSkipChannelIds": [str(A_NEWS)],
         # Only shown: the bot gets an alliance's name from the game.
         "allianceNoticeName": "[BAD] Made up",
         # Sent unchanged with the rest of the form by someone who may not change it.
@@ -224,7 +225,7 @@ async def test_a_settings_form_goes_to_the_bot_as_it_was_sent(site):
             "update_news_channel_id": None, "update_news_enabled": False, "translation_languages": ["de"],
             "time_zone": "america/new_york", "ai_replies": True, "manager_role_id": A_ROLE,
             "alliance_notice_aid": 84000001, "alliance_notice_channel_id": A_NEWS,
-            "kvk_post_channel_id": A_NEWS,
+            "kvk_post_channel_id": A_NEWS, "translation_skip_channel_ids": [A_NEWS],
         },
         "visitorName": "manager of A",
     })]
@@ -251,11 +252,12 @@ async def test_a_wrong_settings_form_is_answered_at_once_and_the_bot_is_not_aske
     assert await problems(ALMA, {"managerRoleId": None}) == {("managerRoleId", "manager_role_denied")}
     assert await problems(ALMA, {
         "kingdom": 0, "calendarChannelId": str(A_VOICE), "updateNewsChannelId": "not-a-number",
-        "translationLanguages": ["en", "uk", "de", "fr"], "timeZone": "GMT+2",
+        "translationLanguages": ["en", "uk", "de", "fr"], "timeZone": "Atlantis",
+        "translationSkipChannelIds": [str(A_CHANNEL), str(B_CHANNEL)],
     }) == {
         ("kingdom", "invalid_kingdom"), ("calendarChannelId", "unknown_channel"),
         ("updateNewsChannelId", "unknown_channel"), ("translationLanguages", "too_many_languages"),
-        ("timeZone", "unknown_time_zone"),
+        ("timeZone", "unknown_time_zone"), ("translationSkipChannelIds", "unknown_channel"),
     }
     assert await problems(ALMA, {"allianceNoticeAid": "KOR", "allianceNoticeChannelId": str(B_CHANNEL)}) == {
         ("allianceNoticeAid", "unknown_alliance"), ("allianceNoticeChannelId", "unknown_channel"),

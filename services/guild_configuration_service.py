@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from db.models import GuildConfiguration
 from db.session import DatabaseManager, get_db
 from repositories.discord_repositories import GuildConfigurationRepository
+from services.time_zones import menu_city, zone_of_offset
 
 logger = logging.getLogger(__name__)
 
@@ -65,25 +66,31 @@ def known_time_zones() -> list[str]:
 
 
 def canonical_time_zone(raw: str | None) -> str | None:
-    """The IANA name for what a manager typed (``europe/kyiv``, ``New York``), or None.
+    """The IANA name for what a manager typed (``europe/kyiv``, ``New York``, ``Київ``), or None.
 
     Matching ignores case and treats spaces as underscores; a city alone
-    (``Kyiv``) is accepted when exactly one timezone ends with it. ``GMT+2`` is not
-    completed to ``Etc/GMT+2``: that zone is two hours *behind* UTC, the opposite of
-    what the person typing it means.
+    (``Kyiv``) is accepted when exactly one timezone ends with it. ``UTC+2`` and ``GMT+2``
+    are two hours ahead of UTC, as whoever types them means (``services.time_zones``).
     """
     text = "_".join(str(raw or "").split()).casefold()
     if not text:
         return None
     names = _time_zone_names()
-    name = names.get(text)
-    if name is None and "/" not in text:
-        cities = [
+
+    def by_city(folded_city: str) -> str | None:
+        found = [
             full
             for folded, full in names.items()
-            if folded.rsplit("/", 1)[-1] == text and not folded.startswith("etc/")
+            if folded.rsplit("/", 1)[-1] == folded_city and not folded.startswith("etc/")
         ]
-        name = cities[0] if len(cities) == 1 else None
+        return found[0] if len(found) == 1 else None
+
+    name = names.get(text)
+    if name is None and "/" not in text:
+        name = by_city(text) or zone_of_offset(str(raw))
+    if name is None and (known := menu_city(str(raw))) is not None:
+        # The city's own zone where it has one: Seoul, not the Tokyo it shares a clock with.
+        name = by_city(known[0].replace(" ", "_").casefold()) or known[1]
     if name is None:
         return None
     try:
@@ -120,7 +127,7 @@ class GuildSettings:
     # ``services.translation_languages``); "" is off, None means never chosen.
     translation_languages: str | None = None
     # Update news (``services.update_news``): posted unless switched off, in the chosen
-    # channel or, when none is chosen, the server's general channel.
+    # channel or, when none is chosen, the one ``update_news_handler.news_channel`` names.
     update_news_enabled: bool = True
     update_news_channel_id: int | None = None
     # Id of the newest update note this server was given; None before the first one.
@@ -138,7 +145,7 @@ class GuildSettings:
     kvk_post_last: str | None = None
     # Channels chat is not translated in ("123,456"); read it as ``translation_skip_channels``.
     translation_skip_channel_ids: str | None = None
-    # The gift-code panel in the server (``handlers.gift_panel.publish_panel``).
+    # The gift-code panel in the server (``post_panel`` of ``handlers.gift_members``).
     gift_panel_channel_id: int | None = None
     gift_panel_message_id: int | None = None
     # Codes posted in a row while the server had no account.

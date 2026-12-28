@@ -3331,6 +3331,18 @@ p + .form {
   color: var(--link);
 }
 
+.zone-pick.skipped {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.zone-pick.skipped svg {
+  flex: none;
+}
+
 .zone-pick:disabled {
   cursor: default;
   opacity: 0.6;

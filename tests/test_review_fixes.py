@@ -12,7 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from handlers.event_handler import EventHandler, SchedulerHealth
-from handlers.guild_config_handler import GuildConfigView
+from handlers.guild_config_handler import CHANNELS, GENERAL, GuildConfigView
 from handlers.permissions import AccessPolicy
 from handlers.status_handler import StatusHandler
 from handlers.translation_handler import TranslationHandler, language_for_locale
@@ -480,12 +480,16 @@ def test_configure_shows_saved_values_in_menus_and_rechecks_manager_rights():
             access_policy=AccessPolicy(guild_configuration_service=service),
         )
         await view.build()
+        # Setup is not finished: the first screen says what is missing and offers the form.
+        texts = [item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
+        assert "The bot does not know your kingdom yet." in texts[1] and view.setup_button in list(view.walk_children())
+        view._screen = CHANNELS
+        await view.build()
         assert [value.id for value in view.gift_channel_select.default_values] == [111]
         assert view.calendar_channel_select.default_values == []
+        view._screen = GENERAL
+        await view.build()
         assert [value.id for value in view.manager_role_select.default_values] == [222]
-        # Setup is not finished: the first missing step, and only that one, says so.
-        texts = [item.content for item in view.walk_children() if isinstance(item, discord.ui.TextDisplay)]
-        assert [text.splitlines()[0] for text in texts if "Start here" in text or "Next:" in text] == ["**Kingdom**"]
 
         def click(*, roles):
             sent = AsyncMock()
@@ -577,7 +581,9 @@ def test_configure_does_not_preselect_deleted_or_unsupported_channels_and_roles(
         view = GuildConfigView(
             guild_id=999, author_id=7, guild_config_service=service, guild=guild,
         )
-        await view.build()
+        for screen in (CHANNELS, GENERAL):
+            view._screen = screen
+            await view.build()
         assert [value.id for value in view.gift_channel_select.default_values] == [111]
         assert view.calendar_channel_select.default_values == []  # a thread is not a menu choice
         assert view.manager_role_select.default_values == []  # the role was deleted

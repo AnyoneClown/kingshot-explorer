@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from handlers import command_mentions
+from handlers import command_mentions, kingdom_default
 
 
 @pytest.fixture
@@ -24,3 +24,11 @@ def _no_known_command_ids():
     command_mentions.forget()
     yield
     command_mentions.forget()
+
+
+@pytest.fixture(autouse=True)
+def _no_server_setup():
+    """The bot hands its setup form to ``kingdom_default`` once for the whole process."""
+    kingdom_default.use_setup(None)
+    yield
+    kingdom_default.use_setup(None)

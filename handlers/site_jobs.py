@@ -28,8 +28,10 @@ from zoneinfo import ZoneInfo
 import discord
 
 from handlers import gift_alliances as alliances
+from handlers.gift_channel import Panel, move_panel
 from handlers.gift_members import RERUN_QUEUED, RERUN_TOO_SOON, RERUN_UNKNOWN
-from handlers.setup_prompts import bot_can_post
+from handlers.settings_texts import allowed
+from handlers.setup_prompts import missing_permissions
 from services.alliances import alliance_label
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
 from services.player_enrollment_service import Enrollment, add_players_by_id
@@ -45,13 +47,11 @@ from services.reminder_rules import (
 )
 from services.server_settings import (
     SETTING_FIELDS,
-    TEXT_CHANNEL_KINDS,
-    ServerFacts,
     SettingsOutcome,
     apply_settings_change,
     may_change_manager_role,
     plan_settings_change,
-    role_is_assignable,
+    server_facts,
     settings_values,
 )
 from services.site_jobs import (
@@ -313,23 +313,6 @@ class SiteJobs:
 
     # --- settings -----------------------------------------------------------------------
 
-    @staticmethod
-    def _facts(guild: Any, person: Any, *, is_operator: bool) -> ServerFacts:
-        """The server as Discord shows it now: what a settings change is checked against."""
-        return ServerFacts(
-            text_channel_ids=frozenset(
-                int(channel.id)
-                for channel in getattr(guild, "channels", None) or ()
-                if getattr(getattr(channel, "type", None), "name", None) in TEXT_CHANNEL_KINDS
-            ),
-            roles={
-                int(role.id): role_is_assignable(role)
-                for role in getattr(guild, "roles", None) or ()
-                if not getattr(role, "is_default", lambda: False)()
-            },
-            may_change_manager_role=may_change_manager_role(person, is_operator=is_operator),
-        )
-
     async def update_settings(self, job: Job) -> dict[str, Any]:
         """Change the server's settings: what ``/settings`` does, for a form.
 
@@ -344,14 +327,22 @@ class SiteJobs:
         if not isinstance(changes, dict):
             raise JobFailed("invalid", "The request is not valid.")
         current = await self._settings.get_or_create_for_guild(job.guild_id)
+        facts = server_facts(guild, may_change_manager_role=may_change_manager_role(person, is_operator=is_operator))
         try:
-            plan = plan_settings_change(
-                changes, current=current, facts=self._facts(guild, person, is_operator=is_operator)
-            )
+            plan = plan_settings_change(changes, current=current, facts=facts)
         except ValueError:
             raise JobFailed("invalid", "The request is not valid.") from None
+
+        async def follow(channel_id: int | None) -> bool:
+            return await move_panel(guild, self._settings, self._gift, channel_id) is not Panel.FAILED
+
         outcome = await apply_settings_change(
-            job.guild_id, plan, service=self._settings, calendar=self._calendar, find_alliance=self._alliance_name
+            job.guild_id,
+            plan,
+            service=self._settings,
+            calendar=self._calendar,
+            find_alliance=self._alliance_name,
+            move_panel=follow,
         )
         if outcome.saved and outcome.changed:
             logger.info(
@@ -371,21 +362,29 @@ class SiteJobs:
 
     @staticmethod
     def _settings_result(outcome: SettingsOutcome, guild: Any, before: Any) -> dict[str, Any]:
-        warnings = [{"code": code, "message": message, "field": None} for code, message in outcome.warnings]
         settings = outcome.settings or before
+        warnings = []
         for name in CHANNEL_SETTINGS:
             channel_id = getattr(settings, name, None)
             if name not in outcome.changed or not channel_id:
                 continue
             channel = guild.get_channel(channel_id) if guild is not None else None
-            if channel is not None and not bot_can_post(channel):
+            missing = missing_permissions(channel) if channel is not None else []
+            if missing:
                 warnings.append(
                     {
                         "code": "bot_cannot_post",
-                        "message": "I need View Channel, Send Messages and Embed Links in that channel.",
+                        "message": f"I can't post in #{channel.name}. Allow me {allowed(missing)} there.",
                         "field": SETTING_FIELDS[name],
                     }
                 )
+        closed = {warning["field"] for warning in warnings}
+        warnings = [
+            {"code": code, "message": message, "field": None}
+            for code, message in outcome.warnings
+            # A closed channel has said why the panel is not there.
+            if not (code == "panel_not_posted" and SETTING_FIELDS["gift_code_channel_id"] in closed)
+        ] + warnings
         calendar = None
         if outcome.calendar_posted is not None:
             calendar = {"posted": outcome.calendar_posted, "message": outcome.calendar_message}
@@ -399,6 +398,7 @@ class SiteJobs:
             "settings": settings_values(settings),
             "warnings": warnings,
             "calendar": calendar,
+            "panelPosted": outcome.panel_posted,
         }
 
     # --- reminders ----------------------------------------------------------------------
