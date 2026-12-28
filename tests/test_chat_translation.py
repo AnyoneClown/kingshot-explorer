@@ -2,6 +2,7 @@
 order of the posts, edited and deleted messages, long ones, channels left out, a full queue."""
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 
 import discord
@@ -181,6 +182,43 @@ def test_an_emoji_of_the_same_member_neither_ends_the_run_nor_needs_a_reply():
     asyncio.run(check())
 
 
+POLL = discord.Poll("When is the bear?", duration=timedelta(hours=1)).add_answer(text="20:00")
+
+
+@pytest.mark.parametrize(("then", "fields", "points"), [
+    ("see you at the castle tonight", {}, True), ("ok", {}, True), ("", {"poll": POLL}, True),
+    ("20:00 👍", {}, False), ("https://x.y", {}, False),
+    ("", {"attachments": [SimpleNamespace(filename="mail.png", content_type="image/png")]}, False),
+])
+def test_a_post_points_at_its_message_when_other_words_of_the_member_stand_between(then, fields, points):
+    async def check():
+        translator, _, _ = translator_for("en")
+        chat = Chat()
+        hello, after = chat.write("привіт всім"), chat.write(then)
+        vars(after).update(fields)
+        await say(translator, hello, after)
+        assert chat.posts == [("> hi everyone", hello if points else None)]
+
+    asyncio.run(check())
+
+
+def test_a_question_to_the_bot_after_a_line_is_not_taken_for_what_was_translated():
+    async def check():
+        translator, model, _ = translator_for()
+        translator.PAUSE_SECONDS = 0.1
+        chat = Chat()
+        hello = chat.write("привіт всім")
+        waiting = asyncio.create_task(say(translator, hello))
+        while not model.asked:
+            await asyncio.sleep(0)
+        # ``on_message`` notes a question too, but nothing translates it.
+        translator.note(chat.write("<@42> коли ведмідь?"))
+        await waiting
+        assert chat.posts == [("> hi everyone", hello)]
+
+    asyncio.run(check())
+
+
 def test_the_run_ends_at_its_last_message_also_when_the_settings_were_slow_to_load():
     async def check():
         translator, _, _ = translator_for()
@@ -226,14 +264,105 @@ def test_the_posts_of_a_channel_keep_the_order_of_its_messages():
     asyncio.run(check())
 
 
+def test_a_line_the_model_hangs_on_holds_the_channel_back_for_a_while_and_comes_later_as_a_reply():
+    async def check():
+        slow = asyncio.Event()
+        translator, _, tracking = translator_for(delays={"привіт всім": slow})
+        translator.LONGEST_WAIT_SECONDS = 0.05
+        chat = Chat()
+        first = chat.write("привіт всім")
+        second, third = chat.write("я піду", author=11), chat.write("збір о 20:00", author=12)
+        waiting = [asyncio.create_task(say(translator, message)) for message in (first, second, third)]
+        await asyncio.wait_for(asyncio.gather(*waiting[1:]), timeout=10)
+        assert chat.posts == [("> I'll go", second), ("> rally at 20:00", third)]
+        # The same member goes on in the meantime.
+        await asyncio.wait_for(say(translator, chat.write("збір о 21:00")), timeout=10)
+        slow.set()
+        await waiting[0]
+        assert chat.posts[2:] == [("> rally at 21:00", None), ("> hi everyone", first)]
+        assert len(tracking.calls) == 4 and translator._runs == {} and not translator._tasks
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("fate", ["answered", "deleted", "edited"])
+def test_the_rest_of_a_run_does_not_wait_for_the_line_the_model_hangs_on(fate):
+    async def check():
+        slow = asyncio.Event()
+        translator, model, tracking = translator_for(delays={"привіт всім": slow})
+        translator.LONGEST_WAIT_SECONDS = 0.05
+        chat = Chat()
+        hanging = chat.write("привіт всім")
+        await asyncio.wait_for(say(translator, hanging, chat.write("я піду")), timeout=10)
+        assert chat.posts == [("> I'll go", None)]
+        if fate == "deleted":
+            await translator.deleted([hanging.id])
+        elif fate == "edited":
+            await translator.edited(edit_of(hanging, "збір о 21:00"))
+        slow.set()
+        while translator._tasks:
+            await asyncio.sleep(0)
+        late = {"answered": [("> hi everyone", hanging)], "deleted": [], "edited": [("> rally at 21:00", hanging)]}
+        assert chat.posts[1:] == late[fate]
+        assert len(tracking.calls) == 1 + len(late[fate])
+        # The late one is followed like any other.
+        await translator.deleted([hanging.id])
+        assert [post.deleted for post in chat.bot_messages] == [False] + [True] * len(late[fate])
+
+    asyncio.run(check())
+
+
+def test_a_run_the_model_is_slow_with_as_a_whole_still_gets_one_post():
+    async def check():
+        slow = asyncio.Event()
+        translator, _, _ = translator_for(delays={"привіт всім": slow, "я піду": slow})
+        translator.LONGEST_WAIT_SECONDS = 0.01
+        chat = Chat()
+        waiting = asyncio.create_task(say(translator, chat.write("привіт всім"), chat.write("я піду")))
+        await asyncio.sleep(0.15)
+        assert chat.posts == []
+        slow.set()
+        await waiting
+        assert chat.posts == [("> hi everyone\n> I'll go", None)]
+
+    asyncio.run(check())
+
+
+def test_a_post_does_not_pass_for_part_of_the_one_the_bot_has_just_sent():
+    async def check():
+        slow = asyncio.Event()
+        translator, model, _ = translator_for(delays={"привіт всім": slow})
+
+        class Lagging(Chat):
+            """Discord tells the bot about its own post only later."""
+
+            def _post(self, kwargs, reply_to=None):
+                known = self.last_message_id
+                sent = super()._post(kwargs, reply_to)
+                self.last_message_id = known
+                return sent
+
+        chat = Lagging()
+        first, second = chat.write("привіт всім"), chat.write("я піду", author=11)
+        waiting = asyncio.create_task(say(translator, first, second))
+        while len(model.asked) < 2:
+            await asyncio.sleep(0)
+        slow.set()
+        await waiting
+        assert chat.posts == [("> hi everyone", first), ("> I'll go", second)]
+
+    asyncio.run(check())
+
+
 def test_a_line_the_model_fails_on_is_left_out_quietly():
     async def check():
         lines = {**LINES, "я піду": TranslationUnavailableError("down"), "збір о 20:00": RuntimeError("bug")}
         translator, _, tracking = translator_for(lines=lines)
         chat = Chat()
-        failing = chat.write("я піду")
-        await say(translator, chat.write("привіт всім"), failing, chat.write("збір о 20:00"))
-        assert chat.posts == [("> hi everyone", None)]
+        hello, failing = chat.write("привіт всім"), chat.write("я піду")
+        await say(translator, hello, failing, chat.write("збір о 20:00"))
+        # Right under "збір о 20:00" it would read as the translation of that.
+        assert chat.posts == [("> hi everyone", hello)]
         assert len(tracking.calls) == 1 and failing.reactions == []
         await say(translator, chat.write("я піду"))
         assert len(chat.posts) == 1
@@ -550,28 +679,60 @@ def test_a_burst_waits_its_turn_instead_of_losing_lines():
     asyncio.run(check())
 
 
-def test_a_line_that_waited_too_long_is_marked_instead_of_vanishing():
+@pytest.mark.parametrize("model_works", [True, False])
+def test_a_line_that_waited_too_long_is_marked_only_while_the_model_works(model_works):
     async def check():
-        translator, model, _ = translator_for()
-        translator.LONGEST_QUEUE_SECONDS = 0.01
-        for _ in range(translator.MAX_CONCURRENT_REQUESTS):
+        first, hang = asyncio.Event(), asyncio.Event()
+        lines = LINES if model_works else {**LINES, "я піду": TranslationUnavailableError("down")}
+        translator, model, _ = translator_for(lines=lines, delays={"я піду": first, "збір о 20:00": hang})
+        translator.LONGEST_QUEUE_SECONDS = 0.5
+        # One place is left: "я піду" has it, "збір о 20:00" gets it next and keeps it.
+        for _ in range(translator.MAX_CONCURRENT_REQUESTS - 1):
             await translator._requests.acquire()
         chat = Chat()
-        message = chat.write("привіт всім")
-        await say(translator, message)
-        assert message.reactions == [GAVE_UP] and chat.posts == [] and model.asked == []
 
         async def not_allowed(_emoji):
             raise discord.Forbidden(SimpleNamespace(status=403, reason="x"), "Missing Permissions")
 
-        silent = chat.write("я піду")
+        message, silent = Chat(id=3).write("привіт всім"), Chat(id=4).write("привіт всім")
         silent.add_reaction = not_allowed
-        await say(translator, silent)
+        ahead = [asyncio.create_task(say(translator, Chat(id=5).write("я піду"))),
+                 asyncio.create_task(say(translator, Chat(id=6).write("збір о 20:00")))]
+        while model.asked != ["я піду"]:
+            await asyncio.sleep(0)
+        waiting = asyncio.create_task(asyncio.wait_for(say(translator, message), timeout=10))
+        waiting_too = asyncio.create_task(asyncio.wait_for(say(translator, silent), timeout=10))
+        await asyncio.sleep(0.01)
+        first.set()
+        await asyncio.gather(waiting, waiting_too)
+        assert message.reactions == ([GAVE_UP] if model_works else [])
+        assert message.channel.posts == [] and "привіт всім" not in model.asked
         # The places in the queue were not lost to the messages that gave up.
-        for _ in range(translator.MAX_CONCURRENT_REQUESTS):
+        hang.set()
+        await asyncio.gather(*ahead)
+        for _ in range(translator.MAX_CONCURRENT_REQUESTS - 1):
             translator._requests.release()
-        await say(translator, chat.write("я піду"))
-        assert chat.posts == [("> I'll go", None)]
+        await say(translator, chat.write("привіт всім"))
+        assert chat.posts == [("> hi everyone", None)]
+
+    asyncio.run(check())
+
+
+def test_the_bot_is_silent_when_the_model_hung_all_the_while_a_line_waited():
+    async def check():
+        hang = asyncio.Event()
+        translator, model, _ = translator_for(delays={"я піду": hang})
+        translator.LONGEST_QUEUE_SECONDS = 0.05
+        await say(translator, Chat(id=4).write("збір о 20:00"))  # It worked until now.
+        ahead = [asyncio.create_task(say(translator, Chat(id=10 + place).write("я піду")))
+                 for place in range(translator.MAX_CONCURRENT_REQUESTS)]
+        while len(model.asked) < 1 + translator.MAX_CONCURRENT_REQUESTS:
+            await asyncio.sleep(0)
+        message = Chat(id=3).write("привіт всім")
+        await say(translator, message)
+        assert message.reactions == [] and message.channel.posts == []
+        hang.set()
+        await asyncio.gather(*ahead)
 
     asyncio.run(check())
 
@@ -586,6 +747,32 @@ def test_an_excerpt_is_one_line_and_leaves_no_markdown_open():
     assert excerpt("коротко\nй ясно") == "коротко\nй ясно"
     # The end of a sentence does not look like the end of the text.
     assert excerpt("Перше речення тут. " * 20).endswith(". …")
+
+
+LONG_WORDS = "words " * 60
+
+
+@pytest.mark.parametrize(("text", "end"), [
+    (f"**{LONG_WORDS}** tail", "words…**"),
+    (f"Use `KS2026` and `{LONG_WORDS}` tail", "words…`"),
+    (f"__one ~~two {LONG_WORDS}~~__ tail", "words…~~__"),
+    (f"***{LONG_WORDS}*** tail", "words…***"),
+    (f"**one *two {LONG_WORDS}*** tail", "words…***"),
+    (f"||one **two {LONG_WORDS}**|| tail", "words…**||"),
+    (f"_{LONG_WORDS}_ tail", "words…_"),
+    # Closed before the cut, or never.
+    (f"**one** `two` {LONG_WORDS} **three** `four`", "words…"),
+    (f"**one *two*** {LONG_WORDS} *three* **four**", "words…"),
+    (f"**one {LONG_WORDS}", "words…"),
+    # Not formatting: code, a list, the name of an alliance, a link, an escaped star.
+    (f"```py\nx = 2 ** 3\n{LONG_WORDS}``` **three**", "words…```"),
+    (f"* one\n* two\n* {LONG_WORDS}\n* four", "words…"),
+    (f"the_red_ones {LONG_WORDS} _three_", "words…"),
+    (f"https://x.y/_a_b <:a_b:12> \\*one {LONG_WORDS} _three_ *four*", "words…"),
+])
+def test_a_cut_closes_what_it_leaves_open_and_nothing_else(text, end):
+    head = excerpt(text)
+    assert head.endswith(f" {end}") and len(head) < EXCERPT + 8
 
 
 def test_a_flag_does_not_leave_a_heading_mark_behind_it():

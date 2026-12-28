@@ -47,11 +47,16 @@ to that moment, so it knows its answer to the first question. One question of a 
 in a channel: a newer one takes its place, and the older one is translated like any other
 message.
 
-**The answer is translated too.** A question to the bot gets no translation of its own.
-Instead the answer has its translations below it, in the same message, for every language of
-the server it is not written in (`> 🇬🇧 …`, one more request to the translation model). It
-does not wait longer than 10 seconds for them. If there is no answer in words, the question is
-translated after all. In the history the model sees its answers without the translations.
+**The answer is translated too.** A question to the bot, that is a mention in the text or a
+reply to something the bot said in the chat, gets no translation of its own. Instead the answer
+has its translations below it, in the same message, for every language of the server it is not
+written in (`> 🇬🇧 …`, one more request to the translation model). It does not wait longer than
+10 seconds for them. If there is no answer in words, the question is translated after all. In the
+history the model sees its answers without the translations.
+
+A reply to one of the bot's posts (an event ping, a reminder, a gift code, the answer of a
+command) may be meant for the others. Without a mention in its text it is answered and also
+translated like any other message.
 
 Command names in an answer (`/gift`) become links that open the command.
 

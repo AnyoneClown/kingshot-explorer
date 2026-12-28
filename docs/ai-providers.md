@@ -121,16 +121,18 @@ later, `handlers/translation_text.py` how it looks. Only typed or forwarded text
 - **One post for a run.** The translations of what a member writes in a row are posted
   together, 3 seconds after the last message, at most 8 after the first, or when somebody
   else writes. The model is asked as soon as a message arrives. The posts of a channel keep
-  the order of its messages.
+  the order of its messages, but a finished run waits at most 8 seconds for the posts before it and
+  for its own slowest line. A line the model hangs on is posted later, as a reply to its message.
 - **A reply only when it is needed.** The post stands right under the messages it translates;
-  when something was written in between, it replies to the last of them.
+  when something was written in between, it replies to the last of them. A later line of the same
+  member that got no translation counts too, unless it has no words (an emoji, a picture, a link).
 - **How it looks.** Every line starts with `>`. The flag of the language is in the line when
   the post has more than one language. Links get no second preview.
 - **Long messages.** When a translation is longer than 600 characters, the post has about the
-  first 200 of each language and a button per language that opens the whole text privately. The
-  button carries the message and the language, so it works after a restart; the text comes from the
-  translation cache, or from the model again. A run that does not fit into one post is split between
-  its messages.
+  first 200 of each language and a button per language that opens the whole text privately. Bold
+  text, code or a spoiler that the cut leaves open is closed. The button carries the message and the
+  language, so it works after a restart; the text comes from the translation cache, or from the
+  model again. A run that does not fit into one post is split between its messages.
 - **Deleted and edited messages.** The last 500 translated messages are remembered. When one is
   deleted, also in bulk, its part of the post goes, or the whole post. When one is edited, only its
   part is translated again, 2 seconds after the last edit; if that fails, the old translation is
@@ -140,10 +142,10 @@ later, `handlers/translation_text.py` how it looks. Only typed or forwarded text
   and commands of other bots, and words every player knows ("ok", "thanks", "gm": `_UNIVERSAL_WORDS`).
   A message with any other word is translated.
 - **Many messages at once.** Three requests run at a time and the rest wait. A message that waited
-  60 seconds gets the reaction ⏳ instead of a translation. When the model fails, chat translation
-  is silent.
+  60 seconds gets the reaction ⏳ instead of a translation, if the model answered any request
+  meanwhile. When the model fails or hangs, chat translation is silent.
 - **By hand.** **Apps → Translate** (5 uses in 30 seconds) and a reply with `!en` or `!t <language>`
-  also read the title, text and fields of embeds, and work in channels that are left out. The
+  also read the title, text and fields of embeds and the question and answers of polls, and work in channels that are left out. The
   commands answer the translated message; what they say about a mistake is deleted after
   15 seconds, and is in both languages where the server's languages include Ukrainian.
 
