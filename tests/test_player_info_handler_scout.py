@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 
 from handlers.player_info_handler import PlayerInfoHandler
+from handlers.ui import EmbedColors
 from services import player_card_renderer as card_renderer
 from services.leaderboard_service import BOARDS_BY_TYPE, BoardEntry, BoardSnapshot
 from services.player_info_service import PlayerLookupUnavailable
@@ -73,10 +74,10 @@ def test_the_player_card_says_what_is_known_in_a_few_lines():
     # The VIP level is hidden in the game (it sends 0), so nothing is said about it. The place and
     # the stages both come from the ranking. The heroes are as old as their snapshot.
     assert _lines(profile, place) == [
-        "[FKA] FateKillsAll · Kingdom 830",
-        "Power **773,164,098** · Kills 41,299,084",
+        "[FKA] FateKillsAll, kingdom 830",
+        "Power **773.16M**, kills 41.3M",
         "Town Center TG5",
-        "Mystic Trial #93 · 1,239 stages",
+        "Mystic Trial #93, 1,239 stages",
         "Governor ID `121704562`",
         f"Heroes as of <t:{STORED}:D>",
     ]
@@ -86,14 +87,15 @@ def test_the_player_card_says_what_is_known_in_a_few_lines():
 
 def test_the_player_card_leaves_out_what_is_not_known():
     bare = _profile(alliance=None, town_hall_level=0)
-    not_collected = "The heroes of this player have not been collected yet."
+    not_collected = "No heroes on record for this player yet."
 
     # A zero is a number that was not collected yet: neither kills nor the Mystic Trial is "0".
     assert _lines(bare, level=None, kingdom=None, power=None) == ["Governor ID `117248174`", not_collected]
     assert _lines(_profile(alliance={"id": 83900004, "abbr": "", "name": ""}))[0] == "Kingdom 830"
     assert _lines(_profile(alliance={"id": 1, "abbr": "AQ_M", "name": ""}, vip=10))[::2][:2] == [
-        "[AQ\\_M] · Kingdom 830", "Town Center TG8 · VIP 10",
+        "[AQ\\_M], kingdom 830", "Town Center TG8, VIP 10",
     ]
+    assert _lines(_profile(power=0, kills=5_000), power=None)[1] == "Kills 5K"
     # The hero-gear address answers so for a player without a snapshot.
     assert _lines(_profile(hero_gear={"heroes": None, "extras": None, "fetched_at": None}))[-1] == not_collected
 
@@ -259,16 +261,18 @@ def test_scout_posts_the_top_five_in_one_message_without_controls():
         assert "view" not in sent and "ephemeral" not in sent
         assert [file.filename for file in sent["files"]] == ["scout_1.png"]
         assert all(file.fp.read(8) == b"\x89PNG\r\n\x1a\n" for file in sent["files"])
-        assert sent["files"][0].description == "Scout report for kingdom 830, picture 1"
+        assert sent["files"][0].description == "Scout report for kingdom 830"
         embed = sent["embeds"][0]
         assert embed.title == "Scout report for kingdom 830"
-        # The heroes are stored on different days: the oldest is named.
+        # Whose top this is stands in the picture. The heroes are stored on different days: the
+        # oldest is named.
         oldest = int(datetime(2026, 12, 10, 10, tzinfo=UTC).timestamp())
-        assert embed.description == f"Top 5 of the Mystic Trial. Heroes as of <t:{oldest}:D> or later."
+        assert embed.description == f"Heroes as they were on <t:{oldest}:D> or later."
         assert embed.image.url == "attachment://scout_1.png"
         # The rank and its ID stay on one line when the list wraps.
-        assert embed.fields[0].name == "Governor IDs, for /player"
-        assert embed.fields[0].value == ", ".join(f"#{rank}\u00a0`{rank + 99}`" for rank in range(1, 6))
+        assert embed.fields[0].name == "Governor IDs"
+        ids = ", ".join(f"#{rank}\u00a0`{rank + 99}`" for rank in range(1, 6))
+        assert embed.fields[0].value == f"{ids}\nOpen a profile with `/player`."
         assert embed.footer.text is None
 
     asyncio.run(check())
@@ -299,11 +303,15 @@ def test_scout_shows_the_asked_number_of_players_five_to_a_picture(monkeypatch, 
         sent = interaction.followup.send.call_args.kwargs
         names = [f"scout_{index + 1}.png" for index in range(pictures)]
         assert [file.filename for file in sent["files"]] == names
+        assert [file.description for file in sent["files"]] == [
+            "Scout report for kingdom 830" + (f", picture {index + 1} of {pictures}" if pictures > 1 else "")
+            for index in range(pictures)
+        ]
         embeds = sent["embeds"]
         assert [embed.image.url for embed in embeds] == [f"attachment://{name}" for name in names]
         # The first embed says everything once; the others only carry their picture.
-        assert embeds[0].description == f"Top {top} of the Mystic Trial."
-        assert embeds[0].fields[0].value.count("`") == 2 * top
+        assert embeds[0].title and embeds[0].description is None
+        assert embeds[0].fields[0].value.count("\u00a0`") == top
         assert all(embed.title is None and embed.description is None and not embed.fields for embed in embeds[1:])
 
     asyncio.run(check())
@@ -380,8 +388,8 @@ def test_scout_is_not_held_up_by_failed_or_slow_lookups():
         sent = interaction.followup.send.call_args.kwargs
         assert [file.filename for file in sent["files"]] == ["scout_1.png"]
         # Everyone keeps the Governor ID of the ranking, and no date is given for heroes nobody has.
-        assert sent["embeds"][0].fields[0].value.count("`") == 8
-        assert sent["embeds"][0].description == "Top 4 of the Mystic Trial."
+        assert sent["embeds"][0].fields[0].value.count("\u00a0`") == 4
+        assert sent["embeds"][0].description is None
 
     asyncio.run(check())
 
@@ -415,7 +423,7 @@ def test_scout_text_fallback_lists_the_same_columns(monkeypatch):
             "**2. Bare**",
             "12 stages",
         ]
-        assert embed.fields[0].value == "#1\u00a0`100`"
+        assert embed.fields[0].value.splitlines()[0] == "#1\u00a0`100`"
 
     asyncio.run(check())
 
@@ -466,19 +474,21 @@ def test_scout_reports_problems_with_the_ranking_privately():
             service.get_player.assert_not_awaited()
             return interaction.edit_original_response.call_args.kwargs["embed"]
 
-        not_read = "The ranking could not be loaded from the game data service. Try again in a minute."
         failed = await scout(BUSY)
-        assert (failed.title, failed.description) == ("Could not scout kingdom 830", not_read)
-        assert failed.footer.text is None
-        assert (await scout(BUSY, typed=False)).title == "Could not scout kingdom 795"
+        assert (failed.title, failed.description) == ("The ranking did not load", "Try again in a minute.")
+        assert failed.color == EmbedColors.ERROR and failed.footer.text is None
         # A refused token or an answer without rows says nothing about the kingdom.
         refused = {"success": False, "status_code": 401, "error_code": "AUTH_ERROR", "error_message": "bad token"}
-        assert (await scout(refused)).description == not_read
-        assert (await scout(_answer({"kingdom_id": 830}))).description == not_read
+        assert (await scout(refused)).title == failed.title
+        assert (await scout(_answer({"kingdom_id": 830}))).title == failed.title
 
-        unknown = await scout({"success": False, "status_code": 404, "error_code": "NOT_FOUND", "error_message": "not_found"})
-        assert unknown.title == "Could not scout kingdom 830"
-        assert unknown.description == "There is no data about kingdom 830. Check the kingdom number."
+        not_found = {"success": False, "status_code": 404, "error_code": "NOT_FOUND", "error_message": "not_found"}
+        unknown = await scout(not_found)
+        assert (unknown.title, unknown.description) == ("No data about kingdom 830", "Check the kingdom number.")
+        assert unknown.color == EmbedColors.WARNING
+        # The caller typed nothing here: the wrong number is in the settings.
+        from_settings = await scout(not_found, typed=False)
+        assert from_settings.title == "No data about kingdom 795" and "`/settings`" in from_settings.description
 
         nobody = await scout(_ranking([]))
         assert nobody.title == "Nobody to scout in kingdom 830"
@@ -519,24 +529,21 @@ def test_stats_reports_lookup_outage_instead_of_not_found():
     interaction.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
     interaction.followup.send.assert_not_awaited()
     embed = interaction.edit_original_response.call_args.kwargs["embed"]
-    assert "unavailable" in embed.title and "not found" not in embed.title
-    assert "try again" in embed.description.lower()
+    assert embed.title == "The profile did not load" and embed.color == EmbedColors.ERROR
+    assert "`277720981` was not checked" in embed.description and "Try again in a minute." in embed.description
     tracking.track_player_lookup.assert_not_awaited()
 
 
-def test_stats_not_found_and_invalid_id():
+def test_an_id_nobody_has_is_said_privately_and_recorded():
     tracking = SimpleNamespace(track_player_lookup=AsyncMock())
     handler = PlayerInfoHandler(_PlayerInfo(None), object(), tracking, None)
     interaction = _stats_interaction()
     asyncio.run(handler._handle_player_stats_slash(interaction, "123"))
-    assert interaction.edit_original_response.call_args.kwargs["embed"].title == "Player not found"
+    embed = interaction.edit_original_response.call_args.kwargs["embed"]
+    # The caller can put it right, so it is no failure of the bot.
+    assert embed.title == "Player not found" and "`123`" in embed.description and embed.color == EmbedColors.WARNING
     interaction.followup.send.assert_not_awaited()
     assert tracking.track_player_lookup.await_args.kwargs["success"] is False
-
-    invalid = _stats_interaction()
-    asyncio.run(handler._handle_player_stats_slash(invalid, "abc"))
-    invalid.response.defer.assert_not_awaited()
-    assert invalid.response.send_message.call_args.kwargs["ephemeral"] is True
 
 
 def test_the_player_card_is_drawn_off_the_event_loop_and_posted_publicly(monkeypatch):
@@ -575,10 +582,10 @@ def test_the_player_card_is_drawn_off_the_event_loop_and_posted_publicly(monkeyp
     assert embed.image.url == "attachment://player_card.png"
     assert embed.thumbnail.url is None  # what is not a URL is not sent to Discord
     assert embed.description.split("\n") == [
-        "[FKA] FateKillsAll · Kingdom 830",
-        "Power **773,164,098**",
-        "Town Center TG8 · VIP 3",
-        "Mystic Trial #4 · 10 stages",
+        "[FKA] FateKillsAll, kingdom 830",
+        "Power **773.16M**",
+        "Town Center TG8, VIP 3",
+        "Mystic Trial #4, 10 stages",
         "Governor ID `277720981`",
         f"Heroes as of <t:{STORED}:D>",
     ]
@@ -610,4 +617,4 @@ def test_scout_options_are_optional_and_bad_values_are_rejected_privately():
     interaction = _scout_interaction()
     asyncio.run(unconfigured._handle_scout_slash(interaction, 830))
     interaction.response.defer.assert_not_awaited()
-    assert "Scout unavailable" in interaction.response.send_message.call_args.kwargs["embed"].title
+    assert interaction.response.send_message.call_args.kwargs["embed"].title == "Scouting is not available"

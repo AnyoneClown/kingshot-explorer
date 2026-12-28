@@ -19,12 +19,26 @@ from services.leaderboard_service import (
     town_center_name,
 )
 from services.player_info_service import IPlayerInfoService, PlayerInfoUnavailableError, uploaded_photo
+from services.event_boards_service import EventBoardsService
 from services.interaction_tracking_service import InteractionTrackingService
 from services.jeabslist_service import JeabslistService
+from services.player_registry_service import PlayerRegistryService
 from services.text_utils import positive_int
+from handlers.command_mentions import mention
 from handlers.i18n import tr
-from handlers.kingdom_default import PublicReply, defer_for_kingdom
-from handlers.ui import EmbedColors, card_file, render_card
+from handlers.kingdom_default import PublicReply, defer_for_kingdom, server_kingdom
+from handlers.leaderboard_handler import not_loaded_embed, unknown_kingdom_embed
+from handlers.permissions import interaction_guild_id
+from handlers.player_search import (
+    KnownPlayer,
+    as_governor_id,
+    from_accounts,
+    from_rankings,
+    named,
+    own_accounts,
+    suggest,
+)
+from handlers.ui import EmbedColors, card_file, failure_embed, problem_embed, render_card
 from config.logging_config import describe_error
 
 logger = logging.getLogger(__name__)
@@ -44,7 +58,25 @@ def _plain(text: Any) -> str:
 
 def _facts(*facts: str | None) -> str:
     """The known ones of the facts that share a line."""
-    return " · ".join(fact for fact in facts if fact)
+    return ", ".join(fact for fact in facts if fact)
+
+
+def draw_scout_cards(
+    title: str,
+    players: list[scout_card_renderer.ScoutPlayer],
+    *,
+    note: str,
+    assets: card_renderer.AssetDirs,
+) -> list[bytes]:
+    """The pictures of a scout report, drawn one after another."""
+    chunks = scout_card_renderer.split_players(players)
+    cards: list[bytes] = []
+    shown = 0
+    for chunk in chunks:
+        count = len(chunk) if len(chunks) == 1 else f"{shown + 1}–{shown + len(chunk)}"
+        cards.append(scout_card_renderer.render_scout_card(title, chunk, note=note, count=count, assets=assets))
+        shown += len(chunk)
+    return cards
 
 
 def _part(profile: Any, name: str) -> dict[str, Any]:
@@ -92,6 +124,8 @@ class PlayerInfoHandler:
     SCOUT_LOOKUP_SECONDS = 8.0
     # A player card waits this long for the kingdom's ranking, then goes without the place in it.
     RANKING_SECONDS = 8.0
+    # Suggestions must be with Discord in three seconds.
+    SUGGEST_SECONDS = 2.0
 
     def __init__(
         self,
@@ -102,6 +136,8 @@ class PlayerInfoHandler:
         guild_configuration_service=None,
         player_avatar_service=None,
         leaderboard_service: LeaderboardService | None = None,
+        event_boards_service: EventBoardsService | None = None,
+        player_registry_service: PlayerRegistryService | None = None,
     ):
         """
         Initialize player info handler.
@@ -111,7 +147,11 @@ class PlayerInfoHandler:
             bot: Discord bot instance
             guild_configuration_service: Server settings; gives ``/scout`` the
                 server's kingdom when the command names none.
-            leaderboard_service: Rankings; gives ``/player`` the place in the Mystic Trial.
+            leaderboard_service: Rankings; gives ``/player`` the place in the Mystic Trial and
+                the names it suggests.
+            event_boards_service: Rankings of events, for more names.
+            player_registry_service: The gift-code list; tells ``/player`` which accounts are
+                the caller's own.
         """
         self._player_info_service = player_info_service
         self._bot = bot
@@ -121,6 +161,8 @@ class PlayerInfoHandler:
         # Downloads the photo of a listed player at once, for the web site.
         self._player_avatar_service = player_avatar_service
         self._leaderboard_service = leaderboard_service
+        self._event_boards_service = event_boards_service
+        self._player_registry_service = player_registry_service
         self._render_semaphore = asyncio.Semaphore(self.RENDER_CONCURRENCY)
         logger.info("PlayerInfoHandler initialized")
 
@@ -128,10 +170,14 @@ class PlayerInfoHandler:
         """Register all player info commands with the bot."""
 
         @self._bot.tree.command(name="player", description="Player profile: power, kills, Mystic Trial and heroes")
-        @app_commands.describe(player_id="Governor ID, from the in-game profile")
-        async def get_player_stats(interaction: discord.Interaction, player_id: str):
+        @app_commands.describe(governor_id="Name or Governor ID. Leave empty to see yourself")
+        async def get_player_stats(interaction: discord.Interaction, governor_id: str | None = None):
             """Fetch and display player statistics."""
-            await self._handle_player_stats_slash(interaction, player_id)
+            await self._handle_player_stats_slash(interaction, governor_id)
+
+        @get_player_stats.autocomplete("governor_id")
+        async def suggest_players(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+            return await self._suggest_players(interaction, current)
 
         @self._bot.tree.command(
             name="scout",
@@ -149,36 +195,104 @@ class PlayerInfoHandler:
             """Scout top Mystic Trial players in a kingdom."""
             await self._handle_scout_slash(interaction, kingdom, top)
 
-    async def _handle_player_stats_slash(self, interaction: discord.Interaction, player_id: str):
-        """
-        Handle the stats command (slash command).
+    async def _known_players(
+        self, interaction: discord.Interaction
+    ) -> tuple[list[KnownPlayer] | None, list[KnownPlayer]]:
+        """The caller's own accounts (None when they could not be read) and the players named in
+        the rankings of the server's kingdom that are in memory."""
+        accounts, kingdom = await asyncio.gather(
+            own_accounts(self._player_registry_service, interaction.user.id),
+            server_kingdom(self._guild_configuration_service, interaction_guild_id(interaction)),
+        )
+        entries: list[Any] = []
+        if kingdom is not None and self._leaderboard_service is not None:
+            entries += self._leaderboard_service.known_players(kingdom)
+        if kingdom is not None and self._event_boards_service is not None:
+            for board in self._event_boards_service.kept_boards(kingdom):
+                entries += board.entries
+        return from_accounts(accounts) if accounts is not None else None, from_rankings(entries, kingdom or 0)
 
-        Args:
-            interaction: Discord interaction
-            player_id: The player ID to look up
+    async def _suggest_players(
+        self, interaction: discord.Interaction, typed: str
+    ) -> list[app_commands.Choice[str]]:
+        try:
+            async with asyncio.timeout(self.SUGGEST_SECONDS):
+                own, ranked = await self._known_players(interaction)
+        except TimeoutError:
+            logger.warning("The database was too slow for the suggestions of /player")
+            own, ranked = [], []
+        return suggest(own or [], ranked, typed, interaction)
+
+    async def _asked_player(
+        self, interaction: discord.Interaction, typed: str
+    ) -> tuple[str | None, discord.Embed | None]:
+        """The Governor ID that was asked for: typed, of a name typed, or the caller's own.
+
+        Without one, the second value says why.
         """
-        player_id = str(player_id).strip()
-        if not player_id.isdigit():
-            await interaction.response.send_message(
-                embed=discord.Embed(
-                    title=tr(interaction, "Invalid Governor ID", "Неправильний ID правителя"),
-                    description=tr(
-                        interaction,
-                        "Enter the numeric Governor ID shown on the in-game profile, for example `123456789`.",
-                        "Введіть числовий ID правителя з профілю в грі, наприклад `123456789`.",
-                    ),
-                    color=EmbedColors.WARNING,
+        player_id = as_governor_id(typed)
+        if player_id is not None:
+            return player_id, None
+        own, ranked = await self._known_players(interaction)
+        # The caller's accounts first; a player who is also ranked is named with the alliance tag.
+        known = {player.player_id: player for player in [*(own or []), *ranked]}
+        found = named(known.values(), typed) if typed else (own or [])[:1]
+        if len(found) == 1:
+            return found[0].player_id, None
+        if not found and own is None:
+            return None, failure_embed(
+                tr(interaction, "Your accounts did not load", "Ваші акаунти не завантажилися"),
+                tr(
+                    interaction,
+                    "Try again in a minute, or type a Governor ID.",
+                    "Спробуйте ще раз за хвилину або введіть ID правителя.",
                 ),
-                ephemeral=True,
             )
-            return
+        if not typed:
+            return None, problem_embed(
+                tr(interaction, "Which player?", "Який гравець?"),
+                tr(
+                    interaction,
+                    "Pick a name from the list or type a Governor ID. Once your account is added in "
+                    f"{mention('gift')}, {mention('player')} alone shows you.",
+                    "Оберіть ім'я зі списку або введіть ID правителя. Коли ваш акаунт додано в "
+                    f"{mention('gift')}, команда {mention('player')} без ID покаже вас.",
+                ),
+            )
+        if found:
+            some = ", ".join(f"{_plain(player.full_name[:40])} `{player.player_id}`" for player in found[:5])
+            return None, problem_embed(
+                tr(interaction, "Which player?", "Який гравець?"),
+                tr(
+                    interaction,
+                    f"Several players fit: {some}. Pick one from the list or type the Governor ID.",
+                    f"Підходять кілька гравців: {some}. Оберіть одного зі списку або введіть його ID правителя.",
+                ),
+            )
+        name = _plain(typed[:60])
+        return None, problem_embed(
+            tr(interaction, "Player not found", "Гравця не знайдено"),
+            tr(
+                interaction,
+                f"**{name}** is not among your accounts or in the rankings opened here lately. "
+                "Type the Governor ID from the in-game profile.",
+                f"**{name}** немає серед ваших акаунтів і в рейтингах, які тут недавно відкривали. "
+                "Введіть ID правителя з профілю в грі.",
+            ),
+        )
 
+    async def _handle_player_stats_slash(self, interaction: discord.Interaction, typed: str | None = None):
+        """Post the card of the player that was typed, picked or, with nothing typed, of the caller."""
         # Acknowledge privately: a typo's "not found" is for the caller only, and the card
         # itself is posted publicly once it is ready.
         await interaction.response.defer(thinking=True, ephemeral=True)
         reply = PublicReply(
             interaction, private=True, receipt=tr(interaction, "Player card ready.", "Картка гравця готова.")
         )
+        player_id, problem = await self._asked_player(interaction, (typed or "").strip())
+        if player_id is None:
+            await reply.fail(problem)
+            return
 
         user_info = f"{interaction.user.name}#{interaction.user.discriminator} (ID: {interaction.user.id})"
         guild_info = f"{interaction.guild.name} (ID: {interaction.guild.id})" if interaction.guild else "DM"
@@ -191,16 +305,16 @@ class PlayerInfoHandler:
 
             if card is None:
                 logger.warning(f"Player {player_id} not found for request by {user_info}")
-                not_found_embed = discord.Embed(
-                    title=tr(interaction, "Player not found", "Гравця не знайдено"),
-                    description=tr(
-                        interaction,
-                        f"No player has the ID `{player_id}`.\nCheck the Governor ID in the game and try again.",
-                        f"Немає гравця з ID `{player_id}`.\nПеревірте ID правителя в грі й спробуйте ще раз.",
-                    ),
-                    color=EmbedColors.ERROR,
+                await reply.fail(
+                    problem_embed(
+                        tr(interaction, "Player not found", "Гравця не знайдено"),
+                        tr(
+                            interaction,
+                            f"No player has the ID `{player_id[:40]}`. Check the Governor ID in the game.",
+                            f"Немає гравця з ID `{player_id[:40]}`. Перевірте ID правителя в грі.",
+                        ),
+                    )
                 )
-                await reply.fail(not_found_embed)
                 await self.track_player_card(interaction.user, player_id, None)
                 return
 
@@ -214,16 +328,15 @@ class PlayerInfoHandler:
         except PlayerInfoUnavailableError as e:
             logger.warning("Player lookup unavailable for ID %s requested by %s: %s", player_id, user_info, describe_error(e))
             await reply.fail(
-                discord.Embed(
-                    title=tr(interaction, "Player lookup unavailable", "Пошук гравців недоступний"),
-                    description=tr(
+                failure_embed(
+                    tr(interaction, "The profile did not load", "Профіль не завантажився"),
+                    tr(
                         interaction,
-                        "The player data service is unavailable right now, so this ID could not be checked. "
+                        f"The game data service does not answer, so the ID `{player_id}` was not checked. "
                         "Try again in a minute.",
-                        "Сервіс даних гравців зараз недоступний, тож цей ID не вдалося перевірити. "
-                        "Спробуйте за хвилину.",
+                        f"Сервіс даних гри не відповідає, тож ID `{player_id}` не перевірено. "
+                        "Спробуйте ще раз за хвилину.",
                     ),
-                    color=EmbedColors.ERROR,
                 )
             )
         except Exception as e:
@@ -232,14 +345,9 @@ class PlayerInfoHandler:
                 exc_info=True,
             )
             await reply.fail(
-                discord.Embed(
-                    title=tr(interaction, "Something went wrong", "Щось пішло не так"),
-                    description=tr(
-                        interaction,
-                        "The player's stats could not be loaded. Try again later.",
-                        "Не вдалося завантажити статистику гравця. Спробуйте пізніше.",
-                    ),
-                    color=EmbedColors.ERROR,
+                failure_embed(
+                    tr(interaction, "The profile did not load", "Профіль не завантажився"),
+                    tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                 )
             )
 
@@ -334,25 +442,23 @@ class PlayerInfoHandler:
             )
         if problem is not None:
             await interaction.response.send_message(
-                embed=discord.Embed(title=problem[0], description=problem[1], color=EmbedColors.WARNING),
+                embed=problem_embed(*problem),
                 ephemeral=True,
             )
             return
 
         if self._kingshot_data_service is None:
             await interaction.response.send_message(
-                embed=discord.Embed(
-                    title=tr(interaction, "Scout unavailable", "Розвідка недоступна"),
-                    description=tr(
-                        interaction,
-                        "Scout needs the game data of Jeabslist, which this bot does not have set up.",
-                        "Розвідці потрібні дані гри від Jeabslist, а цей бот їх не має.",
-                    ),
-                    color=EmbedColors.ERROR,
+                embed=failure_embed(
+                    tr(interaction, "Scouting is not available", "Розвідка недоступна"),
+                    tr(interaction, "This bot has no access to the game data.", "Цей бот не має доступу до даних гри."),
                 ),
                 ephemeral=True,
             )
             return
+
+        async def again(submitted: discord.Interaction, chosen: int) -> None:
+            await self._handle_scout_slash(submitted, chosen, top)
 
         kingdom_number, reply = await defer_for_kingdom(
             interaction,
@@ -360,6 +466,7 @@ class PlayerInfoHandler:
             self._guild_configuration_service,
             command="scout",
             receipt=tr(interaction, "Scout report ready.", "Звіт розвідки готовий."),
+            rerun=again,
         )
         if reply is None:
             return
@@ -378,25 +485,9 @@ class PlayerInfoHandler:
             if not board.get("success") or not isinstance(rows, list):
                 unknown = board.get("error_code") == "NOT_FOUND"
                 await reply.fail(
-                    discord.Embed(
-                        title=tr(
-                            interaction,
-                            f"Could not scout kingdom {kingdom_number}",
-                            f"Не вдалося розвідати королівство {kingdom_number}",
-                        ),
-                        description=tr(
-                            interaction,
-                            f"There is no data about kingdom {kingdom_number}. Check the kingdom number.",
-                            f"Про королівство {kingdom_number} немає даних. Перевірте номер королівства.",
-                        )
-                        if unknown
-                        else tr(
-                            interaction,
-                            "The ranking could not be loaded from the game data service. Try again in a minute.",
-                            "Не вдалося завантажити рейтинг із сервісу даних гри. Спробуйте ще раз за хвилину.",
-                        ),
-                        color=EmbedColors.ERROR,
-                    )
+                    unknown_kingdom_embed(interaction, kingdom_number, from_settings=reply.from_settings)
+                    if unknown
+                    else not_loaded_embed(interaction)
                 )
                 return
 
@@ -404,18 +495,17 @@ class PlayerInfoHandler:
             entries = [row for row in rows if isinstance(row, dict)][:top]
             if not entries:
                 await reply.fail(
-                    discord.Embed(
-                        title=tr(
+                    problem_embed(
+                        tr(
                             interaction,
                             f"Nobody to scout in kingdom {kingdom_number}",
                             f"У королівстві {kingdom_number} нікого розвідувати",
                         ),
-                        description=tr(
+                        tr(
                             interaction,
                             "Its Mystic Trial ranking is empty right now.",
                             "Його рейтинг Mystic Trial зараз порожній.",
                         ),
-                        color=EmbedColors.WARNING,
                     )
                 )
                 return
@@ -430,7 +520,11 @@ class PlayerInfoHandler:
             await reply.send(
                 embeds=embeds,
                 files=[
-                    card_file(card, scout_card_renderer.card_filename(index), f"{embeds[0].title}, picture {index + 1}")
+                    card_file(
+                        card,
+                        scout_card_renderer.card_filename(index),
+                        f"{embeds[0].title}" + (f", picture {index + 1} of {len(cards)}" if len(cards) > 1 else ""),
+                    )
                     for index, card in enumerate(cards)
                 ],
             )
@@ -439,14 +533,9 @@ class PlayerInfoHandler:
         except Exception as e:
             logger.error("Error handling scout command for kingdom %s: %s", kingdom_number, e, exc_info=True)
             await reply.fail(
-                discord.Embed(
-                    title=tr(interaction, "Something went wrong", "Щось пішло не так"),
-                    description=tr(
-                        interaction,
-                        "The kingdom could not be scouted. Try again later.",
-                        "Не вдалося розвідати королівство. Спробуйте пізніше.",
-                    ),
-                    color=EmbedColors.ERROR,
+                failure_embed(
+                    tr(interaction, "The scout report did not load", "Звіт розвідки не завантажився"),
+                    tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
                 )
             )
 
@@ -490,24 +579,15 @@ class PlayerInfoHandler:
         self, kingdom_number: int, rows: list[scout_card_renderer.ScoutPlayer]
     ) -> list[bytes]:
         """The report's pictures, or none at all when one of them cannot be drawn."""
-        cards: list[bytes] = []
-        shown = 0
-        chunks = scout_card_renderer.split_players(rows)
-        for chunk in chunks:
-            async with self._render_semaphore:
-                card = await render_card(
-                    scout_card_renderer.render_scout_card,
-                    f"Kingdom {kingdom_number} · Scout report",
-                    chunk,
-                    note=f"Mystic Trial top {len(rows)}",
-                    count=len(chunk) if len(chunks) == 1 else f"{shown + 1}–{shown + len(chunk)}",
-                    assets=self.ASSET_DIRS,
-                )
-            if card is None:
-                return []
-            cards.append(card)
-            shown += len(chunk)
-        return cards
+        async with self._render_semaphore:
+            cards = await render_card(
+                draw_scout_cards,
+                f"Kingdom {kingdom_number} · Scout report",
+                rows,
+                note=f"Mystic Trial top {len(rows)}",
+                assets=self.ASSET_DIRS,
+            )
+        return cards or []
 
     @staticmethod
     def _entry_player_id(entry: dict[str, Any]) -> str | None:
@@ -549,22 +629,22 @@ class PlayerInfoHandler:
         The first embed carries the title and the Governor IDs. The heroes are stored
         snapshots of different days, so it also says how old the oldest of them is.
         """
-        embed = discord.Embed(
-            title=f"Scout report for kingdom {kingdom_number}",
-            description=f"Top {len(players)} of the Mystic Trial.",
-            color=EmbedColors.INFO,
-        )
+        embed = discord.Embed(title=f"Scout report for kingdom {kingdom_number}", color=EmbedColors.INFO)
         embeds = [embed]
         if pictures:
             stored = [player["stored_at"] for player in players if player["stored_at"]]
             if stored:
-                embed.description += f" Heroes as of {_day(min(stored))}" + (" or later." if len(stored) > 1 else ".")
+                embed.description = f"Heroes as they were on {_day(min(stored))}" + (
+                    " or later." if len(stored) > 1 else "."
+                )
             embed.set_image(url=f"attachment://{scout_card_renderer.card_filename(0)}")
             for index in range(1, pictures):
                 more = discord.Embed(color=EmbedColors.INFO)
                 more.set_image(url=f"attachment://{scout_card_renderer.card_filename(index)}")
                 embeds.append(more)
         else:
+            # The picture says whose top this is; without one the text does.
+            embed.description = f"Top {len(players)} of the Mystic Trial."
             for player in players:
                 row = player["row"]
                 name = _plain(f"[{row.tag[:10]}] {row.name[:80]}" if row.tag else row.name[:80])
@@ -578,7 +658,7 @@ class PlayerInfoHandler:
         # The rank stays on the line of its ID when Discord wraps the list.
         ids = [f"#{player['row'].rank}\u00a0`{player['player_id']}`" for player in players if player["player_id"]]
         if ids:
-            embed.add_field(name="Governor IDs, for /player", value=", ".join(ids)[:1024], inline=False)
+            embed.add_field(name="Governor IDs", value=f"{', '.join(ids)}\nOpen a profile with {mention('player')}.", inline=False)
         return embeds
 
     async def _get_mystic_trial(self, player_data: dict[str, Any]) -> BoardEntry | None:
@@ -617,12 +697,16 @@ class PlayerInfoHandler:
         town_center = town_center_name(player_data.get("level"))
         stored_at = _heroes_stored_at(profile)
         if not _part(profile, "hero_gear").get("heroes"):
-            heroes = "The heroes of this player have not been collected yet."
+            heroes = "No heroes on record for this player yet."
         else:
             heroes = f"Heroes as of {_day(stored_at)}" if stored_at else ""
+        alliance = cls._format_alliance(profile)
         lines = [
-            _facts(cls._format_alliance(profile), f"Kingdom {kingdom}" if kingdom is not None else None),
-            _facts(f"Power **{power:,}**" if power is not None else None, f"Kills {kills:,}" if kills else None),
+            _facts(alliance, f"{'kingdom' if alliance else 'Kingdom'} {kingdom}" if kingdom is not None else None),
+            _facts(
+                f"Power **{compact_number(power)}**" if power is not None else None,
+                f"{'Kills' if power is None else 'kills'} {compact_number(kills)}" if kills else None,
+            ),
             _facts(f"Town Center {town_center}" if town_center else None, f"VIP {vip}" if vip else None),
             cls._format_mystic_trial(mystic_trial, positive_int(profile.get("mystic_trial_score"))),
             f"Governor ID `{player_data['playerId']}`",
@@ -701,5 +785,5 @@ class PlayerInfoHandler:
         from the ranking when it has the player, so that they agree.
         """
         if entry is not None:
-            return f"Mystic Trial #{entry.rank} · {entry.text} stages"
+            return f"Mystic Trial #{entry.rank}, {entry.text} stages"
         return f"Mystic Trial {score:,} stages" if score else ""

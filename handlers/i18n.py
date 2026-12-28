@@ -119,7 +119,7 @@ COMMAND_TEXTS_UK: dict[str, str] = {
     ),
     # /player, /scout
     "Player profile: power, kills, Mystic Trial and heroes": "Профіль гравця: сила, убивства, Mystic Trial і герої",
-    "Governor ID, from the in-game profile": "ID правителя з профілю в грі",
+    "Name or Governor ID. Leave empty to see yourself": "Ім'я або ID правителя. Залиште порожнім, щоб побачити себе",
     "Top Mystic Trial players of a kingdom: power, heroes and their gear": (
         "Найкращі гравці Mystic Trial королівства: сила, герої та їхнє спорядження"
     ),

@@ -483,7 +483,11 @@ Additional commands are provided by translation, event, player info, KVK, and da
   When the bot joins a server it posts a short welcome with clickable commands (start
   with `/settings`), in two parts (for server managers, for everyone), and a **Set up on
   the web** button to the server's settings on the site.
-- `/player` takes a Governor ID and shows the player's alliance and kingdom, power and kills,
+- `/player [governor_id]` takes a Governor ID or a name, and shows the caller's own account (the
+  first of the gift-code list) when left empty. While somebody types it suggests their own accounts
+  and then the players named in the rankings of the server's kingdom that the bot has in memory
+  (`handlers/player_search.py`): after a restart, until a ranking is opened, that is their own
+  accounts only. The post shows the player's alliance and kingdom, power and kills,
   Town Center and VIP levels, the stages of the Mystic Trial with the place when it is in the
   kingdom's top 100, and the Governor ID, above a picture of their heroes (portraits, stars,
   levels, gear). The heroes are the last ones Jeabslist has stored, and the message says of which
@@ -495,7 +499,7 @@ Additional commands are provided by translation, event, player info, KVK, and da
   rank, alliance tag and name, Town Center level, power and trial stages, and under each
   player the five heroes Jeabslist has stored, with level and stars, the exclusive weapon with
   its level and the hero gear with its enhancement and mastery levels. The message says how old
-  the oldest of them is. `top` is 1 to 10 players and 5 when left empty; a picture holds five
+  the oldest of them is and lists the Governor IDs. `top` is 1 to 10 players and 5 when left empty; a picture holds five
   players at most, so a top 10 is two pictures in one message. It has no controls; `/player` opens a profile and
   `/leaderboard` the full ranking. Town Center, power and the heroes come from one profile
   request per player (started together, 8 seconds at most). When one does not load, the power is
@@ -503,15 +507,18 @@ Additional commands are provided by translation, event, player info, KVK, and da
 - `/leaderboard` shows a kingdom's rankings as a picture card: Personal Power, Kill Count,
   Alliance Power, Town Center Level, Transfer Score, the power of troops, heroes, hero gear,
   governor gear, governor charms, pets and masters, Island Prosperity, Rebel Conquest, Mystic
-  Trial and the six trial towers. `board` picks the ranking (Personal Power by default) and
-  `kingdom` the kingdom (this server's kingdom when left empty). The panel holds the top 100 in
-  pages of 15, and a menu switches the board in the same public message. A second menu,
-  **Events**, has the rankings of the special events that run now or ended lately, with the time
-  they were read and the score of the 200th place where it is known; it is left out when there
-  are none. Anyone else who presses
-  a control gets a private copy at the same board and page. In a server, a **This board on the
-  site** link follows the board shown, for the server's own kingdom (the site shows no other
-  kingdom). Jeabslist reads a ranking in the game once a day at most: the line under the card says
+  Trial and the six trial towers. `board` picks the ranking (Personal Power by default): it
+  suggests the running events first and then the rankings, 25 in all, and finds the rest and the
+  ended events by the text typed, in English or Ukrainian. Text that fits one of them works
+  without picking it. `kingdom` is the kingdom (this server's kingdom when left empty). The panel
+  holds the top 100 in pages of 15, and a menu switches the ranking in the same public message. A
+  second menu, **Choose an event**, has the rankings of the special events that run now or ended
+  lately, with the time they were read and the score of the 200th place where it is known; it is
+  left out when there are none. The caller is told privately where their own accounts stand, three
+  at most. Anyone else who presses a control gets a private copy at the same ranking and page, in
+  their language. When the panel expires, its menus and buttons are removed. In a server, an
+  **Open on the site** link follows the ranking shown, for the server's own kingdom (the site shows
+  no other kingdom). Jeabslist reads a ranking in the game once a day at most: the line under the card says
   when, and the bot keeps an answer for 30 minutes. Tower scores are shown without the game's
   tower offset and Town Center levels above 30 as Truegold levels (`TG8`). A player whose name is
   unknown or cannot be drawn is shown by Governor ID, and an alliance without a name by its ID.
@@ -535,9 +542,9 @@ Additional commands are provided by translation, event, player info, KVK, and da
   load; results are cached for 10 minutes. For the server's own kingdom, the history and the
   comparison carry a **KvK on the site** link to the server's KvK page (with the opponent filled
   in for a comparison).
-- `/player`, `/kvk`, `/scout` and the prep dossier say what went wrong (a wrong kingdom
-  number, a player not found, a source that is down) privately to whoever asked; only
-  results are posted in the channel.
+- `/player`, `/kvk`, `/scout`, `/leaderboard` and the prep dossier say what went wrong (a wrong
+  kingdom number, a player not found, an empty ranking, a source that is down) privately to
+  whoever asked; only results are posted in the channel.
 - `kingdom` is optional in `/scout`, `/kvk`, `/leaderboard` and `/calendar`: left empty,
   the server's kingdom from `/settings` is used.
 - `/status` tells everyone in one sentence whether everything works or which features do
