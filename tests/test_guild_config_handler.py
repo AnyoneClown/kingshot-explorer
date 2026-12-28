@@ -3,6 +3,7 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import discord
 import pytest
@@ -581,6 +582,47 @@ async def test_the_alliances_that_arrive_later_leave_what_was_said_about_a_chang
 
 
 @pytest.mark.asyncio
+async def test_two_changes_of_one_setting_at_once_are_said_as_one():
+    service = FakeSettings(kingdom_id=795)
+    view = await opened("channels", service, guild=fake_guild(EVENTS), gift=FakeGift(service))
+    save, first_saved = service.update_for_guild, asyncio.Event()
+
+    async def slow(guild_id, **changes):
+        settings = await save(guild_id, **changes)
+        if "alliance_notice_aid" in changes:
+            await first_saved.wait()
+        return settings
+
+    service.update_for_guild = slow
+    view.alliance_select._values = ["83900004"]
+    alliance = asyncio.create_task(press(view, view.alliance_select))
+    while not service.updates:
+        await asyncio.sleep(0)
+    await pick(view, view.notice_channel_select, EVENTS)
+    said = block(view, "Alliance notices")
+    assert said[-1].startswith(f"-# Saved. The current notice appears in <#{EVENTS}>")
+    first_saved.set()
+    await alliance
+    assert len([line for line in block(view, "Alliance notices") if "Saved." in line]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_panel_that_cannot_be_drawn_again_does_not_fail_the_change():
+    service = FakeSettings(kingdom_id=795)
+    view = await opened("general", service, guild=fake_guild(), calendar=FakeCalendar())
+    form = (await press(view, view.kingdom_button)).modal
+    read, view._settings = view._settings, AsyncMock(side_effect=RuntimeError("db"))
+    # The event pings call this after saving, too.
+    assert await view.redraw() is False
+    form.kingdom._value = "830"
+    submitted = Press(view._guild)
+    await form.on_submit(submitted)
+    assert service.now.kingdom_id == 830 and submitted.last("edit")["content"] == "Saved. Kingdom 830."
+    view._settings = read
+    assert await view.redraw() is True
+
+
+@pytest.mark.asyncio
 async def test_clearing_the_calendar_channel_stops_the_daily_post():
     service, calendar = FakeSettings(calendar_channel_id=EVENTS, kingdom_id=795), FakeCalendar()
     view = await opened("channels", service, calendar=calendar)
@@ -902,6 +944,22 @@ async def test_a_typed_time_zone_is_saved_as_whoever_typed_it_means(typed, saved
     form.time_zone._value = typed
     await form.on_submit(Press())
     assert service.updates == [{"time_zone": saved}] and block(view, "Time zone") == [line, "-# Saved."]
+
+
+@pytest.mark.asyncio
+async def test_a_form_opened_again_after_another_change_says_saved_once():
+    view = await opened("general", FakeSettings(), guild=fake_guild())
+    form = (await press(view, view.time_zone_button)).modal
+    form.time_zone._value = "Mars"
+    refused = Press(view._guild)
+    await form.on_submit(refused)
+    await pick(view, view.time_zone_select, "Europe/Kyiv")
+    assert block(view, "Time zone") == ["Reminders use Europe/Kyiv time.", "-# Saved."]
+    again = Press(view._guild)
+    await refused.last("send")["view"].reopen_button.callback(again)
+    again.modal.time_zone._value = "UTC+2"
+    await again.modal.on_submit(Press(view._guild))
+    assert block(view, "Time zone") == ["Reminders use UTC+2.", "-# Saved."]
 
 
 @pytest.mark.asyncio

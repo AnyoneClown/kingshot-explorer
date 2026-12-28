@@ -209,6 +209,18 @@ async def test_a_plan_with_problems_touches_nothing_and_one_without_a_calendar_i
 
 
 @pytest.mark.asyncio
+async def test_a_calendar_that_cannot_be_posted_does_not_look_like_an_unsaved_form():
+    calendar = SimpleNamespace(verify_kingdom=AsyncMock(), post_now=AsyncMock(side_effect=RuntimeError("down")))
+    for read in (AsyncMock(return_value=CURRENT), AsyncMock(side_effect=RuntimeError("db"))):
+        service = SimpleNamespace(update_for_guild=AsyncMock(return_value=CURRENT), get_or_create_for_guild=read)
+        outcome = await apply_settings_change(GUILD, plan({"kingdom": 831}), service=service, calendar=calendar)
+        assert outcome.saved and outcome.changed == ["kingdom"]
+        assert (outcome.calendar_posted, outcome.calendar_message) == (
+            False, "Could not post the calendar right now. I will retry shortly."
+        )
+
+
+@pytest.mark.asyncio
 async def test_a_new_kingdom_switches_the_alliance_notices_off_and_says_so():
     chosen = replace(CURRENT, alliance_notice_aid=83900004, alliance_notice_name="[KOR] Serendipity",
                      alliance_notice_channel_id=1, alliance_notice_last="1:abc")

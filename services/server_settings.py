@@ -470,10 +470,10 @@ async def post_calendar_now(calendar: Any, service: Any, guild_id: int) -> tuple
     """
     if calendar is None:
         return None
-    settings = await service.get_or_create_for_guild(guild_id)
-    if not getattr(settings, "calendar_channel_id", None) or not getattr(settings, "kingdom_id", None):
-        return None
     try:
+        settings = await service.get_or_create_for_guild(guild_id)
+        if not getattr(settings, "calendar_channel_id", None) or not getattr(settings, "kingdom_id", None):
+            return None
         return await calendar.post_now(guild_id)
     except Exception:
         logger.warning("Could not post the calendar for guild %s", guild_id, exc_info=True)

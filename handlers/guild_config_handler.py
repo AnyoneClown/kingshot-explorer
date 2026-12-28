@@ -282,20 +282,27 @@ class GuildConfigView(OwnedLayout):
         # An expired panel says so and has its controls off: it stays that way.
         if self.message is None or self.is_finished():
             return False
-        await self.build()
         try:
+            await self.build()
             await edit_panel_message(self.message, view=self)
-        except discord.HTTPException:
-            logger.debug("Could not redraw the settings panel", exc_info=True)
+        except Exception:
+            # What changed is saved: a panel that cannot show it is no failure of the change.
+            logger.info("Could not redraw the settings panel", exc_info=True)
             return False
         return True
 
     def _saved(self, key: str, more: str = "") -> None:
-        """Say under a setting that it is saved, and what follows from it."""
-        self._said.setdefault(key, []).append("-# " + tr(self.locale, "Saved.", "Збережено.") + (f" {more}" if more else ""))
+        """Say under a setting that it is saved, and what follows from it.
+
+        In place of what was said there: two changes may be on their way at once, and a form
+        that was opened again is no press on this panel.
+        """
+        self._said[key] = ["-# " + tr(self.locale, "Saved.", "Збережено.") + (f" {more}" if more else "")]
 
     def _warn(self, key: str, message: str) -> None:
-        self._said.setdefault(key, []).append(message)
+        said = self._said.setdefault(key, [])
+        if message not in said:
+            said.append(message)
 
     def _text(self, key: str, name: str, *lines: str | None) -> discord.ui.TextDisplay:
         """A setting's name, what it does now, and what there is to say about the last change."""
@@ -550,7 +557,7 @@ class GuildConfigView(OwnedLayout):
         if channel_id:
             placed = await self._place_panel(channel_id)
             if note := self._panel_note(channel_id, placed):
-                self._said.setdefault("gift", []).append(f"-# {note}")
+                self._said["gift"] = [f"-# {note}"]
             elif not channel_problem(self._guild, channel_id):
                 # A closed channel is explained on top; anything else passes.
                 self._warn(
