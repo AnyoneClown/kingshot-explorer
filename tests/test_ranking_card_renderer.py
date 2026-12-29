@@ -111,6 +111,18 @@ def test_versus_card_has_a_block_per_section_and_marks_missing_sides():
     assert {renderer.SIDE_A, renderer.SIDE_B} <= colors(card)
 
 
+def test_only_the_first_picture_of_a_message_has_the_decorations(monkeypatch):
+    decorated = []
+    card = renderer.Card
+    monkeypatch.setattr(renderer, "Card", lambda *args, **kwargs: decorated.append(kwargs["decorated"]) or card(*args, **kwargs))
+    sections = [VersusSection("Top players by power", "", rows(2), rows(2))]
+
+    renderer.render_versus_card("Kingdom 795", "Kingdom 830", sections)
+    renderer.render_versus_card("Kingdom 795", "Kingdom 830", sections, first=False)
+
+    assert decorated == [True, False]
+
+
 def test_names_in_other_scripts_use_fallback_fonts():
     font = card_drawing.get_font(10.5, 500)
 

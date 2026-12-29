@@ -579,8 +579,8 @@ class KVKHandler:
             *names,
             [
                 VersusSection(
-                    "Top alliances",
-                    "power",
+                    "Top alliances by power",
+                    "",
                     rows_a=ranked_rows(intel_a.get("alliances"), "power"),
                     rows_b=ranked_rows(intel_b.get("alliances"), "power"),
                 )
@@ -591,18 +591,19 @@ class KVKHandler:
             *names,
             [
                 VersusSection(
-                    "Top power",
-                    "player power",
+                    "Top players by power",
+                    "",
                     rows_a=ranked_rows(intel_a.get("top_power"), "score"),
                     rows_b=ranked_rows(intel_b.get("top_power"), "score"),
                 ),
                 VersusSection(
-                    "Top kills",
-                    "kills",
+                    "Top players by kills",
+                    "",
                     rows_a=ranked_rows(intel_a.get("top_kills"), "score"),
                     rows_b=ranked_rows(intel_b.get("top_kills"), "score"),
                 ),
             ],
+            first=False,
         )
         if alliances is None or players is None:
             return [self._build_dossier_text(kingdom_a, kingdom_b, dossier, locale=locale)], []

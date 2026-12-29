@@ -190,10 +190,13 @@ def render_versus_card(
     name_a: str,
     name_b: str,
     sections: Sequence[VersusSection],
+    *,
+    first: bool = True,
 ) -> bytes:
-    """Rankings of two kingdoms in two columns, one block per section."""
+    """Rankings of two kingdoms in two columns, one block per section. ``first``: whether it is
+    the first picture of its message; the season's decorations hang only on that one."""
     with RENDER_LOCK:
-        card = Card(sum(section.height for section in sections))
+        card = Card(sum(section.height for section in sections), decorated=first)
         top = 0.0
         half = CARD_WIDTH / 2
         for index, section in enumerate(sections):
