@@ -218,15 +218,16 @@ class TranslationHandler:
 
             self._translator.note(message)
             direct_trigger = await self._asks_the_bot(message)
-            if direct_trigger and bot_can_reply(message.channel):
+            if direct_trigger and self._is_for_the_bot_alone(message) and bot_can_reply(message.channel):
                 # The answer brings its own translation; the question gets one only when
                 # there was no answer after all.
                 if not await self._handle_contextual_chat(message, direct_trigger=True):
                     await self._handle_auto_translation(message, late=True)
                 return
 
-            # Side by side: a remark of the bot does not wait for the translation of the
-            # same message. The other one still finishes when one of them fails.
+            # Side by side: a remark of the bot, or its answer under one of its posts, does not
+            # wait for the translation of the same message. The other one still finishes when
+            # one of them fails.
             outcomes = await asyncio.gather(
                 self._handle_auto_translation(message),
                 self._handle_contextual_chat(message, direct_trigger=direct_trigger),
@@ -897,6 +898,24 @@ class TranslationHandler:
         """The bot's own words. A translation is somebody else's: a reply to it is for them."""
         return self._message_is_from_bot(message) and not is_translation_post(message)
 
+    def _is_for_the_bot_alone(self, message: discord.Message) -> bool:
+        """Whether a message that ``_asks_the_bot`` is a question and nothing else.
+
+        A reply to a post of the bot (an event ping, a reminder, a gift code) is answered too,
+        but it may as well be a word to the others: "I'll be late, start without me".
+        """
+        return self._typed_mention(message) or self._is_chat_answer(getattr(message.reference, "resolved", None))
+
+    @staticmethod
+    def _is_chat_answer(message: object) -> bool:
+        """Whether a message of the bot is its words in a conversation, not a post or a command's answer.
+
+        In the chat it always replies to a member. So does the second answer of a command, but
+        that comes through a webhook.
+        """
+        answers = getattr(getattr(message, "reference", None), "message_id", None)
+        return bool(answers and getattr(message, "content", None)) and not getattr(message, "webhook_id", None)
+
     @staticmethod
     def _is_forward(message: object) -> bool:
         reference = getattr(message, "reference", None)
@@ -929,23 +948,30 @@ class TranslationHandler:
             logger.debug("Could not fetch referenced message %s for direct reply detection", message_id, exc_info=True)
             return False
 
+        # What follows reads the same message.
+        reference.resolved = replied_to
         return self._message_speaks_for_bot(replied_to)
 
     def _message_mentions_bot(self, message: discord.Message) -> bool:
         bot_user = self._bot.user
         if not bot_user:
             return False
+        if self._typed_mention(message):
+            return True
 
-        bot_id = getattr(bot_user, "id", None)
+        # Discord also counts the author of the replied-to message as mentioned.
         resolved = getattr(getattr(message, "reference", None), "resolved", None)
         if self._message_is_from_bot(resolved) and is_translation_post(resolved):
-            # Discord also counts the author of the replied-to message as mentioned.
-            if bot_id in (getattr(message, "raw_mentions", None) or ()):
-                return True
-        elif any(
+            return False
+        bot_id = getattr(bot_user, "id", None)
+        return any(
             mention == bot_user or getattr(mention, "id", None) == bot_id
             for mention in getattr(message, "mentions", ())
-        ):
+        )
+
+    def _typed_mention(self, message: discord.Message) -> bool:
+        """Whether the bot is mentioned in the text of a message."""
+        if getattr(self._bot.user, "id", None) in (getattr(message, "raw_mentions", None) or ()):
             return True
         # Typing "@<bot name>" also offers the bot's own managed role; picking it still
         # addresses the bot, so it must not fall through to the random-reply path.

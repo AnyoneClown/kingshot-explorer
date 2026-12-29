@@ -56,6 +56,13 @@ _PICTURE_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 _ANSWER_TRANSLATION = re.compile(rf"> (?:{'|'.join(language.flag for language in SERVER_LANGUAGES)}) ")
 # What Discord formats only at the start of a line: headings, small text, quotes.
 _LINE_MARKS = re.compile(r"(?m)^[ \t]*(?:#{1,3}|-#|>{1,3})[ \t]+")
+# Code as a whole (group 1), and the marks Discord formats the text between (group 2). A star
+# between spaces is a list, an underscore inside a word is a letter, and nothing counts in links,
+# mentions and after a backslash.
+_MARKS = re.compile(
+    r"\\.|<[^<>\s]+>|https?://[^\s*|~`]+|(```|`)(?:(?!\1).)+\1"
+    r"|(\|\||~~|\*\*|\*(?=\S)|(?<=\S)\*|(?<![^\W_])__?|__?(?![^\W_]))"
+)
 _CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 _NOT_UKRAINIAN = re.compile(r"[ёъыэ]", re.IGNORECASE)
 
@@ -86,6 +93,10 @@ def _embed_text(embed: Any) -> str:
     return "\n".join(line for line in lines if line.strip("\u200b "))
 
 
+def _poll_text(poll: Any) -> str:
+    return "\n".join(line for line in (poll.question, *(answer.text for answer in poll.answers)) if line)
+
+
 def _component_text(component: Any) -> Iterator[str]:
     """The texts of a message that is made of components instead of embeds."""
     if isinstance(component, discord.TextDisplay):
@@ -95,7 +106,7 @@ def _component_text(component: Any) -> Iterator[str]:
 
 
 def readable_text(message: Any) -> str:
-    """Everything a message says, its embeds too: what a person asks to have translated.
+    """Everything a message says, its embeds and poll too: what a person asks to have translated.
 
     The preview of a link says nothing the member wrote, so it is read only when there is
     nothing else.
@@ -103,7 +114,8 @@ def readable_text(message: Any) -> str:
     typed = message_text(message)
     parts = _with_snapshots(message)
     embeds = [embed for part in parts for embed in getattr(part, "embeds", None) or ()]
-    posted = [_embed_text(embed) for embed in embeds if getattr(embed, "type", None) in (None, "rich")]
+    posted = [_poll_text(part.poll) for part in parts if getattr(part, "poll", None)]
+    posted += [_embed_text(embed) for embed in embeds if getattr(embed, "type", None) in (None, "rich")]
     for part in parts:
         for component in getattr(part, "components", None) or ():
             posted += _component_text(component)
@@ -169,13 +181,25 @@ def excerpt(text: str) -> str:
     """The beginning of a long text on one line, or the whole of a short one."""
     if len(text) <= EXCERPT:
         return text
-    head = truncate_cleanly(" ".join(_LINE_MARKS.sub("", text).split()), EXCERPT)
-    if not head.endswith("…"):
-        head += " …"
-    for mark in ("```", "||"):  # Cut inside a code block or a spoiler: close it.
-        if head.count(mark) % 2:
-            head += mark
-    return head
+    line = " ".join(_LINE_MARKS.sub("", text).split())
+    head = truncate_cleanly(line, EXCERPT)
+    closing = _cut_marks(line, len(head.removesuffix("…")))
+    return head + ("" if head.endswith("…") else " …") + closing
+
+
+def _cut_marks(text: str, cut: int) -> str:
+    """What closes the bold text, code, spoilers and the like that a cut at ``cut`` leaves open."""
+    formatted: list[tuple[int, int, str]] = []
+    opened: dict[str, int] = {}
+    for found in _MARKS.finditer(text):
+        code, mark = found.groups()
+        if code:
+            formatted.append((found.start() + len(code), found.end(), code))
+        elif mark in opened:
+            formatted.append((opened.pop(mark), found.end(), mark))
+        elif mark and not text.startswith("* ", found.start()):
+            opened[mark] = found.end()
+    return "".join(mark for start, end, mark in sorted(formatted, reverse=True) if start <= cut < end)
 
 
 def write_translations(

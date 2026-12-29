@@ -2,6 +2,7 @@
 the beginning of a long message."""
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 
 import aiohttp
@@ -101,6 +102,7 @@ LAYOUT = discord.components.Container({
          "accessory": {"type": 2, "style": 2, "label": "Join", "custom_id": "x"}},
     ],
 }, None)
+POLL = discord.Poll("When is the bear?", duration=timedelta(hours=1)).add_answer(text="20:00").add_answer(text="After dinner")
 LINK_PREVIEW = discord.Embed.from_dict({"type": "article", "title": "Castle news"})
 
 
@@ -141,8 +143,10 @@ def test_a_private_translation_is_the_name_the_words_and_a_link():
     (written("", components=[LAYOUT]), "**Rally tonight**\nBring infantry"),
     (written("", message_snapshots=[SimpleNamespace(content="", embeds=[discord.Embed(title="Forwarded news")])]),
      "**Forwarded news**"),
+    (written("", poll=POLL), "When is the bear?\n20:00\nAfter dinner"),
+    (written("Please vote", poll=POLL), "Please vote\nWhen is the bear?\n20:00\nAfter dinner"),
 ])
-def test_the_embeds_of_any_message_are_read(post, read):
+def test_the_embeds_and_the_poll_of_any_message_are_read(post, read):
     async def check():
         translation = FakeTranslation({"language": "English", "text": "Переклад"})
         handler, _ = make_handler(translation)

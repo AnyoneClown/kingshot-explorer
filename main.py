@@ -40,7 +40,7 @@ from handlers.chat_actions import register_chat_actions
 from handlers.game_site_jobs import GameSiteJobs
 from handlers.i18n import BotTranslator, tr
 from handlers.gift_runs import RemoteGiftRuns
-from handlers.permissions import AccessPolicy, build_denied_embed
+from handlers.permissions import AccessPolicy, build_denied_embed, reject_banned
 from handlers.setup_prompts import bot_can_post
 from handlers.site_jobs import SiteJobs
 from handlers.server_setup import ServerSetup
@@ -124,20 +124,10 @@ class BotCommandTree(app_commands.CommandTree):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         policy = self.access_policy
-        if policy is not None and policy.is_banned(interaction.user.id):
-            logger.info("Ignored interaction from banned user %s", interaction.user.id)
-            # Autocomplete interactions cannot receive a message response.
-            if interaction.type is discord.InteractionType.autocomplete:
-                return False
-            embed = build_denied_embed(
-                tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом."),
-                interaction,
-            )
-            if not interaction.response.is_done():
-                try:
-                    await interaction.response.send_message(embed=embed, ephemeral=True)
-                except discord.HTTPException:
-                    logger.debug("Could not notify banned user", exc_info=True)
+        if interaction.type is discord.InteractionType.autocomplete:
+            # Suggestions cannot be answered with a message.
+            return policy is None or not policy.is_banned(interaction.user.id)
+        if await reject_banned(interaction, policy):
             return False
         self._count_usage(interaction)
         return True

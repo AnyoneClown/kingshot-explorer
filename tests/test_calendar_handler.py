@@ -704,16 +704,18 @@ def test_a_calendar_that_cannot_be_loaded_is_said_to_whoever_pressed():
 
 def test_banned_members_cannot_open_the_calendar_from_a_button():
     async def check():
-        handler, _, _ = make_handler()
-        handler._access = AccessPolicy(banned_user_ids={7})
-        interaction = make_interaction(user_id=7)
-        interaction.response.is_done = lambda: False
+        policy = AccessPolicy(banned_user_ids={7})
+        button = CalendarTabButton(TAB_TODAY, KINGDOM)
+        for user_id, may in ((7, False), (8, True)):
+            interaction = make_interaction(user_id=user_id)
+            interaction.client = SimpleNamespace(tree=SimpleNamespace(access_policy=policy))
+            interaction.response.is_done = lambda: False
 
-        await handler.send_private_panel(interaction, KINGDOM, TAB_TODAY)
+            assert await button.interaction_check(interaction) is may
 
-        interaction.response.defer.assert_not_awaited()
-        assert interaction.response.send_message.call_args.kwargs["embed"].title == "Not allowed"
-        assert handler.service.calls == []
+            assert interaction.response.send_message.await_count == (not may)
+            if not may:
+                assert interaction.response.send_message.call_args.kwargs["embed"].title == "Not allowed"
 
     asyncio.run(check())
 

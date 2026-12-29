@@ -68,6 +68,26 @@ async def send_denied(interaction: discord.Interaction, description: str) -> Non
         logger.debug("Could not deliver permission denial", exc_info=True)
 
 
+async def reject_banned(interaction: discord.Interaction, access: AccessPolicy | None) -> bool:
+    """True when a banned person ran or pressed something, after telling them so."""
+    if access is None or not access.is_banned(interaction.user.id):
+        return False
+    logger.info("Ignored interaction from banned user %s", interaction.user.id)
+    await send_denied(interaction, tr(interaction, "You can't use this bot.", "Ви не можете користуватися цим ботом."))
+    return True
+
+
+class RefusesBanned:
+    """The ban check of a persistent button: every ``DynamicItem`` of the bot has this before it.
+
+    A press does not go through the command tree, which stops a banned person's commands.
+    """
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        tree = getattr(interaction.client, "tree", None)
+        return not await reject_banned(interaction, getattr(tree, "access_policy", None))
+
+
 class AccessPolicy:
     """Decides who may run manager and operator actions."""
 

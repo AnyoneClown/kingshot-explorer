@@ -21,12 +21,14 @@ from typing import Any
 import discord
 
 from config.logging_config import describe_error
+from handlers.permissions import RefusesBanned
 from handlers.setup_prompts import bot_can_reply
 from handlers.translation_text import (
     CHUNK_LIMIT,
     DISCORD_LIMIT,
     READ_IN,
     message_text,
+    readable_text,
     under_answer,
     write_translations,
 )
@@ -51,6 +53,7 @@ GAVE_UP = "⏳"
 
 
 class ReadTranslationButton(
+    RefusesBanned,
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"translation:read:(?P<language>[A-Za-z-]{2,6}):(?P<message>[0-9]{15,20})",
 ):
@@ -117,7 +120,8 @@ class _Run:
     def __init__(self, message: Any, *, previous: _Run | None = None):
         self.channel = message.channel
         self.author_id = message.author.id
-        self.last_message_id = message.id
+        # The latest message, and the latest with words in it: not an emoji or a picture.
+        self.last_message_id = self.last_words_id = message.id
         self.parts: list[_Part] = []
         self.previous = previous
         self.started_at = self.touched_at = time.monotonic()
@@ -126,6 +130,8 @@ class _Run:
 
     def touch(self, message: Any) -> None:
         self.last_message_id = max(self.last_message_id, message.id)
+        if has_translatable_text(readable_text(message)):
+            self.last_words_id = max(self.last_words_id, message.id)
         self.touched_at = time.monotonic()
 
 
@@ -135,6 +141,9 @@ class ChatTranslator:
     # How long after a member's last message their run is over, and how long a run lasts at most.
     PAUSE_SECONDS = 3.0
     LONGEST_RUN_SECONDS = 8.0
+    # Once a run is over it waits so long for the posts before it and for its own slowest
+    # translation. What the model hangs on is posted when it is ready, as a reply to its message.
+    LONGEST_WAIT_SECONDS = 8.0
     # An edited message is translated again once its author has stopped editing.
     EDIT_PAUSE_SECONDS = 2.0
     # Almost every message of a server with two languages is a model request, so a burst waits
@@ -157,6 +166,9 @@ class ChatTranslator:
         self._settings = guild_configuration_service
         self._track = track
         self._requests = asyncio.Semaphore(self.MAX_CONCURRENT_REQUESTS)
+        # When the model last answered a request, and what the bot last posted in each channel.
+        self._model_answered_at = 0.0
+        self._last_sent: dict[int, int] = {}
         # The latest run of each channel that is not answered yet.
         self._runs: dict[int, _Run] = {}
         self._tasks: set[asyncio.Task] = set()
@@ -219,6 +231,7 @@ class ChatTranslator:
             return None, []
         finally:
             self._requests.release()
+        self._model_answered_at = time.monotonic()
 
         source = (result or {}).get("language")
         found = (result or {}).get("translations")
@@ -271,10 +284,13 @@ class ChatTranslator:
             if oldest.post is not None and oldest.post.message is not None:
                 self._posts.pop(oldest.post.message.id, None)
         if len(run.parts) == 1:
-            task = asyncio.create_task(self._answer(run, late=late))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._start(run, late=late)
         await run.answered.wait()
+
+    def _start(self, run: _Run, *, late: bool) -> None:
+        task = asyncio.create_task(self._answer(run, late=late))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _run_of(self, message: Any) -> _Run:
         """The member's open run in the channel, or a new one after it."""
@@ -291,6 +307,7 @@ class ChatTranslator:
         self, part: _Part, version: int, languages: tuple[Language, ...] | None = None, *, after: float = 0.0
     ) -> None:
         """Translate a message, or an edited one again (``languages`` unknown) ``after`` a pause."""
+        asked_at = time.monotonic()
         try:
             if after:
                 await asyncio.sleep(after)
@@ -302,8 +319,10 @@ class ChatTranslator:
         except TimeoutError:
             logger.warning("Chat translation given up in guild %s: too many are waiting", part.message.guild.id)
             source, translations = None, []
-            with contextlib.suppress(discord.HTTPException):
-                await part.message.add_reaction(GAVE_UP)
+            # Only when the model works and is busy: while it is down the bot is silent.
+            if self._model_answered_at > asked_at:
+                with contextlib.suppress(discord.HTTPException):
+                    await part.message.add_reaction(GAVE_UP)
         if part.deleted or part.version != version:
             return
         part.source_language, part.translations = source, translations
@@ -311,7 +330,10 @@ class ChatTranslator:
             await self._show(part.post)
 
     async def _answer(self, run: _Run, *, late: bool) -> None:
-        """Wait for the end of a run and post its translations."""
+        """Wait for the end of a run and post its translations.
+
+        ``late``: the chat has moved on, so every post is a reply to what it translates.
+        """
         try:
             while not run.closed.is_set():
                 until = min(run.touched_at + self.PAUSE_SECONDS, run.started_at + self.LONGEST_RUN_SECONDS)
@@ -321,18 +343,32 @@ class ChatTranslator:
                     break
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(run.closed.wait(), timeout=rest)
+            wait_until = time.monotonic() + (0 if late else self.LONGEST_WAIT_SECONDS)
             if run.previous is not None:
                 # The posts of a channel come in the order of its messages.
-                await run.previous.answered.wait()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(run.previous.answered.wait(), timeout=self.LONGEST_WAIT_SECONDS)
                 run.previous = None
             # Again when a message was edited meanwhile: that is another task.
-            while waiting := [part.task for part in run.parts if not part.task.done()]:
-                await asyncio.wait(waiting)
+            while waiting := [part for part in run.parts if not part.task.done()]:
+                rest = wait_until - time.monotonic()
+                ready = [part for part in run.parts if part not in waiting]
+                if rest <= 0 and any(part.translations for part in ready):
+                    self._answer_later(waiting)
+                    run.parts = ready
+                    break
+                await asyncio.wait(
+                    [part.task for part in waiting],
+                    timeout=rest if rest > 0 else None,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
             posted = [part for part in run.parts if part.translations and not part.deleted]
             for part in run.parts:
                 if part not in posted:
                     self._parts.pop(part.message.id, None)
-            right_after = set() if late else {run.last_message_id}
+            # Without a reply bar a post reads as the translation of the words right above it.
+            under_its_words = not late and any(part.message.id == run.last_words_id for part in posted)
+            right_after = {run.last_message_id} if under_its_words else set()
             for post in self._posts_for(posted, right_after):
                 await self._show(post)
         except Exception:
@@ -354,6 +390,13 @@ class ChatTranslator:
                 guild=part.message.guild,
                 channel=part.message.channel,
             )
+
+    def _answer_later(self, parts: list[_Part]) -> None:
+        """Post what the model is slow with by itself: the rest of the run does not wait for it."""
+        run = _Run(parts[0].message)
+        run.closed.set()
+        run.parts = parts
+        self._start(run, late=True)
 
     # ------------------------------------------------------------------ posts
 
@@ -404,12 +447,16 @@ class ChatTranslator:
         options: dict[str, Any] = {"content": content, "allowed_mentions": NO_MENTIONS, "suppress_embeds": True}
         if view is not None:
             options["view"] = view
-        if getattr(post.channel, "last_message_id", None) in post.right_after:
-            sent = await post.channel.send(**options)
+        channel = post.channel
+        # Discord may tell about the bot's own post a moment after it is there.
+        last = max(getattr(channel, "last_message_id", None) or 0, self._last_sent.get(channel.id, 0))
+        if last in post.right_after:
+            sent = await channel.send(**options)
+            post.right_after.add(sent.id)
         else:
             original = [part for part in post.parts if part.translations and not part.deleted][-1]
             sent = await original.message.reply(**options, mention_author=False)
-        post.right_after.add(sent.id)
+        self._last_sent[channel.id] = sent.id
         return sent
 
     def _forget(self, post: _Post) -> None:
