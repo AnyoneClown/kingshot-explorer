@@ -534,6 +534,12 @@ class KVKHandler:
 
         try:
             dossier = await self._dossier_service.build_dossier(kingdom_a, kingdom_b)
+            # A source that failed is a part that says so; without any ranking there is nothing to post.
+            sides = [dossier.get(side) or {} for side in ("kingdom_a", "kingdom_b")]
+            if not any((side.get(name) or {}).get("ok") for side in sides for name in self.RANKINGS):
+                logger.warning("No KvK tops loaded for %s vs %s", kingdom_a, kingdom_b)
+                await reply.fail(self._tops_failed(interaction))
+                return
             embeds, files = await self._build_dossier_message(
                 kingdom_a, kingdom_b, dossier, locale=interaction if private else None
             )
@@ -556,6 +562,8 @@ class KVKHandler:
             _again_in_a_minute(interaction),
         )
 
+    # The parts of a dossier that the pictures show.
+    RANKINGS = ("alliances", "top_power", "top_kills")
     DOSSIER_ALLIANCES_FILENAME = "kvk-prep-alliances.png"
     DOSSIER_PLAYERS_FILENAME = "kvk-prep-players.png"
 

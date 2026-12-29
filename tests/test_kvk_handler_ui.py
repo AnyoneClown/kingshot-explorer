@@ -622,6 +622,35 @@ def test_a_press_after_a_restart_works_and_a_strangers_one_answers_only_them():
     asyncio.run(check())
 
 
+def test_tops_without_any_ranking_are_not_posted():
+    async def check():
+        failed = {"ok": False, "data": None, "error": "API error"}
+        nothing = _dossier()
+        for side in ("kingdom_a", "kingdom_b"):
+            # The meetings and the castles are not what the button promises.
+            nothing[side].update(alliances=failed, top_power=failed, top_kills=failed)
+        one = _dossier()
+        one["kingdom_a"].update(alliances=failed, top_power=failed, top_kills=failed)
+        one["kingdom_b"].update(alliances=failed, top_power=failed)
+        build = AsyncMock(side_effect=[nothing, nothing, one])
+        handler = KVKHandler(SimpleNamespace(), object(), dossier_service=SimpleNamespace(build_dossier=build))
+        for user_id, private in ((1, False), (2, True)):
+            click = _interaction(user_id=user_id)
+            await handler.send_tops(click, 830, 831, private=private)
+            embed = click.edit_original_response.call_args.kwargs["embed"]
+            assert (embed.title, embed.description) == (
+                "The top alliances and players did not load", "Try again in a minute.",
+            )
+            click.followup.send.assert_not_awaited()
+
+        # One ranking of one kingdom is worth the pictures.
+        click = _interaction(user_id=3)
+        await handler.send_tops(click, 830, 831)
+        assert len(click.followup.send.call_args.kwargs["files"]) == 2
+
+    asyncio.run(check())
+
+
 def test_tops_that_did_not_load_are_said_privately():
     async def check():
         failed = {"ok": False, "data": None, "error": "game gateway error"}

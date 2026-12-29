@@ -601,7 +601,8 @@ Additional commands are provided by translation, event, player info, KVK, and da
   next KvK is offered first ("K914, this KvK"). The button **Top alliances and players** posts two cards for both kingdoms, the top alliances by power and the top players by
   power and kills, with the castles each kingdom took and lost in KvK. It works for as long as its
   message, also after a restart; pressed by someone else, it answers privately in their language. A
-  part that failed says that it did not load; results are cached for 10 minutes. For the server's
+  part that failed says that it did not load, and when no ranking did, that is said privately and
+  nothing is posted; results are cached for 10 minutes. For the server's
   own kingdom, the history and the comparison carry an **Open on the site** link to the server's
   KvK page (with the opponent filled in for a comparison).
 - `/player`, `/kvk` with its button, `/scout` and `/leaderboard` say what went wrong (a wrong
