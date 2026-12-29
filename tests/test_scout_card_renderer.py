@@ -160,6 +160,54 @@ def test_gear_is_marked_by_its_level_and_the_mastery_is_left_to_player(monkeypat
     assert {card_heroes.RED_QUALITY, card_heroes.QUALITY_COLORS[5], card_heroes.QUALITY_COLORS[4]} <= colors
 
 
+def drawn_texts(monkeypatch):
+    """Every text a card draws: its words, color, left and right edge."""
+    drawn = []
+    text = card_drawing.Card.text
+
+    def recording(self, x, baseline, value, font, fill, **kwargs):
+        width = text(self, x, baseline, value, font, fill, **kwargs)
+        left = x - width if kwargs.get("anchor", "ls")[0] == "r" else x
+        drawn.append((value, tuple(fill), left, left + width))
+        return width
+
+    monkeypatch.setattr(card_drawing.Card, "text", recording)
+    return drawn
+
+
+@pytest.mark.parametrize("level, named", [("30", True), ("30-3", True), ("1", True), ("TG5", False), ("TG3-4", False)])
+def test_a_town_center_without_truegold_is_named(monkeypatch, level, named):
+    drawn = drawn_texts(monkeypatch)
+    renderer.render_scout_card("Top", [ScoutPlayer(name="Mila", town_center=level, power="998M", score="2,667", heroes=())])
+
+    by_text = {value: rest for value, *rest in drawn}
+    assert by_text[level][0] == card_drawing.TEXT
+    assert ("Town Center" in by_text) is named
+    if named:
+        color, left, right = by_text["Town Center"]
+        # The muted words stand between the level and the power, as "power" does after its number.
+        assert color == card_drawing.MUTED
+        assert by_text[level][2] < left and right < by_text["998M"][1]
+
+
+def test_an_unknown_town_center_leaves_no_words_behind(monkeypatch):
+    drawn = drawn_texts(monkeypatch)
+    renderer.render_scout_card("Top", [ScoutPlayer(name="Mila", power="998M", heroes=())])
+    assert "Town Center" not in {value for value, *_ in drawn}
+
+
+@pytest.mark.parametrize("name", ["W" * 24, "Козак_Іван_з_Полтави_1709", "عبد الله"])
+def test_a_long_name_is_cut_before_the_town_center(monkeypatch, name):
+    drawn = drawn_texts(monkeypatch)
+    renderer.render_scout_card(
+        "Top", [ScoutPlayer(name=name, tag="WAR", town_center="30-4", power="99.9M", score="12,667", heroes=())]
+    )
+    label = next(entry for entry in drawn if entry[0].startswith("[WAR]"))
+    level = next(entry for entry in drawn if entry[0] == "30-4")
+    assert label[0].endswith("…") and len(label[0]) > len("[WAR] …") + 3
+    assert label[3] < level[2]
+
+
 def test_players_without_a_lineup_get_a_short_block():
     players = [
         ScoutPlayer(name="Nobody"),
