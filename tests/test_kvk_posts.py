@@ -167,6 +167,9 @@ async def test_one_piece_of_news_is_fresh_at_a_time():
     assert fresh(BATTLE - minute) == ("day4", BATTLE) and fresh(BATTLE) == ("day5", BATTLE_OVER)
     assert fresh(BATTLE_OVER) == ("result", BATTLE_OVER + timedelta(days=4))
     assert fresh(BATTLE_OVER + timedelta(days=4)) == (None, None)
+    # Once the winner is known the battle is no news any more, also before its time is up.
+    decided = replace(record, winner=OPPONENT)
+    assert fresh_news(decided, BATTLE + minute) == ("result", BATTLE_OVER + timedelta(days=4))
     # A kingdom that sits the KvK out has no news.
     assert fresh_news(replace(record, opponent=None), DRAWN) == (None, None)
 
@@ -191,7 +194,7 @@ async def test_the_opponent_is_posted_once_with_a_comparison():
         f"Preparation starts <t:{int(STARTS.timestamp())}:f>, <t:{int(STARTS.timestamp())}:R>",
         f"Castle battle <t:{int(BATTLE.timestamp())}:f>",
         "",
-        "They met once, in KvK #9: K830 won the castle battle, K914 won preparation.",
+        "They met once, in KvK #9: K830 won the castle battle, K914 won the preparation.",
     ]
     assert [(field.name, field.value) for field in embed.fields] == [
         (f"Kingdom {kingdom}", "Castle 8-4, won the last 2\nPreparation 6-6")
@@ -339,6 +342,46 @@ async def test_what_was_posted_before_an_update_of_the_bot_is_not_posted_again(n
         await world.day_over(day)
     moment = BATTLE if news == "day5" else day_end(4)
     assert await world.run(moment) == 0 and world.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_channel_picked_after_the_castle_fell_gets_the_winner_and_no_battle():
+    world = World()
+    await world.drawn()
+    await world.day_over(5)
+    await world.store.save_matchup(Matchup(kingdom=KINGDOM, season=SEASON, winner=OPPONENT, attack_side=OPPONENT))
+    await world.choose()
+    assert await world.run(BATTLE + timedelta(hours=7)) == 1
+    assert world.last.title == "KvK: K914 won the castle battle against K830"
+    assert await world.run(BATTLE_OVER + timedelta(hours=1)) == 0
+
+
+@pytest.mark.asyncio
+async def test_each_picture_says_what_is_on_it_and_not_the_title_again():
+    world = World()
+    world.guilds.append(SimpleNamespace(id=2, get_channel=world.channels.get))
+    await world.choose()
+    await world.choose(guild_id=2, kvk_post_channel_id=21, translation_languages="uk")
+    await world.drawn()
+    assert await world.run(DRAWN) == 2
+    await world.day_over(1)
+    assert await world.run(day_end(1)) == 2
+    await world.day_over(5, final=False)
+    assert await world.run(BATTLE) == 2
+
+    def pictures(channel_id):
+        return [file.description for message in world.channels[channel_id].sent for file in message["files"]]
+
+    assert pictures(20) == [
+        "Top alliances and players of K830 and K914 by power",
+        "Top players of K830 and K914 on day 1",
+        "Top players of K830 and K914 on day 5, before the day ended",
+    ]
+    assert pictures(21) == [
+        "Найсильніші альянси й гравці K830 і K914",
+        "Найкращі гравці K830 і K914 за день 1",
+        "Найкращі гравці K830 і K914 за день 5, ще до його кінця",
+    ]
 
 
 @pytest.mark.asyncio

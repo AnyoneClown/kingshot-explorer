@@ -182,9 +182,10 @@ class PlayerInfoHandler:
     ) -> tuple[list[KnownPlayer] | None, list[KnownPlayer]]:
         """The caller's own accounts (None when they could not be read) and the players named in
         the rankings of the server's kingdom that are in memory."""
+        guild_id = interaction_guild_id(interaction)
         accounts, kingdom = await asyncio.gather(
-            own_accounts(self._player_registry_service, interaction.user.id),
-            server_kingdom(self._guild_configuration_service, interaction_guild_id(interaction)),
+            own_accounts(self._player_registry_service, interaction.user.id, guild_id, self._bot),
+            server_kingdom(self._guild_configuration_service, guild_id),
         )
         entries: list[Any] = []
         if kingdom is not None and self._leaderboard_service is not None:

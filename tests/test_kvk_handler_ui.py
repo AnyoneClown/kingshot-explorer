@@ -166,7 +166,10 @@ def test_comparison_says_how_often_the_two_met_and_who_won():
         sent = interaction.followup.send.call_args.kwargs
         # Without a dossier service there is nothing to press.
         assert "view" not in sent
-        assert [file.filename for file in sent["files"]] == ["kvk-compare.png"]
+        # Who listens to the message hears what the picture is, not the title again.
+        assert [(file.filename, file.description) for file in sent["files"]] == [
+            ("kvk-compare.png", "KvK records of kingdoms 830 and 831 side by side")
+        ]
         embed = sent["embed"]
         assert embed.title == "KvK: kingdom 830 vs 831"
         assert embed.image.url == "attachment://kvk-compare.png"
@@ -174,7 +177,7 @@ def test_comparison_says_how_often_the_two_met_and_who_won():
             "They met 12 times.",
             "Castle: K830 won 12, K831 won 0",
             "Preparation: K830 won 0, K831 won 12",
-            "The last was KvK #12: K830 won the castle battle, K831 won preparation.",
+            "The last was KvK #12: K830 won the castle battle, K831 won the preparation.",
         ]
         assert embed.fields == [] and embed.footer.text is None
 
@@ -185,10 +188,87 @@ def test_comparison_says_how_often_the_two_met_and_who_won():
         assert text(2, _history(2), available=False) == "Their direct matches did not load."
         assert text(0) == "They have not met in a KvK yet."
         swept = {"season_id": 9, "castleResult": "loss", "prepResult": "loss"}
-        assert text(1, [swept]) == "They met once, in KvK #9: K831 won both the castle battle and preparation."
-        assert text(1, [{"season_id": 24, "castleResult": "unknown"}]) == "They met once, in KvK #24: no result yet."
+        assert text(1, [swept]) == "They met once, in KvK #9: K831 won both the castle battle and the preparation."
+        # The battle was fought, and kingshot.net does not name its winner yet.
+        fought = {"season_id": 24, "season_date": _in_days(-1), "castleResult": "unknown", "prepResult": "unknown"}
+        assert text(1, [fought]) == "They met once, in KvK #24: no result yet."
 
     asyncio.run(check())
+
+
+def _in_days(days):
+    return f"{datetime.now(UTC) + timedelta(days=days):%Y-%m-%d}"
+
+
+def _listed_early(days=3):
+    """The KvK that is running, as kingshot.net may list it before its castle battle."""
+    return {"season_id": 22, "season_date": _in_days(days), "opponent": 831, "castleResult": "unknown",
+            "prepResult": "unknown"}
+
+
+@pytest.mark.parametrize("days", [3, 0])
+def test_the_running_kvk_is_no_past_meeting(days):
+    async def compared(*matches):
+        comparison = _comparison(matches)
+        comparison["data"]["head_to_head"]["kingdom_a"] = {
+            "matchCount": len(matches), "wins": 1, "losses": 0, "prepWins": 0, "prepLosses": 1,
+        }
+        service = SimpleNamespace(compare_kingdoms=AsyncMock(return_value=comparison))
+        interaction = _interaction()
+        await KVKHandler(service, object())._handle_kvk(interaction, 830, 831)
+        return interaction.followup.send.call_args.kwargs["embed"].description
+
+    listed = _listed_early(days)
+    assert asyncio.run(compared(listed)) == "They have not met in a KvK yet."
+    # The real last meeting is told, and the count is without the running one.
+    assert asyncio.run(compared(listed, *_history(1))) == (
+        "They met once, in KvK #1: K830 won the castle battle, K831 won the preparation."
+    )
+    assert asyncio.run(compared(listed, *_history(2))).split("\n")[::3] == [
+        "They met 2 times.", "The last was KvK #2: K830 won the castle battle, K831 won the preparation.",
+    ]
+
+    # The same without the pictures of the tops.
+    meetings = {"match_count": 1, "kingdom_a": {}, "recent": [listed]}
+    dossier = _dossier(head_to_head={"ok": True, "data": meetings, "error": None})
+    dossier["kingdom_a"]["kvk_history"]["data"]["recent"] = [listed]
+    handler = KVKHandler(SimpleNamespace(), object())
+    english, ukrainian = (handler._build_dossier_text(830, 831, dossier, locale=locale) for locale in (None, "uk"))
+    assert english.description == "They have not met in a KvK yet."
+    assert ukrainian.description == "У KvK вони ще не зустрічалися."
+    day = datetime.now(UTC) + timedelta(days=days)
+    assert english.fields[0].value.endswith(f"\nKvK #22 against K831, castle battle on {day.day} {day:%b %Y}")
+    assert ukrainian.fields[0].value.endswith(f"\nKvK #22 проти K831, битва за замок {day:%d.%m.%Y}")
+
+
+def test_a_running_castle_battle_is_no_past_meeting_though_its_preparation_is_decided():
+    """The preparation ends as the battle starts, so its winner may be listed hours before the castle's."""
+    running = dict(_listed_early(0), prepResult="loss")
+    summary = {"matchCount": 3, "wins": 1, "losses": 1, "prepWins": 1, "prepLosses": 2}
+
+    def text(count, matches, locale=None):
+        h2h = {"available": True, "kingdom_a": {**summary, "matchCount": count}, "matches": matches}
+        return direct_matchups(830, 831, h2h, locale)
+
+    assert text(1, [running]) == "They have not met in a KvK yet."
+    assert text(1, [running], "uk") == "У KvK вони ще не зустрічалися."
+    # Two earlier meetings, two decided preparations: the running one is not counted among them.
+    assert text(3, [running, *_history(2)]).split("\n")[:3] == [
+        "They met 2 times.", "Castle: K830 won 1, K831 won 1", "Preparation: K830 won 1, K831 won 1",
+    ]
+    # With a castle winner it is over, whatever the hour.
+    assert text(1, [dict(running, castleResult="win")]) == (
+        "They met once, in KvK #22: K830 won the castle battle, K831 won the preparation."
+    )
+
+    today = datetime.now(UTC)
+    assert _history_embed(history=[running, *_history(1)]).description == (
+        f"KvK #22 against K831, castle battle on {today.day} {today:%b %Y}, preparation lost."
+    )
+    [line] = KVKHandler(object(), object())._history_lines(
+        {"ok": True, "data": {"matchCount": 1, "recent": [running]}}, "uk"
+    )
+    assert line == f"KvK #22 проти K831, битва за замок {today:%d.%m.%Y}, підготовку програно"
 
 
 def test_comparison_without_a_card_keeps_the_numbers_as_text(monkeypatch):
@@ -367,7 +447,7 @@ def test_the_tops_as_text_are_readable_and_tolerate_missing_sections():
     fields = {field.name: field.value for field in embed.fields}
 
     assert embed.title == "Top alliances and players of K830 and K831"
-    assert embed.description == "They met once, in KvK #9: K831 won the castle battle, K830 won preparation."
+    assert embed.description == "They met once, in KvK #9: K831 won the castle battle, K830 won the preparation."
     assert fields["Kingdom 830"].split("\n") == [
         "Castles in KvK: 8 taken, 3 lost",
         "Took the castle of K669 on 10 Oct 2026, **Nyan** became king",
@@ -610,9 +690,9 @@ def _record(phase, *, winner=None, attack_side=914, days=3):
     )
 
 
-def _history_embed(record=None, forecast=None, *, pictures=True):
+def _history_embed(record=None, forecast=None, *, pictures=True, history=None):
     return KVKHandler(object(), object())._build_history_embed(
-        830, {"history": _history(3), "matchCount": 3, "wins": 3, "losses": 0, "prepWins": 0, "prepLosses": 3},
+        830, {"history": history or _history(3), "matchCount": 3, "wins": 3, "losses": 0, "prepWins": 0, "prepLosses": 3},
         pictures=pictures, details=record, forecast=forecast,
     )
 
@@ -738,6 +818,8 @@ def test_between_two_kvks_the_next_one_comes_first():
         handler = KVKHandler(service, object(), details_service=details, forecast_service=forecasts)
         await handler._handle_kvk(interaction, 830)
 
+        [picture] = interaction.followup.send.call_args.kwargs["files"]
+        assert picture.description == "KvK history of kingdom 830"
         forecasts.next_kvk.assert_awaited_once_with(830)
         embed = interaction.followup.send.call_args.kwargs["embed"]
         draw, countdown = _stamps(forecast.draw_at, "f", "R")
@@ -771,6 +853,52 @@ def test_between_two_kvks_the_next_one_comes_first():
         assert not embed.fields and embed.description.startswith("Last match: ")
 
     asyncio.run(check())
+
+
+def test_a_battle_with_a_known_winner_is_over_before_its_time_is_up():
+    async def check():
+        # kingshot.net has the winner; the kept details do not.
+        history = [dict(_listed_early(0), opponent=914, castle_winner=914, castleResult="loss"), *_history(1)]
+        stats = {"history": history, "matchCount": 2, "wins": 1, "losses": 1}
+        service = SimpleNamespace(get_kingdom_stats=AsyncMock(return_value={"success": True, "data": stats}))
+        record = _record("battle", days=5)
+        history[0]["season_date"] = f"{record.battle_at:%Y-%m-%d}"
+        assert record.phase(datetime.now(UTC)) == "battle"
+        details = SimpleNamespace(seasons=AsyncMock(return_value=[record]))
+        interaction = _interaction()
+        await KVKHandler(service, object(), details_service=details)._handle_kvk(interaction, 830)
+        embed = interaction.followup.send.call_args.kwargs["embed"]
+        assert embed.title == "KvK against K914: K914 won the castle battle"
+        assert embed.description.split("\n")[:2] == [
+            "K914 attacked and took the castle",
+            "K914 won the preparation, 4 of 5 days: K830 **2.48B**, K914 **5.58B**",
+        ]
+        assert "attacks" not in embed.description and "until" not in embed.description
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("days", [3, 0])
+def test_without_the_details_a_battle_still_ahead_is_not_the_last_match(days):
+    handler = KVKHandler(object(), object())
+    stats = {"history": [_listed_early(days), *_history(2)], "matchCount": 3, "wins": 2, "losses": 0}
+    day = datetime.now(UTC) + timedelta(days=days)
+    told = f"KvK #22 against K831, castle battle on {day.day} {day:%b %Y}."
+    embed = handler._build_history_embed(830, stats, pictures=True)
+    assert (embed.title, embed.description, embed.fields) == ("KvK history of kingdom 830", told, [])
+    # As text too: it is told above, and the list has the matches that were fought.
+    embed = handler._build_history_embed(830, stats)
+    assert embed.description == told and [field.name for field in embed.fields] == ["All KvKs", "Last matches"]
+    assert embed.fields[1].value.startswith("**#2 against K831**") and "#22" not in embed.fields[1].value
+    # It is drawn, so neither a kept forecast nor the details of the KvK before it speak louder.
+    for known in ({"forecast": _forecast()}, {"record": _record("over", winner=914, days=5)}):
+        embed = _history_embed(**known, history=stats["history"])
+        assert (embed.title, embed.description, embed.fields) == ("KvK history of kingdom 830", told, [])
+
+    # The day after, it was fought, and only its result is missing.
+    fought = [_listed_early(-1)]
+    embed = handler._build_history_embed(830, {"history": fought, "matchCount": 1}, pictures=True)
+    assert embed.description.startswith("Last match: #22 against K831 on ") and embed.description.endswith(". No result yet.")
 
 
 @pytest.mark.parametrize("phase", ["matchmaking", "preparation", "battle"])
@@ -819,6 +947,10 @@ def test_the_opponent_of_this_kvk_is_suggested_from_memory():
         assert await _suggested(handler, "9") == [("K914, this KvK", 914), ("K9", 9)]
         assert await _suggested(handler, "914") == [("K914, this KvK", 914)]
         assert await _suggested(handler, "831") == [("K831", 831)]
+        # The number as the list writes it, with a Latin or a Cyrillic letter.
+        for typed in ("K9", "k9", "К9", "к9", " K 9 "):
+            assert await _suggested(handler, typed) == [("K914, this KvK", 914), ("K9", 9)]
+        assert await _suggested(handler, "K") == [("K914, this KvK", 914)]
         assert await _suggested(handler, "0") == await _suggested(handler, "123456") == await _suggested(handler, "x") == []
         # The kingdom typed beside it counts more than the server's own.
         assert await _suggested(handler, kingdom=914) == [("K830, this KvK", 830)]

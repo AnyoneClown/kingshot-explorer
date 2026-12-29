@@ -85,10 +85,14 @@ def handler(service=None, kingdom=None, events=None, accounts=None):
     )
 
 
-def registry(*player_ids, error=None):
-    """The gift-code list: the accounts of whoever asks."""
+def registry(*player_ids, viewed=(), error=None):
+    """The gift-code list: the accounts of whoever asks, and those somebody else added for them."""
     entries = [RosterEntry(player_id, f"Mine {player_id}") for player_id in player_ids]
-    return SimpleNamespace(list_owned_entries=AsyncMock(return_value=entries, side_effect=error))
+    imported = [RosterEntry(player_id, added_by_user_id=2, added_in_guild_id=5) for player_id in viewed]
+    return SimpleNamespace(
+        list_owned_entries=AsyncMock(return_value=entries, side_effect=error),
+        list_viewed_entries=AsyncMock(return_value=imported),
+    )
 
 
 async def choose(view, ctx, board_type):
@@ -743,6 +747,11 @@ async def test_the_caller_is_told_the_places_of_their_own_accounts_and_the_line_
     ukrainian.edit_original_response.assert_awaited_once_with(
         content="Player 5: місце 5 у рейтингу «Особиста сила», 996."
     )
+
+    # Somebody whose account a manager imported has a place too.
+    ctx = interaction()
+    await handler(accounts=registry(viewed=["125276807"]))._handle_leaderboard(ctx, None, 830)
+    ctx.edit_original_response.assert_awaited_once_with(content="Player 5 is #5 in Personal Power with 996.")
 
 
 @pytest.mark.parametrize("accounts", [None, registry(), registry("999"), registry(error=OSError("down"))])

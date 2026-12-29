@@ -27,9 +27,11 @@ from handlers.kingdom_default import PublicReply, defer_for_kingdom, server_king
 from handlers.kvk_text import (
     compact,
     direct_matchups,
+    dossier_meetings,
     escape,
     fit_embed,
     has_both,
+    is_ahead,
     listed,
     preparation_winner,
     ranked_rows,
@@ -245,7 +247,8 @@ class KVKHandler:
         now = datetime.now(UTC)
         if self._pairs_read_at is None or now - self._pairs_read_at >= PAIRS_EVERY:
             self.refresh_pairs()
-        typed = str(current).strip()
+        # The list writes "K1012", so people type the letter too, a Latin or a Cyrillic one.
+        typed = str(current).strip().lstrip("KkКк").lstrip()
         kingdom = interaction.namespace.kingdom or self._server_kingdoms.get(interaction_guild_id(interaction))
         choices = []
         record = self._pairs.get(kingdom)
@@ -385,7 +388,9 @@ class KVKHandler:
                 embed.set_image(url=f"attachment://{kvk_card_renderer.HISTORY_FILENAME}")
             sent: dict[str, Any] = {
                 "embed": embed,
-                "files": card_files(card, kvk_card_renderer.HISTORY_FILENAME, embed.title),
+                "files": card_files(
+                    card, kvk_card_renderer.HISTORY_FILENAME, f"KvK history of kingdom {kingdom_number}"
+                ),
             }
             if site_path is not None:
                 sent["view"] = site_view(open_on_site(), site_path)
@@ -459,7 +464,11 @@ class KVKHandler:
                 view = site_view(open_on_site(), site_path)
             sent: dict[str, Any] = {
                 "embed": fit_embed(embed),
-                "files": card_files(card, kvk_card_renderer.COMPARE_FILENAME, embed.title),
+                "files": card_files(
+                    card,
+                    kvk_card_renderer.COMPARE_FILENAME,
+                    f"KvK records of kingdoms {kingdom_a} and {kingdom_b} side by side",
+                ),
             }
             if view is not None:
                 sent["view"] = view
@@ -650,20 +659,9 @@ class KVKHandler:
         self, kingdom_a: int, kingdom_b: int, dossier: dict[str, Any], *, locale=None
     ) -> discord.Embed:
         """Without the pictures: the meetings, each kingdom's castles and record, and the rankings."""
-        head_to_head = dossier.get("head_to_head") or {}
-        meetings = head_to_head.get("data") or {}
         embed = discord.Embed(
             title=self._tops_title(kingdom_a, kingdom_b, locale),
-            description=direct_matchups(
-                kingdom_a,
-                kingdom_b,
-                {
-                    "available": bool(head_to_head.get("ok")),
-                    "kingdom_a": {**(meetings.get("kingdom_a") or {}), "matchCount": meetings.get("match_count") or 0},
-                    "matches": meetings.get("recent"),
-                },
-                locale,
-            ),
+            description=direct_matchups(kingdom_a, kingdom_b, dossier_meetings(dossier), locale),
             color=EmbedColors.INFO,
         )
         for kid, intel in ((kingdom_a, dossier.get("kingdom_a") or {}), (kingdom_b, dossier.get("kingdom_b") or {})):
@@ -725,9 +723,11 @@ class KVKHandler:
             return [tr(locale, "No recorded KvK matches yet", "Записаних матчів KvK ще немає")]
         lines = record_lines(summary, locale)
         for match in summary.get("recent") or []:
+            last = f"{self._match_name(match, locale)}, {self._results(match, locale)}"
             lines.append(
-                tr(locale, "Last match: ", "Останній матч: ")
-                + f"{self._match_name(match, locale)}, {self._results(match, locale)}"
+                self._ahead(match, locale)
+                if is_ahead(match)
+                else tr(locale, f"Last match: {last}", f"Останній матч: {last}")
             )
         return lines
 
@@ -750,6 +750,17 @@ class KVKHandler:
         season, opponent = match.get("season_id"), match.get("opponent")
         against = tr(locale, "against", "проти")
         return f"#{season if season is not None else '?'} {against} K{opponent if opponent is not None else '?'}"
+
+    def _ahead(self, match: dict[str, Any], locale=None) -> str:
+        """``KvK #22 against K1012, castle battle on 2 Jan 2027``, on the day of the battle also
+        ``, preparation won``: a match that ``is_ahead``."""
+        told = [f"KvK {self._match_name(match, locale)}"]
+        day = _day(match.get("season_date"), locale)
+        if day:
+            told.append(tr(locale, f"castle battle on {day}", f"битва за замок {day}"))
+        if not day or match.get("prepResult") in {"win", "loss"}:
+            told.append(self._results(match, locale))
+        return ", ".join(told)
 
     @staticmethod
     def _results(match: dict[str, Any], locale=None) -> str:
@@ -819,14 +830,20 @@ class KVKHandler:
         when the next one is, else how the last one ended, else the history.
 
         With ``pictures`` the record and the last matches are on the attached card, without it
-        they follow as text. A kept forecast may be older than the draw: a drawn KvK wins over it.
+        they follow as text. A kept forecast may be older than the draw: a drawn KvK wins over it,
+        also one that only kingshot.net lists so far.
         """
         now = datetime.now(UTC)
         history = stats.get("history") or []
+        ahead = history[0] if history and is_ahead(history[0], now) else None
+        played = history[1:] if ahead is not None else history
         phase = details.phase(now) if details is not None else None
         last_kvk = None
         if phase in UNDER_WAY:
             title, lines = self._running_kvk(kingdom_number, details, now)
+        elif ahead is not None and phase in {None, "ended"}:
+            # Without its details, or with those of the KvK before it.
+            title, lines = f"KvK history of kingdom {kingdom_number}", [f"{self._ahead(ahead)}."]
         elif forecast is not None:
             title, lines = f"Next KvK of kingdom {kingdom_number}", self._forecast_lines(forecast)
             last_kvk = self._last_kvk(kingdom_number, details, history)
@@ -847,7 +864,7 @@ class KVKHandler:
             return fit_embed(embed)
         embed.add_field(name="All KvKs", value=self._record_text(stats), inline=False)
         # Newest first, as the service returns them.
-        matches = [self._format_history_line(entry)[:200] for entry in history[:HISTORY_TEXT_MATCHES]]
+        matches = [self._format_history_line(entry)[:200] for entry in played[:HISTORY_TEXT_MATCHES]]
         for start in range(0, len(matches), HISTORY_TEXT_MATCHES_PER_FIELD):
             embed.add_field(
                 name="Last matches" if start == 0 else "Last matches (continued)",

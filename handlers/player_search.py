@@ -1,6 +1,6 @@
 """Finding a player without the Governor ID: what ``/player`` suggests while somebody types.
 
-A player is found among the accounts the person added to the gift-code list, and by name in the
+A player is found among the person's accounts on the gift-code list, and by name in the
 rankings of the server's kingdom that the bot has in memory (read for ``/leaderboard`` or the
 site). The game is asked nothing here: Discord waits three seconds for suggestions.
 """
@@ -76,12 +76,35 @@ class KnownPlayer:
         return ", ".join(parts)[:100]
 
 
-async def own_accounts(player_registry_service, user_id: int) -> list[RosterEntry] | None:
-    """The accounts a person added to the gift-code list; None when they could not be read."""
+def may_view(entry: Any, user_id: int, guild_id: int | None, bot: Any) -> bool:
+    """The members of an account's server may see its name and results, and nobody else.
+
+    ``guild_id``: the server the person is in now.
+    """
+    added_in = getattr(entry, "added_in_guild_id", None)
+    if added_in is None or added_in == guild_id:
+        return added_in is not None
+    guild = bot.get_guild(added_in)
+    return guild is not None and guild.get_member(user_id) is not None
+
+
+async def own_accounts(
+    player_registry_service, user_id: int, guild_id: int | None, bot: Any
+) -> list[RosterEntry] | None:
+    """The accounts a person added to the gift-code list; None when they could not be read.
+
+    Somebody who added none may still be on the list, for example with an imported alliance:
+    then these are the accounts they asked about in ``/gift``. Not beside accounts of their
+    own, because one they asked about can be a friend's.
+    """
     if player_registry_service is None:
         return []
     try:
-        return await player_registry_service.list_owned_entries(user_id)
+        owned = await player_registry_service.list_owned_entries(user_id)
+        if owned:
+            return owned
+        viewed = await player_registry_service.list_viewed_entries(user_id)
+        return [entry for entry in viewed if may_view(entry, user_id, guild_id, bot)]
     except Exception:
         logger.warning("Could not read the accounts of user %s", user_id, exc_info=True)
         return None

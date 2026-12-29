@@ -51,6 +51,18 @@ test("a KvK that is over: who won the castle, and the preparation's total above 
   expect(rows[3]).toBe("572MDay 3lost1.06B");
 });
 
+test("a castle that fell before the battle's time is up is a result, not a battle under way", async () => {
+  const { container } = openKvk(kvk(5.1, { winner: 795 }));
+  await screen.findByRole("heading", { name: "This KvK" });
+  expect(container.querySelector(".kvk-verdict")!.textContent).toBe("Wonthe castle battle");
+  expect(screen.queryByText(/castle battle ends on/)).toBeNull();
+  cleanup();
+
+  const running = openKvk(kvk(5.1));
+  await screen.findByText(/^The castle battle ends on /);
+  expect(running.container.querySelector(".kvk-verdict")!.textContent).toBe("Battleunder way");
+});
+
 test("points last read before a day ended are shown without saying who won it", async () => {
   const days = [
     { day: 1, points: 4.375e8, opponentPoints: 3.5e8, leader: null },
@@ -71,6 +83,20 @@ test("without details of the newest KvK the scoreboard is made from the history"
   await screen.findByRole("heading", { name: "Last KvK" });
   expect(container.querySelector(".kvk-board")!.textContent).toBe("#795we attackedWontook their castle#801they defended");
   expect(await dayRows()).toEqual(["7BPreparationwon5B"]);
+});
+
+test("a KvK the history lists before its castle battle is not called the last one", async () => {
+  const listed = (days: number) => ({ season: 24, title: "KvK", date: inDays(days).slice(0, 10), opponent: 812, side: "defender", prep: "unknown", castle: "unknown", castleCaptured: false, prepPoints: null, opponentPrepPoints: null });
+  for (const [days, heading, board] of [
+    [3, "This KvK", "#795we defendNo result yetcastle battle#812they attack"],
+    [0, "This KvK", "#795we defendNo result yetcastle battle#812they attack"],
+    [-1, "Last KvK", "#795we defendedNo result yetcastle battle#812they attacked"],
+  ] as const) {
+    const { container } = openKvk(null, { history: [listed(days)] });
+    await screen.findByRole("heading", { name: heading });
+    expect(container.querySelector(".kvk-board")!.textContent).toBe(board);
+    cleanup();
+  }
 });
 
 /** The Rankings page over one ranking; `accounts` are the visitor's own. */

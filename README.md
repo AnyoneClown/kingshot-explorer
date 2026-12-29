@@ -533,10 +533,11 @@ Additional commands are provided by translation, event, player info, KVK, and da
   and goes on with it once it is saved; everyone else is told to name one, for example
   `/kvk kingdom:830`.
 - `/player [governor_id]` takes a Governor ID or a name, and shows the caller's own account (the
-  first of the gift-code list) when left empty. While somebody types it suggests their own accounts
-  and then the players named in the rankings of the server's kingdom that the bot has in memory
-  (`handlers/player_search.py`): after a restart, until a ranking is opened, that is their own
-  accounts only. The post shows the player's alliance and kingdom, power and kills,
+  first of the gift-code list) when left empty. For somebody who added none, the accounts they
+  asked about in `/gift`, added by somebody else, count as their own here and on `/leaderboard`.
+  While somebody types it suggests their own accounts and then the players named in the rankings
+  of the server's kingdom that the bot has in memory (`handlers/player_search.py`): after a
+  restart, until a ranking is opened, that is their own accounts only. The post shows the player's alliance and kingdom, power and kills,
   Town Center and VIP levels, the stages of the Mystic Trial with the place when it is in the
   kingdom's top 100, and the Governor ID, above a picture of their heroes (portraits, stars,
   levels, weapons, and gear with its quality, enhancement and mastery). The heroes are the last
@@ -580,20 +581,22 @@ Additional commands are provided by translation, event, player info, KVK, and da
   - the preparation: its day, both kingdoms' points, who won which days, the kingdom's first
     players of the last day, and when the battle is;
   - the castle battle: who attacks, who defends and until when (nobody is called the attacker
-    before the game names the host), and the points of the preparation;
+    before the game names the host), and the points of the preparation; once its winner is known,
+    who won, also before the battle's time is up;
   - between two KvKs: when the next opponent is drawn, the preparation and the battle after it, the
     five kingdoms closest in strength, and how the last KvK ended. While the next one cannot be
     foretold, the last KvK is the title.
 
   These come from Jeabslist, and the worker keeps them for the servers' kingdoms
   ([KvK details](docs/game-data-api.md#kvk-details)); without them one sentence tells the last
-  match. For a kingdom without recorded matches the title says so, over the empty card.
+  match, or the day of a castle battle still ahead. For a kingdom without recorded matches the
+  title says so, over the empty card.
 
-  With an opponent the text says how often the two met, who won the castle and the preparation,
-  and how the last meeting ended, and the comparison card compares their whole records by the
-  share won: castle battles, preparation, castles captured and castles defended. While the option
-  is typed, the opponent of the running or next KvK is offered first ("K914, this KvK"). The button **Top alliances and
-  players** posts two cards for both kingdoms, the top alliances by power and the top players by
+  With an opponent the text says how often the two met before (a KvK that is drawn or running does
+  not count), who won the castle and the preparation, and how the last meeting ended, and the
+  comparison card compares their whole records by the share won: castle battles, preparation,
+  castles captured and castles defended. While the option is typed, the opponent of the running or
+  next KvK is offered first ("K914, this KvK"). The button **Top alliances and players** posts two cards for both kingdoms, the top alliances by power and the top players by
   power and kills, with the castles each kingdom took and lost in KvK. It works for as long as its
   message, also after a restart; pressed by someone else, it answers privately in their language. A
   part that failed says that it did not load; results are cached for 10 minutes. For the server's

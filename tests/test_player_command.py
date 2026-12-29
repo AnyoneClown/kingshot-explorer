@@ -38,7 +38,7 @@ def events(kingdom):
     return (SimpleNamespace(entries=(EventEntry(1, 5, "Fisher", "KOR", "300000009"),)),) if kingdom == 830 else ()
 
 
-def handler(*, accounts=MINE, kingdom=830, bot=None):
+def handler(*, accounts=MINE, viewed=(), kingdom=830, bot=None):
     """The command over a game that knows every ID; the asked ones are in ``handler.asked``."""
     asked = []
 
@@ -62,7 +62,8 @@ def handler(*, accounts=MINE, kingdom=830, bot=None):
         player_registry_service=SimpleNamespace(
             list_owned_entries=AsyncMock(
                 return_value=None if failing else accounts, side_effect=accounts if failing else None
-            )
+            ),
+            list_viewed_entries=AsyncMock(return_value=list(viewed)),
         ),
     )
     command.asked = asked
@@ -118,6 +119,16 @@ async def test_a_card_opens_for_an_id_a_name_and_the_caller(typed, opened):
     assert command.asked == [opened]
     assert ctx.followup.send.await_args.kwargs["embed"].title == f"Player {opened}"
     ctx.delete_original_response.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_member_whose_account_a_manager_imported_is_known_too():
+    # Somebody else added it in this server, and the member asked about it with "Add my ID".
+    imported = RosterEntry("300000001", "gixx", kingdom="830", added_by_user_id=2, added_in_guild_id=5)
+    command = handler(accounts=[], viewed=[imported])
+    await run(command, None)
+    assert command.asked == ["300000001"]
+    assert [choice.name for choice in await command._suggest_players(interaction(), "")][0] == "gixx, kingdom 830"
 
 
 @pytest.mark.asyncio
