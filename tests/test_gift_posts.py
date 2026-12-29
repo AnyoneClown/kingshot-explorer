@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from db.models import GiftCode, GuildConfiguration
 from handlers.gift_announcements import announcement_view, result_counts
 from handlers.gift_code_handler import GiftCodeHandler
-from handlers.gift_members import RERUN_EXPIRED, RERUN_QUEUED, CodeRerun
+from handlers.gift_members import RERUN_EXPIRED, RERUN_NOT_NEEDED, RERUN_QUEUED, CodeRerun
 from handlers.gift_panel import GiftPanelView, panel_buttons
 from services.gift_redemption_service import FailingPlayer
 from services.guild_configuration_service import GuildConfigurationService
@@ -34,6 +34,7 @@ LIMIT = {
 }
 GOT, HAD = {"status_category": "success"}, {"status_category": "already_redeemed"}
 REFUSED = {"status_category": "api_rejected", "error_code": "CASTLE_LEVEL_TOO_LOW"}
+WRONG_ID = {"status_category": "invalid_id", "error_code": "INVALID_PLAYER_ID"}
 UNANSWERED = {"status_category": "unanswered", "error_code": "API_ERROR"}
 
 
@@ -136,6 +137,24 @@ async def test_the_buttons_and_the_words_of_the_picture_stay_when_the_post_is_ed
 
 
 @pytest.mark.asyncio
+async def test_the_picture_waits_for_an_answer_only_while_the_bot_tries(db, gift_cards, monkeypatch):  # noqa: F811
+    channel = announcing_channel(777, GUILD)
+    handler = make(db, responses={2: OUTAGE}, guild_settings=[gift_server(GUILD, 777)], channels={777: channel})
+    await register(handler, GUILD, MEMBER, "1", "2")
+    add_code(db, 1, "XMAS")
+    await handler._process_pending_codes()
+    assert channel.sent[0]["embed"].description.endswith("has not answered for 1 yet, the bot keeps trying.")
+    assert gift_cards[-1].final is False
+
+    monkeypatch.setattr(handler, "MAX_AUTO_STUCK_SECONDS", 0.0)
+    handler._auto_retry_after.clear()
+    await handler._process_pending_codes()
+    edited = channel.posted.edit.await_args.kwargs["embed"]
+    assert edited.description.endswith("The game never answered for 1.")
+    assert gift_cards[-1].final is True and gift_cards[-1].stats.counts["unanswered"] == 1
+
+
+@pytest.mark.asyncio
 async def test_a_legacy_channel_follows_the_languages_of_its_server(db, monkeypatch, gift_cards):  # noqa: F811
     monkeypatch.setattr("discord.TextChannel", Channel)
     ukrainian, nowhere = Channel(555, OTHER_GUILD), Channel(556, guild_id=None)
@@ -207,6 +226,7 @@ def test_the_counts_come_with_the_final_sentence_and_never_call_silence_a_refusa
     assert (field.name, field.value) == ("Results", "Received: 2\nAlready had it: 1\nRejected: 1")
     (field,) = handler._build_auto_redemption_embed("CODE", 6, results, locale=UK).fields
     assert (field.name, field.value) == ("Результати", "Отримали: 2\nУже мали: 1\nГра відмовила: 1")
+    assert result_counts([WRONG_ID]) == "Invalid ID: 1" and result_counts([WRONG_ID], UK) == "Неправильний ID: 1"
     assert result_counts([]) == ""
     # Nothing to count: no empty field, which Discord refuses.
     assert handler._build_auto_redemption_embed("CODE", 1, [UNANSWERED]).fields == []
@@ -468,9 +488,9 @@ async def test_the_notice_about_refused_accounts_in_ukrainian(db):  # noqa: F811
     assert notice["content"] == f"<@{MEMBER}>"
     assert notice["embed"].title == "2 акаунти більше не отримують подарункові коди"
     assert notice["embed"].description == (
-        "На останніх кодах гра їм відмовила: ID правителя хибний або гравець змінив королівство.\n\n"
+        "На останніх кодах гра їм відмовила: ID правителя неправильний або гравець змінив королівство.\n\n"
         f"ShadowKnight (`1`): ID не знайдено, <@{MEMBER}>\nМавка (`2`): інше королівство\n\n"
-        "У розділі **Мої акаунти** приберіть хибний ID і додайте правильний або знову увімкніть коди. "
+        "У розділі **Мої акаунти** вилучіть неправильний ID і додайте правильний або знову увімкніть коди. "
         "Менеджер може зробити це в `/giftadmin roster`."
     )
     assert buttons(notice["view"]) == [("Мої акаунти", "giftpanel:mine", "secondary")]
@@ -542,6 +562,49 @@ async def test_a_ukrainian_member_never_reads_the_games_english(db):  # noqa: F8
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("locale", "title", "own", "everyone"), [
+    (discord.Locale.american_english, "The code works, thank you",
+     "Your account already has the reward from `XMAS`. The other accounts are next, the result will be in <#777>.",
+     "The bot is redeeming `NEXT` for all accounts now, the result will be in <#777>."),
+    (discord.Locale.ukrainian, "Код діє, дякуємо",
+     "Ваш акаунт уже отримав нагороду за `XMAS`. Решта акаунтів на черзі, результат буде в <#777>.",
+     "Бот уже активує `NEXT` для всіх акаунтів, результат буде в <#777>."),
+])
+async def test_who_sent_a_working_code_reads_of_their_reward_and_where_the_result_will_be(
+    db, locale, title, own, everyone  # noqa: F811
+):
+    handler = make(db, guild_settings=[gift_server(GUILD, 777)])
+    await register(handler, GUILD, MEMBER, "1")
+    await register(handler, GUILD, MANAGER, "2")
+    # Somebody without an account is not told that they have the reward, whoever they are.
+    for user_id, code, text in ((MEMBER, "XMAS", own), (OTHER_MEMBER, "NEXT", everyone), (OPERATOR, "NEXT", everyone)):
+        with Session(db.engine) as session, session.begin():
+            session.query(GiftCode).delete()
+        action = interaction(user_id)
+        action.locale = locale
+        await handler._handle_enter_code(action, code)
+        (reply,) = action.followup.sent
+        assert (reply["embed"].title, reply["embed"].description) == (title, text)
+
+
+@pytest.mark.asyncio
+async def test_the_only_account_there_is_has_no_others_after_it_and_no_result_to_wait_for(db):  # noqa: F811
+    handler = make(db, guild_settings=[gift_server(GUILD, 777)])
+    await register(handler, GUILD, MEMBER, "1")
+
+    async def entered(code):
+        action = interaction(MEMBER)
+        await handler._handle_enter_code(action, code)
+        handler._submit_cooldowns.clear()
+        return action.followup.sent[0]["embed"].description
+
+    assert await entered("XMAS") == "Your account already has the reward from `XMAS`."
+    # Another server's account is next: this server's channel gets no result of it.
+    await register(handler, OTHER_GUILD, OTHER_MEMBER, "2")
+    assert await entered("NEXT") == "Your account already has the reward from `NEXT`. The other accounts are next."
+
+
+@pytest.mark.asyncio
 async def test_a_member_over_the_hourly_limit_is_told_when_to_come_back():
     handler = plain_handler()
     handler.SUBMIT_USER_COOLDOWN_SECONDS = 0
@@ -574,8 +637,14 @@ async def test_what_a_manager_is_told_about_a_code_run_again(db):  # noqa: F811
     expired = CodeRerun(RERUN_EXPIRED, missing=8, total=63)
     assert await text(expired) == "8 of 63 accounts did not get `XMAS`."
     assert await text(expired, locale=UK, everyone=True) == (
-        "8 з 63 акаунтів у списку подарункових кодів не отримали `XMAS`."
+        "8 з 63 акаунтів усіх серверів не отримали `XMAS`."
     )
+    everyone_has = CodeRerun(RERUN_NOT_NEEDED, missing=0, total=63)
+    assert await text(everyone_has, everyone=True) == "All 63 accounts of all servers with codes on have `XMAS`."
+    nobody = CodeRerun(RERUN_NOT_NEEDED, missing=0, total=0)
+    assert (await text(nobody)).startswith("No account of this server has codes on. ")
+    assert (await text(nobody, everyone=True)).startswith("No account has codes on. ")
+    assert (await text(nobody, locale=UK, everyone=True)).startswith("Жоден акаунт не має увімкнених кодів. ")
 
 
 # ------------------------------------------------------------ suggested codes

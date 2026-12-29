@@ -207,7 +207,8 @@ def test_an_alliance_with_all_its_governor_ids_is_one_request():
     # Only one public line, without names or IDs.
     (note,) = interaction.followup.messages
     assert note["content"] == (
-        "**2 players of FateKillsAll** now get every gift code by themselves. The rewards come to the in-game mail."
+        "The bot now redeems every new gift code for **2 players of FateKillsAll**. "
+        "The rewards come to the in-game mail."
     )
     assert "ephemeral" not in note and "123456789" not in note["content"]
 

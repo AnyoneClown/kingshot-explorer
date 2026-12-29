@@ -924,11 +924,10 @@ class GiftAlliancesMixin:
     async def _announce_import(interaction: discord.Interaction, added: int, name: str) -> None:
         """A public note, so that the imported players know they get codes; without names and IDs."""
         safe_name = discord.utils.escape_markdown(str(name))[:100]
-        gets = "gets" if added == 1 else "get"
         try:
             await interaction.followup.send(
                 content=(
-                    f"**{plural(added, 'player')} of {safe_name}** now {gets} every gift code by themselves. "
+                    f"The bot now redeems every new gift code for **{plural(added, 'player')} of {safe_name}**. "
                     "The rewards come to the in-game mail."
                 ),
                 allowed_mentions=discord.AllowedMentions.none(),
