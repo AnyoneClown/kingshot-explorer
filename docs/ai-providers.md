@@ -122,7 +122,7 @@ later, `handlers/translation_text.py` how it looks. Only typed or forwarded text
   together, 3 seconds after the last message, at most 8 after the first, or when somebody
   else writes. The model is asked as soon as a message arrives. The posts of a channel keep
   the order of its messages, but a finished run waits at most 8 seconds for the posts before it and
-  for its own slowest line. A line the model hangs on is posted later, as a reply to its message.
+  for its own slowest line. After that every line is posted once it is ready, as a reply to its message.
 - **A reply only when it is needed.** The post stands right under the messages it translates;
   when something was written in between, it replies to the last of them. A later line of the same
   member that got no translation counts too, unless it has no words (an emoji, a picture, a link).
@@ -145,9 +145,10 @@ later, `handlers/translation_text.py` how it looks. Only typed or forwarded text
   60 seconds gets the reaction ⏳ instead of a translation, if the model answered any request
   meanwhile. When the model fails or hangs, chat translation is silent.
 - **By hand.** **Apps → Translate** (5 uses in 30 seconds) and a reply with `!en` or `!t <language>`
-  also read the title, text and fields of embeds and the question and answers of polls, and work in channels that are left out. The
-  commands answer the translated message; what they say about a mistake is deleted after
-  15 seconds, and is in both languages where the server's languages include Ukrainian.
+  also read the title, text and fields of embeds and the question and answers of polls, and work in
+  channels that are left out. The commands answer the translated message; what they say about a
+  mistake is deleted after 15 seconds, and is in both languages where the server's languages
+  include Ukrainian.
 
 Questions to the bot are different: see [contextual-chat.md](contextual-chat.md).
 

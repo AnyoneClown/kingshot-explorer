@@ -56,11 +56,12 @@ _PICTURE_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 _ANSWER_TRANSLATION = re.compile(rf"> (?:{'|'.join(language.flag for language in SERVER_LANGUAGES)}) ")
 # What Discord formats only at the start of a line: headings, small text, quotes.
 _LINE_MARKS = re.compile(r"(?m)^[ \t]*(?:#{1,3}|-#|>{1,3})[ \t]+")
-# The marks Discord formats the text between, as group 1. A star between spaces is a list, an
-# underscore inside a word is a letter, and nothing counts in links, mentions and after a backslash.
+# Code as a whole (group 1), and the marks Discord formats the text between (group 2). A star
+# between spaces is a list, an underscore inside a word is a letter, and nothing counts in links,
+# mentions and after a backslash.
 _MARKS = re.compile(
-    r"\\.|<[^<>\s]+>|https?://[^\s*|~`]+"
-    r"|(```|`|\|\||~~|\*\*|\*(?=\S)|(?<=\S)\*|(?<![^\W_])__?|__?(?![^\W_]))"
+    r"\\.|<[^<>\s]+>|https?://[^\s*|~`]+|(```|`)(?:(?!\1).)+\1"
+    r"|(\|\||~~|\*\*|\*(?=\S)|(?<=\S)\*|(?<![^\W_])__?|__?(?![^\W_]))"
 )
 _CYRILLIC = re.compile(r"[\u0400-\u04ff]")
 _NOT_UKRAINIAN = re.compile(r"[ёъыэ]", re.IGNORECASE)
@@ -182,23 +183,23 @@ def excerpt(text: str) -> str:
         return text
     line = " ".join(_LINE_MARKS.sub("", text).split())
     head = truncate_cleanly(line, EXCERPT)
-    closing = _cut_marks(head, line[len(head.removesuffix("…")):])
+    closing = _cut_marks(line, len(head.removesuffix("…")))
     return head + ("" if head.endswith("…") else " …") + closing
 
 
-def _cut_marks(head: str, rest: str) -> str:
-    """What closes the bold text, code, spoilers and the like that a cut before ``rest`` left open."""
-    closed_later = {found[1] for found in _MARKS.finditer(rest)}
-    opened: list[str] = []
-    for found in _MARKS.finditer(head):
-        mark = found[1]
-        in_code = opened[-1:] in (["`"], ["```"])
-        if mark in opened:
-            if not in_code or mark == opened[-1]:
-                opened.remove(mark)
-        elif mark and mark in closed_later and not in_code and not head.startswith("* ", found.start()):
-            opened.append(mark)
-    return "".join(reversed(opened))
+def _cut_marks(text: str, cut: int) -> str:
+    """What closes the bold text, code, spoilers and the like that a cut at ``cut`` leaves open."""
+    formatted: list[tuple[int, int, str]] = []
+    opened: dict[str, int] = {}
+    for found in _MARKS.finditer(text):
+        code, mark = found.groups()
+        if code:
+            formatted.append((found.start() + len(code), found.end(), code))
+        elif mark in opened:
+            formatted.append((opened.pop(mark), found.end(), mark))
+        elif mark and not text.startswith("* ", found.start()):
+            opened[mark] = found.end()
+    return "".join(mark for start, end, mark in sorted(formatted, reverse=True) if start <= cut < end)
 
 
 def write_translations(

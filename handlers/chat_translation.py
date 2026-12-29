@@ -142,7 +142,7 @@ class ChatTranslator:
     PAUSE_SECONDS = 3.0
     LONGEST_RUN_SECONDS = 8.0
     # Once a run is over it waits so long for the posts before it and for its own slowest
-    # translation. What the model hangs on is posted later, as a reply to its message.
+    # translation. What the model hangs on is posted when it is ready, as a reply to its message.
     LONGEST_WAIT_SECONDS = 8.0
     # An edited message is translated again once its author has stopped editing.
     EDIT_PAUSE_SECONDS = 2.0
@@ -343,7 +343,7 @@ class ChatTranslator:
                     break
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(run.closed.wait(), timeout=rest)
-            wait_until = time.monotonic() + self.LONGEST_WAIT_SECONDS
+            wait_until = time.monotonic() + (0 if late else self.LONGEST_WAIT_SECONDS)
             if run.previous is not None:
                 # The posts of a channel come in the order of its messages.
                 with contextlib.suppress(TimeoutError):
@@ -357,7 +357,11 @@ class ChatTranslator:
                     self._answer_later(waiting)
                     run.parts = ready
                     break
-                await asyncio.wait([part.task for part in waiting], timeout=rest if rest > 0 else None)
+                await asyncio.wait(
+                    [part.task for part in waiting],
+                    timeout=rest if rest > 0 else None,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
             posted = [part for part in run.parts if part.translations and not part.deleted]
             for part in run.parts:
                 if part not in posted:

@@ -904,12 +904,7 @@ class TranslationHandler:
         A reply to a post of the bot (an event ping, a reminder, a gift code) is answered too,
         but it may as well be a word to the others: "I'll be late, start without me".
         """
-        replied_to = getattr(message.reference, "resolved", None)
-        return (
-            not self._message_is_from_bot(replied_to)
-            or self._is_chat_answer(replied_to)
-            or self._typed_mention(message)
-        )
+        return self._typed_mention(message) or self._is_chat_answer(getattr(message.reference, "resolved", None))
 
     @staticmethod
     def _is_chat_answer(message: object) -> bool:

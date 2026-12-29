@@ -328,6 +328,32 @@ def test_a_run_the_model_is_slow_with_as_a_whole_still_gets_one_post():
     asyncio.run(check())
 
 
+def test_of_two_lines_the_model_is_slow_with_the_first_ready_one_does_not_wait_for_the_other():
+    async def check():
+        slow, slower, hangs = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        delays = {"привіт всім": slow, "я піду": slower, "збір о 20:00": hangs}
+        translator, _, tracking = translator_for(delays=delays)
+        translator.LONGEST_WAIT_SECONDS = 0.01
+        chat = Chat()
+        lines = [chat.write(text) for text in delays]
+        waiting = asyncio.create_task(say(translator, *lines))
+        await asyncio.sleep(0.15)
+        assert chat.posts == []
+        # Late already: from here each is posted once it is there, also after the first of them.
+        translator.LONGEST_WAIT_SECONDS = 60
+        posts = [("> hi everyone", lines[0]), ("> I'll go", lines[1]), ("> rally at 20:00", lines[2])]
+        for count, event in enumerate((slow, slower, hangs), start=1):
+            event.set()
+            async with asyncio.timeout(10):
+                while len(tracking.calls) < count:
+                    await asyncio.sleep(0)
+            assert chat.posts == posts[:count]
+        await waiting
+        assert translator._runs == {}
+
+    asyncio.run(check())
+
+
 def test_a_post_does_not_pass_for_part_of_the_one_the_bot_has_just_sent():
     async def check():
         slow = asyncio.Event()
@@ -766,6 +792,9 @@ LONG_WORDS = "words " * 60
     (f"**one {LONG_WORDS}", "words…"),
     # Not formatting: code, a list, the name of an alliance, a link, an escaped star.
     (f"```py\nx = 2 ** 3\n{LONG_WORDS}``` **three**", "words…```"),
+    (f"`2**3 ~~` {LONG_WORDS} **three** ~~four~~", "words…"),
+    (f"`2**3` **two {LONG_WORDS}** tail", "words…**"),
+    (f"п`ять {LONG_WORDS} **three**", "words…"),
     (f"* one\n* two\n* {LONG_WORDS}\n* four", "words…"),
     (f"the_red_ones {LONG_WORDS} _three_", "words…"),
     (f"https://x.y/_a_b <:a_b:12> \\*one {LONG_WORDS} _three_ *four*", "words…"),

@@ -55,6 +55,7 @@ class Room(Chat):
         message.created_at = datetime(2026, 12, 28, 12, tzinfo=UTC)
         if asks:
             message.mentions = [BOT_USER]
+        message.raw_mentions = [BOT_USER.id] if f"<@{BOT_USER.id}>" in text else []
         self.said.append(message)
         return message
 
@@ -265,27 +266,28 @@ def bot_said(room, text, **fields):
     return said
 
 
-def reply_to(room, post, text, *, known=True):
-    message = room.write(text, asks=True)  # Discord counts the author of the post as mentioned.
+def reply_to(room, post, text, *, known=True, pings=True):
+    # Discord counts the author of the post as mentioned, unless the member switched that off.
+    message = room.write(text, asks=pings)
     message.reference = SimpleNamespace(message_id=post.id, resolved=post if known else None)
-    if not known:
-        message.mentions, room._referenced = [], post
+    room._referenced = post
     return message
 
 
-@pytest.mark.parametrize("known", [True, False])
+# Discord may leave the post out of the reply to it.
+@pytest.mark.parametrize(("known", "pings"), [(True, True), (True, False), (False, True), (False, False)])
 @pytest.mark.parametrize("post", [
     # An event ping, a post of embeds, and the second answer of a command, which is a reply as well.
     ("**Bear Trap** starts soon", {}), ("", {"embeds": [discord.Embed(title="New gift code")]}),
     ("K830 and K831", {"webhook_id": 42, "reference": SimpleNamespace(message_id=5)}),
 ])
-def test_a_reply_under_a_post_of_the_bot_is_answered_and_translated(post, known):
+def test_a_reply_under_a_post_of_the_bot_is_answered_and_translated(post, known, pings):
     async def check():
         arrive, _, model, chatbot, room = a_server(ChatReply(ANSWER))
         text, fields = post
         said = bot_said(room, text)
         vars(said).update(fields)
-        await arrive(reply_to(room, said, "я піду", known=known))
+        await arrive(reply_to(room, said, "я піду", known=known, pings=pings))
         # What Andriy tells the others does not get lost behind the bot's answer to him.
         assert sorted(text for text, _ in room.posts) == ["> I'll go", f"{ANSWER}\n> 🇬🇧 Today at 20:00 server time."]
         assert len(chatbot.asked) == 1 and sorted(model.asked) == sorted(["я піду", ANSWER])
@@ -302,7 +304,6 @@ def test_a_mention_in_a_reply_and_a_reply_to_an_answer_are_questions():
     async def check():
         arrive, _, model, _, room = a_server(ChatReply(ANSWER), ChatReply(ANSWER))
         asked = reply_to(room, bot_said(room, "**Bear Trap** starts soon"), QUESTION)
-        asked.raw_mentions = [BOT_USER.id]
         await arrive(asked)
         answer = bot_said(room, ANSWER)
         answer.reference = SimpleNamespace(message_id=asked.id)
