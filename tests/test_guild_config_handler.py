@@ -554,7 +554,7 @@ async def test_picking_a_calendar_channel_with_a_kingdom_saves_and_posts():
 @pytest.mark.parametrize(
     ("posted", "said"),
     [
-        (True, [f"-# Saved. Posted today's calendar in <#{EVENTS}>."]),
+        (True, [f"-# Saved. Posted the calendar in <#{EVENTS}>."]),
         (False, ["-# Saved.", "Could not post the calendar: kingshot.net is not answering."]),
     ],
 )
@@ -650,7 +650,7 @@ async def test_picking_a_calendar_channel_without_a_kingdom_asks_for_the_kingdom
     assert submitted.kinds() == ["defer", "delete"]
     shown = view.message.edits[1]["view"]
     assert shown is view and picked(view.calendar_channel_select) == [EVENTS]
-    assert block(view, "Daily event calendar")[-1] == f"-# Saved. Posted today's calendar in <#{EVENTS}>."
+    assert block(view, "Daily event calendar")[-1] == f"-# Saved. Posted the calendar in <#{EVENTS}>."
     # The kingdom's alliances can be picked now.
     assert [option.value for option in view.alliance_select.options] == ["83900004", "83900001"]
 
