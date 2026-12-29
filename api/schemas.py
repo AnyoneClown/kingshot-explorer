@@ -806,7 +806,7 @@ class SettingsResult(ApiModel):
     # Saved, but worth a look (the bot cannot post in the chosen channel, the kingdom
     # could not be checked).
     warnings: list[SettingsWarning]
-    # Today's calendar after a new kingdom or calendar channel; null when none was due.
+    # The calendar's post after a new kingdom or calendar channel; null when none was due.
     calendar: CalendarPost | None
     # Whether the gift-code panel is in the new gift-code channel; null when it did not change.
     panel_posted: bool | None

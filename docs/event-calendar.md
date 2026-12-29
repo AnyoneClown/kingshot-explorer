@@ -214,14 +214,16 @@ include Ukrainian and not English, English otherwise (`services/translation_lang
   when Discord does not answer, it is deleted later.
 - **Two processes post**: the bot after a change of the settings and the worker every day.
   `GuildConfigurationService.record_calendar_post` saves a post with the row locked and says which
-  post it takes the place of, so whoever saves last deletes the other's. When the day's post of the
-  other process is already there, or the settings changed while this one was on its way, the post for
-  the current settings stays.
+  post is remembered now; the process whose post it is not deletes its own. The day's post for the
+  current settings is not replaced by one for settings that changed while it was on its way, and no
+  message by an older one: saved late, that one may have been deleted already.
 - **A post the database could not save** is not posted again that day. The process keeps it in memory
   with the ones it replaces and saves it as soon as it can: before each pass of the worker, by itself
   after 30 seconds and then at growing intervals (10 minutes at most), and once more when it stops
-  (`CalendarHandler._settle`). Only a process that is killed at that moment, and started again after
-  Discord has forgotten the nonce (a few minutes), posts a second time and leaves the first post.
+  (`CalendarHandler._settle`). Only a process that is killed at that moment, or gets no answer from
+  Discord twice in a row, and posts again after Discord has forgotten the nonce (a few minutes),
+  leaves a first post that nothing knows. One killed between saving a post and deleting the one
+  before leaves that one.
 - The loop runs in the worker (`worker.py`; the bot until 2026-12-09), which posts over
   Discord's HTTP API with the bot's token ("Background work: the worker and Redis" in
   [web.md](web.md)). It wakes every ten minutes on the clock (so exactly at 08:00) and
@@ -231,7 +233,8 @@ include Ukrainian and not English, English otherwise (`services/translation_lang
   after start-up. Each server's settings are read again just before its turn, because the bot may
   have posted meanwhile. Every attempt to put a day's calendar in the place of the same earlier post
   carries the same nonce, in the bot and in the worker, so a request repeated within a few minutes,
-  because Discord's answer was lost, gives the first message and not a second one.
+  because Discord's answer was lost, gives the first message and not a second one. After a lost
+  connection it is repeated once at once.
 - Changing the channel or kingdom in `/settings` (or on the site) posts the calendar immediately,
   from the bot, in place of the last post. It is a visible check and counts as that day's post; the
   panel reports the result or the problem (missing permissions, deleted channel, unknown kingdom).
@@ -274,8 +277,8 @@ Ukrainian and not English, English otherwise).
   waits for it 3 seconds at most (`ARTWORK_WAIT_SECONDS`), and then the tile has the event's letter.
 - Without **Attach Files** in the channel the post fails with `403`, nothing is posted, and
   the bot posts once more without the picture, with the game time (UTC), the list of the events and
-  whatever else the picture would say in the text, and records "Posted without the picture" as the reminder's warning. If the picture
-  cannot be drawn the same text is posted. A ping without stored details (written before 2026-12-10)
+  whatever else the picture would say in the text, and records "Posted without the picture" as the
+  reminder's warning. If the picture cannot be drawn the same text is posted. A ping without stored details (written before 2026-12-10)
   is posted as its plain text, as before.
 - **The post is removed when it is over**: after the last of its events ended, and 24 hours after the
   start at the latest, because the start of an event of several days is no news by then. The scheduler

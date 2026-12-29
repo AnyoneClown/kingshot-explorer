@@ -16,7 +16,7 @@ import pytest
 import handlers.calendar_handler
 from db.models import GuildConfiguration
 from handlers.calendar_handler import CalendarHandler
-from services.guild_configuration_service import GuildConfigurationService
+from services.guild_configuration_service import ChannelPost, GuildConfigurationService
 from tests.sqlite_helpers import SqliteDb
 from tests.test_calendar_handler import make_calendar, utc
 
@@ -54,6 +54,8 @@ class Discord:
         self.messages = {}
         self.nonces = {}
         self.sent = 0
+        # So many answers to a send are lost on the way back.
+        self.lose_answers = 0
 
     def client(self, gate):
         """One process' connection; its answers to a send wait for ``gate``."""
@@ -66,6 +68,9 @@ class Discord:
                     self.sent += 1
                 message_id = self.nonces[nonce]
                 await gate.wait()
+                if self.lose_answers:
+                    self.lose_answers -= 1
+                    raise ConnectionResetError(104, "Connection reset by peer")
                 return SimpleNamespace(id=message_id)
 
             def partial(message_id):
@@ -112,6 +117,10 @@ class World:
         row = await self.row()
         assert self.discord.messages == {row.calendar_post_message_id: (channel, f"Kingdom {kingdom}")}
         assert (row.calendar_post_channel_id, row.calendar_last_posted_on) == (channel, day)
+
+
+async def failing(*_, **__):
+    raise ConnectionError("the database is down")
 
 
 async def settled():
@@ -216,6 +225,26 @@ async def test_a_calendar_switched_off_while_it_is_posted_is_still_remembered():
     await world.one_post(channel=OTHER_CHANNEL)
 
 
+@pytest.mark.asyncio
+async def test_a_post_for_old_settings_does_not_replace_the_posts_of_the_new_ones():
+    """The worker read the settings before the change, but its post was sent after the bot's."""
+    world = World()
+    settings = world.process().settings
+    await settings.update_for_guild(GUILD, calendar_channel_id=CHANNEL, kingdom_id=801)
+    bots, workers, later = (ChannelPost(CHANNEL, message_id) for message_id in (1, 2, 3))
+
+    async def save(post, replaces, kingdom):
+        return await settings.record_calendar_post(GUILD, post=post, replaces=replaces, day=DAY, kingdom=kingdom)
+
+    assert await save(bots, None, 801) == bots
+    assert await save(workers, bots, 795) == bots
+    # Nor does any post replace one that its process has not read: nobody would delete that.
+    assert await save(later, None, 801) == bots
+    row = await world.row()
+    assert (row.calendar_post_message_id, row.calendar_last_posted_on) == (1, DAY)
+    assert await save(later, bots, 801) == later
+
+
 # --------------------------------------------------------------- posts that are not saved
 
 
@@ -291,6 +320,18 @@ async def test_a_stop_saves_what_was_not_saved_before():
 
 
 @pytest.mark.asyncio
+async def test_a_post_whose_answer_discord_lost_is_found_at_once():
+    """Ten minutes later, at the next pass, Discord would not remember the nonce."""
+    world = World()
+    worker = world.process()
+    await world.set_up(worker)
+    world.discord.lose_answers = 1
+    assert await worker.post_due_digests() == 1
+    assert world.discord.sent == 1
+    await world.one_post()
+
+
+@pytest.mark.asyncio
 async def test_a_process_killed_before_it_saved_its_post_gets_the_same_message_after_the_restart():
     world = World()
     worker = world.process()
@@ -303,6 +344,61 @@ async def test_a_process_killed_before_it_saved_its_post_gets_the_same_message_a
     assert await world.process().post_due_digests() == 1
     assert world.discord.sent == 1
     await world.one_post()
+
+
+@pytest.mark.asyncio
+async def test_a_late_save_does_not_bring_back_a_message_that_was_deleted():
+    """Both processes got one message; the bot saved it, replaced it and deleted it."""
+    world = World()
+    bot, worker = world.process(), world.process()
+    await world.set_up(bot)
+    saves, worker.settings.record_calendar_post = worker.settings.record_calendar_post, failing
+    bot.gate.clear()
+    posting = asyncio.create_task(bot.post_now(GUILD))
+    await settled()
+    assert await worker.post_due_digests() == 1
+    bot.gate.set()
+    await posting
+    assert world.discord.sent == 1
+    await world.set_up(bot, calendar_channel_id=OTHER_CHANNEL)
+    await bot.post_now(GUILD)
+    await world.one_post(channel=OTHER_CHANNEL)
+
+    # Back to the first channel, and the worker's save works before the bot has posted there.
+    await world.set_up(bot)
+    worker.settings.record_calendar_post = saves
+    assert await worker.post_due_digests() == 1
+    await world.one_post()
+
+
+@pytest.mark.asyncio
+async def test_a_save_whose_answer_was_lost_still_deletes_the_post_of_the_other_process():
+    world = World()
+    bot, worker = world.process(), world.process()
+    await world.set_up(bot)
+    worker.gate.clear()
+    daily = asyncio.create_task(worker.post_due_digests())
+    await settled()
+    await world.set_up(bot, kingdom_id=801)
+    bot.gate.clear()
+    changed = asyncio.create_task(bot.post_now(GUILD))
+    await settled()
+    # The worker's post for the old kingdom is saved first; the bot replaces it and never hears so.
+    worker.gate.set()
+    await daily
+    saves = bot.settings.record_calendar_post
+
+    async def answer_lost(*args, **kwargs):
+        await saves(*args, **kwargs)
+        await failing()
+
+    bot.settings.record_calendar_post = answer_lost
+    bot.gate.set()
+    await changed
+    assert len(world.discord.messages) == 2
+    bot.settings.record_calendar_post = saves
+    await bot.shutdown()
+    await world.one_post(kingdom=801)
 
 
 @pytest.mark.asyncio

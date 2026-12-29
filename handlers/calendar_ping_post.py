@@ -131,16 +131,20 @@ def _without_picture(details: PingDetails, lines: Sequence[str], locale: Any) ->
     """The message with what the picture would show: the game time and every event."""
     items = details.items
     lines = list(lines)
-    if not all(item.day_precision for item in items):
+    timed = not all(item.day_precision for item in items)
+    if timed:
         lines.append(tr(locale, f"{details.start:%H:%M} UTC in the game", f"{details.start:%H:%M} UTC у грі"))
     if len(items) == 1:
         return "\n".join(lines)
     rows = []
     for item in items:
-        until = ""
-        if item.end is not None and not item.day_precision:
-            until = tr(locale, f", until {_end(item)}", f", до {_end(item)}")
-        rows.append(f"- **{item.title}**{until}")
+        run = ""
+        if item.day_precision:
+            # Said once above when it is so for all of them.
+            run = tr(locale, ", the hour is not announced yet", ", годину ще не оголошено") if timed else ""
+        elif item.end is not None:
+            run = tr(locale, f", until {_end(item)}", f", до {_end(item)}")
+        rows.append(f"- **{item.title}**{run}")
     for count in range(min(len(rows), EVENTS_IN_TEXT), -1, -1):
         rest = len(rows) - count
         more = [tr(locale, f"and {rest} more", f"і ще {rest}")] if rest and count else []

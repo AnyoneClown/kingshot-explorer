@@ -760,8 +760,6 @@ class UnsavedPost:
     """A calendar that is in its channel, while the database does not know it yet."""
 
     post: ChannelPost
-    # The post that was remembered when the settings were read (``record_calendar_post``).
-    seen: ChannelPost | None
     day: date
     kingdom: int
 
@@ -1048,11 +1046,9 @@ class CalendarHandler:
             self._post_failures[guild_id] = problem
             return problem
         self._post_failures.pop(guild_id, None)
-        earlier = self._unsaved.get(guild_id)
-        self._replaced.setdefault(guild_id, []).extend(
-            post for post in (seen, earlier and earlier.post) if post is not None
-        )
-        self._unsaved[guild_id] = UnsavedPost(ChannelPost(channel_id, message_id), seen, now.date(), kingdom)
+        if (earlier := self._unsaved.get(guild_id)) is not None:
+            self._replaced.setdefault(guild_id, []).append(earlier.post)
+        self._unsaved[guild_id] = UnsavedPost(ChannelPost(channel_id, message_id), now.date(), kingdom)
         await self._settle(guild_id)
         self._settle_later()
         return None
@@ -1063,17 +1059,21 @@ class CalendarHandler:
         unsaved, replaced = self._unsaved.get(guild_id), self._replaced.get(guild_id, [])
         if unsaved is not None:
             try:
-                before, kept = await self._guild_configuration_service.record_calendar_post(
-                    guild_id, post=unsaved.post, seen=unsaved.seen, day=unsaved.day, kingdom=unsaved.kingdom
+                before = _last_post(await self._current_settings(guild_id))
+                if before is not None and before not in replaced:
+                    # Kept here before it is replaced there: the database may do that and its
+                    # answer be lost, and then nothing else would know this post.
+                    replaced = self._replaced[guild_id] = [before, *replaced]
+                kept = await self._guild_configuration_service.record_calendar_post(
+                    guild_id, post=unsaved.post, replaces=before, day=unsaved.day, kingdom=unsaved.kingdom
                 )
             except Exception:
                 logger.warning("Could not record the calendar post for guild %s", guild_id, exc_info=True)
                 return
             del self._unsaved[guild_id]
-            # The other process may have posted meanwhile: one of the two posts goes. It may also
-            # be one message, or have been saved by an attempt whose answer was lost.
-            replaced = [post for post in (*replaced, before, unsaved.post) if post is not None and post != kept]
-            self._replaced[guild_id] = replaced
+            # The other process may have posted meanwhile: one of the two posts goes, which may
+            # be this one.
+            replaced = self._replaced[guild_id] = [post for post in (*replaced, unsaved.post) if post != kept]
         left = [post for post in dict.fromkeys(replaced) if not await self._delete_post(guild_id, post)]
         if left:
             self._replaced[guild_id] = left
@@ -1083,7 +1083,10 @@ class CalendarHandler:
     async def _settle_all(self) -> None:
         async with self._post_lock:
             for guild_id in {*self._unsaved, *self._replaced}:
-                await self._settle(guild_id)
+                try:
+                    await self._settle(guild_id)
+                except Exception:
+                    logger.exception("The last calendar post of guild %s is not settled; the others go on", guild_id)
 
     def _settle_later(self) -> None:
         """Try again in the background while something is left: the bot has no daily pass."""
@@ -1114,17 +1117,26 @@ class CalendarHandler:
             channel_guild_id = getattr(getattr(channel, "guild", None), "id", None)
             if channel_guild_id is not None and channel_guild_id != guild_id:
                 return None, "the calendar channel belongs to another server."
-            # Without Attach Files the pictures would make Discord reject the whole post.
-            embeds, files = await self.build_message(
-                calendar, TAB_WEEK, now=now, locale=locale, daily=True, pictures=bot_can_attach(channel)
-            )
-            message = await channel.send(
-                embeds=embeds,
-                files=files,
-                view=build_digest_view(kingdom, guild_id, shown=TAB_WEEK, locale=locale),
-                allowed_mentions=discord.AllowedMentions.none(),
-                nonce=nonce,
-            )
+
+            async def send() -> discord.Message:
+                # Without Attach Files the pictures would make Discord reject the whole post.
+                embeds, files = await self.build_message(
+                    calendar, TAB_WEEK, now=now, locale=locale, daily=True, pictures=bot_can_attach(channel)
+                )
+                return await channel.send(
+                    embeds=embeds,
+                    files=files,
+                    view=build_digest_view(kingdom, guild_id, shown=TAB_WEEK, locale=locale),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    nonce=nonce,
+                )
+
+            try:
+                message = await send()
+            except (TimeoutError, aiohttp.ClientError, OSError):
+                # Discord may have posted it and only the answer was lost. Asked again at once it
+                # answers with that message; at the next pass it may have forgotten the nonce.
+                message = await send()
         except discord.NotFound:
             return None, "the calendar channel no longer exists."
         except discord.Forbidden:

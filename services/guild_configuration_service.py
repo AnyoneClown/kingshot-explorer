@@ -397,33 +397,38 @@ class GuildConfigurationService:
         return bool(await self._write_uncached(guild_id, operation))
 
     async def record_calendar_post(
-        self, guild_id: int, *, post: ChannelPost, seen: ChannelPost | None, day: date, kingdom: int
-    ) -> tuple[ChannelPost | None, ChannelPost]:
-        """Remember the calendar ``post`` of ``day``: (the one that was remembered, the one that is now).
+        self, guild_id: int, *, post: ChannelPost, replaces: ChannelPost | None, day: date, kingdom: int
+    ) -> ChannelPost | None:
+        """Remember the calendar ``post`` of ``day`` in the place of ``replaces``, the one the
+        caller has just read; returns the post that is remembered now.
 
-        The caller deletes whichever of them is no longer remembered. The bot posts when the
-        settings change and the worker every day, so both may post at once. ``seen`` is the post
-        that was remembered when the caller read the settings: when another one stands there
-        and the day is done, the other process was first, and its post stays. A post for a
-        channel or a ``kingdom`` that was changed meanwhile is remembered, so that the next
-        one takes its place, but the day is not done with it.
+        When that is another one, the caller deletes its own. The bot posts when the settings
+        change and the worker every day, so the other process may have saved a post since the
+        read, a newer one (then ``post``, saved late, may have been replaced and deleted
+        already), or the day's post for settings that changed while ``post`` was on its way.
+        A post for such older settings is otherwise remembered, so that the next one takes its
+        place, but the day is not done with it.
         """
 
         async def operation(session):
             row = await GuildConfigurationRepository(session).get(guild_id, for_update=True)
             if row is None:
                 row = await self.get_or_create_guild_configuration(session, guild_id, self._default_use_random_replies)
-            before = None
+            remembered = None
             if row.calendar_post_channel_id and row.calendar_post_message_id:
-                before = ChannelPost(row.calendar_post_channel_id, row.calendar_post_message_id)
+                remembered = ChannelPost(row.calendar_post_channel_id, row.calendar_post_message_id)
+            current = (row.calendar_channel_id, row.kingdom_id) == (post.channel_id, kingdom)
             done = row.calendar_last_posted_on is not None and row.calendar_last_posted_on >= day
-            if done and before is not None and before not in (seen, post):
-                return before, before
+            if remembered not in (post, replaces):
+                return remembered
+            # Discord's ids grow with time.
+            if remembered is not None and (remembered.message_id > post.message_id or (done and not current)):
+                return remembered
             row.calendar_post_channel_id, row.calendar_post_message_id = post
-            if (row.calendar_channel_id, row.kingdom_id) == (post.channel_id, kingdom):
+            if current:
                 row.calendar_last_posted_on = day
             await session.flush()
-            return before, post
+            return post
 
         return await self._write_uncached(guild_id, operation)
 

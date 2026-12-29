@@ -27,7 +27,6 @@ from handlers.calendar_handler import (
 )
 from handlers.permissions import AccessPolicy
 from handlers.ui import EmbedColors
-from services.guild_configuration_service import ChannelPost
 from services.kingshot_calendar_service import (
     CATEGORY_ALLIANCE,
     CATEGORY_DEALS,
@@ -139,17 +138,15 @@ class FakeGuildConfig:
             setattr(row, name, value)
         return row
 
-    async def record_calendar_post(self, guild_id, *, post, seen, day, kingdom):
+    async def record_calendar_post(self, guild_id, *, post, replaces, day, kingdom):
         """As with one process alone (the orders of two: tests/test_calendar_post_orders.py)."""
-        row = self.rows[guild_id]
-        before = ChannelPost(row.calendar_post_channel_id, row.calendar_post_message_id)
         await self.update_for_guild(
             guild_id,
             calendar_last_posted_on=day,
             calendar_post_channel_id=post.channel_id,
             calendar_post_message_id=post.message_id,
         )
-        return before if all(before) else None, post
+        return post
 
 
 def settings(guild_id=GUILD_ID, channel_id=CHANNEL_ID, kingdom=KINGDOM, posted_on=None, post=None, languages=None):
@@ -1003,6 +1000,17 @@ def test_a_post_that_discord_could_not_delete_now_is_deleted_later(error):
         assert await handler.post_due_digests(utc(11, 8, 30)) == 0
         assert channel.posts.deleted == [(CHANNEL_ID, 42)] * 3
         assert channel.send.await_count == 1
+
+    asyncio.run(check())
+
+
+def test_an_old_post_that_fails_in_an_unknown_way_does_not_stop_the_daily_posts():
+    async def check():
+        handler, _, channel = make_handler(settings(post=(CHANNEL_ID, 42)))
+        channel.posts.error = RuntimeError("Session is closed")
+        await handler.post_due_digests(utc(11, 8))
+        await handler.post_due_digests(utc(12, 8))
+        assert channel.send.await_count == 2
 
     asyncio.run(check())
 

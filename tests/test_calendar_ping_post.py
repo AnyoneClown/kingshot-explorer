@@ -124,9 +124,11 @@ async def test_an_event_whose_hour_is_not_announced_has_a_date_and_no_countdown(
     assert "**Castle Battle** і **Sanctuary Battle** відбудуться 2 січня" in (await post(*two, locale="uk")).content
     # Beside an event that does start at the reset only that one counts down.
     rally = replace(castle, title="Hero Rally", day_precision=False)
-    assert (await post(rally, castle)).content.splitlines()[1] == (
-        "**Hero Rally** starts in 10 min. **Castle Battle** is on Jan 2"
-    )
+    mixed = await post(rally, castle)
+    assert mixed.content.splitlines()[1] == "**Hero Rally** starts in 10 min. **Castle Battle** is on Jan 2"
+    # Without the picture the game time in the text is not taken for that of both.
+    assert mixed.plain_content.splitlines()[-1] == "- **Castle Battle**, the hour is not announced yet"
+    assert (await post(rally, castle, locale="uk")).plain_content.endswith("- **Castle Battle**, годину ще не оголошено")
 
 
 @pytest.mark.asyncio

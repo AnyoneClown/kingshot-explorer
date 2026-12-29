@@ -220,23 +220,18 @@ def test_two_calendar_posts_saved_at_once_leave_one_remembered(run):
         for number in range(12):
             await bot.update_for_guild(9, calendar_last_posted_on=None)
             settings = await bot.get_settings(9)
-            seen = ChannelPost(5, settings.calendar_post_message_id) if settings.calendar_post_message_id else None
+            before = ChannelPost(5, settings.calendar_post_message_id) if settings.calendar_post_message_id else None
             posts = [ChannelPost(5, 1000 + 2 * number), ChannelPost(5, 1001 + 2 * number)]
             saved = await asyncio.gather(
                 *(
-                    service.record_calendar_post(9, post=post, seen=seen, day=day, kingdom=830)
+                    service.record_calendar_post(9, post=post, replaces=before, day=day, kingdom=830)
                     for service, post in zip((bot, worker), posts, strict=True)
                 )
             )
-            # Each process deletes its post and the one before, whichever is not kept.
-            gone = {
-                message
-                for post, (before, kept) in zip(posts, saved, strict=True)
-                for message in (before, post)
-                if message != kept
-            }
+            # Both are told of the same post; the process whose post it is not deletes its own.
             settings = await bot.get_settings(9)
-            left.append({*posts} - gone == {ChannelPost(5, settings.calendar_post_message_id)} and seen in {None, *gone})
+            remembered = ChannelPost(5, settings.calendar_post_message_id)
+            left.append(saved == [remembered] * 2 and remembered in posts)
         return left
 
     assert run(work) == [True] * 12
