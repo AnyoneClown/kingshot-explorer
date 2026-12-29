@@ -769,10 +769,6 @@ class CalendarPingService:
             user_id=settings.created_by_user_id,
         )
 
-    async def load_artwork(self, keys: Iterable[str]) -> dict[str, bytes]:
-        """Pictures of events that are not bundled with the bot, for a ping's post."""
-        return await self._calendar.get_event_icons(keys)
-
     async def calendar_for(self, guild_id: int) -> tuple[int | None, KingdomCalendar | None]:
         """The server's kingdom and its calendar (None when it cannot be loaded)."""
         async with self._db.read_session() as session:

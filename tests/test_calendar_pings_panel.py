@@ -82,9 +82,6 @@ class Service:
                                      bear_traps=tuple(values.get("bear_traps") or ()))
         return self.settings
 
-    async def load_artwork(self, keys):
-        return {}
-
     async def turn_off(self, guild_id):
         self.settings = PingSettings(guild_id, self.settings.channel_id, self.settings.lead_minutes,
                                      self.settings.role_id, self.settings.targets, (),
@@ -462,20 +459,6 @@ def test_preview_shows_the_next_ping_privately_with_its_picture():
         nothing = interaction()
         await view.preview_button.callback(nothing)
         assert nothing.response.send_message.call_args.kwargs["embed"].title == "There is nothing to preview"
-
-    asyncio.run(check())
-
-
-def test_preview_downloads_the_artwork_the_bot_does_not_have():
-    async def check():
-        start = NOW + timedelta(hours=3)
-        festival = CalendarEvent("winter-snowball", "Winter Snowball Festival", "SPECIAL", start, start + timedelta(hours=5))
-        service = Service(calendar=KingdomCalendar(kingdom=795, fetched_at=NOW, current_week=1, events=(festival,)))
-        service.load_artwork = AsyncMock(return_value={})
-        view = await panel(service)
-        await choose(view, view.event_select, "winter-snowball")
-        await view.preview_button.callback(interaction())
-        service.load_artwork.assert_awaited_once_with(["winter-snowball"])
 
     asyncio.run(check())
 

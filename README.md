@@ -186,8 +186,7 @@ Gift code support includes:
   while the run goes on; a server whose accounts are all through gets the final sentence
   at once, although the run goes on for others. An account the game has not answered for
   yet is called that, not refused. A result card (picture) under it says how many of the
-  accounts have the reward, how many got it now or had it already, how many have no answer
-  ("not answered yet" while the bot still tries them, "without an answer" once it is done)
+  accounts have the reward, how many got it now or had it already, how many have no answer yet
   and how many the game refused, and splits the first number per kingdom when there are two or
   more (the five largest; the rest folded into one row); its description for screen readers
   says how many accounts have the reward. Under the post are the panel's own **Add my ID** and

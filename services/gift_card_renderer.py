@@ -5,8 +5,8 @@ the reward, how many of them got it now, what happened to the others, and, for a
 several kingdoms, how that splits across them. It shares its look with the other cards
 (``card_drawing``).
 
-An account the game did not answer for is counted apart from the ones it refused: while the
-run goes on, the bot tries it again by itself.
+An account the game did not answer for is counted apart from the ones it refused: the bot
+tries it again by itself.
 
 ``build_redemption_stats`` is pure and does the counting; ``render_redemption_card``
 is CPU-bound and synchronous, so callers on the event loop run it through
@@ -76,8 +76,6 @@ STATUS_WORDS: dict[str, tuple[str, str]] = {
     STATUS_INVALID_ID: ("wrong ID", "wrong IDs"),
     STATUS_SKIPPED: ("not tried", "not tried"),
 }
-# The same accounts when the run is over: the bot does not try them any more.
-NEVER_ANSWERED = ("without an answer", "without an answer")
 
 
 @dataclass(frozen=True)
@@ -216,12 +214,11 @@ def _share_bar(card: Card, x: float, y: float, width: float, height: float, shar
     card.bar(x, y, width * share, height, GOOD)
 
 
-def _detail_lines(counts: Mapping[str, int], font, width: float, *, final: bool) -> list[str]:
+def _detail_lines(counts: Mapping[str, int], font, width: float) -> list[str]:
     """What happened to the accounts, as one sentence cut into lines ``width`` points wide."""
-    words = {**STATUS_WORDS, UNANSWERED: NEVER_ANSWERED} if final else STATUS_WORDS
     parts = [
         f"{counts[status]:,} {one if counts[status] == 1 else many}"
-        for status, (one, many) in words.items()
+        for status, (one, many) in STATUS_WORDS.items()
         if counts.get(status, 0)
     ]
     lines: list[str] = []
@@ -265,7 +262,6 @@ def _kingdoms(card: Card, top: float, rows: list[KingdomStat]) -> None:
 def render_redemption_card(
     stats: RedemptionStats,
     *,
-    final: bool = False,
     title: str = "Gift code redeemed",
     accent: Paint = GOOD,
     expires_at: datetime | None = None,
@@ -273,7 +269,6 @@ def render_redemption_card(
 ) -> bytes:
     """Draw the result card and return it as PNG bytes.
 
-    ``final``: the run is over, so an account without an answer is not waiting for one.
     The header is the code itself. ``title`` and ``expires_at`` are accepted but not drawn:
     the text of the post says both.
     """
@@ -281,7 +276,7 @@ def render_redemption_card(
     rows = kingdom_rows(stats)
     with RENDER_LOCK:
         detail_font = get_font(11.5, 400)
-        lines = _detail_lines(stats.counts, detail_font, CARD_WIDTH - PADDING - TEXT_LEFT, final=final)
+        lines = _detail_lines(stats.counts, detail_font, CARD_WIDTH - PADDING - TEXT_LEFT)
         summary_height = SUMMARY_HEIGHT + max(0, len(lines) - 1) * DETAIL_LINE_HEIGHT
         kingdoms_height = len(rows) * KINGDOM_ROW_HEIGHT + 12 if rows else 0
         card = Card(HEADER_HEIGHT + summary_height + kingdoms_height)

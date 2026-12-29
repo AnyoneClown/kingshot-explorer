@@ -182,7 +182,6 @@ class Worker:
             admin_user_ids=config.admin_user_ids,
             access_policy=self.access_policy,
             guild_configuration_service=self.guild_configuration_service,
-            load_artwork=self.calendar_ping_service.load_artwork,
         )
         # Registers its own shutdown steps on the client (``add_cleanup``).
         self.gift_code_handler = GiftCodeHandler(
