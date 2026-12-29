@@ -37,9 +37,10 @@ IDENTITY_URL = "https://discord.com/api/users/@me"
 SIGN_IN_SECONDS = 600  # how long a visitor has to come back from Discord
 
 # What the bot asks for when someone adds it to a server: view channels, send messages,
-# send messages in threads, embed links, attach files, read message history, add reactions.
+# send messages in threads, embed links, attach files, read message history, add reactions,
+# pin messages (the gift-code panel).
 # Managers' commands check their own rights; the bot needs no admin role.
-BOT_PERMISSIONS = 1024 | 2048 | 274877906944 | 16384 | 32768 | 65536 | 64
+BOT_PERMISSIONS = 1024 | 2048 | 274877906944 | 16384 | 32768 | 65536 | 64 | 1 << 51
 
 
 class SignInFailed(Exception):

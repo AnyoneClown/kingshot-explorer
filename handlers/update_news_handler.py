@@ -48,7 +48,7 @@ NEWS_FOOTER_UK = "Менеджери можуть змінити канал аб
 UKRAINIAN_NAMES = {
     "Bot news": "Новини бота",
     "Alliance notices": "Оголошення альянсу",
-    "Post the gift-code panel": "Опублікувати панель кодів",
+    "Post the gift-code panel": "Опублікувати панель подарункових кодів",
     "Add my ID": "Додати свій ID",
     "My accounts": "Мої акаунти",
     "Daily event calendar": "Щоденний календар подій",

@@ -14,11 +14,10 @@ from collections.abc import Awaitable, Callable
 
 import discord
 
-from handlers.command_mentions import mention
 from handlers.i18n import tr
 from handlers.permissions import interaction_guild_id
 from handlers.server_setup import ServerSetup, ask_for_kingdom
-from handlers.ui import EmbedColors, build_status_embed, problem_embed
+from handlers.ui import problem_embed
 
 logger = logging.getLogger(__name__)
 
@@ -87,33 +86,6 @@ class PublicReply:
             await self._interaction.edit_original_response(content=None, embed=embed)
         else:
             await self._interaction.followup.send(embed=embed)
-
-
-def which_kingdom_embed(interaction, example: str, command: str, in_guild: bool):
-    """The private "Which kingdom?" answer of a command that needs a kingdom number.
-
-    ``example`` is the command with a number.
-    """
-    hint = (
-        tr(
-            interaction,
-            f" A server manager can set this server's kingdom in {mention('settings')}, "
-            f"then {mention(command)} works without a number.",
-            f" Менеджер сервера може вказати королівство сервера в {mention('settings')}, "
-            f"і тоді {mention(command)} працює без номера.",
-        )
-        if in_guild
-        else ""
-    )
-    return build_status_embed(
-        title=tr(interaction, "Which kingdom?", "Яке королівство?"),
-        description=tr(
-            interaction,
-            f"Add the kingdom number: {example}.{hint}",
-            f"Додайте номер королівства: {example}.{hint}",
-        ),
-        color=EmbedColors.INFO,
-    )
 
 
 # Runs the command again for the kingdom that was just set: ``await rerun(interaction, kingdom)``

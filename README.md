@@ -469,9 +469,10 @@ Gift code related commands:
   checked, **Try again** opens the form with it filled in.
 - **Active codes** has each code once with its expiry, so it can be copied on a phone, and a
   link to the game's own page for redeeming.
-- The same panel stands permanently in the server's gift-code channel. It is posted and
-  pinned when a manager picks the channel, in the setup form, in `/settings` or on the site;
-  another channel moves it, and clearing the channel removes it. When it is missing (someone
+- The same panel stands permanently in the server's gift-code channel. It is posted when a
+  manager picks the channel, in the setup form, in `/settings` or on the site, and pinned
+  where the bot has **Pin Messages** (the manager is asked to pin it otherwise); another
+  channel moves it, and clearing the channel removes it. When it is missing (someone
   deleted it), `/settings` → **Channels** has **Post the gift-code panel**. Its buttons keep
   working after restarts.
   A panel an older bot posted, or one whose server has changed its language since, becomes today's
@@ -518,8 +519,8 @@ Additional commands are provided by translation, event, player info, KVK, and da
   after a restart too) in the server's system channel, or the first one where it may write.
   The button opens one form: the kingdom, one channel for the codes and the events, and the chat languages. It is saved with
   the same checks as `/settings`; the gift-code panel and today's calendar appear in the channel
-  at once, and the welcome turns into one line that says what is on. A wrong kingdom keeps the
-  form as it was filled in. In a server that is set up already (the bot was added again) the
+  at once, and the welcome turns into one line that says what is on. A wrong kingdom, or a
+  failure while saving, keeps the form as it was filled in. In a server that is set up already (the bot was added again) the
   welcome is that one line from the start (`handlers/server_setup.py`).
 - `/settings` is the server managers' settings: one private message with a summary in
   sentences and three screens, each with **Back**. **Channels** has the gift codes, the daily

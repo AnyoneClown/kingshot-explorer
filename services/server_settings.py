@@ -87,6 +87,7 @@ ROLE_NOT_ASSIGNABLE = "Pick a regular role (not @everyone or a bot/integration r
 ALLIANCE_UNKNOWN = "Pick an alliance from the list of this server's kingdom."
 ALLIANCES_UNAVAILABLE = "The kingdom's alliances could not be loaded, so the choice was not checked. Try again in a minute."
 PANEL_NOT_POSTED = "The gift-code panel could not be posted in its channel. Post it from /settings in Discord."
+PANEL_NOT_PINNED = "Pin the gift-code panel in its channel so that members can always find it."
 ALLIANCE_NOTICE_OFF = (
     "Alliance notices are off: the alliance was in the old kingdom. Pick one of the new kingdom."
 )
@@ -469,10 +470,10 @@ async def post_calendar_now(calendar: Any, service: Any, guild_id: int) -> tuple
     """
     if calendar is None:
         return None
-    settings = await service.get_or_create_for_guild(guild_id)
-    if not getattr(settings, "calendar_channel_id", None) or not getattr(settings, "kingdom_id", None):
-        return None
     try:
+        settings = await service.get_or_create_for_guild(guild_id)
+        if not getattr(settings, "calendar_channel_id", None) or not getattr(settings, "kingdom_id", None):
+            return None
         return await calendar.post_now(guild_id)
     except Exception:
         logger.warning("Could not post the calendar for guild %s", guild_id, exc_info=True)
@@ -486,14 +487,15 @@ async def apply_settings_change(
     service: Any,
     calendar: Any,
     find_alliance: Callable[[int, int], Awaitable[str | None]] | None = None,
-    move_panel: Callable[[int | None], Awaitable[bool]] | None = None,
+    move_panel: Callable[[int | None], Awaitable[tuple[bool, bool]]] | None = None,
 ) -> SettingsOutcome:
     """Save a checked change and do what follows it. Runs in the bot.
 
     ``find_alliance(kingdom, aid)`` gives an alliance's name as managers see it, None when it
     is not in the kingdom's list; it raises ``LookupError`` when the list could not be read.
     ``move_panel(channel_id)`` posts the gift-code panel in the new gift-code channel, or takes
-    it away when there is none, and says whether that worked (``handlers.gift_channel``).
+    it away when there is none, and says whether that worked and whether the panel is pinned
+    (``handlers.gift_channel``).
     """
     if plan.problems:
         return SettingsOutcome(saved=False, problems=list(plan.problems))
@@ -535,11 +537,18 @@ async def apply_settings_change(
         outcome.warnings.append(("alliance_notice_off", ALLIANCE_NOTICE_OFF))
     if "gift_code_channel_id" in plan.changes and move_panel is not None:
         channel_id = plan.changes["gift_code_channel_id"]
-        done = await move_panel(channel_id)
+        try:
+            posted, pinned = await move_panel(channel_id)
+        except Exception:
+            # The settings are saved: this may not look as if they were not.
+            logger.warning("Could not move the gift-code panel of guild %s", guild_id, exc_info=True)
+            posted, pinned = False, False
         if channel_id is not None:
-            outcome.panel_posted = done
-            if not done:
+            outcome.panel_posted = posted
+            if not posted:
                 outcome.warnings.append(("panel_not_posted", PANEL_NOT_POSTED))
+            elif not pinned:
+                outcome.warnings.append(("panel_not_pinned", PANEL_NOT_PINNED))
     if plan.post_calendar:
         posted = await post_calendar_now(calendar, service, guild_id)
         if posted is not None:

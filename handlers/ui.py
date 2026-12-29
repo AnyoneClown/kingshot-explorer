@@ -158,10 +158,9 @@ async def send_ui_error(interaction: discord.Interaction, error: Exception) -> N
     logger.error("Panel action failed", exc_info=(type(error), error, error.__traceback__))
     send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
     await send(
-        tr(
-            interaction,
-            "That action could not be completed. Try again or reopen the command.",
-            "Не вдалося це зробити. Спробуйте ще раз або відкрийте команду знову.",
+        embed=failure_embed(
+            tr(interaction, "That did not work", "Не вдалося це зробити"),
+            tr(interaction, "Try again in a minute.", "Спробуйте ще раз за хвилину."),
         ),
         ephemeral=True,
     )

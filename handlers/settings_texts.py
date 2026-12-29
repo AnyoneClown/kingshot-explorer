@@ -344,16 +344,21 @@ def problem_text(problem: Problem, locale=None, *, kingdom: Any = None) -> tuple
 
 def outcome_notes(outcome: SettingsOutcome, locale=None) -> list[str]:
     """What is saved but needs a look, in the reader's language."""
-    notes = [
-        tr(
+    channel_id = getattr(outcome.settings, "gift_code_channel_id", None)
+    panel = {
+        "panel_not_posted": tr(
             locale,
-            f"The gift-code panel could not be posted. Post it from {mention('settings')}, Channels.",
-            f"Не вдалося опублікувати панель кодів. Опублікуйте її з {mention('settings')}, Канали.",
-        )
-        if code == "panel_not_posted"
-        else service_message(locale, message)
-        for code, message in outcome.warnings
-    ]
+            f"The gift-code panel could not be posted. Open {mention('settings')}, Channels, and post it there.",
+            f"Не вдалося опублікувати панель подарункових кодів. Відкрийте {mention('settings')}, розділ «Канали», "
+            "і опублікуйте її там.",
+        ),
+        "panel_not_pinned": tr(
+            locale,
+            f"Pin the gift-code panel in <#{channel_id}> so members can always find it.",
+            f"Закріпіть панель подарункових кодів у <#{channel_id}>, щоб її завжди було легко знайти.",
+        ),
+    }
+    notes = [panel.get(code) or service_message(locale, message) for code, message in outcome.warnings]
     if outcome.calendar_posted is False and outcome.calendar_message:
         notes.append(service_message(locale, outcome.calendar_message))
     return notes

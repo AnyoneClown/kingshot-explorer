@@ -77,7 +77,7 @@ TOMORROW = (datetime.now(UTC) + timedelta(days=1)).strftime("%Y-%m-%d")
 def permissions(**changed):
     allowed = {
         "view_channel": True, "send_messages": True, "send_messages_in_threads": True,
-        "embed_links": True, "mention_everyone": True,
+        "embed_links": True, "mention_everyone": True, "pin_messages": True,
     }
     return SimpleNamespace(**{**allowed, **changed})
 
@@ -89,7 +89,7 @@ class Channel:
         self.id, self.guild, self.name = channel_id, guild, f"channel-{channel_id}"
         self.type = SimpleNamespace(name=kind)
         self.by_member = by_member or {}
-        self.sent, self.deleted = [], []
+        self.sent, self.deleted, self.pinned = [], [], []
 
     def permissions_for(self, member):
         return self.by_member.get(member.id, permissions())
@@ -98,7 +98,11 @@ class Channel:
         if not self.by_member.get(BOT, permissions()).send_messages:
             raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Missing Permissions")
         self.sent.append(message)
-        return SimpleNamespace(id=self.id * 10, channel=self)
+
+        async def pin():
+            self.pinned.append(self.id * 10)
+
+        return SimpleNamespace(id=self.id * 10, channel=self, pin=pin)
 
     async def pins(self):
         for message in ():
@@ -353,6 +357,7 @@ async def test_a_settings_form_is_saved_through_the_bots_own_service_with_what_f
     }
     # The gift-code panel is in the new gift-code channel, and the bot remembers it.
     assert result.panel_posted is True and len(world.guild.get_channel(GIFTS).sent) == 1
+    assert world.guild.get_channel(GIFTS).pinned == [GIFTS * 10]
     assert (await world.settings.get_or_create_for_guild(GUILD)).gift_panel_channel_id == GIFTS
     # Today's calendar is posted once the daily post has a kingdom and a channel, as after /settings.
     assert result.calendar.model_dump() == {"posted": True, "message": "Today's calendar is posted."}
@@ -499,6 +504,11 @@ async def test_channels_can_be_cleared_and_a_channel_the_bot_cannot_post_in_is_s
     assert (cleared.settings.update_news_enabled, cleared.panel_posted, cleared.warnings) == (False, None, [])
     # The panel went away with its channel.
     assert world.guild.get_channel(GIFTS).deleted == [GIFTS * 10]
+    # Where the bot may not pin the panel, the page asks the manager to.
+    world.guild.get_channel(QUIET).by_member[BOT] = permissions(pin_messages=False)
+    unpinned = await change(gift_code_channel_id=QUIET)
+    assert unpinned.panel_posted is True and world.guild.get_channel(QUIET).pinned == []
+    assert [(warning.code, warning.field) for warning in unpinned.warnings] == [("panel_not_pinned", None)]
     # A server that never chose languages and a form that sends none are the same picture.
     assert "translationLanguages" not in off.changed
 

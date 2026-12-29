@@ -63,8 +63,9 @@ async def load(client, timeout: float = LOAD_SECONDS) -> None:
 
 
 def mention(name: str) -> str:
-    """A clickable ``/name`` (``"giftadmin import"`` too), or the name as code when its ID is unknown."""
-    command_id = _IDS.get(name.split()[0])
+    """A clickable ``/name`` (``"giftadmin import"`` too), or the name as code when its ID is
+    unknown or it is a group, which Discord cannot open."""
+    command_id = None if name in _GROUPS else _IDS.get(name.split()[0])
     return f"</{name}:{command_id}>" if command_id else f"`/{name}`"
 
 

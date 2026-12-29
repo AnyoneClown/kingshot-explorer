@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import discord
+from discord import app_commands
 
 from services.guild_configuration_service import EDITABLE_GUILD_SETTINGS, GuildSettings
 
@@ -52,6 +53,16 @@ class FakeCalendar:
     async def post_now(self, guild_id):
         self.posted.append(guild_id)
         return self.post_result
+
+
+def synced(name, command_id, *subcommands):
+    """A command as Discord returns it from the sync; with ``subcommands`` it is a group."""
+    options = [{"type": 1, "name": subcommand, "description": "-"} for subcommand in subcommands]
+    data = {
+        "id": str(command_id), "application_id": "1", "name": name, "description": "-", "type": 1, "version": "1",
+        "options": options,
+    }
+    return app_commands.AppCommand(data=data, state=SimpleNamespace())
 
 
 ALLIANCES = [

@@ -13,6 +13,7 @@ from handlers.gift_panel import PANEL_ADD_ID
 from handlers.kingdom_default import answer_no_kingdom, defer_for_kingdom, use_setup
 from handlers.permissions import AccessPolicy
 from handlers.server_setup import SETUP_ID, Draft, ServerSetup, SetupForm, WelcomeView
+from handlers.ui import EmbedColors
 from services.kingshot_calendar_service import CalendarUnavailableError, KingdomNotTrackedError
 from tests.settings_fakes import (
     EVENTS,
@@ -310,6 +311,52 @@ async def test_a_channel_closed_to_the_bot_is_refused_before_anything_is_saved()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["get_or_create_for_guild", "update_for_guild"])
+async def test_a_failure_while_saving_keeps_the_form_as_it_was_filled_in(broken):
+    guild = fake_guild(GAME_CODES)
+    setup, service = make_setup()
+    pressed, form = await open_form(setup, guild)
+    working = getattr(service, broken)
+    setattr(service, broken, AsyncMock(side_effect=RuntimeError("db")))
+    submitted = await send(form, guild, languages=("en", "uk"))
+    answer = submitted.last("edit")
+    assert (answer["embed"].title, answer["embed"].description) == (
+        "The settings could not be saved", "Try again in a minute."
+    )
+    assert answer["embed"].color == EmbedColors.ERROR
+    assert service.now.kingdom_id is None and pressed.message.edit.await_count == 0
+    embed = (await send(form, guild, locale="uk")).last("edit")["embed"]
+    assert (embed.title, embed.description) == ("Не вдалося зберегти налаштування", "Спробуйте ще раз за хвилину.")
+
+    again = Press(guild)
+    await answer["view"].reopen_button.callback(again)
+    form = again.modal
+    assert form.kingdom.default == "777" and [value.id for value in form.channel.default_values] == [GAME_CODES]
+    assert [option.value for option in form.languages.options if option.default] == ["en", "uk"]
+    setattr(service, broken, working)
+    await send(form, guild, languages=("en", "uk"))
+    assert service.now.kingdom_id == 777 and submitted.kinds()[-1] == "delete"
+
+
+@pytest.mark.asyncio
+async def test_a_panel_the_bot_may_not_pin_is_left_to_the_manager():
+    guild = fake_guild(GAME_CODES)
+    for locale, title, text in (
+        ("en-US", "Saved, but take a look", f"Pin the gift-code panel in <#{GAME_CODES}> so members can always find it."),
+        (
+            "uk", "Збережено, але зверніть увагу",
+            f"Закріпіть панель подарункових кодів у <#{GAME_CODES}>, щоб її завжди було легко знайти.",
+        ),
+    ):
+        service = FakeSettings()
+        setup, _ = make_setup(service, gift=FakeGift(service, pinned=False))
+        pressed, form = await open_form(setup, guild, locale=locale)
+        embed = (await send(form, guild, locale=locale)).last("edit")["embed"]
+        assert (embed.title, embed.description) == (title, text)
+        assert setup._gift.posted == [GAME_CODES] and pressed.message.edit.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_what_did_not_work_after_saving_is_said_privately():
     guild = fake_guild(GAME_CODES)
     service = FakeSettings()
@@ -321,7 +368,7 @@ async def test_what_did_not_work_after_saving_is_said_privately():
     assert embed.title == "Saved, but take a look"
     assert embed.description.splitlines() == [
         "kingshot.net is not answering, so kingdom 777 could not be checked. It is saved anyway.",
-        "The gift-code panel could not be posted. Post it from `/settings`, Channels.",
+        "The gift-code panel could not be posted. Open `/settings`, Channels, and post it there.",
         "Could not post the calendar: later.",
     ]
     assert service.now.kingdom_id == 777 and pressed.message.edit.await_count == 1

@@ -175,27 +175,70 @@ test("an offset is shown and typed as people write it", async () => {
   screen.getByText(/^It is .* there now\.$/);
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(sent()).toEqual({ timeZone: "Etc/GMT+5" }));
-  fireEvent.change(zone, { target: { value: "UTC+99" } });
-  screen.getByText(/type an offset, such as UTC\+2\.$/);
-  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("the browser does not suggest the zone two hours behind to whoever types GMT+2", async () => {
+  settingsPage({ ...settings(830), timeZones: ["Etc/GMT+2", "Etc/GMT-2", "Etc/UTC", "Europe/Kyiv", "GMT", "GMT+0", "GMT0", "UTC"] });
+  await screen.findByLabelText("Time zone");
+  const offered = [...document.querySelectorAll<HTMLOptionElement>("datalist option")].map((option) => option.value);
+  expect(offered).toEqual(["Europe/Kyiv", "GMT", "UTC"]);
+});
+
+test("a time zone the page cannot read is left to the bot's rules, whose refusal stands at the field", async () => {
+  const saved = settings(830);
+  let known = true;
+  settingsPage(saved, () => ({
+    id: known ? "7" : "8", kind: "settings.update", status: "done", error: null, message: null, progress: null,
+    result: known
+      ? { saved: true, problems: [], changed: ["timeZone"], settings: { ...saved.settings, timeZone: "Asia/Kolkata" }, warnings: [], calendar: null, panelPosted: null }
+      : { saved: false, problems: [{ field: "timeZone", code: "unknown_time_zone", message: "No." }], changed: [], settings: saved.settings, warnings: [], calendar: null, panelPosted: null },
+  }));
+  const zone = await screen.findByLabelText("Time zone") as HTMLInputElement;
+  // The saved zone in other letters is no change.
+  fireEvent.change(zone, { target: { value: "utc" } });
+  screen.getByText("Everything is saved.");
+
+  fireEvent.change(zone, { target: { value: "UTC+5:30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(zone.value).toBe("Asia/Kolkata"));
+  expect(sent()).toEqual({ timeZone: "UTC+5:30" });
+
+  known = false;
+  fireEvent.change(zone, { target: { value: "Atlantis" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("Choose a time zone from the list, for example Europe/Kyiv, or type an offset, such as UTC+2.");
+  expect(zone.value).toBe("Atlantis");
+  // Gone as soon as another one is typed.
+  fireEvent.change(zone, { target: { value: "Kyi" } });
+  expect(screen.queryByText(/^Choose a time zone from the list, for example/)).toBeNull();
 });
 
 test("a new gift-code channel says whether the panel is in it", async () => {
   const saved = settings(830);
   const answer = (panelPosted: boolean) => ({
-    id: panelPosted ? "7" : "8", kind: "settings.update", status: "done", error: null, message: null, progress: null,
+    id: panelPosted ? (pinned ? "7" : "9") : "8", kind: "settings.update", status: "done", error: null, message: null, progress: null,
     result: {
       saved: true, problems: [], changed: ["giftCodeChannelId"], settings: { ...saved.settings, giftCodeChannelId: "11" }, calendar: null, panelPosted,
-      warnings: panelPosted ? [] : [{ code: "panel_not_posted", message: "The panel could not be posted.", field: null }],
+      warnings: panelPosted
+        ? pinned ? [] : [{ code: "panel_not_pinned", message: "Pin the panel.", field: null }]
+        : [{ code: "panel_not_posted", message: "The panel could not be posted.", field: null }],
     },
   });
   let posted = true;
+  let pinned = true;
   settingsPage(saved, () => answer(posted));
   await waitFor(() => expect(select("Gift codes").value).toBe(""));
   fireEvent.change(select("Gift codes"), { target: { value: "11" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByText("The gift-code panel is posted");
   screen.getByText("It is in #new-channel: players add their IDs there.");
+
+  // Where the bot may not pin it, one sentence more asks to.
+  pinned = false;
+  fireEvent.change(select("Gift codes"), { target: { value: "10" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await screen.findByText("It is in #new-channel: players add their IDs there. Pin it so they can always find it.");
+  expect(screen.queryByText("Worth a look")).toBeNull();
 
   posted = false;
   fireEvent.change(select("Gift codes"), { target: { value: "10" } });
