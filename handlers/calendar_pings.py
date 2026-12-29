@@ -626,7 +626,9 @@ class CalendarPingView(OwnedLayout):
         await interaction.response.defer(ephemeral=True, thinking=True)
         whom = {"everyone": "@everyone", NO_PING: ""}.get(self._wanted()[0], f"<@&{self.role_id}>")
         # Drawn as it will be posted, the set lead time before the start.
-        post = await build_post(details, whom, details.start - timedelta(minutes=self.lead), self.posts_in)
+        post = await build_post(
+            details, whom, details.start - timedelta(minutes=self.lead), self.posts_in, self.service.load_artwork
+        )
         file = post.file()
         await interaction.followup.send(
             post.content,

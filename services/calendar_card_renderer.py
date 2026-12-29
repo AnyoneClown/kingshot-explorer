@@ -183,7 +183,10 @@ def _fit(image: Image.Image, size: int) -> Image.Image:
     return image
 
 
-def _icon(event: CalendarEvent, size: int, extra_icons: Mapping[str, bytes] | None) -> Image.Image:
+def _icon(
+    event: CalendarEvent, size: int, extra_icons: Mapping[str, bytes] | None, *, letter_box: bool = True
+) -> Image.Image:
+    """The event's artwork, or its letter; ``letter_box=False`` where the letter gets a tile anyway."""
     icon = _bundled_icon(event.key, size)
     if icon is None and extra_icons and extra_icons.get(event.key):
         try:
@@ -191,22 +194,24 @@ def _icon(event: CalendarEvent, size: int, extra_icons: Mapping[str, bytes] | No
                 icon = _fit(source.convert("RGBA"), size)
         except Exception:
             logger.debug("Could not decode downloaded artwork for %s", event.key, exc_info=True)
-    return icon if icon is not None else _placeholder_icon(event, size)
+    return icon if icon is not None else _placeholder_icon(event, size, letter_box)
 
 
-def _placeholder_icon(event: CalendarEvent, size: int) -> Image.Image:
+def _placeholder_icon(event: CalendarEvent, size: int, letter_box: bool = True) -> Image.Image:
     """A lettered tile in the category color for events without artwork."""
     color = category_color(event)
     letter = next((char for char in event.title if char.isalnum()), "?").upper()
-    return _lettered_tile(letter, _rgb(color), _mix(color, BACKGROUND, 0.22), size)
+    return _lettered_tile(letter, _rgb(color), _mix(color, BACKGROUND, 0.22) if letter_box else None, size)
 
 
 @functools.lru_cache(maxsize=128)
-def _lettered_tile(letter: str, color: Color, background: Color, size: int) -> Image.Image:
+def _lettered_tile(letter: str, color: Color, background: Color | None, size: int) -> Image.Image:
     # A little smaller than the box: artwork has empty edges too.
     side = round(size * 0.88)
-    tile = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    tile.paste(rounded_tile(side, side // 4, background), ((size - side) // 2, (size - side) // 2))
+    # Transparent in the letter's color, or its edges would be drawn towards black.
+    tile = Image.new("RGBA", (size, size), (*color, 0))
+    if background is not None:
+        tile.paste(rounded_tile(side, side // 4, background), ((size - side) // 2, (size - side) // 2))
     font = _font(round(side / SCALE * 0.56, 1), 600)
     for run_font, run in text_runs(letter, font) or [(font, "?")]:
         ImageDraw.Draw(tile).text((size / 2, size / 2), run, font=run_font, fill=color, anchor="mm")

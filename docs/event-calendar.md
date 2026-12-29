@@ -273,7 +273,8 @@ Ukrainian and not English, English otherwise).
 - **Picture**: one card like the calendar's, in English, the day and hour of the start in its header
   and a row per event with its artwork on a tile in its category color, when it ends and how long it
   runs (`until 22:00 UTC, 12 hours`); a single event gets a larger row. Up to 8 rows, then
-  "and N more".
+  "and N more". Artwork that is not bundled is downloaded as for the calendar's pictures; the ping
+  waits for it 3 seconds at most (`ARTWORK_WAIT_SECONDS`), and then the tile has the event's letter.
 - Without **Attach Files** in the channel the post fails with `403`, nothing is posted, and
   the bot posts once more without the picture, with the game time (UTC), the list of the events and
   whatever else the picture would say in the text, and records "Posted without the picture" as the

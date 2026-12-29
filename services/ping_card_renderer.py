@@ -9,7 +9,8 @@ Discord keeps right.
 Artwork comes from ``images/events/<id>.png`` like the calendar's cards
 (``calendar_card_renderer``). The Bear Traps use ``images/events/bear-trap.png`` when it
 is bundled and a drawn paw otherwise. For any other event the caller may pass downloaded
-artwork (``extra_icons``); without it the event gets a lettered tile.
+artwork (``extra_icons``, for the keys of ``missing_artwork``); without it the event's tile has
+its first letter.
 
 CPU-bound and synchronous: call it through ``asyncio.to_thread``. It holds
 ``RENDER_LOCK`` while drawing, like every card.
@@ -28,6 +29,7 @@ from services.calendar_card_renderer import (
     _date_label,
     _ends_at_reset,
     _icon,
+    has_bundled_icon,
     last_day,
 )
 from services.card_drawing import (
@@ -86,12 +88,18 @@ def artwork(item: PingItem, size: int, extra_icons: Mapping[str, bytes] | None =
     """The event's picture, ``size`` pixels on its longer side."""
     if item.art == BEAR_ART and _bundled_icon(item.art, size) is None:
         return _paw(size, _PAW)
-    icon = _icon(_as_event(item), size, extra_icons)
+    icon = _icon(_as_event(item), size, extra_icons, letter_box=False)
     # The bundled pictures are small (about 70 px): a large tile scales them up.
     if max(icon.size) < size:
         ratio = size / max(icon.size)
         icon = icon.resize((round(icon.width * ratio), round(icon.height * ratio)), Image.LANCZOS)
     return icon
+
+
+def missing_artwork(items: Sequence[PingItem]) -> list[str]:
+    """The keys of the events on the card whose artwork is not bundled with the bot."""
+    keys = dict.fromkeys(item.art for item in items[:MAX_ROWS])
+    return [key for key in keys if key != BEAR_ART and not has_bundled_icon(key)]
 
 
 def runs_to_a_reset(item: PingItem) -> bool:

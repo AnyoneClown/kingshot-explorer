@@ -9,7 +9,7 @@ in the server's language:
   the game has not announced gets its date instead (``Castle Battle is on Jan 2``);
 - one line with the time in each reader's own clock, counting down;
 - the events' picture (``services/ping_card_renderer.py``), which has the game time (UTC), the
-  length and a row for each event.
+  length and a row for each event. Artwork the bot does not have is downloaded for it.
 
 Without **Attach Files** in the channel, or when the picture cannot be drawn, the message says
 in text what the picture would. A ping written before ``calendar_details`` existed has none and
@@ -24,14 +24,14 @@ import io
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 import discord
 
 from handlers.i18n import date_words, is_ukrainian, tr
 from services.calendar_ping_service import PingDetails, PingItem, parse_details  # noqa: F401  (re-exported)
-from services.ping_card_renderer import render_ping_card, runs_to_a_reset, starts_in
+from services.ping_card_renderer import missing_artwork, render_ping_card, runs_to_a_reset, starts_in
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,12 @@ NAMES_IN_LINE = 3
 # Events the version without the picture lists at most; the rest are counted.
 EVENTS_IN_TEXT = 15
 MESSAGE_LIMIT = 2000
+# How long a ping waits for artwork that is not bundled: it is better on time with a letter.
+ARTWORK_WAIT_SECONDS = 3.0
+
+ArtworkLoader = Callable[[Iterable[str]], Awaitable[Mapping[str, bytes]]]
+# Downloads that go on after their ping: what they bring is remembered for the next one.
+_downloads: set[asyncio.Future] = set()
 
 
 def _names(items: Sequence[PingItem], locale: Any = None) -> str:
@@ -163,13 +169,26 @@ class PingPost:
         return discord.File(io.BytesIO(self.image), filename=IMAGE_NAME, description=self.alt)
 
 
+async def _downloaded_artwork(items: Sequence[PingItem], load_artwork: ArtworkLoader) -> Mapping[str, bytes] | None:
+    missing = await asyncio.to_thread(missing_artwork, items)
+    if not missing:
+        return None
+    download = asyncio.ensure_future(load_artwork(missing))
+    _downloads.add(download)
+    download.add_done_callback(_downloads.discard)
+    done, _ = await asyncio.wait({download}, timeout=ARTWORK_WAIT_SECONDS)
+    return download.result() if done else None
+
+
 async def build_post(
     details: PingDetails,
     mentions: str,
     now: datetime | None = None,
     locale: Any = None,
+    load_artwork: ArtworkLoader | None = None,
 ) -> PingPost:
-    """Everything a ping posts, in ``locale``; the picture (in English) is drawn off the event loop."""
+    """Everything a ping posts, in ``locale``; the picture (in English) is drawn off the event
+    loop, with the artwork the bot does not have from ``load_artwork``."""
     now = now or datetime.now(UTC)
     first_line = notification_line(details, now, locale)
 
@@ -178,8 +197,14 @@ async def build_post(
         return [line for line in (mentions, first_line, time_line, _estimated_line(details.items, locale)) if line]
 
     plain = _without_picture(details, lines(picture=False), locale)
+    extra_icons = None
+    if load_artwork is not None:
+        try:
+            extra_icons = await _downloaded_artwork(details.items, load_artwork)
+        except Exception:
+            logger.warning("Could not load the artwork of a calendar ping", exc_info=True)
     try:
-        image = await asyncio.to_thread(render_ping_card, details.items, now)
+        image = await asyncio.to_thread(render_ping_card, details.items, now, extra_icons)
     except Exception:
         logger.warning("Could not draw the picture of a calendar ping", exc_info=True)
         return PingPost(plain, plain)

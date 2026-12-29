@@ -156,6 +156,17 @@ def test_card_says_how_many_have_the_reward_and_what_happened_to_the_rest(texts)
     assert card_drawing.GOOD in colors(card)
 
 
+def test_a_finished_run_does_not_say_that_an_answer_may_still_come(texts):
+    stats = build_redemption_stats("CODE", results(("795", "success", 8)), total_players=9)
+
+    running = opened(render_redemption_card(stats, now=NOW))
+    assert texts[-1] == "8 got it now, 1 not answered yet"
+    finished = opened(render_redemption_card(stats, final=True, now=NOW))
+    assert texts[-1] == "8 got it now, 1 without an answer"
+    # Nothing else of the picture differs.
+    assert running.size == finished.size and texts[:4] == texts[5:9]
+
+
 @pytest.mark.parametrize(
     "groups, headline",
     [
