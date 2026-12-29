@@ -349,6 +349,11 @@ async def test_the_worker_takes_its_own_jobs_and_stops_with_an_error_when_its_le
     assert await asyncio.wait_for(running, timeout=5) == 1
 
 
+def test_the_worker_can_download_the_artwork_of_an_event_ping():
+    worker, _ = make_worker(fake_redis())
+    assert worker.event_handler._load_artwork == worker.calendar_ping_service.load_artwork
+
+
 def test_the_worker_keeps_the_event_pings_current():
     """The reminder scheduler runs in the worker, so the calendar pings feed it there."""
     worker, _ = make_worker(fake_redis())

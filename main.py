@@ -497,6 +497,7 @@ class TranslatorBot:
             ping_service=self.calendar_ping_service,
             transfer_service=self.transfer_service,
         )
+        self.bot.add_cleanup("calendar posts", self.calendar_handler.shutdown)
         # Event pings live with the reminders too: that is where managers look for them.
         if self.calendar_handler.ping_service is not None:
             self.event_handler.open_pings_panel = self.calendar_handler.open_pings

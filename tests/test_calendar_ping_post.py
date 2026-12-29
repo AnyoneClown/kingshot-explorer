@@ -2,6 +2,7 @@
 time and the events' picture; without Attach Files the same ping goes out once, as text. The post
 goes away when its events are over."""
 
+import asyncio
 import io
 from dataclasses import replace
 from datetime import datetime, timedelta, UTC
@@ -94,14 +95,124 @@ async def test_an_open_hour_an_estimated_date_and_a_long_run_are_said():
     assert (await lines(SHOWDOWN, locale="uk"))[-1] == "Гра ще не підтвердила цієї дати."
     # Of several, the reader has to know which.
     assert (await lines(CASTLE, SHOWDOWN))[-1] == "The game has not confirmed the date of **Swordland Showdown**."
-    unknown = replace(CASTLE, day_precision=True)
-    assert (await lines(unknown))[1:] == [f"<t:{STAMP}:D>, the hour is not announced yet"]
-    assert (await lines(unknown, locale="uk"))[1:] == [f"<t:{STAMP}:D>, годину ще не оголошено"]
     # An event of several days ends on another date.
     end = START + timedelta(days=3)
     assert f"to <t:{int(end.timestamp())}:f> your time" in (await lines(replace(CASTLE, end=end)))[1]
     # Without an end there is only the start.
     assert (await lines(replace(CASTLE, end=None)))[1] == f"<t:{STAMP}:t> your time (<t:{STAMP}:R>)"
+
+
+@pytest.mark.asyncio
+async def test_an_event_whose_hour_is_not_announced_has_a_date_and_no_countdown():
+    day = datetime(2027, 1, 2, tzinfo=UTC)
+    castle = replace(CASTLE, start=day, end=day + timedelta(days=1), day_precision=True)
+
+    async def post(*items, locale=None):
+        return await build_post(
+            parse_details(ping_details(items, "UTC")), "@everyone", day - timedelta(minutes=10), locale
+        )
+
+    # The picture says that the hour is not announced; only without it the text does.
+    one = await post(castle)
+    assert one.content == "@everyone\n**Castle Battle** is on Jan 2" and one.alt == "Castle Battle is on Jan 2"
+    assert one.plain_content == one.content + "\nThe hour is not announced yet."
+    ukrainian = await post(castle, locale="uk")
+    assert ukrainian.content == "@everyone\n**Castle Battle** відбудеться 2 січня"
+    assert ukrainian.plain_content == ukrainian.content + "\nГодину ще не оголошено."
+    two = [castle, replace(castle, title="Sanctuary Battle")]
+    assert "**Castle Battle** and **Sanctuary Battle** are on Jan 2" in (await post(*two)).content
+    assert "**Castle Battle** і **Sanctuary Battle** відбудуться 2 січня" in (await post(*two, locale="uk")).content
+    # Beside an event that does start at the reset only that one counts down.
+    rally = replace(castle, title="Hero Rally", day_precision=False)
+    mixed = await post(rally, castle)
+    assert mixed.content.splitlines()[1] == "**Hero Rally** starts in 10 min. **Castle Battle** is on Jan 2"
+    # Without the picture the game time in the text is not taken for that of both.
+    assert mixed.plain_content.splitlines()[-1] == "- **Castle Battle**, the hour is not announced yet"
+    assert (await post(rally, castle, locale="uk")).plain_content.endswith("- **Castle Battle**, годину ще не оголошено")
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_an_event_that_runs_to_a_reset_is_said_once():
+    """The picture says "until Thu 31"; on a reader's clock that end is already 1 January."""
+    start, end = datetime(2026, 12, 29, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC)
+    days = replace(CASTLE, start=start, end=end)
+    starts, ends = int(start.timestamp()), int(end.timestamp())
+    for locale, alone, both in (
+        (None, f"<t:{starts}:t> your time", f"<t:{starts}:t> to <t:{ends}:f> your time"),
+        ("uk", f"<t:{starts}:t> за вашим часом", f"з <t:{starts}:t> до <t:{ends}:f> за вашим часом"),
+    ):
+        post = await build_post(
+            parse_details(ping_details([days], "UTC")), "", start - timedelta(minutes=10), locale
+        )
+        assert post.content.splitlines()[1] == f"{alone} (<t:{starts}:R>)"
+        # Without the picture nothing else would have the end.
+        assert post.plain_content.splitlines()[1] == f"{both} (<t:{starts}:R>)"
+
+
+FESTIVAL = replace(CASTLE, slot="winter-snowball", title="Winter Snowball Festival", category="SPECIAL")
+
+
+def _art():
+    image = io.BytesIO()
+    Image.new("RGBA", (70, 70), (255, 0, 0, 255)).save(image, "PNG")
+    return image.getvalue()
+
+
+def _tile(post):
+    """The middle of the only event's tile."""
+    with Image.open(io.BytesIO(post.image)) as picture:
+        return picture.convert("RGB").getpixel((80, 175))
+
+
+@pytest.mark.asyncio
+async def test_artwork_the_bot_does_not_have_is_downloaded_for_the_picture():
+    asked = []
+
+    async def load(keys):
+        asked.append(list(keys))
+        return {"winter-snowball": _art()}
+
+    details = parse_details(ping_details([FESTIVAL], "UTC"))
+    letter = await build_post(details, "", NOW)
+    assert _tile(await build_post(details, "", NOW, load_artwork=load)) == (255, 0, 0) != _tile(letter)
+    # What is bundled or drawn is not asked for.
+    await build_post(parse_details(ping_details([CASTLE, BEAR, FESTIVAL, FESTIVAL], "UTC")), "", NOW, load_artwork=load)
+    await build_post(parse_details(ping_details([CASTLE], "UTC")), "", NOW, load_artwork=load)
+    assert asked == [["winter-snowball"], ["winter-snowball"]]
+
+
+@pytest.mark.asyncio
+async def test_artwork_that_is_slow_or_broken_never_costs_or_delays_the_ping(monkeypatch):
+    monkeypatch.setattr("handlers.calendar_ping_post.ARTWORK_WAIT_SECONDS", 0.01)
+    details = parse_details(ping_details([FESTIVAL], "UTC"))
+    letter = await build_post(details, "", NOW)
+    brought = asyncio.Event()
+
+    async def slow(keys):
+        await asyncio.sleep(0.05)
+        brought.set()
+        return {"winter-snowball": _art()}
+
+    async def broken(keys):
+        raise OSError("no network")
+
+    async def not_a_picture(keys):
+        return {"winter-snowball": b"<html>"}
+
+    for load in (slow, broken, not_a_picture):
+        assert (await build_post(details, "", NOW, load_artwork=load)).image == letter.image
+    # The slow download goes on: the service remembers it for the next ping.
+    async with asyncio.timeout(5):
+        await brought.wait()
+
+
+@pytest.mark.asyncio
+async def test_the_scheduler_posts_a_ping_with_downloaded_artwork():
+    channel = Channel()
+    handler = _handler(channel)
+    handler._load_artwork = AsyncMock(return_value={"winter-snowball": _art()})
+    assert (await handler._attempt_send(_ping(ping_details([FESTIVAL], "UTC")))).delivered
+    handler._load_artwork.assert_awaited_once_with(["winter-snowball"])
 
 
 @pytest.mark.asyncio
@@ -351,3 +462,70 @@ async def test_a_few_posts_are_removed_in_one_pass_and_a_cancelled_ping_too():
     assert posted.channel.posts == [1002, 1003]
     await posted.at(due.expires_at + timedelta(minutes=1))
     assert posted.channel.posts == [1002]
+
+
+# --- a ping that was posted while the database did not answer ---------------------------------
+
+
+async def unrecorded():
+    """The Castle Battle ping is in the channel at 11:50, and the database takes no writes."""
+    posted = Posted()
+    posted.world, posted.channel = World(), Channel(channel_id=CHANNEL)
+    posted.handler = _handler(posted.channel, posted.world.scheduler)
+    await posted.world.choose(["castle-battle"])
+    posted.recorded = posted.world.scheduler.record_delivery
+    posted.world.scheduler.record_delivery = AsyncMock(side_effect=ConnectionError("the database is down"))
+    await posted.at(NOON - timedelta(minutes=10))
+    assert posted.channel.posts == [1001] and posted.remembered() == []
+    return posted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claims_work", [True, False])
+async def test_a_ping_recorded_only_after_its_event_started_is_not_missed_and_is_removed(claims_work):
+    posted = await unrecorded()
+    claim = posted.world.scheduler.claim_due_events
+    if not claims_work:
+        posted.world.scheduler.claim_due_events = AsyncMock(side_effect=ConnectionError("the database is down"))
+    await posted.at(NOON - timedelta(minutes=5))
+    await posted.at(NOON + timedelta(minutes=1))
+    posted.world.scheduler.claim_due_events = claim
+    posted.world.scheduler.record_delivery = posted.recorded
+    await posted.at(NOON + timedelta(minutes=2))
+
+    [ping] = [row for row in posted.world.rows() if "castle-battle" in row.calendar_events]
+    assert (ping.is_active, ping.last_error, ping.post_message_id) == (False, None, 1001)
+    assert utc(ping.last_sent_at) == NOON + timedelta(minutes=2)
+    health = posted.handler.scheduler_health()
+    assert (health.sent_count, health.missed_count) == (1, 0)
+    assert posted.handler._delivered_pending == {}
+
+    await posted.at(NOON + timedelta(hours=6))
+    assert posted.channel.posts == [] and len(posted.channel.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_records_a_posted_ping_once_more():
+    posted = await unrecorded()
+    posted.world.scheduler.record_delivery = posted.recorded
+    await posted.handler.shutdown_scheduler()
+    assert posted.remembered() == [1001]
+    # The next process neither posts it again nor forgets to remove it.
+    posted.world.restart()
+    posted.handler = _handler(posted.channel, posted.world.scheduler)
+    await posted.at(NOON - timedelta(minutes=9))
+    assert posted.channel.posts == [1001]
+    await posted.at(NOON + timedelta(hours=6))
+    assert posted.channel.posts == [] and len(posted.channel.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_does_not_wait_for_a_database_that_does_not_answer():
+    posted = await unrecorded()
+
+    async def hangs(*_, **__):
+        await asyncio.sleep(60)
+
+    posted.world.scheduler.record_delivery = hangs
+    async with asyncio.timeout(5):
+        await posted.handler.shutdown_scheduler(timeout=0.05)

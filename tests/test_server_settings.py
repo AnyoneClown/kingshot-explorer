@@ -51,7 +51,7 @@ def test_a_whole_form_sent_unchanged_is_no_change_at_all():
         "translation_skip_channel_ids": [99, 1],
     })
 
-    # Nothing to save, and today's calendar is not posted again.
+    # Nothing to save, and the calendar is not posted again.
     assert (unchanged.changes, unchanged.problems, unchanged.kingdom_to_check, unchanged.post_calendar) == ({}, [], None, False)
 
 

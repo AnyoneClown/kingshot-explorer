@@ -210,9 +210,20 @@ include Ukrainian and not English, English otherwise (`services/translation_lang
   `calendar_post_message_id` (migration `20261228210000`).
 - **One post in the channel.** When the new post is sent and saved, the one before it is deleted, also
   from another channel when the calendar's channel was changed. A new post that fails leaves the old
-  one. A post that cannot be deleted (the bot does not see the channel any more) is logged and left. If
-  the database cannot save the new post, it is not posted again that day, and the next one replaces
-  both.
+  one. A post that cannot be deleted (the bot does not see the channel any more) is logged and left;
+  when Discord does not answer, it is deleted later.
+- **Two processes post**: the bot after a change of the settings and the worker every day.
+  `GuildConfigurationService.record_calendar_post` saves a post with the row locked and says which
+  post is remembered now; the process whose post it is not deletes its own. The day's post for the
+  current settings is not replaced by one for settings that changed while it was on its way, and no
+  message by an older one: saved late, that one may have been deleted already.
+- **A post the database could not save** is not posted again that day. The process keeps it in memory
+  with the ones it replaces and saves it as soon as it can: before each pass of the worker, by itself
+  after 30 seconds and then at growing intervals (10 minutes at most), and once more when it stops
+  (`CalendarHandler._settle`). Only a process that is killed at that moment, or gets no answer from
+  Discord twice in a row, and posts again after Discord has forgotten the nonce (a few minutes),
+  leaves a first post that nothing knows. One killed between saving a post and deleting the one
+  before leaves that one.
 - The loop runs in the worker (`worker.py`; the bot until 2026-12-09), which posts over
   Discord's HTTP API with the bot's token ("Background work: the worker and Redis" in
   [web.md](web.md)). It wakes every ten minutes on the clock (so exactly at 08:00) and
@@ -220,8 +231,10 @@ include Ukrainian and not English, English otherwise (`services/translation_lang
   is what makes it restart-safe: a worker that was down at 08:00 posts when it is back the
   same UTC day, and a restart never posts a day twice. The first pass also runs right
   after start-up. Each server's settings are read again just before its turn, because the bot may
-  have posted meanwhile. Every attempt of a day carries the same nonce, so a request repeated within
-  a few minutes, because Discord's answer was lost, gives the first message and not a second one.
+  have posted meanwhile. Every attempt to put a day's calendar in the place of the same earlier post
+  carries the same nonce, in the bot and in the worker, so a request repeated within a few minutes,
+  because Discord's answer was lost, gives the first message and not a second one. After a lost
+  connection it is repeated once at once.
 - Changing the channel or kingdom in `/settings` (or on the site) posts the calendar immediately,
   from the bot, in place of the last post. It is a visible check and counts as that day's post; the
   panel reports the result or the problem (missing permissions, deleted channel, unknown kingdom).
@@ -250,19 +263,22 @@ Ukrainian and not English, English otherwise).
 
 - **First line**: the mention, then `**Castle Battle** starts in 10 min` (several events:
   `**A**, **B** and 1 more start in 10 min`). Phone notifications show this line, so it names the
-  events and how soon; the minutes are counted when the ping is sent. The picture's description
+  events and how soon; the minutes are counted when the ping is sent. An event whose hour is not
+  announced has its date and no countdown: `**Castle Battle** is on Jan 2`. The picture's description
   for screen readers is the same line.
 - **Second line**: the time on each reader's own clock with a countdown
-  (`<t:…:t> to <t:…:t> your time (<t:…:R>)`), or the date when the hour is not announced. One more
-  line when the game has not confirmed the date.
+  (`<t:…:t> to <t:…:t> your time (<t:…:R>)`). It leaves out the end of an event that runs over days
+  to a reset, because the picture names its last game day, and is not there when the hour is not
+  announced, because the picture says so. One more line when the game has not confirmed the date.
 - **Picture**: one card like the calendar's, in English, the day and hour of the start in its header
   and a row per event with its artwork on a tile in its category color, when it ends and how long it
   runs (`until 22:00 UTC, 12 hours`); a single event gets a larger row. Up to 8 rows, then
-  "and N more".
+  "and N more". Artwork that is not bundled is downloaded as for the calendar's pictures; the ping
+  waits for it 3 seconds at most (`ARTWORK_WAIT_SECONDS`), and then the tile has the event's letter.
 - Without **Attach Files** in the channel the post fails with `403`, nothing is posted, and
-  the bot posts once more without the picture, with the game time (UTC) and the list of the events
-  in the text, and records "Posted without the picture" as the reminder's warning. If the picture
-  cannot be drawn the same text is posted. A ping without stored details (written before 2026-12-10)
+  the bot posts once more without the picture, with the game time (UTC), the list of the events and
+  whatever else the picture would say in the text, and records "Posted without the picture" as the
+  reminder's warning. If the picture cannot be drawn the same text is posted. A ping without stored details (written before 2026-12-10)
   is posted as its plain text, as before.
 - **The post is removed when it is over**: after the last of its events ended, and 24 hours after the
   start at the latest, because the start of an event of several days is no news by then. The scheduler
@@ -270,6 +286,9 @@ Ukrainian and not English, English otherwise).
   `scheduled_reminders.post_message_id` and the moment in `delete_post_at`. A post that is already gone,
   or in a channel the bot no longer sees, is forgotten; when Discord does not answer it is tried again
   for a day. Reminders that somebody wrote are never removed.
+- **A ping that was posted while the database did not answer** is kept in memory and recorded at the
+  start of the next passes, also after its event started, and once more when the worker stops. Until
+  then it is neither posted again nor counted as missed.
 
 ### Bear Trap
 
@@ -396,8 +415,9 @@ given in the question.
   `tests/test_calendar_handler.py`, and the calendar cases in
   `tests/test_guild_config_handler.py` and `tests/test_chat_tools.py`.
 - `tests/test_reminder_edges.py`: kingshot.net down or hanging, a lost answer from Discord, an
-  old `/reminders` panel, a server the bot left. `tests/test_cockroachdb.py`: the bot and the
-  worker writing one ping at once.
+  old `/reminders` panel, a server the bot left. `tests/test_calendar_post_orders.py`: the daily
+  post with the bot and the worker posting at once, a database that does not save, a restart.
+  `tests/test_cockroachdb.py`: the bot and the worker writing one ping, or saving two posts, at once.
 - The cards were drawn from made-up data (long names, several scripts, full and almost empty
   lists) in both themes and checked by eye at full size and 340 px wide, as a phone shows
   them. They have not been checked inside a real Discord client.

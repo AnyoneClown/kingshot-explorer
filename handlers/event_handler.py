@@ -11,7 +11,7 @@ from discord.ext import commands, tasks
 
 from handlers.command_mentions import mention
 from handlers.confirm_view import ConfirmView
-from handlers.form_again import FORM_TIMEOUT_SECONDS, answer_form, offer_form_again
+from handlers.form_again import FORM_TIMEOUT_SECONDS, FormAgainView, answer_form, offer_form_again
 from handlers.i18n import locale_of, tr
 from handlers.permissions import AccessPolicy
 from handlers.reminder_texts import (
@@ -42,7 +42,7 @@ from services.event_scheduler_service import (
     PostedPing,
     ScheduledEvent,
 )
-from handlers.calendar_ping_post import build_post, parse_details
+from handlers.calendar_ping_post import ArtworkLoader, build_post, parse_details
 from handlers.calendar_pings import PINGS_BUTTON_ID
 from services.calendar_ping_service import post_removal_time
 from services.guild_configuration_service import DEFAULT_TIME_ZONE, canonical_time_zone
@@ -211,7 +211,8 @@ class EventForm(discord.ui.Modal):
         # The /reminders panel this form was opened from; it is redrawn after saving.
         self.panel = panel
         self.locale = locale_of(locale)
-        self.reopened = typed is not None
+        # The problem this form was opened again from (``FormAgainView``).
+        self.reopened: FormAgainView | None = None
         zone = ZoneInfo(time_zone)
         # How the form shows the stored time: sent back unchanged, it keeps the stored moment.
         self.stored_when = event.event_time.astimezone(zone).strftime("%Y-%m-%d %H:%M") if event else None
@@ -685,7 +686,8 @@ class EventListView(OwnedView):
 
     def embed(self, *, with_card: bool = True) -> discord.Embed:
         """The selected reminder: its whole text, when it comes, whom it mentions and what went
-        wrong. ``with_card``: the picture beside it already says how often it repeats."""
+        wrong. ``with_card``: the picture beside it already says how often it repeats, except
+        for one that went wrong, where it says ``problem`` in that place."""
         if not self.events:
             return self.empty_embed()
         locale = self.locale
@@ -712,7 +714,7 @@ class EventListView(OwnedView):
             title, text = split_title(event.message)
             if len(text) > PANEL_TEXT_LIMIT:
                 text = text[: PANEL_TEXT_LIMIT - 1] + "…"
-            repeat = "" if with_card else repeat_words(event.repeat_every_days, locale)
+            repeat = "" if with_card and not event.last_error else repeat_words(event.repeat_every_days, locale)
             facts = [
                 tr(locale, "Next time: ", "Наступний раз: ")
                 + ", ".join(part for part in (f"{moment}:F>", repeat, whom) if part)
@@ -944,8 +946,11 @@ class EventHandler:
         admin_user_ids: set[int] | None = None,
         access_policy: AccessPolicy | None = None,
         guild_configuration_service=None,
+        load_artwork: ArtworkLoader | None = None,
     ):
         self._scheduler_service, self._bot = scheduler_service, bot
+        # Pictures of events that are not bundled with the bot, for the event pings.
+        self._load_artwork = load_artwork
         # Opens **Event pings** (``CalendarHandler.open_pings``) from the reminders panel;
         # None: the bot has no event pings, and the panel no button for them.
         self.open_pings_panel = None
@@ -955,9 +960,9 @@ class EventHandler:
         self._access = access_policy or AccessPolicy(self._admin_user_ids)
         self._scheduler_loop = None
         self._scheduler_stopped = False
-        # Occurrences already posted whose bookkeeping could not be saved yet;
-        # they are recorded again without being re-posted.
-        self._delivered_pending: dict[tuple[int, datetime], DeliveryOutcome] = {}
+        # Occurrences already posted whose bookkeeping could not be saved yet: they are
+        # recorded again, without being re-posted, until it works.
+        self._delivered_pending: dict[tuple[int, datetime], tuple[ScheduledEvent, DeliveryOutcome]] = {}
         self._iteration_active = False
         self._last_run_at: datetime | None = None
         self._last_success_at: datetime | None = None
@@ -1073,7 +1078,7 @@ class EventHandler:
         time_zone: str = DEFAULT_TIME_ZONE,
         *,
         panel: EventListView | None = None,
-        reopened: bool = False,
+        reopened: FormAgainView | None = None,
     ):
         """The reminder as its channel will read it, and under it when it comes and what to know."""
         guild = getattr(interaction, "guild", None)
@@ -1281,7 +1286,8 @@ class EventHandler:
         """Stop the scheduler, letting a running pass finish first.
 
         Cancelling between "the ping was posted" and "the delivery was recorded" would
-        make the restarted bot post the same @everyone ping again.
+        make the restarted bot post the same @everyone ping again. What was posted and not
+        recorded gets one more try, because only this process knows it.
         """
         self._scheduler_stopped = True
         deadline = asyncio.get_running_loop().time() + timeout
@@ -1289,6 +1295,11 @@ class EventHandler:
             await asyncio.sleep(0.05)
         if self._scheduler_loop is not None:
             self._scheduler_loop.cancel()
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self._record_delivered()
+        except TimeoutError:
+            logger.warning("Posted reminders were still not recorded at shutdown")
 
     def _restart_scheduler(self):
         if self._scheduler_stopped or self._scheduler_loop is None or self._scheduler_loop.is_running():
@@ -1329,8 +1340,11 @@ class EventHandler:
 
     async def _run_scheduler_iteration(self) -> None:
         self._last_run_at = datetime.now(UTC)
+        await self._record_delivered()
         try:
-            batch = await self._scheduler_service.claim_due_events(self.GRACE_PERIOD)
+            batch = await self._scheduler_service.claim_due_events(
+                self.GRACE_PERIOD, delivered=self._delivered_pending.keys()
+            )
         except Exception as error:
             self._note_failure(f"Could not load due reminders: {error}")
             logger.exception("Could not load due reminders; retrying next minute")
@@ -1343,8 +1357,6 @@ class EventHandler:
                 event.channel_id,
                 event.last_error,
             )
-        due_keys = {(event.id, event.event_time) for event in batch.due}
-        self._delivered_pending = {key: value for key, value in self._delivered_pending.items() if key in due_keys}
         for event in batch.due:
             if self._scheduler_stopped and self._scheduler_loop is not None:
                 # Shutting down: leave the rest due; they are sent after the restart.
@@ -1391,23 +1403,28 @@ class EventHandler:
         return True
 
     async def _deliver(self, event: ScheduledEvent) -> None:
-        key = (event.id, event.event_time)
-        outcome = self._delivered_pending.get(key)
-        if outcome is None:
-            outcome = await self._attempt_send(event)
-            if outcome.delivered:
-                self._sent_count += 1
-                self._delivered_pending[key] = outcome
-            else:
-                self._note_failure(f"Reminder #{event.id}: {outcome.error}")
-                log = logger.warning if outcome.retry else logger.error
-                log(
-                    "Reminder #%s in channel %s failed (%s): %s",
-                    event.id,
-                    event.channel_id,
-                    "will retry" if outcome.retry else "not retrying",
-                    outcome.error,
-                )
+        outcome = await self._attempt_send(event)
+        if outcome.delivered:
+            self._sent_count += 1
+            self._delivered_pending[(event.id, event.event_time)] = (event, outcome)
+        else:
+            self._note_failure(f"Reminder #{event.id}: {outcome.error}")
+            log = logger.warning if outcome.retry else logger.error
+            log(
+                "Reminder #%s in channel %s failed (%s): %s",
+                event.id,
+                event.channel_id,
+                "will retry" if outcome.retry else "not retrying",
+                outcome.error,
+            )
+        await self._record(event, outcome)
+
+    async def _record_delivered(self) -> None:
+        """Record what was posted while the database did not answer."""
+        for event, outcome in list(self._delivered_pending.values()):
+            await self._record(event, outcome)
+
+    async def _record(self, event: ScheduledEvent, outcome: DeliveryOutcome) -> None:
         try:
             await self._scheduler_service.record_delivery(
                 event,
@@ -1426,7 +1443,7 @@ class EventHandler:
             self._note_failure(f"Could not record reminder #{event.id}: {error}")
             logger.exception("Could not record delivery of reminder #%s; retrying next minute", event.id)
             return
-        self._delivered_pending.pop(key, None)
+        self._delivered_pending.pop((event.id, event.event_time), None)
 
     async def _resolve_channel(self, channel_id: int | None):
         """Return (channel, failure outcome)."""
@@ -1559,7 +1576,7 @@ class EventHandler:
         """Post a calendar ping with its picture (``handlers/calendar_ping_post.py``): (its
         message, a warning if any)."""
         mentions, allowed, missing = self._resolve_mentions(getattr(channel, "guild", None), role_names)
-        post = await build_post(details, mentions, locale=locale)
+        post = await build_post(details, mentions, locale=locale, load_artwork=self._load_artwork)
         warnings = []
         file = post.file()
         if file is None:

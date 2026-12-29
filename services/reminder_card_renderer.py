@@ -39,6 +39,8 @@ from services.card_drawing import (
 CARD_FILENAME = "reminders.png"
 WEEK_HEIGHT = 44
 ROW_HEIGHT = 27
+# The line that counts what the list leaves out, before it or after it.
+COUNT_HEIGHT = 22
 MAX_ROWS = 8
 WEEK_DAYS = 7
 
@@ -146,17 +148,21 @@ def render_reminders_card(rows: Sequence[ReminderRow], now: datetime, *, selecte
     selected = min(max(0, selected), len(rows) - 1)
     now = _utc(now)
     shown = visible_rows(len(rows), selected)
-    hidden = len(rows) - len(shown)
-    list_top = HEADER_HEIGHT + WEEK_HEIGHT
+    earlier, later = shown.start, len(rows) - shown.stop
+    list_top = HEADER_HEIGHT + WEEK_HEIGHT + (COUNT_HEIGHT if earlier else 0)
+    list_end = list_top + len(shown) * ROW_HEIGHT
     with RENDER_LOCK:
-        card = Card(list_top + len(shown) * ROW_HEIGHT + (22 if hidden else 6))
+        card = Card(list_end + (COUNT_HEIGHT if later else 6))
         card.header(0, "Reminders", AMBER, note="times in UTC")
         _week(card, HEADER_HEIGHT, rows, selected, now)
         number_width = max(text_width(_identifier(rows[index]), get_font(10.5, 500)) for index in shown) / SCALE
         when_left = PADDING + max(26, number_width + 8)
         for position, index in enumerate(shown):
             _list_row(card, list_top + position * ROW_HEIGHT, rows[index], now, when_left, chosen=index == selected)
-        if hidden:
-            middle = list_top + len(shown) * ROW_HEIGHT + 11
-            card.text(CARD_WIDTH / 2, middle, f"and {hidden} more", get_font(10.5, 400), MUTED, anchor="mm")
+        for count, text, top in (
+            (earlier, f"{earlier} earlier", list_top - COUNT_HEIGHT),
+            (later, f"and {later} more", list_end),
+        ):
+            if count:
+                card.text(CARD_WIDTH / 2, top + COUNT_HEIGHT / 2, text, get_font(10.5, 400), MUTED, anchor="mm")
         return card.png()

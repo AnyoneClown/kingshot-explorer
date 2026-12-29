@@ -196,7 +196,7 @@ class SiteJobs:
         runner.register(ADD_PLAYERS, self.add_players, timeout=600)
         # At most a few IDs (the public sign-up's per-person limit), looked up the same way.
         runner.register(ADD_PUBLIC_PLAYERS, self.add_public_players, timeout=600)
-        # A kingdom is checked with the event calendar and today's calendar may be posted.
+        # A kingdom is checked with the event calendar and the calendar may be posted.
         runner.register(UPDATE_SETTINGS, self.update_settings, timeout=90)
         runner.register(SAVE_REMINDER, self.save_reminder, timeout=30)
         runner.register(CANCEL_REMINDER, self.cancel_reminder, timeout=30)

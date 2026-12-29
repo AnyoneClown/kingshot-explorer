@@ -82,6 +82,9 @@ class Service:
                                      bear_traps=tuple(values.get("bear_traps") or ()))
         return self.settings
 
+    async def load_artwork(self, keys):
+        return {}
+
     async def turn_off(self, guild_id):
         self.settings = PingSettings(guild_id, self.settings.channel_id, self.settings.lead_minutes,
                                      self.settings.role_id, self.settings.targets, (),
@@ -287,7 +290,7 @@ def test_everyone_is_picked_openly_and_an_empty_menu_mentions_nobody():
 
         # A role that is shown but not mentioned: said, or the menu would promise a ping.
         dropped = await panel(Service(saved_settings(role=ROLE, targets=("nobody",))))
-        assert shown(dropped) == [ROLE] and "Now nobody is mentioned" in texts(dropped)[-1]
+        assert shown(dropped) == [ROLE] and "Nobody is mentioned now: whoever saved this" in texts(dropped)[-1]
         # A deleted role or channel is not offered: Discord would refuse the whole panel.
         gone = await panel(Service(PingSettings(GUILD, 404, 10, 405, ("405",), ("castle-battle",))))
         assert shown(gone) == [] and gone.channel_select.default_values == []
@@ -401,7 +404,7 @@ def test_the_bear_trap_form_only_fills_the_panel():
         # Clearing a time drops the trap from the pings.
         await send_traps(view, "", second)
         assert picked(view.event_select) == ["bear-trap-2"]
-        assert texts(view)[1].splitlines()[1] == "Trap 2 at 20:00 UTC, every 2 days"
+        assert texts(view)[1].splitlines()[1] == "Bear Trap 2 at 20:00 UTC, every 2 days"
         assert len(service.saved) == 1
 
     asyncio.run(check())
@@ -434,6 +437,7 @@ def test_a_trap_time_that_cannot_be_read_opens_the_form_again(typed, locale, tit
         # Sent right this time: the panel is filled and the solved problem goes away.
         fixed = await send_traps(view, "19:30", "20:00", form=form, locale=locale)
         fixed.delete_original_response.assert_awaited_once_with()
+        assert sent["view"].is_finished()
         fixed.response.send_message.assert_not_awaited()
         assert view.message.edit.call_args.kwargs == {"view": view}
         assert picked(view.event_select) == ["bear-trap-1", "bear-trap-2"]
@@ -462,6 +466,20 @@ def test_preview_shows_the_next_ping_privately_with_its_picture():
     asyncio.run(check())
 
 
+def test_preview_downloads_the_artwork_the_bot_does_not_have():
+    async def check():
+        start = NOW + timedelta(hours=3)
+        festival = CalendarEvent("winter-snowball", "Winter Snowball Festival", "SPECIAL", start, start + timedelta(hours=5))
+        service = Service(calendar=KingdomCalendar(kingdom=795, fetched_at=NOW, current_week=1, events=(festival,)))
+        service.load_artwork = AsyncMock(return_value={})
+        view = await panel(service)
+        await choose(view, view.event_select, "winter-snowball")
+        await view.preview_button.callback(interaction())
+        service.load_artwork.assert_awaited_once_with(["winter-snowball"])
+
+    asyncio.run(check())
+
+
 def test_the_panel_says_when_the_calendar_did_not_load():
     async def check():
         service = Service(saved_settings(), calendar=None)
@@ -473,7 +491,7 @@ def test_the_panel_says_when_the_calendar_did_not_load():
 
         empty = KingdomCalendar(kingdom=795, fetched_at=NOW, current_week=1, events=())
         view = await panel(Service(saved_settings(), calendar=empty), UK)
-        assert texts(view)[0].endswith("Увімкнено. Найближчі два тижні жодна з обраних подій не починається.")
+        assert texts(view)[0].endswith("Увімкнено. Найближчі два тижні сповіщень не буде.")
 
     asyncio.run(check())
 
@@ -519,7 +537,7 @@ def test_bear_trap_times_are_read_in_game_time_with_the_next_openings():
     assert bear_trap_lines([one, two], WINTER, UK) == (
         f"19:30 і 20:00 UTC, кожні 2 дні\nНаступні: <t:{stamps[0]}:f> і <t:{stamps[1]}:f>"
     )
-    assert bear_trap_lines([two], WINTER, UK) == f"Пастка 2 о 20:00 UTC, кожні 2 дні\nНаступна: <t:{stamps[1]}:f>"
+    assert bear_trap_lines([two], WINTER, UK) == f"Bear Trap 2 о 20:00 UTC, кожні 2 дні\nНаступна: <t:{stamps[1]}:f>"
     assert utc_offset_note("Europe/Kyiv", WINTER) == "Europe/Kyiv = UTC+2"
     assert utc_offset_note("Asia/Kolkata", WINTER) == "Asia/Kolkata = UTC+5:30"
     assert utc_offset_note("America/New_York", WINTER) == "America/New_York = UTC−5"

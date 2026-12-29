@@ -311,13 +311,15 @@ async def test_pings_that_are_off_are_not_written_again_and_again():
 async def test_one_servers_network_error_does_not_stop_the_daily_calendar():
     handler, config, channel = make_handler(settings(1), settings(2), settings(3), guild_ids=(1, 2, 3))
     channel.guild = None
-    channel.send.side_effect = [aiohttp.ServerDisconnectedError(), RuntimeError("bug"), None]
+    # A lost connection is tried once more at once, any other error is not.
+    lost = aiohttp.ServerDisconnectedError()
+    channel.send.side_effect = [lost, lost, RuntimeError("bug"), None]
     assert await handler.post_due_digests(november(11, 8)) == 1
     assert "could not be reached" in handler._post_failures[1]
-    first = channel.send.await_args_list[0].kwargs["nonce"]
     channel.send.side_effect = None
     assert await handler.post_due_digests(november(11, 8, 10)) == 2
-    assert channel.send.await_args_list[3].kwargs["nonce"] == first
+    nonces = [call.kwargs["nonce"] for call in channel.send.await_args_list]
+    assert nonces[0] == nonces[1] == nonces[4] and len(set(nonces)) == 3
 
 
 @pytest.mark.asyncio

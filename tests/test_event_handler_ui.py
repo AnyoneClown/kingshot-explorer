@@ -218,8 +218,11 @@ async def test_a_form_that_cannot_be_read_opens_again_as_it_was_typed(values, ti
     assert [value.id for value in form.roles.default_values] == [55]
     # Sent right this time, the preview takes the place of the problem.
     fixed = in_guild()
+    assert not answer["view"].is_finished()
     preview = await submit(form, fixed, when="2099-01-01 20:00", message="Bring your best heroes", repeat="2")
     fixed.response.send_message.assert_not_awaited()
+    # Its timeout must not put the button back under the preview, or under "Saved" after it.
+    assert answer["view"].is_finished() and not preview["view"].is_finished()
     assert preview["content"] == "Bring your best heroes" and preview["view"].event.repeat_every_days == 2
 
 
@@ -236,6 +239,7 @@ async def test_a_second_mistake_offers_the_form_once_more_in_ukrainian():
     form = pressed.response.send_modal.call_args.args[0]
     assert form.message_input.default == "Ведмідь"
     second = await submit(form, in_guild(locale=UK), when="25:00", message="Ведмідь прийшов")
+    assert first["view"].is_finished() and not second["view"].is_finished()
     pressed = in_guild(locale=UK)
     await second["view"].open_again.callback(pressed)
     form = pressed.response.send_modal.call_args.args[0]
@@ -742,6 +746,24 @@ async def test_reminder_dashboard_follows_the_selection_and_falls_back_to_text(m
     edited = click.edit_original_response.call_args.kwargs
     assert edited["attachments"] == [] and edited["embed"].image.url is None
     assert edited["embed"].description == f"Next time: <t:{stamp}:F>, every 7 days, mentions @everyone"
+
+
+@pytest.mark.parametrize(
+    ("last_error", "locale", "text"),
+    [
+        (None, None, "Next time: <t:{0}:F>, mentions nobody"),
+        ("Missing Permissions", None, "Next time: <t:{0}:F>, every 2 days, mentions nobody\nLast time it went wrong: "),
+        ("Missing Permissions", UK, "Наступний раз: <t:{0}:F>, кожні 2 дні, нікого не згадує\nМинулого разу не вдалося: "),
+    ],
+)
+def test_a_repeating_reminder_that_failed_says_that_it_repeats(last_error, locale, text):
+    """The picture has the word "problem" where it has "every 2 days" otherwise."""
+    time = datetime(2099, 1, 1, 12, 0, tzinfo=UTC)
+    event = ScheduledEvent(
+        id=1, event_time=time, role_names=[NO_PING], message="Bear Trap", repeat_every_days=2, last_error=last_error
+    )
+    view = EventListView(EventHandler(EventSchedulerService(), Mock(), {7}), 7, 123, [event], True, locale=locale)
+    assert view.embed(with_card=True).description.startswith(text.format(int(time.timestamp())))
 
 
 @pytest.mark.asyncio

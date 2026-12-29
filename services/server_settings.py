@@ -2,7 +2,7 @@
 
 ``/settings`` changes one thing per click and the site sends a form, but what a value may
 be, who may change the manager role and what follows a change (the kingdom is checked
-against the event calendar, today's calendar is posted once the daily post is complete, the
+against the event calendar, the calendar is posted once the daily post is complete, the
 gift-code panel moves to the new gift-code channel) is decided here for both, and for the
 setup form a new server starts with.
 
@@ -124,7 +124,7 @@ class SettingsPlan:
     problems: list[Problem] = field(default_factory=list)
     # A new kingdom, to be checked against the event calendar before saving.
     kingdom_to_check: int | None = None
-    # The daily calendar's kingdom or channel changed: post today's calendar afterwards.
+    # The daily calendar's kingdom or channel changed: post the calendar afterwards.
     post_calendar: bool = False
     # (kingdom, alliance) picked for its notices: looked up in the game's list before
     # saving, which also gives its name.
@@ -464,7 +464,7 @@ async def check_kingdom(calendar: Any, kingdom: int) -> tuple[bool, str | None]:
 
 
 async def post_calendar_now(calendar: Any, service: Any, guild_id: int) -> tuple[bool, str] | None:
-    """Post today's calendar once the daily post is fully set up, as a visible check.
+    """Post the calendar once the daily post is fully set up, as a visible check.
 
     None when there is nothing to post yet (no channel or no kingdom) or no calendar.
     """

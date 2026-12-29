@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, fields
 from datetime import date
 from functools import lru_cache
+from typing import NamedTuple
 from collections.abc import Awaitable, Callable, Iterable
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -108,6 +109,13 @@ def parse_channel_ids(raw: str | None) -> frozenset[int]:
 def format_channel_ids(ids: Iterable[int]) -> str | None:
     """Channel ids as they are stored (``parse_channel_ids``); None for no channel."""
     return ",".join(str(channel_id) for channel_id in sorted(set(ids))) or None
+
+
+class ChannelPost(NamedTuple):
+    """Where a message of the bot is."""
+
+    channel_id: int
+    message_id: int
 
 
 @dataclass(frozen=True)
@@ -386,10 +394,50 @@ class GuildConfigurationService:
             await self.get_or_create_guild_configuration(session, guild_id, self._default_use_random_replies)
             return await GuildConfigurationRepository(session).move_marker(guild_id, marker, seen, new)
 
+        return bool(await self._write_uncached(guild_id, operation))
+
+    async def record_calendar_post(
+        self, guild_id: int, *, post: ChannelPost, replaces: ChannelPost | None, day: date, kingdom: int
+    ) -> ChannelPost | None:
+        """Remember the calendar ``post`` of ``day`` in the place of ``replaces``, the one the
+        caller has just read; returns the post that is remembered now.
+
+        When that is another one, the caller deletes its own. The bot posts when the settings
+        change and the worker every day, so the other process may have saved a post since the
+        read, a newer one (then ``post``, saved late, may have been replaced and deleted
+        already), or the day's post for settings that changed while ``post`` was on its way.
+        A post for such older settings is otherwise remembered, so that the next one takes its
+        place, but the day is not done with it.
+        """
+
+        async def operation(session):
+            row = await GuildConfigurationRepository(session).get(guild_id, for_update=True)
+            if row is None:
+                row = await self.get_or_create_guild_configuration(session, guild_id, self._default_use_random_replies)
+            remembered = None
+            if row.calendar_post_channel_id and row.calendar_post_message_id:
+                remembered = ChannelPost(row.calendar_post_channel_id, row.calendar_post_message_id)
+            current = (row.calendar_channel_id, row.kingdom_id) == (post.channel_id, kingdom)
+            done = row.calendar_last_posted_on is not None and row.calendar_last_posted_on >= day
+            if remembered not in (post, replaces):
+                return remembered
+            # Discord's ids grow with time.
+            if remembered is not None and (remembered.message_id > post.message_id or (done and not current)):
+                return remembered
+            row.calendar_post_channel_id, row.calendar_post_message_id = post
+            if current:
+                row.calendar_last_posted_on = day
+            await session.flush()
+            return post
+
+        return await self._write_uncached(guild_id, operation)
+
+    async def _write_uncached(self, guild_id: int, operation):
+        """Run a write whose result is no whole row: the next read goes to the database."""
         self._generations[guild_id] = self._generations.get(guild_id, 0) + 1
         self.invalidate(guild_id)
         try:
-            return bool(await self._run(operation, retry_on_integrity_error=True))
+            return await self._run(operation, retry_on_integrity_error=True)
         finally:
             self._generations[guild_id] = self._generations.get(guild_id, 0) + 1
             self.invalidate(guild_id)

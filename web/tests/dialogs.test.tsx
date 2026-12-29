@@ -150,7 +150,10 @@ test("the result of an import counts long groups and starts with those without a
 });
 
 const channels = [channel("10", "general")];
-const roles = [{ id: "555", name: "Officers", position: 2, color: 0, mentionable: true, managed: false }];
+const roles = [
+  { id: "555", name: "Officers", position: 2, color: 0, mentionable: true, managed: false },
+  { id: "556", name: "Server Booster", position: 1, color: 0, mentionable: false, managed: true },
+];
 /** The reminders page; `answer` is what the bot says to a reminder it is asked to check or save. */
 const reminding = (answer: (body: any) => unknown) => (path: string, method: string, body: any) => {
   if (path === "/me") return me();
@@ -178,7 +181,7 @@ test("a reminder is shown before it is saved, with what the bot will leave out",
   press("Next");
   await waitFor(() => expect(within(dialog()).getByText(/Nothing is saved yet/)).toBeTruthy());
   // Said once, whichever way the bot reports it.
-  expect(lines().map(([label]) => label)).toEqual(["Without @everyone"]);
+  expect(lines().map(([label]) => label)).toEqual(["Not mentioned: @everyone"]);
   press("Create");
   await screen.findByRole("heading", { name: "Reminder created" });
   expect(asked.filter((request) => request.method === "POST").map((request) => (request.body as { preview: boolean }).preview)).toEqual([true, false]);
@@ -208,6 +211,8 @@ test("an edit keeps whom a reminder mentions until another choice is made", asyn
   });
   const shown: Record<string, [string[], string]> = {
     1: [["everyone"], "@everyone"], 2: [["Officers"], "@Officers"], 3: [["Officers", "everyone"], "As now: @Officers, @everyone"], 4: [["123456789012345678"], "As now: a deleted role"], 5: [[], "Nobody"],
+    // The menu does not offer the roles of bots and boosters, but this one is mentioned.
+    6: [["Server Booster"], "As now: @Server Booster"],
   };
   for (const [id, [mentions, option]] of Object.entries(shown)) {
     site(`/s/1/reminders/${id}`, (path, method, body) => {
